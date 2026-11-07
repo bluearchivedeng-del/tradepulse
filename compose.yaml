@@ -1,0 +1,22 @@
+# tp-doctor 沙箱:代码/工具跑在容器内,trade-pulse 以只读挂载进入。
+# 安全模型(见 docs/DESIGN.md §3):
+#   - /srv/trade-pulse 只读 → 主线库/代码物理不可写
+#   - 采集器复现在快照库上跑(scratch 内拷贝),主线数据零风险
+#   - /app/src 只读 → agent 无法自我修改
+services:
+  doctor:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: tp-doctor:latest
+    env_file: .env
+    environment:
+      TPD_TP_ROOT: /srv/trade-pulse
+      TPD_SCRATCH: /work/scratch
+    volumes:
+      - ./src:/app/src:ro
+      - ./scratch:/work/scratch
+      - ../trade-pulse:/srv/trade-pulse:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # newswatch/market 复现走宿主机 7897 代理
+    command: python3 -m src.cli --help

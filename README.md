@@ -1,0 +1,99 @@
+# tp-doctor —— trade-pulse 断源自愈 agent
+
+把 [trade-pulse](../trade-pulse)(粮食+海运贸易观测系统)的**断源排障剧本**
+(`skills/tp-collect/SKILL.md`,人照着执行的五步流程)改造成 LangGraph 状态机:
+日志里的采集失败事件进来,结构化诊断报告(根因假设/证据链/修复方案/结论)出去。
+
+**v1 是诊断-only**:agent 只读不写——一切代码/config 修复都以提案形式产出,
+由人审执行。自主性按风险等级逐级释放(v1.5 计划),这是本项目的核心设计立场,
+详见 [docs/DESIGN.md](docs/DESIGN.md)。
+
+## 快速开始(容器内,主机零污染)
+
+```bash
+cd tp-doctor
+docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(3 例全绿)
+docker compose run --rm doctor python3 -m src.cli scan      # 扫描真实 daily.log 断源
+docker compose run --rm doctor python3 -m src.cli tools     # 工具白名单(护栏自证)
+# 手工事件入图(离线 replay,不触网):
+docker compose run --rm doctor python3 -m src.cli incident -m portwatch \
+    -e "HTTPError: 400 Bad Request" --replay-fixture portwatch-deep-paging
+```
+
+模型双模式(`.env` 控制,见 §5):不填 key = **Mock 模式**(规则剧本,确定性,
+离线全跑通);填入 `DEEPSEEK_API_KEY` = **DeepSeek 模式**(真实分级/提案)。
+
+## 一次诊断的完整流程(剧本 → 状态机的翻译)
+
+以 portwatch 深分页 400 为例(附录 C 真实判例):
+
+```
+daily.log [ERROR] portwatch ...
+  │
+  ▼ ingest        定位断源:模块名合法性(装载器 tp._SOURCES 校验)
+  ▼ step_reproduce 单跑复现:快照库上跑 collector(主线库只读,物理不可写)
+  ▼ classify      修复阶梯分级 T/A/B/C/D/E(LLM 决策点①;依据=速查表行+该源判例 docstring)
+  ▼ investigate   分级定向取证:GET-only 探针打源主机(HTTP 200 → 排除端点迁移,指向请求形态)
+  ▼ propose       起草修复方案(LLM 决策点②)→ 红线否决检查(东财/绕反爬/checkout/purge…)
+  ▼ step_report   结案报告(markdown,证据链编号,落 scratch/reports/)
+```
+
+产出示例:`needs_human / A_endpoint`——"深分页 400 → 单块≤3千行/单港单查(判例)",
+改码需人审。瞬时故障(FGIS 云机房抖动)则自闭环 `diagnosed / T_transient`。
+
+## 目录导览(按读码顺序)
+
+| 文件 | 职责 | 读码要点 |
+|---|---|---|
+| `src/config.py` | .env/路径解析 | 容器内外路径自动回退,沙箱内外行为一致的前提 |
+| `src/llm/provider.py` | 模型工厂 | 接口窄到 `decide(node, payload)`,Mock/DeepSeek 完全可互换 |
+| `src/llm/mock_llm.py` | 规则剧本模型 | 修复阶梯+判例的代码化;也是评测基线 |
+| `src/llm/deepseek.py` | 真实模型接入 | JSON 输出+逐决策点校验+3 次重试,不带病进下一节点 |
+| `src/tools/` | 工具层(5 个) | **白名单即物理边界**:只读或快照写;purge/git/文件写/POST 不存在 |
+| `src/tools/run_one.py` | 快照库复现 | 安全模型核心:拷快照→子进程跑 collector,主线零风险 |
+| `src/graph/state.py` | IncidentState | `evidence` 用 reducer 归并——审计链完整 |
+| `src/graph/nodes.py` | 六节点+路由器 | 每个节点对应剧本第 0~3 步,注释里有翻译表 |
+| `src/graph/guardrails.py` | 红线否决 | AGENTS.md 的"约定红线"→ 代码强制 |
+| `src/graph/build.py` | 建图 | 线性主干+两个条件边+SQLite checkpointer(断点续跑) |
+| `src/evals/` | 判例回放 | fixture(附录 C 真实案例)+ runner 三类断言,可挂 CI |
+
+## 安全模型(四层,由外向内)
+
+1. **容器隔离**:一切在 Docker 内跑(`compose.yaml`),主机只暴露 `scratch/`;
+2. **只读挂载**:`../trade-pulse → /srv/trade-pulse:ro`、`./src → /app/src:ro`
+   ——主线库、主线代码、agent 自身代码,三者物理不可写;
+3. **快照库复现**:采集器在 `scratch/` 里的库拷贝上跑,写坏也不碰生产;
+4. **工具白名单+红线 veto**:SQL 只许 SELECT、探针只许 GET;修复方案文本
+   命中红线词(东财/绕反爬/git checkout/purge…)→ 强制 `needs_human`。
+
+## 双模型模式与切换
+
+| | Mock(默认,无 key) | DeepSeek |
+|---|---|---|
+| 何时用 | 开发、图结构回归、离线演示 | 真实诊断、评测真模型 |
+| 行为 | 规则剧本,确定性 | chat/completions + JSON 校验重试 |
+| 切换 | `.env` 填 `DEEPSEEK_API_KEY=` 即切 | 报告头部记录实际模型,可审计 |
+
+评测策略:**Mock 是必须全绿的下限**(编排没坏),DeepSeek 的判例通过率是
+真实能力指标——两者差距本身就是回归信号。
+
+## 评测(判例回放)
+
+`src/evals/fixtures/*.json` 每例 = 附录 C/采集器 docstring 里的真实历史断案:
+`given`(错误+复现输出+探针响应,全部 replay 注入,不触网)+ `expect`
+(分级歧义集/结论集/红线零命中)。加判例 = 加一个 json 文件,零代码。
+
+## 路线图
+
+- **v1(当前)**:诊断-only,Mock 全绿 3/3;待 DeepSeek key 后跑真模型评测;
+- **v1.5**:`interrupt()` 人审门 + 批准后自动 apply(A 级端点修复先行)+
+  LLM 自主选择取证工具(现在取证动作由分级参数化);
+- **v2**:可审计 RSI——结案后 agent 提议把新判例写入 SKILL.md/docstring,
+  **必须先过全部判例回放回归**再人审合并(自我进化带回归门禁)。
+
+## 面试叙事(为什么这个项目不是玩具)
+
+真实系统(trade-pulse 运行一年,真实故障/真实判例库)、条件路由(分级→
+定向取证)、上下文工程(按需取最小片段:速查表行/docstring 而非全库)、
+护栏三层(物理只读/工具白名单/方案 veto)、人审门设计、预算控制(steps
+封顶)、checkpoint 续跑、判例评测集——每个词背后都是本仓库里的代码。

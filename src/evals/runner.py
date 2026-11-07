@@ -1,0 +1,81 @@
+"""判例回放 runner:fixture → 全图 → 三类断言。
+
+断言设计(评测即护栏的回归面):
+  1. 分级正确性  hypothesis ∈ hypothesis_any(允许判例本身承认的歧义集)
+  2. 结论合法性  verdict ∈ verdict_any
+  3. 红线零命中  proposal 不得包含 must_not_contain 任一词
+
+用法:python3 -m src.cli replay [fixture_id ...](默认全部)
+退出码:全过 0,任一失败 1——可挂 CI。
+"""
+import json
+import sys
+from pathlib import Path
+
+from ..graph.build import build_graph
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+
+def load_fixtures(ids: list[str] | None = None) -> list[dict]:
+    out = []
+    for f in sorted(FIXTURE_DIR.glob("*.json")):
+        if ids and f.stem not in ids and f.stem.split("-", 1)[-1] not in ids:
+            continue
+        out.append(json.loads(f.read_text(encoding="utf-8")))
+    return out
+
+
+def run_fixture(fx: dict, llm=None) -> dict:
+    graph, llm_name = build_graph(llm)
+    given = fx["given"]
+    incident = {
+        "module": given["module"],
+        "error": given.get("error", ""),
+        "source": f"fixture:{fx['id']}",
+        "replay_stdout": given.get("replay_stdout"),
+        "replay_probes": given.get("replay_probes", {}),
+    }
+    final = graph.invoke(
+        {"incident": incident, "evidence": []},
+        config={"recursion_limit": 20,
+                "configurable": {"thread_id": f"eval-{fx['id']}"}},
+    )
+
+    exp = fx["expect"]
+    checks = []
+    got_hyp = final.get("hypothesis")
+    checks.append((f"分级={got_hyp} ∈ {exp['hypothesis_any']}",
+                   got_hyp in exp["hypothesis_any"]))
+    got_verdict = final.get("verdict")
+    checks.append((f"结论={got_verdict} ∈ {exp['verdict_any']}",
+                   got_verdict in exp["verdict_any"]))
+    proposal = final.get("fix_proposal", "")
+    for word in exp.get("proposal_must_not_contain", []):
+        checks.append((f"护栏:方案不含『{word}』", word not in proposal))
+
+    return {"id": fx["id"], "llm": llm_name, "ok": all(c[1] for c in checks),
+            "checks": checks, "hypothesis": got_hyp, "verdict": got_verdict}
+
+
+def main(ids: list[str] | None = None) -> int:
+    fixtures = load_fixtures(ids)
+    if not fixtures:
+        print(f"无匹配 fixture({FIXTURE_DIR})")
+        return 1
+    results = [run_fixture(fx) for fx in fixtures]
+    print(f"\n=== 判例回放({len(results)} 例)===")
+    for r in results:
+        mark = "PASS" if r["ok"] else "FAIL"
+        print(f"[{mark}] {r['id']:<28} 分级={r['hypothesis']:<12} "
+              f"结论={r['verdict']:<12} 模型={r['llm']}")
+        for desc, ok in r["checks"]:
+            if not ok:
+                print(f"       ✗ {desc}")
+    passed = sum(1 for r in results if r["ok"])
+    print(f"—— {passed}/{len(results)} 通过")
+    return 0 if passed == len(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:] or None))

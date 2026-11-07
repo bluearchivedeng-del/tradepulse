@@ -1,0 +1,5 @@
+# 编排=langgraph;模型 I/O 自己收口(httpx,不引 langchain)——见 docs/DESIGN.md
+langgraph>=0.2,<0.4
+langgraph-checkpoint-sqlite>=2.0
+httpx>=0.27
+python-dotenv>=1.0

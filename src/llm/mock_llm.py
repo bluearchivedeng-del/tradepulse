@@ -1,0 +1,83 @@
+"""MockLLM:规则剧本模型(确定性,判例驱动)。
+
+三个用途:
+  1. 开发期无 key 跑通全图(用户裁决:key 以后给,开发阶段用你就可以);
+  2. 评测基线——"剧本 agent"的判定是真模型必须追平的下限;
+  3. 回归锚点——图结构改动后,Mock 全绿说明编排没坏,再测真模型。
+
+规则即 tp-collect 修复阶梯 + 附录 C 判例的代码化,每条 rationale 注明出处。
+"""
+
+
+class MockLLM:
+    name = "mock"
+
+    def decide(self, node: str, payload: dict) -> dict:
+        if node == "classify":
+            return self._classify(payload)
+        if node == "propose":
+            return self._propose(payload)
+        raise ValueError(f"未知决策点: {node}")
+
+    # —— 分级:复现结果 + 错误形态 → 修复阶梯假设 ——
+    def _classify(self, p: dict) -> dict:
+        mod = p.get("module", "")
+        blob = (p.get("error", "") + "\n" + p.get("reproduce_tail", "")).lower()
+
+        if p.get("reproduce_ok"):
+            return {"hypothesis": "T_transient",
+                    "rationale": "单跑即成功:夜间批量失败但现已恢复 → 瞬时故障"
+                                 "(判例:USDA/FGIS 端点对云机房时通时断,失败先重跑再判死,附录 C)"}
+        if "403" in blob or "x-security" in blob or "access denied" in blob:
+            return {"hypothesis": "E_dead",
+                    "rationale": "403/访问拒绝 = 站点边界信号(判例:乌债法兰克福 API "
+                                 "X-Security 签名头,止步不绕墙,附录 C/D)"}
+        if "404" in blob or "301" in blob or "400" in blob:
+            return {"hypothesis": "A_endpoint",
+                    "rationale": "4xx = 端点/请求参数级(判例:portwatch 深分页 offset>1万 "
+                                 "必 400,单块≤3千行;或端点迁移,附录 C)"}
+        if "timeout" in blob or "timed out" in blob or "urlerror" in blob:
+            if mod == "context":
+                return {"hypothesis": "T_transient",
+                        "rationale": "FGIS(装载名 context)超时属云机房抖动形态,"
+                                     "重跑优先(判例:失败先重跑再判死,附录 C)"}
+            return {"hypothesis": "unknown",
+                    "rationale": "超时但复现仍失败,需探针取证后再分级"}
+        if "0 行" in blob or "rows=0" in blob or "parse" in blob or "expected" in blob:
+            return {"hypothesis": "C_parser",
+                    "rationale": "疑似 200 但解析落空/错乱(判例:乌债 kerning 散空格、"
+                                 "表头星号/列位漂移,详见该模块 docstring)"}
+        return {"hypothesis": "unknown",
+                "rationale": "错误形态不匹配已知判例,进入取证循环"}
+
+    # —— 方案:分级 → 修复建议(v1 一律只出方案不执行,代码级修复需人审)——
+    def _propose(self, p: dict) -> dict:
+        hyp = p.get("hypothesis", "unknown")
+        mod = p.get("module", "")
+        if hyp == "T_transient":
+            return {"proposal": "瞬时故障:单跑已恢复,无需改码。维持现状(daily.sh 次日 "
+                                "12 天重叠窗自愈可兜底);若 7 日内复发≥3 次再升级排查。",
+                    "verdict": "diagnosed"}
+        if hyp == "A_endpoint":
+            return {"proposal": f"端点/请求参数级:按判例处置——{mod} 先以探针结果区分"
+                                "「端点迁移」(改 collector.py 顶部 API_BASE 常量,需人审 diff)"
+                                "与「请求形态越界」(对照 docstring 回退链改参数,如 portwatch "
+                                "深分页 400 → 单块 ≤3 千行/单港单查,附录 C)。",
+                    "verdict": "needs_human"}
+        if hyp == "C_parser":
+            return {"proposal": f"解析级:dump 原始响应到 /tmp 对照真实结构,再按 {mod} "
+                                "docstring 内判例(kerning 散空格/表头星号/列位漂移)修正则;"
+                                "改码需人审,改后必须单跑验证+accept.sh 基线 diff。",
+                    "verdict": "needs_human"}
+        if hyp == "D_spa":
+            return {"proposal": "SPA/JS 渲染端点:按 browser-to-curl 技能流程攻坚"
+                                "(渲染→抓 XHR→curl 复放分级);判为会话绑定/反爬墙即放弃该端点,"
+                                "走镜像或声明盲区。需人审。",
+                    "verdict": "needs_human"}
+        if hyp == "E_dead":
+            return {"proposal": "站点边界(403/签名头):红线不绕墙。按判例找官方镜像"
+                                "(AGMARKNET 403 → FAO GIEWS 先例)或按附录 D 声明盲区,"
+                                "不硬扛。",
+                    "verdict": "blind_spot"}
+        return {"proposal": "证据不足,转人工。附全部证据链,建议从单跑复现的完整异常栈开始。",
+                "verdict": "needs_human"}
