@@ -148,7 +148,7 @@ Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
 GitHub/npm 直连不稳走代理(7897);Docker MCP Catalog 可走 daocloud;
 Smithery/PulseMCP 为 Web 站,一般可直连。
 
-## 9. 热门榜单 TOP50×2(调研时点 2026-11;口径:头部带多源热度信号,其余为 curated 清单高频代表,无统一使用计数器)
+## 8. 热门榜单 TOP50×2(调研时点 2026-11;口径:头部带多源热度信号,其余为 curated 清单高频代表,无统一使用计数器)
 
 **生态数据**:官方 Registry 47,879 个 server 名(月增数千)、SDK 月下载 9700 万、
 ~49% 软件公司已用 MCP;22/30 头部由公司发布;安全警示:82% 实现有路径类漏洞。
@@ -177,7 +177,7 @@ supabase/webhook/mermaid/文档生成。
 两派分裂:**大工作流技能**(Superpowers/GSD,操控行为)vs**工具型技能**(PDF/XLSX,单点能力)。
 本地免费样本:ZCode 已装的 browser-use/document-skills/skill-creator/extract-json/zcode-guide。
 
-## 10. 建议学习路径
+## 9. 建议学习路径
 
 1. 在 ZCode 里多用几个 skills(体感"知识注入");
 2. 给某个客户端配一个 MCP server(推荐 playwright-mcp,体感"能力插座");
