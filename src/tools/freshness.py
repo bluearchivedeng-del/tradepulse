@@ -22,7 +22,9 @@ from .. import config
 CADENCE = {
     "chokepoints_daily": ("portwatch", 14),
     "ports_daily": ("portwatch", 14),
-    "wto_monthly": ("tradenow", 45),
+    # tradenow 月度源重滞后(2026-11-08 用户裁决"比较延迟",wto_monthly 停在
+    # 2026-09 属常态)——容忍放宽到 90 天:真死亡(整季无数据)仍会命中
+    "wto_monthly": ("tradenow", 90),
     "grain_daily": ("market", 7),
     "news_event": ("newswatch", 4),
     "psd_vintage": ("usda", 40),
