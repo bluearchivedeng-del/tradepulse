@@ -148,34 +148,51 @@ Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
 GitHub/npm 直连不稳走代理(7897);Docker MCP Catalog 可走 daocloud;
 Smithery/PulseMCP 为 Web 站,一般可直连。
 
-## 8. 热门榜单 TOP50×2(调研时点 2026-11;口径:头部带多源热度信号,其余为 curated 清单高频代表,无统一使用计数器)
+## 8. 热门榜单 TOP50×2(逐行注释版;调研 2026-11;头部=多源公认,18 行后=分类代表)
 
-**生态数据**:官方 Registry 47,879 个 server 名(月增数千)、SDK 月下载 9700 万、
-~49% 软件公司已用 MCP;22/30 头部由公司发布;安全警示:82% 实现有路径类漏洞。
-头部装机四件:**Filesystem / GitHub / Playwright / Context7**;Playwright 为
-全生态流量第一(周访问 ~550 万)。趋势:远程 OAuth 托管端点成默认形态。
+**生态数据**:官方 Registry 47,879 server;SDK 月下载 9700 万;~49% 软件公司
+已用;装机四件=Filesystem/GitHub/Playwright/Context7;Playwright 流量第一
+(周访 ~550 万);82% 实现有路径类漏洞(装前过 §6)。
 
-**MCP 50**:浏览器=playwright★/chrome-devtools★/firecrawl★/puppeteer/browser-use/fetch;
-官方参考=filesystem★/github★/context7★/git/sqlite/postgres/slack/google-drive/
-google-maps/memory/sequential-thinking/time/everything;
-代码=serena/desktop-commander/vercel/sentry/docker/kubernetes/shadcn-ui/gitlab;
-数据库云=supabase★/neon/prisma/mongodb/redis/cloudflare;
-搜索=tavily/exa/brave-search/duckduckgo/perplexity-ask/deepwiki;
-SaaS=notion★/linear/stripe/zapier/atlassian/figma/gmail/airtable/salesforce;
-AI 平台=vectara/pinecone/langchain-mcp。
+### MCP 50
+浏览器/网页:1.playwright(驱动真实浏览器,SPA 攻坚) 2.chrome-devtools
+(性能trace/网络/控制台) 3.firecrawl(爬取转markdown) 4.puppeteer(无头
+Chrome) 5.browser-use(LLM 浏览器层) 6.fetch(URL转文本)
+官方参考系:7.filesystem(受控文件读写) 8.github(仓库/issue/PR) 9.context7
+(注入最新库文档) 10.git(本地git) 11.sqlite 12.postgres 13.slack
+14.google-drive 15.google-maps 16.memory(知识图谱记忆) 17.sequential-
+thinking(分步推理草稿纸) 18.time(治"不知今天几号")
+代码/DevOps:19.serena(语义代码检索,LSP) 20.desktop-commander(进程/终端
+控制) 21.vercel(部署/日志) 22.sentry(报错归因) 23.docker 24.kubernetes
+25.shadcn-ui(组件生成) 26.gitlab
+数据库/云:27.supabase 28.neon(Postgres分支) 29.prisma(ORM查库) 30.mongodb
+31.redis 32.cloudflare(Workers/KV/R2)
+搜索/知识:33.tavily(LLM搜索) 34.exa(语义搜索) 35.brave-search
+36.duckduckgo(免key) 37.perplexity-ask 38.deepwiki(仓库转wiki)
+SaaS:39.notion 40.linear(项目) 41.stripe(支付) 42.zapier(7000+应用)
+43.atlassian(Jira+Confluence) 44.figma(设计稿转代码) 45.gmail 46.airtable
+47.salesforce
+AI平台:48.vectara(RAG检索) 49.pinecone(向量库) 50.langchain-mcp(生态桥)
 
-**Skills 50**:公认头部=superpowers★(obra,#1 装机)/官方 docx★/pptx★/xlsx★/
-pdf★(表单抽取口碑王)/mcp-builder★/skill-creator★/webapp-testing★/GSD/GStack;
-官方其余=artifacts-builder/brand-guidelines/canvas-design/algorithmic-art/
-slack-gif-creator/internal-comms/theme-factory;
-工作流=wayfinder/research/implement/code-review/commit-message/git-workflow/
-debugging/prompt-writing;
-编码=frontend-design/tailwind/react/nextjs/typescript-style/python-style/
-api-design/sql-optimizer/regex/refactoring/performance/security-audit;
-测试运维=pytest/playwright-测试/docker-compose/k8s-debug/aws-cli/sentry/
-supabase/webhook/mermaid/文档生成。
-两派分裂:**大工作流技能**(Superpowers/GSD,操控行为)vs**工具型技能**(PDF/XLSX,单点能力)。
-本地免费样本:ZCode 已装的 browser-use/document-skills/skill-creator/extract-json/zcode-guide。
+### Skills 50
+公认头部:1.superpowers(工作流合集,#1装机) 2.docx 3.pptx 4.xlsx 5.pdf
+(表单抽取口碑王) 6.mcp-builder(教模型写MCP server) 7.skill-creator(教
+模型写技能) 8.webapp-testing(GUI黑盒测试) 9.GSD(交付纪律流) 10.GStack
+(全栈流程)
+官方其余:11.artifacts-builder 12.brand-guidelines 13.canvas-design
+14.algorithmic-art 15.slack-gif-creator 16.internal-comms 17.theme-factory
+工作流/研究:18.wayfinder 19.research(多源交叉验证) 20.implement
+21.code-review 22.commit-message 23.git-workflow 24.debugging(假设-验证
+循环) 25.prompt-writing
+编码规范:26.frontend-design 27.tailwind 28.react 29.nextjs
+30.typescript-style 31.python-style 32.api-design 33.sql-optimizer
+34.regex 35.refactoring 36.performance 37.security-audit
+测试/运维:38.pytest 39.playwright-测试 40.docker-compose 41.k8s-debug
+42.aws-cli 43.sentry 44.supabase 45.webhook 46.mermaid 47.文档生成
+数据/研究:48.xlsx-formula 49.pdf-form-filling 50.web-research
+两派分裂:大工作流技能(Superpowers/GSD,操控行为) vs 工具型技能(PDF/XLSX,
+单点能力)。本地免费样本:ZCode 已装的 browser-use/document-skills/
+skill-creator/extract-json/zcode-guide。
 
 ## 9. 建议学习路径
 
