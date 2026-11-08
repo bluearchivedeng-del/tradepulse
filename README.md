@@ -20,6 +20,10 @@ docker compose run --rm doctor python3 -m src.cli incident -m portwatch \
     -e "HTTPError: 400 Bad Request" --replay-fixture portwatch-deep-paging
 # live 事件(真实采集器跑快照库,生产库零接触):
 docker compose run --rm doctor python3 -m src.cli incident -m ukrbonds -e "夜间采集失败"
+# supervisor 并行批(多事件 fan-out + 跨事件关联;live 实测 3 事件 14s):
+docker compose run --rm doctor python3 -m src.cli batch --from-scan
+docker compose run --rm doctor python3 -m src.cli batch --replay portwatch-deep-paging,bdry-429-retry
+docker compose run --rm doctor python3 -m src.cli incidents  # 诊断历史(事件存储)
 ```
 
 模型三模式(`.env` 与 `-p` 参数控制):**mock**(规则剧本,确定性基线)、
@@ -58,7 +62,26 @@ daily.log [ERROR] portwatch ...
 | `src/graph/nodes.py` | 六节点+路由器 | 每个节点对应剧本第 0~3 步,注释里有翻译表 |
 | `src/graph/guardrails.py` | 红线否决 | AGENTS.md 的"约定红线"→ 代码强制 |
 | `src/graph/build.py` | 建图 | 线性主干+两个条件边+SQLite checkpointer(断点续跑) |
+| `src/graph/supervisor.py` | **supervisor 多agent图** | Send fan-out 并行 worker + 汇聚关联(同上游风暴/多源瞬时) |
+| `src/tools/incident_store.py` | 事件存储 | 诊断历史落库可查询;离线回放防污染守卫 |
 | `src/evals/` | 判例回放 | fixture(附录 C 真实案例)+ runner 三类断言,可挂 CI |
+
+## 双层编排:单事件图 与 supervisor 批
+
+单事件图(六节点)回答"这个断源怎么了";supervisor 图
+(`src/graph/supervisor.py`)回答"这批断源之间有没有共同根因":
+`START --Send×N--> diagnose_one(并行,各跑一张完整子图)--汇聚--> step_aggregate`。
+worker 为 async 节点 + 子图 ainvoke,live 复现(网络阻塞)获得真并行——
+实测 3 事件(含 2 个真实 ArcGIS 复现 + 快照拷贝)14.2s 完成。
+关联规则(确定性代码,判例驱动):同上游主机并发失败(如 portwatch/tradenow
+同源 ArcGIS 且含 429 → "上游限流风暴,勿逐例改码")、多源瞬时自愈(网络抖动面)。
+
+## token 计量与成本
+
+三层:LLM 实例累计(DeepSeek 逐响应记 `usage`,**含校验失败的重试轮**;
+mock/journal 如实记 0 只计调用数)→ state 快照 → 报告头与评测合计行渲染。
+配 `TPD_PRICE_IN_MTOK/TPD_PRICE_OUT_MTOK` 可再折算货币成本。
+批量汇总同时给出全批 token 合计。
 
 ## 安全模型(四层,由外向内)
 

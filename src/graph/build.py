@@ -30,8 +30,12 @@ def _checkpointer():
         return None
 
 
-def build_graph(llm=None):
-    """返回 (compiled_graph, llm_name)。"""
+def build_graph(llm=None, checkpointer=True):
+    """返回 (compiled_graph, llm_name)。
+
+    checkpointer:单事件路径用 SQLite 持久化(断点续跑/未来人审门);
+    supervisor 的并行 worker 显式关掉——多 worker 并发写同一 sqlite 会锁库,
+    且批量路径的记录由事件存储(incident_store)承担,不需要图内检查点。"""
     llm = llm or make_llm()
     nodes = make_nodes(llm)
     g = StateGraph(IncidentState)
@@ -47,4 +51,4 @@ def build_graph(llm=None):
                             {"investigate": "investigate", "propose": "propose"})
     g.add_edge("propose", "step_report")
     g.add_edge("step_report", END)
-    return g.compile(checkpointer=_checkpointer()), llm.name
+    return g.compile(checkpointer=_checkpointer() if checkpointer else None), llm.name

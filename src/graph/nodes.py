@@ -70,7 +70,8 @@ def make_nodes(llm=None):
         if hyp not in HYPOTHESES:
             hyp = "unknown"
         return {"hypothesis": hyp,
-                "evidence": [f"[分级] {hyp} —— {d.get('rationale', '')}"]}
+                "evidence": [f"[分级] {hyp} —— {d.get('rationale', '')}"],
+                "usage": dict(llm.usage)}
 
     def investigate(state):
         inc = state["incident"]
@@ -134,7 +135,8 @@ def make_nodes(llm=None):
             proposal = proposal + "\n\n[护栏否决] " + "; ".join(why)
             verdict = "needs_human"
         return {"fix_proposal": proposal, "verdict": verdict,
-                "evidence": [f"[方案] {proposal[:500]}"]}
+                "evidence": [f"[方案] {proposal[:500]}"],
+                "usage": dict(llm.usage)}
 
     def report(state):
         inc = state["incident"]
@@ -144,9 +146,20 @@ def make_nodes(llm=None):
             rep_line = "未执行(规则短路:ingest 阶段已定论)"
         else:
             rep_line = "成功(瞬时故障自愈)" if rep_state.get("ok") else "失败"
+        u = state.get("usage")
+        if u:
+            token_line = (f"prompt {u['prompt_tokens']} / completion {u['completion_tokens']}"
+                          f" / total {u['total_tokens']}(api {u['calls']} 次)")
+            if config.PRICE_IN_MTOK or config.PRICE_OUT_MTOK:
+                cost = (u["prompt_tokens"] / 1e6 * config.PRICE_IN_MTOK
+                        + u["completion_tokens"] / 1e6 * config.PRICE_OUT_MTOK)
+                token_line += f" ≈ {cost:.4f}"
+        else:
+            token_line = "未触模型(规则短路)"
         lines = [
             f"# 断源诊断报告 · {inc.get('module')}",
             f"- 生成: {ts} | 模型: {state.get('llm') or 'rule'} | 模式: {config.mode()}",
+            f"- token: {token_line}",
             f"- 事件来源: {inc.get('source')} | 错误: {inc.get('error', '')}",
             "",
             f"## 结论: {state.get('verdict', '?')} "
@@ -161,13 +174,21 @@ def make_nodes(llm=None):
             state.get("fix_proposal", "(无)"),
         ]
         text = "\n".join(lines)
+        report_path = None
         try:
             config.ensure_dirs()
             path = config.REPORTS / f"{time.strftime('%Y%m%d-%H%M%S')}-{inc.get('module')}.md"
             path.write_text(text, encoding="utf-8")
+            report_path = path
         except OSError:
-            path = None
-        return {"report": text, "evidence": [f"[报告] 已生成 {path or '(仅 stdout)'}"]}
+            pass
+        try:
+            from ..tools import incident_store
+            incident_store.record(incident=inc, final=state, report_path=str(report_path) if report_path else "")
+        except Exception:   # noqa: BLE001——存储故障不拖垮诊断本体
+            pass
+        return {"report": text,
+                "evidence": [f"[报告] 已生成 {report_path or '(仅 stdout)'}"]}
 
     return {"ingest": ingest, "step_reproduce": reproduce, "classify": classify,
             "investigate": investigate, "propose": propose, "step_report": report}

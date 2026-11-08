@@ -38,6 +38,12 @@ PROMPTS = {"classify": _CLASSIFY, "propose": _PROPOSE}
 class DeepSeekLLM:
     name = "deepseek"
 
+    def __init__(self):
+        # token 计量:每次 API 响应的 usage 都累计(含校验失败的重试轮——
+        # 重试同样花钱,账必须记全)
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0,
+                      "total_tokens": 0, "calls": 0}
+
     def decide(self, node: str, payload: dict) -> dict:
         system = PROMPTS[node]
         last_err = ""
@@ -56,8 +62,14 @@ class DeepSeekLLM:
                 timeout=90,
             )
             resp.raise_for_status()
+            body = resp.json()
+            u = body.get("usage") or {}
+            self.usage["prompt_tokens"] += u.get("prompt_tokens", 0)
+            self.usage["completion_tokens"] += u.get("completion_tokens", 0)
+            self.usage["total_tokens"] += u.get("total_tokens", 0)
+            self.usage["calls"] += 1
             try:
-                out = json.loads(resp.json()["choices"][0]["message"]["content"])
+                out = json.loads(body["choices"][0]["message"]["content"])
                 err = validate_decision(node, out)
                 if not err:
                     return out

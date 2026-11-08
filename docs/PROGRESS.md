@@ -1,5 +1,39 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(晚) · 审计补齐:token 计量/多agent并行/结果交互/egress
+
+**背景**:用户对照 agent 工程清单审计(模型配置/护栏/token/并行/交互),
+确认缺口后按优先级补齐。
+
+**已落地**
+- **token 计量三层**:LLM 实例累计(DeepSeek 逐响应 usage,重试轮也记账;
+  mock/journal 记 0 只计调用)→ state 快照 → 报告头/评测合计/批量汇总;
+  TPD_PRICE_*_MTOK 可选货币换算;
+- **supervisor 多 agent 图**(src/graph/supervisor.py):Send fan-out 并行
+  worker(async+ainvoke 真并行)+ 确定性汇聚(同上游风暴/多源瞬时关联,
+  判例驱动);live 实测 3 事件 14.2s(含 2× ArcGIS 真复现+快照拷贝);
+- **事件存储**(incident_store):诊断历史落 scratch/incidents.db 可查询
+  (`cli incidents`);防污染守卫两轮加固(fixture 前缀 → replay_stdout 特征);
+- **egress 白名单**:探针仅 ENDPOINTS∪TPD_PROBE_EXTRA_HOSTS,不跳重定向
+  (301 上抛=端点迁移证据);
+- mock 补 429 规则(持续限流→A_endpoint,引 ESR 退避判例);
+- 回归:三模式 8/8、离线批不落库、运维史干净(3 例 live)。
+
+**新判例(本项目自己的)**
+- langgraph 节点名≠state 键:supervisor 的 aggregate 又撞一次(§8 判例应验)
+- async 节点必须 ainvoke——sync invoke 报 "No synchronous function provided"
+- 事件防污染看 source 前缀不够(batch-replay 绕过),按"带 replay 数据
+  即离线"判定才封死
+- supervisor worker 并发写同一 checkpoint sqlite 会锁库 → worker 关
+  checkpointer,记录职责归 incident_store(DESIGN §11 取舍)
+
+**待办(下次会话按序)**
+- [ ] DeepSeek key 到位后:真模型 vs GLM 金标准对照评测(8 例全套+token 实账)
+- [ ] v1.5:interrupt 人审门 + A 级批准后自动 apply + 复跑验证
+- [ ] v2:判例回放作为剧本修订的回归门(可审计 RSI)
+- [ ] (小)mock 的 reproduce_ok 分支文案对非 USDA/FGIS 源不贴切(低优先)
+- [ ] (小)aggregate 的第三条关联规则(批量 needs_human 共同环境根因)留了头未写
+
 ## 2026-11-08(下午) · 判例扩充 ×5 + live 链路验证
 
 **已落地**

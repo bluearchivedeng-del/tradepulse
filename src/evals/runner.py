@@ -62,7 +62,7 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
     except PendingDecision as e:
         return {"id": fx["id"], "llm": "glm5.3-journal", "ok": False,
                 "checks": [(str(e), False)],
-                "hypothesis": "-", "verdict": "-"}
+                "hypothesis": "-", "verdict": "-", "tokens": 0, "calls": 0}
 
     exp = fx["expect"]
     checks = []
@@ -81,7 +81,9 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
 
     return {"id": fx["id"], "llm": llm_name, "ok": all(c[1] for c in checks),
             "checks": checks, "hypothesis": got_hyp or "-",
-            "verdict": got_verdict or "-"}
+            "verdict": got_verdict or "-",
+            "tokens": (final.get("usage") or {}).get("total_tokens", 0),
+            "calls": (final.get("usage") or {}).get("calls", 0)}
 
 
 def main(ids: list[str] | None = None, provider: str = "auto") -> int:
@@ -99,7 +101,9 @@ def main(ids: list[str] | None = None, provider: str = "auto") -> int:
             if not ok:
                 print(f"       ✗ {desc}")
     passed = sum(1 for r in results if r["ok"])
-    print(f"—— {passed}/{len(results)} 通过")
+    tokens = sum(r.get("tokens", 0) for r in results)
+    calls = sum(r.get("calls", 0) for r in results)
+    print(f"—— {passed}/{len(results)} 通过 | token 合计 {tokens}(api {calls} 次)")
     return 0 if passed == len(results) else 1
 
 

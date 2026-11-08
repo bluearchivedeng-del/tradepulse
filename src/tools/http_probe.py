@@ -1,9 +1,14 @@
 """GET-only 端点探针(修复阶梯 A/D/E 级取证)。
 
-硬边界:只发 GET;带头仅 UA/Accept(完整浏览器三件套属合法 B 类请求,
-FAS 判例);绝不构造 POST/签名头/cookie——那是绕墙,不是探针。
+硬边界(出站白名单):
+  - 只发 GET;带头仅 UA/Accept(完整浏览器三件套属合法 B 类请求,FAS 判例);
+  - 目标主机必须在 ENDPOINTS 白名单 ∪ TPD_PROBE_EXTRA_HOSTS(env 扩展,
+    E 级找镜像时放行候选源)——防 LLM 驱动探测时的任意出站(含内网);
+  - 不跟随重定向(301/302 是"端点迁移"证据,原样上抛;也堵住重定向绕白名单)。
 replay 参数供评测注入固定响应。
 """
+from urllib.parse import urlparse
+
 import httpx
 
 from .. import config
@@ -25,15 +30,26 @@ ENDPOINTS = {
 }
 
 
+def _allowed(url: str) -> bool:
+    host = urlparse(url).hostname or ""
+    return host in {urlparse(u).hostname for u in ENDPOINTS.values()} | set(config.PROBE_EXTRA_HOSTS)
+
+
 def probe(url: str, timeout: float = 15.0, replay: dict | None = None) -> dict:
     if replay is not None:
         return {"url": url, "replayed": True, **replay}
-    proxies = config.PROXY if url.startswith("https://news.google.com") else None
+    if not _allowed(url):
+        return {"url": url, "replayed": False, "status": None,
+                "error": "目标不在出站白名单(端点主机 ∪ TPD_PROBE_EXTRA_HOSTS)"}
+    proxy = config.PROXY if url.startswith("https://news.google.com") else None
     try:
-        with httpx.Client(follow_redirects=True, timeout=timeout, proxy=proxies) as c:
+        with httpx.Client(follow_redirects=False, timeout=timeout, proxy=proxy) as c:
             r = c.get(url, headers={"User-Agent": UA, "Accept": "*/*"})
-            return {"url": url, "replayed": False, "status": r.status_code,
-                    "final_url": str(r.url), "body_head": r.text[:600]}
+            out = {"url": url, "replayed": False, "status": r.status_code,
+                   "final_url": str(r.url), "body_head": r.text[:600]}
+            if 300 <= r.status_code < 400:
+                out["location"] = r.headers.get("location", "")
+            return out
     except Exception as e:  # noqa: BLE001——网络错误是探针的正常输出之一
         return {"url": url, "replayed": False, "status": None,
                 "error": f"{type(e).__name__}: {e}"}

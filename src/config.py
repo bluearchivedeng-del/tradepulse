@@ -34,6 +34,14 @@ PROXY = os.environ.get("TPD_PROXY", "http://host.docker.internal:7897")
 NEED_PROXY = {"newswatch", "market"}   # 判例:Google News 与 Yahoo 腿必须代理
 MAX_STEPS = int(os.environ.get("TPD_MAX_STEPS", "6"))
 
+# token 成本换算(可选,单位:货币/百万 token;不填则只报 token 数不算钱)
+PRICE_IN_MTOK = float(os.environ.get("TPD_PRICE_IN_MTOK", "0") or 0)
+PRICE_OUT_MTOK = float(os.environ.get("TPD_PRICE_OUT_MTOK", "0") or 0)
+
+# 出站探针白名单之外的额外主机(逗号分隔;E 级找镜像时放行候选源)
+PROBE_EXTRA_HOSTS = [h.strip() for h in
+                     os.environ.get("TPD_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()]
+
 
 def mode() -> str:
     """deepseek(真实模型) | mock(规则剧本,开发/评测基线)。"""

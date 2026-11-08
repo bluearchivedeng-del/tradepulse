@@ -12,7 +12,12 @@
 class MockLLM:
     name = "mock"
 
+    def __init__(self):
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0,
+                      "total_tokens": 0, "calls": 0}   # 规则决策不耗 token,只计调用数
+
     def decide(self, node: str, payload: dict) -> dict:
+        self.usage["calls"] += 1
         if node == "classify":
             return self._classify(payload)
         if node == "propose":
@@ -48,6 +53,11 @@ class MockLLM:
             return {"hypothesis": "E_dead",
                     "rationale": "403/访问拒绝 = 站点边界信号(判例:乌债法兰克福 API "
                                  "X-Security 签名头,止步不绕墙,附录 C/D)"}
+        if "429" in blob:
+            return {"hypothesis": "A_endpoint",
+                    "rationale": "持续限流(复现仍 429)——请求频率/配额形态:"
+                                 "核对退避参数与配额(判例:ESR 429 递增退避+断点续跑,"
+                                 "DEMO_KEY 标称 30 次/时;BDRY 429 重试即过属偶发形态)"}
         if "404" in blob or "301" in blob or "400" in blob:
             return {"hypothesis": "A_endpoint",
                     "rationale": "4xx = 端点/请求参数级(判例:portwatch 深分页 offset>1万 "

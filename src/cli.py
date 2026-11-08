@@ -14,7 +14,8 @@ import uuid
 from . import config
 from .evals import runner
 from .graph.build import build_graph
-from .tools import TOOLS, read_log
+from .graph.supervisor import build_supervisor
+from .tools import TOOLS, incident_store, read_log
 
 
 def cmd_scan(args):
@@ -26,9 +27,58 @@ def cmd_scan(args):
     for h in hits:
         print(f"  {h['module']:<12} {h['error'][:80]}")
     if args.run:
-        for h in hits:
-            _run_incident({"module": h["module"], "error": h["error"],
-                           "source": "scan"})
+        incidents = [{"module": h["module"], "error": h["error"],
+                      "source": "scan"} for h in hits]
+        return _run_batch(incidents)
+    return 0
+
+
+def _run_batch(incidents: list[dict]) -> int:
+    if not incidents:
+        print("无待诊断事件")
+        return 0
+    import asyncio
+    sup = build_supervisor()
+    print(f"—— supervisor 并行诊断 {len(incidents)} 事件(模式 {config.mode()})——")
+    final = asyncio.run(sup.ainvoke({"incidents": incidents},
+                                    config={"recursion_limit": 60}))
+    print(final.get("aggregate", "(无汇总)"))
+    return 0
+
+
+def cmd_batch(args):
+    incidents = []
+    if args.from_scan:
+        incidents = [{"module": h["module"], "error": h["error"],
+                      "source": "scan"} for h in read_log.scan(limit=args.limit)]
+    elif args.replay:
+        for fid in [x.strip() for x in args.replay.split(",") if x.strip()]:
+            fxs = runner.load_fixtures([fid])
+            if not fxs:
+                print(f"fixture 不存在: {fid}")
+                return 1
+            g = fxs[0]["given"]
+            incidents.append({"module": g["module"], "error": g.get("error", ""),
+                              "kind": g.get("kind", "error"),
+                              "source": f"batch-replay:{fid}",
+                              "replay_stdout": g.get("replay_stdout"),
+                              "replay_probes": g.get("replay_probes", {})})
+    else:
+        print("需要 --from-scan 或 --replay <id,id>")
+        return 1
+    return _run_batch(incidents)
+
+
+def cmd_incidents(args):
+    rows = incident_store.recent(args.limit)
+    if not rows:
+        print("事件存储为空(scratch/incidents.db;评测回放不落库)")
+    for r in rows:
+        print(f"#{r['id']:<4} {r['ts']}  {r['module']:<12} {r['verdict']:<12}"
+              f" {r['hypothesis']:<12} tok={r['total_tokens']:<6} {r['llm']}")
+    s = incident_store.stats()
+    print(f"—— 累计 {s['total']} 例 | token {s['tokens']} | api {s['api_calls']} 次"
+          f" | 按结论 {s['by_verdict']} | 按模块 {s['by_module']}")
     return 0
 
 
@@ -100,6 +150,16 @@ def main():
 
     s = sub.add_parser("tools", help="工具白名单")
     s.set_defaults(fn=cmd_tools)
+
+    s = sub.add_parser("batch", help="多事件并行诊断(supervisor fan-out)")
+    s.add_argument("--from-scan", action="store_true", help="取 daily.log 断源")
+    s.add_argument("--replay", help="离线:fixture id 逗号分隔(不触网)")
+    s.add_argument("--limit", type=int, default=5)
+    s.set_defaults(fn=cmd_batch)
+
+    s = sub.add_parser("incidents", help="诊断历史(事件存储)")
+    s.add_argument("--limit", type=int, default=20)
+    s.set_defaults(fn=cmd_incidents)
 
     args = ap.parse_args()
     config.ensure_dirs()

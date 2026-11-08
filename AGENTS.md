@@ -17,6 +17,8 @@ trade-pulse 的 AGENTS.md 对本项目无管辖,但红线(东财禁用/不绕反
 cd tp-doctor
 docker compose build                                   # 改依赖/代码入镜像时
 docker compose run --rm doctor python3 -m src.cli replay   # 判例回放(必须全绿)
+docker compose run --rm doctor python3 -m src.cli batch --from-scan   # supervisor 并行批
+docker compose run --rm doctor python3 -m src.cli incidents            # 诊断历史
 ```
 
 ## 不可违反的约定

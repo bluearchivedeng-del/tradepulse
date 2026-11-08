@@ -39,8 +39,11 @@ class JournalLLM:
 
     def __init__(self, case_id: str):
         self.case_id = case_id
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0,
+                      "total_tokens": 0, "calls": 0}   # 回放不耗 token,只计决策数
 
     def decide(self, node: str, payload: dict) -> dict:
+        self.usage["calls"] += 1
         p = journal_path(self.case_id)
         journal = {}
         if p.exists():
