@@ -71,10 +71,10 @@ daily.log [ERROR] portwatch ...
 | `src/tools/incident_store.py` | 事件存储 | 诊断历史落库可查询;离线回放防污染守卫 |
 | `src/evals/` | 判例回放 | fixture(附录 C 真实案例)+ runner 三类断言,可挂 CI |
 
-**配套文档**:[docs/DESIGN.md](docs/DESIGN.md)(16 节设计决策)、
-[docs/PROGRESS.md](docs/PROGRESS.md)(会话档案+项目判例库)、
-[docs/MCP-SKILLS-GUIDE.md](docs/MCP-SKILLS-GUIDE.md)(MCP/Skill 生态
-学习手册:概念/获取地图/热门榜单 TOP50×2 逐行注释)。
+**配套文档**:[docs/STRUCTURE.md](docs/STRUCTURE.md)(**项目结构手册:77 个在册
+文件逐个一行功能 + 运行时布局 + 阅读路径**)、[docs/DESIGN.md](docs/DESIGN.md)
+(16 节设计决策)、[docs/PROGRESS.md](docs/PROGRESS.md)(会话档案+项目判例库)、
+[docs/MCP-SKILLS-GUIDE.md](docs/MCP-SKILLS-GUIDE.md)(MCP/Skill 生态学习手册)。
 
 ## 双层编排:单事件图 与 supervisor 批
 

@@ -1,0 +1,129 @@
+# tp-doctor 项目结构手册(77 个在册文件,每文件一行功能;2026-11-08)
+
+> 配套 [README.md](../README.md)(主文档)/[DESIGN.md](DESIGN.md)(设计决策)。
+> 运行时产物(scratch/,gitignore)在文末单独列出。
+
+## 顶层(10 件)
+
+| 文件 | 功能 |
+|---|---|
+| `README.md` | 主文档:是什么/快速开始/架构/安全模型/各子系统/评测/路线图 |
+| `AGENTS.md` | 编码代理会话入口:必读顺序/运行命令/红线约定/收尾规则 |
+| `Makefile` | 常用入口封装:`build/test/unit/eval/batch/watchdog/compare/doctor-day/trace-up(down)` |
+| `compose.yaml` | Docker 编排:doctor 沙箱(只读挂载+uid1000+TPD_SANDBOX)+ Langfuse v2 栈(profile=tracing) |
+| `.env` / `.env.example` | 密钥与开关(DEEPSEEK_* / TPD_CODE_* / LANGFUSE_*,example 为同步模板) |
+| `.gitignore` / `.dockerignore` | 忽略 scratch/.env 等(前者对 git,后者对构建上下文) |
+
+## docker/ 与 CI(3 件)
+
+| 文件 | 功能 |
+|---|---|
+| `docker/Dockerfile` | python:3.12-slim 镜像:pip 装 requirements + COPY src/tests |
+| `docker/requirements.txt` | 依赖清单(langgraph/langfuse/httpx/pytest,刻意无 langchain 模型层) |
+| `.github/workflows/ci.yml` | CI:只跑单测层(eval 需真实 trade-pulse 数据,留本地) |
+
+## docs/(4 件)
+
+| 文件 | 功能 |
+|---|---|
+| `docs/DESIGN.md` | 16 节设计决策记录(每条=决策+理由+代价,含 §8 langgraph 坑清单) |
+| `docs/PROGRESS.md` | 会话档案 + 项目自己的判例库(每会话结束前更新) |
+| `docs/MCP-SKILLS-GUIDE.md` | MCP/Skill 生态学习手册(概念/获取地图/热门榜单 TOP50×2/学习路径) |
+| `docs/STRUCTURE.md` | 本手册 |
+
+## src/ 顶层(3 件)
+
+| 文件 | 功能 |
+|---|---|
+| `src/__init__.py` | 包标识 |
+| `src/config.py` | 配置中枢:.env 装载/路径解析(容器内外回退)/价格与代理/沙箱标记 `sandboxed()` |
+| `src/cli.py` | 全部 CLI 入口:`scan/incident/replay/tools/batch/incidents/apply/doctor-day/watchdog/compare` |
+| `src/tracing.py` | Langfuse 埋点:Tracer(span/generation)三层降级 + TracedLLM 代理 + 节点摘要 |
+
+## src/llm/ —— 模型接入层(7 件)
+
+| 文件 | 功能 |
+|---|---|
+| `provider.py` | 工厂:有 key→DeepSeekLLM,无 key→MockLLM |
+| `mock_llm.py` | 规则剧本模型:修复阶梯+判例代码化(评测基线/编排回归锚点) |
+| `journal_llm.py` | GLM 决策日志回放:录制-回放环(pending 落盘)+ 多稿队列(打回循环) |
+| `deepseek.py` | 真模型接入(预留):httpx 直调+JSON 校验+3 次重试+token 记账 |
+| `validate.py` | 决策校验(三 provider 共用第 2 道防线) |
+| `graph_state_enums.py` | HYPOTHESES/VERDICTS 枚举单一事实源 |
+| `__init__.py` | 导出 make_llm |
+
+## src/tools/ —— 工具层(7 件,白名单即物理边界)
+
+| 文件 | 功能 |
+|---|---|
+| `__init__.py` | 白名单注册表 TOOLS + 边界声明(刻意不存在 purge/git/写/POST) |
+| `read_log.py` | 解析 daily.log 的 [ERROR] 断源事件(第 0 步自动化) |
+| `run_one.py` | 快照库单跑采集器(复现/验证;replay 注入;快照保留 10 份;tp_root 可指向工作区) |
+| `query_db.py` | 只读 SQL(SELECT/WITH 单语句,ro 模式,行数封顶) |
+| `read_runbook.py` | 运维知识按需读取:速查表行/判例 docstring/停采档案解析(含 retired_modules) |
+| `http_probe.py` | GET-only 端点探针:出站白名单+不跳重定向(301=迁移证据) |
+| `incident_store.py` | 事件存储:诊断历史落库(防污染守卫)+ similar 经验检索 + recurrence 复发 + seen_recent 当日去重 |
+| `freshness.py` | 新鲜度哨兵:表级节奏巡查(CADENCE)+ 采集链标记(mtime+开始行)+ 纯函数 evaluate |
+
+## src/graph/ —— 编排层(6 件)
+
+| 文件 | 功能 |
+|---|---|
+| `state.py` | IncidentState:图状态字段+evidence/usage 归并 reducer 定义 |
+| `nodes.py` | 六节点(ingest/复现/分级/取证/提案/报告)+ 三路由器(合法性/预算/打回)+ propose 打回重写 |
+| `guardrails.py` | 12 条红线 veto(东财/绕反爬/checkout/purge…命中进打回循环) |
+| `build.py` | 建图:节点观察器包装(埋点)+ TracedLLM + checkpointer 开关 |
+| `supervisor.py` | 多 agent 并行图:Send fan-out worker(故障隔离)+ 三条关联规则 + 批量汇总 |
+| `__init__.py` | 导出 build_graph |
+
+## src/codeagent/ —— 改码执行人(4 件)
+
+| 文件 | 功能 |
+|---|---|
+| `runner.py` | 编排七步:沙箱门→工作区→决策→白名单→受限编辑→diff veto→验证→patch(含 refuse 拒绝路径) |
+| `workspace.py` | 工作区覆盖层:skills+装载器+config 拷贝;apply_edits 精确查找-替换(find 恰好一次) |
+| `provider.py` | 决策层:CodeJournalLLM(GLM 金标准)/CodeAPILLM(预留)+ 编辑规格校验(含 refuse 合法形态) |
+| `__init__.py` | 安全模型文档(六层约束)+ 导出 run_code_agent |
+
+## src/evals/ —— 评测层(runner 3 件 + fixtures 10 + journals 12)
+
+| 文件 | 功能 |
+|---|---|
+| `runner.py` | 判例回放:provider 四态(auto/mock/journal/deepseek)+ 三类断言(分级/结论/须含+红线) + token 合计 |
+| `compare.py` | 金标准对照:GLM journal vs DeepSeek 逐例并排报告(一致率/通过率/重写次数/token) |
+| `fixtures/00*.json`(10 件) | 判例输入:fgis 抖动/portwatch 400/乌债墙/FAS 头三件套/内洞(数据质量)/comexstat 停采误报/BDRY 429/BDRY 403 代理/veto 打回/kerning 解析级——**分级学全覆盖** |
+| `journals/*.json`(8 件) | GLM 分级/提案金标准(009 propose 为两稿队列,演示打回自愈) |
+| `journals/code/*.json`(4 件) | GLM 改码金标准:portwatch 参数收紧/FAS UA 指纹刷新/BDRY 环境类拒绝/inner-hole 数据类拒绝——**拒绝三形态** |
+| `__init__.py` | 包标识 |
+
+## tests/ —— 单测层(9 件,43 例,纯逻辑不依赖挂载)
+
+| 文件 | 覆盖 |
+|---|---|
+| `test_guardrails.py` | 红线命中/未命中/否定式陷阱 |
+| `test_mock_taxonomy.py` | 分级规则表:判例特异度顺序/usage 计数 |
+| `test_validate.py` | 决策校验枚举/缺字段 |
+| `test_journal_queue.py` | 多稿队列弹出/耗尽/pending 落盘/标量条目复用 |
+| `test_run_one_replay.py` | replay 分支成败判定 |
+| `test_correlate.py` | 关联规则①②③(同上游风暴/多源瞬时/同假设共因) |
+| `test_workspace_edits.py` | 受限编辑:恰好一次/歧义拒绝/恒等拒绝 |
+| `test_incident_store.py` | 防污染守卫/similar 检索/recurrence/seen_recent 去重 |
+| `test_freshness.py` | 节奏判定纯函数(周/月/非日历键/缺表)+ 链标记 |
+
+## 运行时(scratch/,gitignore,随时可清)
+
+| 路径 | 内容 | 生命周期 |
+|---|---|---|
+| `incidents.db` | 运维史(记忆/复发/审计的数据底座) | **长期保留** |
+| `reports/` | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION | 长期保留(审计链) |
+| `patches/` | code agent 产出待人审 patch | 至人审应用 |
+| `logs/` | cron 运行日志(doctor-cron.log) | 长期(验证"部署≠跑了") |
+| `snap-*.db` `ws-*` `adapter-*.py` | 快照库/工作区/适配脚本 | 可再生,自动保留最近 10 份快照 |
+| `checkpoints.sqlite` | 单事件路径 langgraph 检查点(人审门续跑用) | 按需重建 |
+
+## 建议阅读路径(新人/面试复习)
+
+1. `README.md` 建全局观 → 2. `src/graph/nodes.py`(剧本→状态机翻译表)→
+3. `src/llm/journal_llm.py` + 任一金标准(理解"零成本真模型")→
+4. `src/tools/run_one.py` + `src/codeagent/workspace.py`(安全模型双柱)→
+5. `src/graph/supervisor.py`(多 agent 形态)→ 6. `docs/DESIGN.md` 通读取舍。
