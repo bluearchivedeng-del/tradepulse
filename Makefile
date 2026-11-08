@@ -1,4 +1,4 @@
-.PHONY: build test unit eval eval-mock batch trace up trace-down clean
+.PHONY: build test unit eval eval-mock batch trace watchdog compare trace-up trace-down clean
 
 build:            ## 构建镜像(改依赖/代码入镜像时)
 	docker compose build
@@ -16,6 +16,12 @@ eval-mock:        ## 判例回放(mock 基线)
 
 batch:            ## live 并行批(daily.log 断源)
 	docker compose run --rm doctor python3 -m src.cli batch --from-scan
+
+watchdog:         ## 新鲜度哨兵单独巡检(表节奏+采集链标记)
+	docker compose run --rm doctor python3 -m src.cli watchdog
+
+compare:          ## 金标准对照 GLM vs DeepSeek(需 .env 已填 key)
+	docker compose run --rm doctor python3 -m src.cli compare
 
 trace-up:         ## 启动 Langfuse 栈(profile=tracing,首次迁移约 2 分钟)
 	docker compose --profile tracing up -d

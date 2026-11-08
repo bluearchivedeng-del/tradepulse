@@ -90,6 +90,18 @@ def similar(module: str, limit: int = 3) -> list[dict]:
     return [dict(zip(keys, r)) for r in rows]
 
 
+def seen_recent(module: str, error: str, hours: int = 24) -> bool:
+    """窗口内是否已记录过同模块同错误(前缀匹配)——doctor-day 的当日去重:
+    daily.log 旧错误行不轮转,同一错误一天内只应诊断/记录一次;跨日持续
+    的问题由复发检测(7 日 ≥3 次)在第 3 天接住,不靠重复报警刷存在感。"""
+    prefix = (error or "")[:80]
+    with _LOCK:
+        rows = _conn().execute(
+            "SELECT error FROM incidents WHERE module=? AND ts >= "
+            "datetime('now', 'localtime', ?)", (module, f"-{hours} hours")).fetchall()
+    return any((r[0] or "").startswith(prefix) for r in rows)
+
+
 def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
     """复发检测(T 判例"7 日内复发 ≥3 次再升级"的代码兑现):
     返回窗口内事件数达标的模块及样本,doctor-day 据此把惯犯写进 ATTENTION。"""

@@ -47,3 +47,12 @@ def test_recurrence_flags_repeat_offenders():
                           _final(), "")
     assert "usda" not in [r["module"] for r in
                           incident_store.recurrence(days=7, min_count=3)]
+
+
+def test_seen_recent_dedup_window():
+    incident_store.record({"module": "portwatch", "source": "scan",
+                           "error": "HTTPError: 400 Bad Request"}, _final(), "")
+    assert incident_store.seen_recent("portwatch", "HTTPError: 400 Bad Request")
+    assert incident_store.seen_recent("portwatch", "HTTPError: 400")  # 前缀匹配
+    assert not incident_store.seen_recent("portwatch", "timeout")      # 同模块不同错
+    assert not incident_store.seen_recent("usda", "HTTPError: 400")    # 不同模块

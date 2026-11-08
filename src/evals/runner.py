@@ -31,16 +31,20 @@ def load_fixtures(ids: list[str] | None = None) -> list[dict]:
 
 def _llm_for(fx: dict, provider: str):
     """provider=auto:有 GLM 决策日志的 fixture 走 journal(真实链路+真模型决策),
-    其余走 .env 决定的默认(Mock/DeepSeek);mock=强制剧本基线;
-    journal=强制走决策日志(缺决策即落 pending——录制捕获模式)。"""
+    其余走 .env 决定的默认(Mock/DeepSeek);mock=强制剧本基线;journal=强制
+    决策日志(缺决策落 pending——录制捕获模式);deepseek=强制真模型
+    (key 由 main 前置校验,不静默降级)。"""
     if provider == "mock":
         return MockLLM()
+    if provider == "deepseek":
+        from ..llm.deepseek import DeepSeekLLM
+        return DeepSeekLLM()
     if provider == "journal" or journal_exists(fx["id"]):
         return JournalLLM(fx["id"])
     return None
 
 
-def run_fixture(fx: dict, provider: str = "auto") -> dict:
+def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
     given = fx["given"]
     incident = {
         "module": given["module"],
@@ -54,7 +58,8 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
         from ..tracing import Tracer
         tr = Tracer(f"eval:{fx['id']}", session_id=f"replay:{provider}",
                     provider=provider, module=given["module"])
-        graph, llm_name = build_graph(_llm_for(fx, provider), tracer=tr)
+        graph, llm_name = build_graph(llm_override or _llm_for(fx, provider),
+                                      tracer=tr)
         # thread_id 必须每次唯一:invoke 命中已完成线程会直接返回旧终态、
         # 不重跑任何节点(langgraph 语义,DESIGN §8 判例)——评测天然是一次性运行
         final = graph.invoke(
@@ -87,10 +92,14 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
             "checks": checks, "hypothesis": got_hyp or "-",
             "verdict": got_verdict or "-",
             "tokens": (final.get("usage") or {}).get("total_tokens", 0),
-            "calls": (final.get("usage") or {}).get("calls", 0)}
+            "calls": (final.get("usage") or {}).get("calls", 0),
+            "attempts": final.get("propose_attempts", 0)}
 
 
 def main(ids: list[str] | None = None, provider: str = "auto") -> int:
+    if provider == "deepseek" and config.mode() != "deepseek":
+        print("deepseek 模式需要 .env 配置 DEEPSEEK_API_KEY(不静默降级)")
+        return 2
     fixtures = load_fixtures(ids)
     if not fixtures:
         print(f"无匹配 fixture({FIXTURE_DIR})")

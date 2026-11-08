@@ -1,5 +1,34 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(夜 III) · 哨兵+对照 harness+拒绝改码第 4 例
+
+**已落地**
+- **新鲜度哨兵**(src/tools/freshness.py):表级节奏(CADENCE 10 表,阈值宁宽
+  勿严)+ 链标记(mtime+「本地日常采集开始」);doctor-day 集成 + `make
+  watchdog` 单巡;**首巡即真发现:tradenow wto_monthly 停在 2026-09
+  (68 天>45 容忍)——已走通 哨兵→图→needs_human→ATTENTION 全程**(待人工
+  核实:源滞后 vs 真停滞);
+- **当日去重**(seen_recent 24h):同模块同错误一天只诊断一次——修复
+  daily.log 旧错误行不轮转导致的重复诊断/复发统计污染;跨日持续由
+  recurrence 第 3 天接住;
+- **对照 harness**:`replay -p deepseek`(无 key 明确拒绝)+ `src/evals/
+  compare.py`(金标准 vs DeepSeek 逐例并排:一致率/通过率/重写次数/token
+  实账,报告落盘)+ `make compare`——key 到位后一条命令出对赛表;
+- **code journal 第 4 例**(portwatch-inner-hole 拒绝改码):数据手术≠
+  代码手术——拒绝三形态齐(环境类/数据类/正常修复类);
+- 单测 36→43(哨兵×6 + seen_recent×1);三模式 10/10。
+
+**注意**:今日 recurrence 计数被开发期多跑污染(同日 3-4 次),去重上线后
+明起自然收敛;tradenow 停滞待人工核实。
+
+**待办(需用户输入/下会话)**
+- [ ] **人工核实 tradenow**:wto_monthly 是否真停滞(查 10 月 daily.log 有无
+      tradenow 成功行/失败行;若源滞后则放宽 CADENCE 至 60 天)
+- [ ] v1.5 人审门(门的基建不依赖裁决,可先建;apply 边界等裁决)
+- [ ] LLM 工具自主选择(6~10h 专场)
+- [ ] 浏览器工具 D 级(排工具自主选择之后)
+- [ ] DeepSeek key → `make compare` 出对赛报告
+
 ## 2026-11-08(夜 II) · 快赢三连:C_parser 判例/复发升级/关联规则③
 
 **已落地**

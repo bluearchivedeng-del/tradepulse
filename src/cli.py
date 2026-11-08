@@ -75,18 +75,37 @@ def cmd_batch(args):
 
 
 def cmd_doctor_day(args):
-    """日常档(cron 入口):扫描→批诊断→汇总落盘→需要人关注时写 ATTENTION。
+    """日常档(cron 入口):扫描+哨兵→批诊断→汇总落盘→需要人关注时写 ATTENTION。
 
     部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
+    from .tools import freshness as fw
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-doctor 日常档开始")
     hits = read_log.scan(limit=10)
+    incidents = [{"module": h["module"], "error": h["error"],
+                  "source": "scan"} for h in hits]
+    # 当日去重:同模块同错误 24h 内已记录则跳过(daily.log 旧行不轮转,
+    # 重复诊断只会污染复发统计;跨日持续由 recurrence 第 3 天接住)
+    incidents = [i for i in incidents
+                 if not incident_store.seen_recent(i["module"], i["error"])]
+    # 哨兵补盲:无声停滞(无 [ERROR] 行)生成 data_quality 事件;同模块已有
+    # 日志错误则跳过(日志证据更具体),且同样吃当日去重
+    seen = {i["module"] for i in incidents}
+    wd = [i for i in fw.watchdog_incidents()
+          if i["module"] not in seen
+          and not incident_store.seen_recent(i["module"], i["error"])]
+    incidents += wd
     aggregate, results = "", []
-    if hits:
-        incidents = [{"module": h["module"], "error": h["error"],
-                      "source": "doctor-day"} for h in hits]
+    if incidents:
         aggregate, results = _run_supervisor(incidents)
     attention = [r for r in results
                  if r.get("verdict") in ("needs_human", "blind_spot", "error")]
+    # 采集链断链直判(附录 C 判例):不需要图,直接进 ATTENTION 最高优先级
+    alive, evidence = fw.chain_alive()
+    if not alive:
+        attention.insert(0, {"module": "(采集链)", "verdict": "error",
+                             "hypothesis": "-",
+                             "error": f"daily.log 断链迹象:{evidence}——"
+                                      "查 crontab 与 tools/catchup.sh(附录 C 判例)"})
     # 复发升级(T 判例兑现):7 日内 ≥3 次的惯犯模块直接进 ATTENTION
     rec = incident_store.recurrence()
     if rec:
@@ -102,7 +121,7 @@ def cmd_doctor_day(args):
                     f"{r['verdict']}({r['hypothesis']})" for r in recent_rows]
     lines = [
         f"# tp-doctor 日常汇总 · {time.strftime('%Y-%m-%d')}",
-        f"- 断源 {len(hits)} 个 | 今日批 {len(results)} 例"
+        f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项 | 今日批 {len(results)} 例"
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
         "",
         "## 今日断源(daily.log,同模块取最新)",
@@ -126,6 +145,29 @@ def cmd_doctor_day(args):
         print(f"⚠ 需人关注 {len(attention)} 例 → {att}")
     print(f"汇总已写 {daily}")
     return 0
+
+
+def cmd_watchdog(args):
+    """哨兵单独巡检:表级节奏 + 采集链标记(不动图,人看)。"""
+    from .tools import freshness as fw
+    findings = fw.evaluate(fw.collect())
+    if findings:
+        print(f"超龄发现 {len(findings)} 项:")
+        for f in findings:
+            age = f"{f['age']} 天" if f["age"] is not None else "无数据"
+            print(f"  {f['table']:<20} {f['module']:<12} 最新 {f['latest']}"
+                  f" 距今 {age}(容忍 ≤{f['max_age']} 天)")
+    else:
+        print("全部现役表新鲜度在容忍窗内")
+    alive, evidence = fw.chain_alive()
+    print(f"采集链:{'正常' if alive else '⚠ 断链迹象'}({evidence})")
+    return 0 if alive else 1
+
+
+def cmd_compare(args):
+    """金标准对照:GLM journal vs DeepSeek 逐例并排(需 .env 已填 key)。"""
+    from .evals import compare
+    return compare.main(args.fixtures or None)
 
 
 def cmd_incidents(args):
@@ -262,10 +304,11 @@ def main():
 
     s = sub.add_parser("replay", help="判例回放评测")
     s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")
-    s.add_argument("-p", "--provider", choices=["auto", "mock", "journal"],
+    s.add_argument("-p", "--provider", choices=["auto", "mock", "journal", "deepseek"],
                    default="auto",
                    help="auto=有 GLM 决策日志走 journal,否则按 .env;mock=剧本基线;"
-                        "journal=强制决策日志(缺决策落 pending,供模型填写)")
+                        "journal=强制决策日志(缺决策落 pending,供模型填写);"
+                        "deepseek=强制真模型(需 key)")
     s.set_defaults(fn=cmd_replay)
 
     s = sub.add_parser("tools", help="工具白名单")
@@ -284,6 +327,14 @@ def main():
     s = sub.add_parser("doctor-day",
                        help="日常档(cron 入口):扫描→批诊断→汇总→ATTENTION")
     s.set_defaults(fn=cmd_doctor_day)
+
+    s = sub.add_parser("watchdog", help="新鲜度哨兵单独巡检(表节奏+链标记)")
+    s.set_defaults(fn=cmd_watchdog)
+
+    s = sub.add_parser("compare",
+                       help="金标准对照:GLM journal vs DeepSeek(需 API key)")
+    s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")
+    s.set_defaults(fn=cmd_compare)
 
     s = sub.add_parser("apply", help="code agent:沙箱工作区改码+验证+patch(仅容器内)")
     s.add_argument("--replay-fixture", required=True,
