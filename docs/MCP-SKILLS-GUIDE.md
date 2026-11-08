@@ -14,6 +14,10 @@
 - **MCP server 里没有别的模型**。playwright-mcp:你的模型说"调 browser_navigate"
   → 协议转给本地 server 进程 → server 驱动浏览器 → 结果回给你的模型。
 - 一句话:**技能管"知道",工具管"做到",MCP 管"插座"**。
+- 判断测试:把模型关在房间不许碰工具——能知道的是知识(写下来给它读);
+  永远不可能知道的是事实(端点此刻通不通),必须用工具拿。
+  **缺知识=说得蠢;缺工具=瞎编(幻觉)。** read_runbook 是"快递员"(工具),
+  包裹里装的是知识(SKILL.md 文本)——分层切在内容上,不在有无函数调用。
 - tp-doctor 落位:技能层=read_runbook(已有);工具层=进程内 6 件(封闭);
   MCP 按需再加(触发条件见 §5)。
 
@@ -48,6 +52,37 @@
 - 远程形态对照 stdio:URL+鉴权 vs command+args;常驻机房 vs 即孵即焚;
   写工具混在菜单里 → 最小权限凭证 + 按需禁用。
 
+### §1c 四步上线流程(最短路径)
+
+```
+① 找货:PulseMCP/Smithery 搜关键词 → 详情页看 工具清单预览/传输类型/厂商链接
+② 成交:点厂商官网 → 价格页/免费档 → 注册拿 API key(本地 stdio 开源 server 无此步)
+③ 验菜:npx @modelcontextprotocol/inspector 填 URL → 肉眼看 tools/list 菜单,可试调
+④ 登记:配置写 URL+凭证(或 stdio 命令)→ 宿主握手 → 菜单自动进模型
+```
+
+### §1d 协议角色与时序(发起方/接收运行方)
+
+```
+┌─────────── 宿主 Host(装模型的应用:ZCode/Claude/未来的 tp-doctor)──┐
+│  模型 ←→ MCP Client(发起方,每 server 一条连接)                    │
+└──────────────┬─────────────────────────────────────────┘
+               │ JSON-RPC 2.0(stdio 管道 | Streamable HTTP)
+               ▼
+        MCP Server(接收运行方):本地子进程(即孵即焚)或机房常驻
+```
+
+- **模型不直接说 MCP 协议**:模型只发"工具调用意图",harness 替它接线——
+  所以进程内函数 ↔ MCP 工具在模型眼里无差别(可互换,v1.5 迁移零改动的原因);
+- 线上报文实录(远程 GitHub server 为例):
+  `{"method":"initialize",...}` → `{"method":"tools/list"}` →
+  server 回菜单(name+description+schema) →
+  `{"method":"tools/call","params":{"name":"list_issues","arguments":{...}}}`;
+- **自述对称**:server 的 tools/list 三元组 ↔ skill 的 frontmatter
+  (name+description)——同一个设计哲学:**描述常驻上下文、内容懒加载**;
+  消费侧零 description 要写,作者侧必须写好(它是模型"何时点这道菜"的唯一依据);
+- 菜单膨胀:每个工具描述都占上下文,挂太多 server 选择准确率会掉——少而准。
+
 ## 2. Skills 获取地图
 
 Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
@@ -61,6 +96,18 @@ Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
 | **ZCode 插件市场** | 第三条供给线:本机 `~/.zcode/cli/plugins/cache/zcode-plugins-official/`(browser-use/document-skills/zcode-guide 由此来) |
 
 官方文档:[Agent Skills overview](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)。
+
+### §2b Skills 的"厂商"与获取(对比 MCP 的差异)
+
+- **无 server、无 URL、无 key、无价格**——skill 就是"文件夹 + SKILL.md",
+  拷进客户端 skills 目录即用,没有申请/鉴权/计费任何环节;
+- "厂商"= GitHub 上的作者/组织:Anthropic 官方(anthropics/skills)、
+  社区作者(awesome 清单收录)、**自己写**(项目内 skills/ 目录,最高频来源);
+- 获取动作 = clone/下载文件夹 → 放对目录 → 完毕;
+- 技能的"自述"= frontmatter(name+description),harness 据此判断何时把
+  正文装进上下文(描述常驻、正文懒加载——与 §1d 的 tools/list 对称);
+- 阅读技巧:想学写技能,读 anthropics/skills 里 1-2 个 SKILL.md 的
+  frontmatter 写法与正文结构。
 
 ## 3. 安装三轨道
 
