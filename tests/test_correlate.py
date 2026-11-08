@@ -29,3 +29,17 @@ def test_diagnosed_excluded_from_host_grouping():
 
 def test_no_correlation():
     assert _correlate([_r("usda", "needs_human")]) == []
+
+
+def test_same_hypothesis_needs_human_common_root():
+    """规则③:多模块同假设 needs_human → 共同根因面提示(B_config→环境)。"""
+    corr = _correlate([_r("market", "needs_human", "B_config"),
+                       _r("newswatch", "needs_human", "B_config")])
+    assert any("2 例同为 B_config" in c and "环境共同根因" in c for c in corr)
+
+
+def test_rule3_skips_diagnosed_and_unknown_hyp():
+    assert not any("例同为" in c for c in _correlate(
+        [_r("usda", "diagnosed", "A_endpoint"),
+         _r("context", "diagnosed", "A_endpoint"),
+         _r("portwatch", "needs_human", "-")]))

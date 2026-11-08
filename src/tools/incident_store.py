@@ -90,6 +90,21 @@ def similar(module: str, limit: int = 3) -> list[dict]:
     return [dict(zip(keys, r)) for r in rows]
 
 
+def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
+    """复发检测(T 判例"7 日内复发 ≥3 次再升级"的代码兑现):
+    返回窗口内事件数达标的模块及样本,doctor-day 据此把惯犯写进 ATTENTION。"""
+    with _LOCK:
+        rows = _conn().execute(
+            "SELECT module, COUNT(*) n, MAX(ts) last, "
+            "       MAX(COALESCE(NULLIF(hypothesis,'-'),'?')) hyp "
+            "FROM incidents "
+            "WHERE ts >= datetime('now', 'localtime', ?) "
+            "GROUP BY module HAVING n >= ? ORDER BY n DESC",
+            (f"-{days} days", min_count)).fetchall()
+    return [{"module": r[0], "count": r[1], "last": r[2],
+             "hypothesis": r[3]} for r in rows]
+
+
 def recent(limit: int = 20) -> list[dict]:
     with _LOCK:
         rows = _conn().execute(

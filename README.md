@@ -121,7 +121,10 @@ agent 自己知道什么时候干活——宿主机 crontab 每日 11:30(trade-p
 
 运维判例沿袭:doctor-cron.log 有「日常档开始」标记行——**部署≠跑了**,
 次日须验。worker 故障隔离:单事件崩溃降级为 error 结果,不炸整批;
-快照库只保留最近 10 份(自动清理)。
+快照库只保留最近 10 份(自动清理)。**复发升级**(T 判例兑现):7 日内
+同模块 ≥3 次事件的惯犯直接写进 ATTENTION,不再按瞬时自愈关闭。
+**跨事件关联规则三条**:同上游并发失败(含 429=上游限流风暴)、多源瞬时
+自愈(勿逐例)、同假设并发 needs_human(共同根因面优先,B_config→环境)。
 
 ## 经验记忆(最小形态)
 
@@ -192,11 +195,12 @@ key 到位后 journal 不删——同一批 fixture 上 DeepSeek 与 GLM 决策�
 `src/evals/fixtures/*.json` 每例 = 附录 C/采集器 docstring 里的真实历史断案:
 `given`(错误+复现输出+探针响应,全部 replay 注入,不触网;`kind` 标注
 error/data_quality)+ `expect`(分级歧义集/结论集/**须含关键词**/红线零命中)。
-现役 9 例:FGIS 云机房抖动、PortWatch 深分页 400、乌债 403 墙、FAS Akamai
+现役 10 例:FGIS 云机房抖动、PortWatch 深分页 400、乌债 403 墙、FAS Akamai
 403(头三件套=合法 B 类)、ports_daily 内洞(数据质量型→转人工回补)、
 comexstat 停采误报(ingest 规则短路)、BDRY 429(重试即过)、BDRY 403
 (代理腿未生效)、**veto-retry-negation(护栏打回循环:首稿否定式踩线,
-带否决理由重写自愈——journal 多稿队列的回归用例)**。
+带否决理由重写自愈——journal 多稿队列的回归用例)**、**ukrbonds-kerning
+(C_parser 解析级:kerning 散空格判例,分级学全覆盖)**。
 加判例 = 加一个 json 文件 + journal 录制环,零代码。
 
 ## 路线图

@@ -1,5 +1,24 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(夜 II) · 快赢三连:C_parser 判例/复发升级/关联规则③
+
+**已落地**
+- 判例 010 ukrbonds-kerning(C_parser 解析级,kerning 散空格判例)——
+  **分级学全覆盖**(T/A/B/C/E/unknown/规则短路/打回循环/数据质量 全有 fixture);
+  journal 金标准 ×2 决策(取证含 query_db 对真实库实查);
+- **复发升级落地**:incident_store.recurrence(7 日 ≥3 次)→ doctor-day
+  把惯犯写进 ATTENTION("勿再按瞬时自愈关闭")——T 判例从文案变代码;
+- **关联规则③**:≥2 例同假设 needs_human → 共同根因面提示
+  (B_config → "环境共同根因,先核代理/网络");
+- 单测 33→36(规则③×2 + 复发×1);三模式 10/10。
+
+**待办(需用户输入/下会话)**
+- [ ] v1.5 人审门:interrupt 审批流(门的基建不依赖裁决,可先建;
+      "批准后做什么"等用户裁决:自动应用 vs 永远人工)
+- [ ] LLM 工具自主选择(第 6 项,6~10h,独立设计专场)
+- [ ] 浏览器工具 D 级(playwright 入 doctor 镜像+导航域名白名单+反爬行为闸)
+- [ ] DeepSeek key 到位后:金标准对照评测(10 例 + code journal 3 例)
+
 ## 2026-11-08(研究支线) · MCP/Skills 学习手册(docs/MCP-SKILLS-GUIDE.md)
 
 **背景**:用户系统学习 MCP/skill 概念与生态(问答十余轮),要求成果随项目版本化。

@@ -33,3 +33,17 @@ def test_live_incident_recorded_and_queryable():
     sims = incident_store.similar("usda")
     assert len(sims) == 1 and sims[0]["hypothesis"] == "A_endpoint"
     assert incident_store.similar("portwatch") == []
+
+
+def test_recurrence_flags_repeat_offenders():
+    for i in range(3):
+        incident_store.record({"module": "market", "source": "scan",
+                               "error": f"403 #{i}"}, _final(), "")
+    rec = incident_store.recurrence(days=7, min_count=3)
+    assert [r["module"] for r in rec] == ["market"]
+    assert rec[0]["count"] == 3
+    # 阈值之下的单例模块不上榜
+    incident_store.record({"module": "usda", "source": "scan", "error": "x"},
+                          _final(), "")
+    assert "usda" not in [r["module"] for r in
+                          incident_store.recurrence(days=7, min_count=3)]

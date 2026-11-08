@@ -109,6 +109,20 @@ def _correlate(results: list[dict]) -> list[str]:
     if len(t) >= 2:
         corr.append(f"{len(t)} 例瞬时自愈({','.join(r['module'] for r in t)})——"
                     "网络/上游抖动面:观察复发频率,勿逐例修复")
+
+    # ③ 同假设并发 needs_human:共同根因面优先于逐例修复
+    # (如多模块同判 B_config → 环境共同根因,先核代理/网络再动代码)
+    by_hyp: dict[str, list[dict]] = {}
+    for r in results:
+        if r.get("verdict") == "needs_human" and r.get("hypothesis") not in ("-", None):
+            by_hyp.setdefault(r["hypothesis"], []).append(r)
+    for hyp, rs in sorted(by_hyp.items()):
+        if len(rs) >= 2:
+            mods = ",".join(r["module"] for r in rs)
+            hint = ("疑似环境共同根因(如代理腿/出口网络),先核对环境再逐例修复"
+                    if hyp == "B_config" else
+                    "同形态并发,先查共同面(上游/网络)再逐例修复")
+            corr.append(f"{len(rs)} 例同为 {hyp}({mods})——{hint}")
     return corr
 
 

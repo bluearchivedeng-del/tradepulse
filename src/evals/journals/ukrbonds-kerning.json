@@ -1,0 +1,10 @@
+{
+  "classify": {
+    "hypothesis": "C_parser",
+    "rationale": "端点探针 200 且复现异常发生在解析期(ValueError 于 '7 .7'——数字内嵌散空格,典型 kerning 形态),网络/端点/配置层均可排除;与 docstring 判例『kerning 散空格由 _squash 规整化解决(2026-10 期实测)』吻合——本次大概率是 _squash 未覆盖的新散空格形态或 PDF 版式变更,属解析级。"
+  },
+  "propose": {
+    "proposal": "解析级处置(按 kerning 判例):①先把当期 EAVEX PDF 原文 dump 到 /tmp 对照真实文本,确认是新散空格形态还是版式变更(表头/字段换位);②若是新 kerning 形态,在 collector 的 _squash 规整化函数中扩展该模式(判例:'7 .7'/'1 7 .9%' 类,2026-10 期实测过);③若是版式变更,按 docstring 解析坑清单调整抽取锚点。改码需人审 diff;验证闭环=单跑 bond_daily 新增行数 ≥1 + 周值与上周连续性目检 + accept.sh 基线 diff。",
+    "verdict": "needs_human"
+  }
+}

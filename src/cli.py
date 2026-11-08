@@ -87,6 +87,14 @@ def cmd_doctor_day(args):
         aggregate, results = _run_supervisor(incidents)
     attention = [r for r in results
                  if r.get("verdict") in ("needs_human", "blind_spot", "error")]
+    # 复发升级(T 判例兑现):7 日内 ≥3 次的惯犯模块直接进 ATTENTION
+    rec = incident_store.recurrence()
+    if rec:
+        for r in rec:
+            attention.append({"module": r["module"], "verdict": "recurrence",
+                              "hypothesis": r["hypothesis"],
+                              "error": f"7 日内第 {r['count']} 次事件(最近 {r['last']})——"
+                                       f"按 T 判例升级排查,勿再按瞬时自愈关闭"})
 
     s = incident_store.stats()
     recent_rows = incident_store.recent(10)
