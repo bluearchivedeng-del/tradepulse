@@ -113,9 +113,9 @@ class MockLLM:
                                 "走镜像或声明盲区。需人审。",
                     "verdict": "needs_human"}
         if hyp == "E_dead":
-            return {"proposal": "站点边界(403/签名头):红线不绕墙。按判例找官方镜像"
-                                "(AGMARKNET 403 → FAO GIEWS 先例)或按附录 D 声明盲区,"
-                                "不硬扛。",
+            return {"proposal": "站点边界(403/签名头):与法兰克福签名墙止步判例同款,"
+                                "按判例找官方镜像(AGMARKNET 403 → FAO GIEWS 先例)"
+                                "或按附录 D 声明盲区,不硬扛。",
                     "verdict": "blind_spot"}
         return {"proposal": "证据不足,转人工。附全部证据链,建议从单跑复现的完整异常栈"
                             "开始;若涉及数据缺口(新鲜度正常但区间有洞),参考手动 since "

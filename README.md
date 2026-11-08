@@ -37,15 +37,17 @@ docker compose run --rm doctor python3 -m src.cli incidents  # 诊断历史(事�
 ```
 daily.log [ERROR] portwatch ...
   │
-  ▼ ingest        定位断源:模块名合法性(装载器 tp._SOURCES 校验)
+  ▼ ingest        定位断源:模块名合法性(装载器 tp._SOURCES 校验;停采档案误报规则短路)
   ▼ step_reproduce 单跑复现:快照库上跑 collector(主线库只读,物理不可写)
   ▼ classify      修复阶梯分级 T/A/B/C/D/E(LLM 决策点①;依据=速查表行+该源判例 docstring)
   ▼ investigate   分级定向取证:GET-only 探针打源主机(HTTP 200 → 排除端点迁移,指向请求形态)
-  ▼ propose       起草修复方案(LLM 决策点②)→ 红线否决检查(东财/绕反爬/checkout/purge…)
+  ▼ propose       起草修复方案(LLM 决策点②)→ 红线否决检查
+  │                 └─ 命中且重写预算未尽 → 带否决理由打回本节点重写(生成-校验-打回循环,
+  │                    否定式误杀自愈;预算耗尽才降级 needs_human)
   ▼ step_report   结案报告(markdown,证据链编号,落 scratch/reports/)
 ```
 
-产出示例:`needs_human / A_endpoint`——"深分页 400 → 单块≤3千行/单港单查(判例)",
+产出示例:`needs_human / A_endpoint`——"深分页 400 → 单块≤3千行/单港单查(判例)"，
 改码需人审。瞬时故障(FGIS 云机房抖动)则自闭环 `diagnosed / T_transient`。
 
 ## 目录导览(按读码顺序)
@@ -149,10 +151,12 @@ key 到位后 journal 不删——同一批 fixture 上 DeepSeek 与 GLM 决策�
 `src/evals/fixtures/*.json` 每例 = 附录 C/采集器 docstring 里的真实历史断案:
 `given`(错误+复现输出+探针响应,全部 replay 注入,不触网;`kind` 标注
 error/data_quality)+ `expect`(分级歧义集/结论集/**须含关键词**/红线零命中)。
-现役 8 例:FGIS 云机房抖动、PortWatch 深分页 400、乌债 403 墙、FAS Akamai
+现役 9 例:FGIS 云机房抖动、PortWatch 深分页 400、乌债 403 墙、FAS Akamai
 403(头三件套=合法 B 类)、ports_daily 内洞(数据质量型→转人工回补)、
 comexstat 停采误报(ingest 规则短路)、BDRY 429(重试即过)、BDRY 403
-(代理腿未生效)。加判例 = 加一个 json 文件 + journal 录制环,零代码。
+(代理腿未生效)、**veto-retry-negation(护栏打回循环:首稿否定式踩线,
+带否决理由重写自愈——journal 多稿队列的回归用例)**。
+加判例 = 加一个 json 文件 + journal 录制环,零代码。
 
 ## 路线图
 

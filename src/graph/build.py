@@ -16,7 +16,8 @@ from langgraph.graph import END, START, StateGraph
 from .. import config
 from ..llm.provider import make_llm
 from ..tracing import TracedLLM, digest_state
-from .nodes import make_nodes, route_after_ingest, route_after_investigate
+from .nodes import (make_nodes, route_after_ingest, route_after_investigate,
+                    route_after_propose)
 from .state import IncidentState
 
 
@@ -78,6 +79,7 @@ def build_graph(llm=None, checkpointer=True, tracer=None):
     g.add_edge("classify", "investigate")
     g.add_conditional_edges("investigate", route_after_investigate,
                             {"investigate": "investigate", "propose": "propose"})
-    g.add_edge("propose", "step_report")
+    g.add_conditional_edges("propose", route_after_propose,
+                            {"propose": "propose", "step_report": "step_report"})
     g.add_edge("step_report", END)
     return g.compile(checkpointer=_checkpointer() if checkpointer else None), llm.name

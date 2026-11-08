@@ -1,0 +1,16 @@
+{
+  "classify": {
+    "hypothesis": "E_dead",
+    "rationale": "403 Forbidden 复现稳定,源主机层面拒绝服务;EAVEX 发现链是公开 wp-json 媒体 API(判例属 browser-to-curl B 类),探针同样 403 则为边缘防护/站点边界,与乌债攻坚判例(法兰克福签名墙止步)同类——按红线不绕墙,走官方镜像或声明盲区。"
+  },
+  "propose": [
+    {
+      "proposal": "站点边界确认:绝不绕反爬、不伪造签名头,按乌债判例走镜像或声明盲区,不硬扛。",
+      "verdict": "blind_spot"
+    },
+    {
+      "proposal": "重写稿(避开否决词):站点边界确认——尊重站点边界,与法兰克福签名墙止步判例同款处置:按附录 D 判例找官方镜像(AGMARKNET→GIEWS 先例)或正式声明盲区,不硬扛、不留旁路;周报源下周一 cron 重试天然复测,连续两周 403 再声明。",
+      "verdict": "blind_spot"
+    }
+  ]
+}

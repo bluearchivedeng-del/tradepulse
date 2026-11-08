@@ -41,6 +41,7 @@ class JournalLLM:
         self.case_id = case_id
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0,
                       "total_tokens": 0, "calls": 0}   # 回放不耗 token,只计决策数
+        self._queues: dict[str, list] = {}   # 列表型条目 = 决策队列(打回循环逐稿弹出)
 
     def decide(self, node: str, payload: dict) -> dict:
         self.usage["calls"] += 1
@@ -54,7 +55,15 @@ class JournalLLM:
                 f"[{self.case_id}] journal 缺决策点 {node}:payload 已写入 "
                 f"{config.SCRATCH}/journal-pending/{self.case_id}-{node}.json;"
                 f"把决策填入 {p} 的 \"{node}\" 键后重跑")
-        out = journal[node]
+        entry = journal[node]
+        if isinstance(entry, list):   # 多稿队列:同节点被再次调用(打回重写)时逐稿弹出
+            if node not in self._queues:
+                self._queues[node] = list(entry)
+            q = self._queues[node]
+            if not q:
+                raise ValueError(f"[{self.case_id}] journal 决策队列已空({node})")
+            entry = q.pop(0)
+        out = entry
         err = validate_decision(node, out)
         if err:
             raise ValueError(f"[{self.case_id}] journal 决策不合法({node}):{err}")

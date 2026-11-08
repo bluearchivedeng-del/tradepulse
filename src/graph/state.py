@@ -24,5 +24,8 @@ class IncidentState(TypedDict, total=False):
     steps: int            # investigate 已用步数(预算控制)
     max_steps: int
     investigate_done: bool  # 本轮无新证可取(收敛标记,防预算循环空转)
+    propose_attempts: int  # 方案重写已用次数(护栏打回循环的预算)
+    propose_regen: bool    # True=本稿被否决,路由回 propose 重写
+    veto_feedback: Annotated[list[str], operator.add]   # 历次否决理由(重写的上下文)
     usage: dict           # token 计量快照 {prompt/completion/total_tokens, calls}(累计)
     llm: str              # 实际使用的模型名(mock/deepseek)——落报告供审计

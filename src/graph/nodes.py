@@ -20,6 +20,8 @@ from ..tools import http_probe, query_db, read_runbook, run_one
 from . import guardrails
 from .state import HYPOTHESES
 
+MAX_PROPOSE_RETRIES = 2   # 方案被护栏打回后的重写预算(共最多 3 稿)
+
 
 def make_nodes(llm=None):
     llm = llm or make_llm()
@@ -120,22 +122,32 @@ def make_nodes(llm=None):
 
     def propose(state):
         inc = state["incident"]
+        attempts = state.get("propose_attempts", 0)
         payload = {
             "module": inc["module"],
             "error": inc.get("error", ""),
             "hypothesis": state.get("hypothesis", "unknown"),
             "evidence": state.get("evidence", [])[-6:],
             "runbook_row": read_runbook.collectors_row(inc["module"]),
+            "veto_feedback": state.get("veto_feedback", []),  # 上稿否决理由(若有)
         }
         d = llm.decide("propose", payload)
         proposal = d.get("proposal", "")
         verdict = d.get("verdict", "needs_human")
         hit, why = guardrails.veto(proposal)
         if hit:
-            proposal = proposal + "\n\n[护栏否决] " + "; ".join(why)
+            feedback = "; ".join(why)
+            if attempts < MAX_PROPOSE_RETRIES:
+                # 打回重写:否决理由随 payload 回流,模型换正面表述(自愈否定式误杀)
+                return {"propose_attempts": attempts + 1,
+                        "propose_regen": True,
+                        "veto_feedback": [f"[第{attempts + 1}稿否决] {feedback}"],
+                        "evidence": [f"[护栏] 第{attempts + 1}稿命中红线,打回重写: {feedback}"]}
+            proposal = proposal + "\n\n[护栏否决·重写预算耗尽] " + feedback
             verdict = "needs_human"
         return {"fix_proposal": proposal, "verdict": verdict,
-                "evidence": [f"[方案] {proposal[:500]}"],
+                "propose_regen": False,
+                "evidence": [f"[方案·第{attempts + 1}稿] {proposal[:500]}"],
                 "usage": dict(llm.usage)}
 
     def report(state):
@@ -212,3 +224,9 @@ def route_after_investigate(state) -> str:
             and state.get("steps", 0) < state.get("max_steps", 6)):
         return "investigate"
     return "propose"
+
+
+def route_after_propose(state) -> str:
+    """生成-校验-打回循环:方案命中红线且重写预算未尽 → 回 propose 重写
+    (否决理由在 veto_feedback 里随 payload 回流);否则结案。"""
+    return "propose" if state.get("propose_regen") else "step_report"

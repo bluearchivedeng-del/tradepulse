@@ -1,5 +1,22 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(深夜 II) · 生成-校验-打回循环(用户问询:节点输出检查/打回)
+
+**审计结论**:检查-路由已有(ingest/investigate 两处条件边),但"打回上游
+重做"缺失——veto 命中是一票降级 needs_human,不重试。
+
+**已落地**
+- propose→veto→打回循环:否决理由经 veto_feedback 随 payload 回流重写,
+  预算 2 次(MAX_PROPOSE_RETRIES),耗尽才降级;route_after_propose 路由;
+- JournalLLM 列表型条目=多稿决策队列(打回场景逐稿弹出,文件保持完整队列);
+- DeepSeek 提示词加"收到 veto_feedback 换正面表述重写"指令;
+- 判例 009 veto-retry-negation:首稿否定式踩双红线(绕反爬+伪造签名)→
+  打回 → 第二稿含法兰克福判例正面表述通过;mock 的 E 级方案同步补判例措辞;
+- 回归:三模式 9/9;journal 17 次调用 vs mock 16(多出即重写稿)。
+
+**叙事价值**:§3b 否定式误杀从"人工兜底"变"自愈循环"——这是
+Evaluator-Optimizer 模式(生成-校验-打回)在护栏场景的最小实现。
+
 ## 2026-11-08(深夜) · Langfuse 可观测性(用户需求:看 agent 工作进度)
 
 **已落地**
