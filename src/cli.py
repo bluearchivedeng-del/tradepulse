@@ -94,12 +94,16 @@ def cmd_apply(args):
                 "source": f"apply-replay:{args.replay_fixture}",
                 "replay_stdout": given.get("replay_stdout"),
                 "replay_probes": given.get("replay_probes", {})}
-    graph, llm_name = build_graph()
     import uuid as _uuid
+    from .tracing import Tracer
+    tr = Tracer(f"apply:{given['module']}", session_id="ops:apply",
+                fixture=args.replay_fixture)
+    graph, llm_name = build_graph(tracer=tr)
     final = graph.invoke({"incident": incident, "evidence": []},
                          config={"recursion_limit": 20,
                                  "configurable": {"thread_id":
                                                   f"apply-{_uuid.uuid4().hex[:8]}"}})
+    tr.flush()
     verdict = final.get("verdict")
     print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")
     if verdict != "needs_human":
@@ -109,7 +113,7 @@ def cmd_apply(args):
     print(f"—— 进入 code agent(沙箱工作区;模式 {config.CODE_AGENT})——")
     result = run_code_agent(given["module"], proposal,
                             case_id=args.replay_fixture,
-                            verify_live=not args.no_verify)
+                            verify_live=not args.no_verify, tracer=tr)
     if not result.get("ok"):
         print(f"[{result.get('stage')}] 失败: {result.get('error')}")
         if result.get("diff"):
@@ -132,13 +136,17 @@ def cmd_apply(args):
 
 
 def _run_incident(incident: dict) -> None:
-    graph, llm_name = build_graph()
+    from .tracing import Tracer
+    tr = Tracer(f"incident:{incident.get('module')}", session_id="ops:single",
+                source=incident.get("source"))
+    graph, llm_name = build_graph(tracer=tr)
     print(f"\n—— 事件 {incident['module']}(模型 {llm_name},模式 {config.mode()})——")
     final = graph.invoke({"incident": incident, "evidence": []},
                          config={"recursion_limit": 20,
                                  "configurable": {"thread_id":
                                                   f"inc-{time.strftime('%Y%m%d%H%M%S')}"
                                                   f"-{uuid.uuid4().hex[:6]}"}})
+    tr.flush()
     print(final.get("report", "(无报告)"))
 
 

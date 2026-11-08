@@ -95,6 +95,25 @@ worker 为 async 节点 + 子图 ainvoke,live 复现(网络阻塞)获得真并�
 限制(诚实声明):沙箱验证证明"无回归",不证明"原 bug 已修"——后者需人审后
 触发原失败场景(如 backfill 腿)复现验证。
 
+## 可观测性:Langfuse(agent 工作进度可视化)
+
+自托管 Langfuse v2,compose profile 隔离——不启用零开销:
+
+```bash
+docker compose --profile tracing up -d      # 启动(首次跑 271 个迁移约 2 分钟)
+# 浏览器 http://localhost:3000 注册账号 → 建 org/project →
+# Settings → API Keys → 拷贝两个 key 填入 .env:
+#   LANGFUSE_PUBLIC_KEY=pk-...  LANGFUSE_SECRET_KEY=sk-...
+# 之后任何运行(replay/batch/incident/apply)自动上报;未填 key = no-op
+```
+
+UI 里看什么:**Traces** 视图=每事件一条(六节点 span 时间线 + 每次 LLM 决策
+的 generation 含 token);**Sessions** 视图=批的聚合进度(`batch:*` 一批
+断源的全部事件);generation 的 input/output 就是决策 payload 与结论。
+选型注记:minio 全镜像源不可达 → v3+ 需对象存储不可行,锁 v2
+(postgres+clickhouse+redis,SDK 同锁 2.x);埋点见 `src/tracing.py`
+(三层降级:无 key no-op / 服务不可达静默 / 单点异常吞掉)。
+
 ## token 计量与成本
 
 三层:LLM 实例累计(DeepSeek 逐响应记 `usage`,**含校验失败的重试轮**;

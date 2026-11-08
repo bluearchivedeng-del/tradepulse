@@ -3,3 +3,4 @@ langgraph>=0.2,<0.4
 langgraph-checkpoint-sqlite>=2.0
 httpx>=0.27
 python-dotenv>=1.0
+langfuse>=2.57,<3        # 追踪:与自托管 Langfuse v2 服务端配套(不配 key 自动 no-op)

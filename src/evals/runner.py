@@ -51,7 +51,10 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
         "replay_probes": given.get("replay_probes", {}),
     }
     try:
-        graph, llm_name = build_graph(_llm_for(fx, provider))
+        from ..tracing import Tracer
+        tr = Tracer(f"eval:{fx['id']}", session_id=f"replay:{provider}",
+                    provider=provider, module=given["module"])
+        graph, llm_name = build_graph(_llm_for(fx, provider), tracer=tr)
         # thread_id 必须每次唯一:invoke 命中已完成线程会直接返回旧终态、
         # 不重跑任何节点(langgraph 语义,DESIGN §8 判例)——评测天然是一次性运行
         final = graph.invoke(
@@ -59,6 +62,7 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
             config={"recursion_limit": 20,
                     "configurable": {"thread_id": f"eval-{fx['id']}-{uuid.uuid4().hex[:8]}"}},
         )
+        tr.flush()
     except PendingDecision as e:
         return {"id": fx["id"], "llm": "glm5.3-journal", "ok": False,
                 "checks": [(str(e), False)],

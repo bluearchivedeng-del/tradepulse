@@ -22,7 +22,8 @@ from .provider import PendingDecision, make_code_llm
 
 
 def run_code_agent(module: str, proposal: str, case_id: str,
-                   verify_live: bool = True) -> dict:
+                   verify_live: bool = True, tracer=None) -> dict:
+    from ..tracing import TracedLLM
     if not config.sandboxed():
         return {"ok": False, "stage": "gate",
                 "error": "code agent 拒绝运行:非 Docker 沙箱环境"
@@ -31,6 +32,8 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     if llm is None:
         return {"ok": False, "stage": "gate",
                 "error": f"code agent 未启用或未配置(TPD_CODE_AGENT={config.CODE_AGENT})"}
+    if tracer:
+        llm = TracedLLM(llm, tracer)
 
     ws = workspace.materialize(module)
     payload = {

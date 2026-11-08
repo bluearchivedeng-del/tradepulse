@@ -22,3 +22,66 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"   # newswatch/market 复现走宿主机 7897 代理
     command: python3 -m src.cli --help
+
+  # —— 可观测性:自托管 Langfuse v2(profile=tracing;不启用则零开销)——
+  # 启动:docker compose --profile tracing up -d
+  # 首次:浏览器开 http://localhost:3000 注册 → 建 org/project → 拷贝两个
+  # API key 填入 .env 的 LANGFUSE_PUBLIC_KEY/SECRET_KEY(README §可观测性)
+  # 选型:锁 v2——自托管免对象存储(minio 全镜像源不可达;v3+/v4 需 S3),
+  # postgres+clickhouse+redis 即可;SDK 同锁 2.x(见 docker/requirements.txt)
+  langfuse-web:
+    image: langfuse/langfuse:2
+    profiles: ["tracing"]
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment: &langfuse-env
+      DATABASE_URL: postgresql://postgres:postgres@langfuse-db:5432/langfuse
+      SALT: ${LANGFUSE_SALT:-dev-salt-change-me}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-dev-nextauth-secret}
+      NEXTAUTH_URL: http://localhost:3000
+      TELEMETRY_ENABLED: "false"
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://default:clickhouse@langfuse-clickhouse:9000
+      CLICKHOUSE_MIGRATION_USER: default
+      CLICKHOUSE_MIGRATION_PASSWORD: clickhouse
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: 6379
+    depends_on:
+      langfuse-db: {condition: service_healthy}
+      langfuse-clickhouse: {condition: service_started}
+      langfuse-redis: {condition: service_started}
+
+  langfuse-db:
+    image: postgres:15-alpine
+    profiles: ["tracing"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: langfuse
+    volumes: ["langfuse-db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:25.3-alpine   # 24.3 在本机内核 cgroups observer 崩溃,升版修复
+    profiles: ["tracing"]
+    restart: unless-stopped
+    ulimits:
+      nofile: {soft: 262144, hard: 262144}
+    environment:
+      CLICKHOUSE_PASSWORD: clickhouse
+
+  langfuse-redis:
+    image: redis:6-alpine
+    profiles: ["tracing"]
+    volumes: ["langfuse-redis:/data"]
+
+volumes:
+  langfuse-db:
+  langfuse-ch:
+  langfuse-redis:

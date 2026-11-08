@@ -33,9 +33,13 @@ class SupervisorState(TypedDict, total=False):
 
 async def _diagnose_one(state):
     inc = dict(state["incident"])
-    graph, llm_name = build_graph(checkpointer=False)
+    from ..tracing import Tracer
+    tr = Tracer(f"incident:{inc.get('module')}", session_id=_session(),
+                batch=True, error=inc.get("error", "")[:120])
+    graph, llm_name = build_graph(checkpointer=False, tracer=tr)
     final = await graph.ainvoke({"incident": inc, "evidence": []},
                                 config={"recursion_limit": 20})
+    tr.flush()
     u = final.get("usage") or {}
     return {"results": [{
         "module": inc.get("module", "?"),
@@ -48,6 +52,17 @@ async def _diagnose_one(state):
         "calls": u.get("calls", 0),
         "report": (final.get("report") or "").splitlines()[1:3],  # 头两行做摘要
     }]}
+
+
+_SESSION = {"id": None}
+
+
+def _session():
+    """批内全部事件共用一个 session_id——Langfuse session 视图=本批工作进度。"""
+    if _SESSION["id"] is None:
+        import time as _t
+        _SESSION["id"] = f"batch:{_t.strftime('%Y%m%d-%H%M%S')}"
+    return _SESSION["id"]
 
 
 def _fan_out(state):

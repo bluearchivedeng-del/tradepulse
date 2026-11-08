@@ -1,5 +1,31 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(深夜) · Langfuse 可观测性(用户需求:看 agent 工作进度)
+
+**已落地**
+- 自托管 Langfuse v2(compose profile=tracing):web+postgres+clickhouse
+  (25.3-alpine)+redis;不启用零开销;`docker compose --profile tracing up -d`;
+- 埋点层 src/tracing.py:三层降级(无 key no-op/服务不可达静默/单点吞掉),
+  节点=span、LLM 决策=generation(token 差值)、批=session 归组
+  (supervisor worker 共享 batch:* session);
+- 覆盖面:诊断图(经 build_graph tracer 参数+节点观察器包装)、评测回放、
+  supervisor 批、code agent(TracedLLM 代理);`.env` 预留 LANGFUSE_*;
+- 回归:mock/auto 8/8(no-op 模式),镜像带 langfuse 2.x SDK。
+
+**启动攻坚判例(值得留档)**
+- docker hub 直连被墙:daocloud 有 langfuse(2 与 latest)但 minio 403 →
+  **锁 v2 免对象存储**(v3+/v4 需 S3);
+- v2.9x 反移植了 v3 的 CLICKHOUSE_MIGRATION_URL:不设 = "no scheme" 报错;
+  且必须原生协议 DSN `clickhouse://default:pwd@host:9000`(http:// 会报
+  unknown driver,坑两跳);
+- CLICKHOUSE_PASSWORD 是给 default 用户设密,不存在 clickhouse 用户;
+- v2 镜像无独立 worker(/app/web/server.js 单进程),compose 勿配 worker;
+- 容器内 wget localhost 走 IPv6 而 CH 只听 IPv4 → 假"拒连",测试用容器名;
+- compose 锚点 environment 在 web/worker 间共享可用(&langfuse-env)。
+
+**待用户一步**:浏览器 localhost:3000 注册 → org/project → 拷 key 填 .env
+(之后任意运行即上图)。
+
 ## 2026-11-08(夜) · code agent(用户裁决:必须全程 Docker,开发期 GLM 模拟)
 
 **已落地**
