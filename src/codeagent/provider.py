@@ -114,10 +114,13 @@ def make_code_llm(case_id: str):
 def _validate(out) -> str:
     if not isinstance(out, dict):
         return "输出不是 JSON 对象"
+    if out.get("refuse") is True:
+        # 拒绝改码是合法产出(环境/配置类问题改码无效且越界)
+        return "" if out.get("reason") else "拒绝改码缺 reason"
     if not out.get("target"):
         return "缺 target"
     if not isinstance(out.get("edits"), list) or not out["edits"]:
-        return "缺 edits(至少一条)"
+        return "缺 edits(至少一条;环境类问题应输出 refuse)"
     if guardrails.veto(json.dumps(out, ensure_ascii=False))[0]:
         return "编辑规格命中红线词"
     return ""

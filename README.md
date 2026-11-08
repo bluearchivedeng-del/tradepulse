@@ -92,10 +92,43 @@ worker 为 async 节点 + 子图 ainvoke,live 复现(网络阻塞)获得真并�
 
 实测:`apply --replay-fixture portwatch-deep-paging` 全链路 12s——海峡回填块
 3→2 的编辑、unified diff、改后采集器 live 验证通过、patch 待审,主线零接触。
+code journal 现役 3 例:portwatch 参数收紧、**FAS UA 指纹刷新**(看码后不做
+"加头"无效功——头三件套已在位)、**BDRY 拒绝改码**(环境类问题 refuse 是
+合法产出——agent 知道何时不该动手同样是能力)。
 配置位 `.env`(TPD_CODE_AGENT=journal|api|off + TPD_CODE_* 预留);
 开发阶段由 GLM 决策日志模拟(`src/evals/journals/code/`),接入真模型=填 key。
 限制(诚实声明):沙箱验证证明"无回归",不证明"原 bug 已修"——后者需人审后
 触发原失败场景(如 backfill 腿)复现验证。
+
+## 自动化闭环:doctor-day(cron 日常档)
+
+agent 自己知道什么时候干活——宿主机 crontab 每日 11:30(trade-pulse 10:30
+采集后一小时)触发 `make doctor-day`:
+
+```
+扫描 daily.log 断源 → supervisor 并行批 → scratch/reports/daily-YYYYMMDD.md
+汇总(断源/结论/关联/事件存储近况)→ 有 needs_human/blind_spot/worker异常时
+另写 ATTENTION-YYYYMMDD.md(高优先级标记,人只需要瞄这个文件)
+```
+
+运维判例沿袭:doctor-cron.log 有「日常档开始」标记行——**部署≠跑了**,
+次日须验。worker 故障隔离:单事件崩溃降级为 error 结果,不炸整批;
+快照库只保留最近 10 份(自动清理)。
+
+## 经验记忆(最小形态)
+
+classify 的 payload 携带 `past_incidents`:同模块最近 3 次真实诊断的
+结论/分级/错误——"上次这个源怎么判的"成为分级上下文(反复瞬时=网络面,
+同假设复发=上次未根治)。评测回放不入库(record 防污染守卫),故 replay
+时该列表为空、金标准不受影响;记忆只在真实运维中生长。
+
+## 测试与 CI
+
+- `make unit`:pytest 单测层(33 例,0.4s,纯逻辑不依赖 trade-pulse 挂载)
+  ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
+  受限编辑/事件防污染;
+- `make eval`:判例回放(auto 模式 9 例,CI 环境跑不了——需要真实
+  trade-pulse 数据,见 .github/workflows/ci.yml 的分工说明)。
 
 ## 可观测性:Langfuse(agent 工作进度可视化)
 

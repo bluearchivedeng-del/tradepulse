@@ -36,22 +36,32 @@ async def _diagnose_one(state):
     from ..tracing import Tracer
     tr = Tracer(f"incident:{inc.get('module')}", session_id=_session(),
                 batch=True, error=inc.get("error", "")[:120])
-    graph, llm_name = build_graph(checkpointer=False, tracer=tr)
-    final = await graph.ainvoke({"incident": inc, "evidence": []},
-                                config={"recursion_limit": 20})
-    tr.flush()
-    u = final.get("usage") or {}
-    return {"results": [{
-        "module": inc.get("module", "?"),
-        "kind": inc.get("kind", "error"),
-        "error": (inc.get("error") or "")[:120],
-        "hypothesis": final.get("hypothesis") or "-",
-        "verdict": final.get("verdict", "?"),
-        "llm": llm_name,
-        "tokens": u.get("total_tokens", 0),
-        "calls": u.get("calls", 0),
-        "report": (final.get("report") or "").splitlines()[1:3],  # 头两行做摘要
-    }]}
+    try:
+        graph, llm_name = build_graph(checkpointer=False, tracer=tr)
+        final = await graph.ainvoke({"incident": inc, "evidence": []},
+                                    config={"recursion_limit": 20})
+        u = final.get("usage") or {}
+        return {"results": [{
+            "module": inc.get("module", "?"),
+            "kind": inc.get("kind", "error"),
+            "error": (inc.get("error") or "")[:120],
+            "hypothesis": final.get("hypothesis") or "-",
+            "verdict": final.get("verdict", "?"),
+            "llm": llm_name,
+            "tokens": u.get("total_tokens", 0),
+            "calls": u.get("calls", 0),
+            "report": (final.get("report") or "").splitlines()[1:3],  # 头两行做摘要
+        }]}
+    except Exception as e:  # noqa: BLE001——单 worker 崩溃不炸整批,降级为 error 结果
+        return {"results": [{
+            "module": inc.get("module", "?"),
+            "kind": inc.get("kind", "error"),
+            "error": f"worker 异常: {type(e).__name__}: {str(e)[:160]}",
+            "hypothesis": "-", "verdict": "error", "llm": "-",
+            "tokens": 0, "calls": 0, "report": [],
+        }]}
+    finally:
+        tr.flush()
 
 
 _SESSION = {"id": None}
@@ -108,12 +118,13 @@ def _aggregate(state):
     n_human = sum(1 for r in results if r["verdict"] == "needs_human")
     n_diag = sum(1 for r in results if r["verdict"] == "diagnosed")
     n_blind = sum(1 for r in results if r["verdict"] == "blind_spot")
+    n_err = sum(1 for r in results if r["verdict"] == "error")
     tokens = sum(r.get("tokens", 0) for r in results)
     calls = sum(r.get("calls", 0) for r in results)
     lines = [
         f"# 批量诊断汇总 · {time.strftime('%Y-%m-%d %H:%M:%S')}",
         f"- 事件 {len(results)} 例:diagnosed {n_diag} / needs_human {n_human} / "
-        f"blind_spot {n_blind} | token total {tokens}(api {calls} 次)",
+        f"blind_spot {n_blind} / worker异常 {n_err} | token total {tokens}(api {calls} 次)",
         "",
         "## 各事件结论",
         *[f"- **{r['module']}** → {r['verdict']}({r['hypothesis']})"

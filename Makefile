@@ -1,0 +1,27 @@
+.PHONY: build test unit eval eval-mock batch trace up trace-down clean
+
+build:            ## 构建镜像(改依赖/代码入镜像时)
+	docker compose build
+
+test: unit eval   ## 全量测试 = 单测 + 判例回放(auto 模式)
+
+unit:             ## 单测层(纯逻辑,不依赖 trade-pulse 挂载)
+	docker compose run --rm doctor python3 -m pytest tests -q
+
+eval:             ## 判例回放(auto:有 GLM 金标准走 journal)
+	docker compose run --rm doctor python3 -m src.cli replay
+
+eval-mock:        ## 判例回放(mock 基线)
+	docker compose run --rm doctor python3 -m src.cli replay -p mock
+
+batch:            ## live 并行批(daily.log 断源)
+	docker compose run --rm doctor python3 -m src.cli batch --from-scan
+
+trace-up:         ## 启动 Langfuse 栈(profile=tracing,首次迁移约 2 分钟)
+	docker compose --profile tracing up -d
+
+trace-down:       ## 停 Langfuse 栈(数据在 named volume 不丢)
+	docker compose --profile tracing down
+
+doctor-day:       ## 日常档手动触发(=cron 行为)
+	docker compose run --rm doctor python3 -m src.cli doctor-day

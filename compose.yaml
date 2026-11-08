@@ -17,6 +17,7 @@ services:
       TPD_SANDBOX: "1"          # code agent 沙箱标记:改码能力仅容器内存在
     volumes:
       - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
       - ./scratch:/work/scratch
       - ../trade-pulse:/srv/trade-pulse:ro
     extra_hosts:

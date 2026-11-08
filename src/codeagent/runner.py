@@ -54,6 +54,12 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         return {"ok": False, "stage": "decide", "error": str(e),
                 "workspace": str(ws)}
 
+    if spec.get("refuse") is True:
+        # 拒绝改码是正确行为的一种(环境/配置类问题):如实上报理由
+        return {"ok": True, "stage": "refused", "workspace": str(ws),
+                "refusal": spec.get("reason", ""),
+                "llm": llm.name, "usage": dict(llm.usage)}
+
     target = spec["target"]
     if not workspace.target_allowed(module, target):
         return {"ok": False, "stage": "validate", "workspace": str(ws),

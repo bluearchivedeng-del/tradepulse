@@ -40,6 +40,16 @@ finally:
 '''
 
 
+def _prune_snapshots(keep: int = 10) -> None:
+    """快照保留策略:只留最近 keep 份(每份 ~108MB,无界增长会吃满磁盘)。"""
+    snaps = sorted(config.SCRATCH.glob("snap-*.db"))
+    for old in snaps[:-keep]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
 def run_collector(module: str, replay_stdout: str | None = None,
                   timeout: int = 300, tp_root=None) -> dict:
     """tp_root 默认生产挂载;code agent 传工作区根以验证"改过的"采集器。"""
@@ -55,6 +65,7 @@ def run_collector(module: str, replay_stdout: str | None = None,
                 "tail": f"生产库不存在: {src_db}(检查 TPD_TP_ROOT 挂载)", "snapshot": None}
 
     config.ensure_dirs()
+    _prune_snapshots()
     snap = config.SCRATCH / f"snap-{module}-{time.strftime('%Y%m%d-%H%M%S')}.db"
     shutil.copy(src_db, snap)
     script = config.SCRATCH / f"adapter-{module}.py"

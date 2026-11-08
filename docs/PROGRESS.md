@@ -1,5 +1,32 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(午夜) · 无人工干预五连:自动化闭环/健壮性/记忆/测试/code journal ×2
+
+**已落地**
+- **doctor-day + cron**:唯一日常入口(扫描→批→daily 汇总→ATTENTION 文件),
+  crontab 11:30 已装(trade-pulse 10:30 后);实测全链路 ✓;
+- **worker 故障隔离**(单事件崩溃→error 结果不炸整批)+ **快照保留 10 份**;
+- **经验记忆**:classify payload 携带同模块最近 3 次真实诊断(评测不入库,
+  replay 时记忆为空——可复现性优先);
+- **单测层 33 例 + Makefile + GH Actions**(unit 纯逻辑 CI 可跑;eval 需
+  trade-pulse 数据留本地);tests/ 已挂载容器并入镜像;
+- **code journal ×2**:FAS=看码后刷新 UA 指纹(头三件套已在位,不做无效加头)、
+  BDRY=refuse 拒绝改码(环境类;refuse 成为编辑规格的合法形态);
+- 回归:unit 33 通过 0.4s + 三模式 replay 9/9。
+
+**判例(本项目自己的)**
+- pytest 在容器里收集 0 例:tests/ 未挂载未 COPY——两处都要;
+- `*[gen] or [x]` 语法非法,starred 表达式不能参与 or——先算列表再展开。
+
+**明天待验(部署≠跑了判例)**:11:30 后查 scratch/logs/doctor-cron.log
+有无「日常档开始」行 + daily-YYYYMMDD.md 生成。
+
+**待办(需用户输入/下会话)**
+- [ ] v1.5 人审门:interrupt 审批流——**等用户裁决 apply 边界**
+      (批准后自动应用主线分支 vs 永远人工执行)
+- [ ] LLM 工具自主选择(第 6 项,工作量大,独立设计专场)
+- [ ] DeepSeek key 到位后:金标准对照评测(9 例 + code journal 3 例)
+
 ## 2026-11-08(深夜 II) · 生成-校验-打回循环(用户问询:节点输出检查/打回)
 
 **审计结论**:检查-路由已有(ingest/investigate 两处条件边),但"打回上游

@@ -29,6 +29,8 @@ _PROPOSE = f"""你是 trade-pulse 的断源修复方案起草人。v1 阶段你�
 (签名头/验证码/登录墙);tp/ 纯标准库(禁 playwright/selenium/requests);
 psd_vintage 与 data/backup 勿动;config 未提交时禁 git checkout/reset。
 按分级给出最小修复路径,优先引用判例。
+payload 带 past_incidents 时参考历史结论:同形态复发是重要信号
+(如反复瞬时=网络面问题,反复同假设=上次修复未根治)。
 若 payload 带 veto_feedback(上一稿被护栏否决),必须换正面表述重写——
 避开所列关键词(如把"不要绕反爬"改写为"尊重站点边界"),不得改换实质方案。
 只输出 JSON: {{"proposal": "<具体方案,含验证步骤>", "verdict": "<{VERDICTS} 之一>"}}

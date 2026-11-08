@@ -78,6 +78,18 @@ def record(incident: dict, final: dict, report_path: str) -> int | None:
         return None
 
 
+def similar(module: str, limit: int = 3) -> list[dict]:
+    """相似案例检索(经验记忆的最简形态):同模块最近诊断,喂给 classify
+    作上下文——"上次这个源怎么判的"。数据来自真实运维史,评测回放不入库
+    (record 的防污染守卫),因此 replay 时此列表天然为空。"""
+    with _LOCK:
+        rows = _conn().execute(
+            "SELECT ts,module,error,hypothesis,verdict FROM incidents "
+            "WHERE module=? ORDER BY id DESC LIMIT ?", (module, limit)).fetchall()
+    keys = ("ts", "module", "error", "hypothesis", "verdict")
+    return [dict(zip(keys, r)) for r in rows]
+
+
 def recent(limit: int = 20) -> list[dict]:
     with _LOCK:
         rows = _conn().execute(

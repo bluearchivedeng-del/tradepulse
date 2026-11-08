@@ -1,0 +1,35 @@
+"""事件存储:防污染守卫(带 replay 数据的离线事件不入运维史)。"""
+import pytest
+
+import src.config as config
+from src.tools import incident_store
+
+
+@pytest.fixture(autouse=True)
+def isolated_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SCRATCH", tmp_path)
+    monkeypatch.setattr(config, "REPORTS", tmp_path / "reports")
+    monkeypatch.setattr(incident_store, "_CONN", None)
+    yield
+
+
+def _final(verdict="needs_human"):
+    return {"verdict": verdict, "hypothesis": "A_endpoint", "usage": {},
+            "evidence": ["e1"], "llm": "mock"}
+
+
+def test_replay_incidents_not_recorded():
+    assert incident_store.record(
+        {"module": "portwatch", "source": "fixture:x", "error": "e"}, _final(), "") is None
+    assert incident_store.record(
+        {"module": "portwatch", "source": "batch-replay:y", "error": "e",
+         "replay_stdout": "z"}, _final(), "") is None
+    assert incident_store.stats()["total"] == 0
+
+
+def test_live_incident_recorded_and_queryable():
+    incident_store.record({"module": "usda", "source": "scan", "error": "timeout"},
+                          _final(), "/tmp/r.md")
+    sims = incident_store.similar("usda")
+    assert len(sims) == 1 and sims[0]["hypothesis"] == "A_endpoint"
+    assert incident_store.similar("portwatch") == []

@@ -33,16 +33,21 @@ def cmd_scan(args):
     return 0
 
 
+def _run_supervisor(incidents: list[dict]) -> tuple[str, list[dict]]:
+    import asyncio
+    sup = build_supervisor()
+    final = asyncio.run(sup.ainvoke({"incidents": incidents},
+                                    config={"recursion_limit": 60}))
+    return final.get("aggregate", ""), final.get("results", [])
+
+
 def _run_batch(incidents: list[dict]) -> int:
     if not incidents:
         print("无待诊断事件")
         return 0
-    import asyncio
-    sup = build_supervisor()
     print(f"—— supervisor 并行诊断 {len(incidents)} 事件(模式 {config.mode()})——")
-    final = asyncio.run(sup.ainvoke({"incidents": incidents},
-                                    config={"recursion_limit": 60}))
-    print(final.get("aggregate", "(无汇总)"))
+    aggregate, _results = _run_supervisor(incidents)
+    print(aggregate)
     return 0
 
 
@@ -67,6 +72,52 @@ def cmd_batch(args):
         print("需要 --from-scan 或 --replay <id,id>")
         return 1
     return _run_batch(incidents)
+
+
+def cmd_doctor_day(args):
+    """日常档(cron 入口):扫描→批诊断→汇总落盘→需要人关注时写 ATTENTION。
+
+    部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-doctor 日常档开始")
+    hits = read_log.scan(limit=10)
+    aggregate, results = "", []
+    if hits:
+        incidents = [{"module": h["module"], "error": h["error"],
+                      "source": "doctor-day"} for h in hits]
+        aggregate, results = _run_supervisor(incidents)
+    attention = [r for r in results
+                 if r.get("verdict") in ("needs_human", "blind_spot", "error")]
+
+    s = incident_store.stats()
+    recent_rows = incident_store.recent(10)
+    recent_lines = [f"- #{r['id']} {r['ts']} {r['module']} → "
+                    f"{r['verdict']}({r['hypothesis']})" for r in recent_rows]
+    lines = [
+        f"# tp-doctor 日常汇总 · {time.strftime('%Y-%m-%d')}",
+        f"- 断源 {len(hits)} 个 | 今日批 {len(results)} 例"
+        f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
+        "",
+        "## 今日断源(daily.log,同模块取最新)",
+        *([f"- {h['module']}: {h['error'][:100]}" for h in hits] or ["- 无"]),
+        "",
+        *aggregate.splitlines(),
+        "",
+        "## 最近诊断(事件存储)",
+        *(recent_lines or ["- (空)"]),
+    ]
+    config.ensure_dirs()
+    daily = config.REPORTS / f"daily-{time.strftime('%Y%m%d')}.md"
+    daily.write_text("\n".join(lines), encoding="utf-8")
+    if attention:
+        att = config.REPORTS / f"ATTENTION-{time.strftime('%Y%m%d')}.md"
+        att.write_text(
+            f"# 需要人关注 · {time.strftime('%Y-%m-%d')}\n\n"
+            + "\n".join(f"- **{r['module']}** → {r['verdict']}({r.get('hypothesis')}): "
+                        f"{r.get('error', '')[:120]}" for r in attention),
+            encoding="utf-8")
+        print(f"⚠ 需人关注 {len(attention)} 例 → {att}")
+    print(f"汇总已写 {daily}")
+    return 0
 
 
 def cmd_incidents(args):
@@ -114,6 +165,10 @@ def cmd_apply(args):
     result = run_code_agent(given["module"], proposal,
                             case_id=args.replay_fixture,
                             verify_live=not args.no_verify, tracer=tr)
+    if result.get("stage") == "refused":
+        print(f"[code agent 拒绝改码] {result['refusal']}")
+        print("(拒绝是合法产出:环境/配置类问题改码无效且越界,见方案)")
+        return 0
     if not result.get("ok"):
         print(f"[{result.get('stage')}] 失败: {result.get('error')}")
         if result.get("diff"):
@@ -217,6 +272,10 @@ def main():
     s = sub.add_parser("incidents", help="诊断历史(事件存储)")
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_incidents)
+
+    s = sub.add_parser("doctor-day",
+                       help="日常档(cron 入口):扫描→批诊断→汇总→ATTENTION")
+    s.set_defaults(fn=cmd_doctor_day)
 
     s = sub.add_parser("apply", help="code agent:沙箱工作区改码+验证+patch(仅容器内)")
     s.add_argument("--replay-fixture", required=True,

@@ -5,4 +5,5 @@ WORKDIR /app
 COPY docker/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -i $PIP_INDEX_URL -r /tmp/requirements.txt
 COPY src/ /app/src/
+COPY tests/ /app/tests/
 CMD ["python3", "-m", "src.cli", "--help"]

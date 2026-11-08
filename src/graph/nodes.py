@@ -58,6 +58,12 @@ def make_nodes(llm=None):
 
     def classify(state):
         inc, rep = state["incident"], state.get("reproduce", {})
+        past = []
+        try:
+            from ..tools import incident_store
+            past = incident_store.similar(inc["module"])
+        except Exception:  # noqa: BLE001——经验记忆是增益不是依赖
+            pass
         payload = {
             "kind": inc.get("kind", "error"),   # error=运行失败 | data_quality=数据缺口类
             "module": inc["module"],
@@ -66,6 +72,7 @@ def make_nodes(llm=None):
             "reproduce_tail": rep.get("tail", "")[-600:],
             "runbook_row": read_runbook.collectors_row(inc["module"]),
             "docstring": read_runbook.docstring(inc["module"], max_chars=1200),
+            "past_incidents": past,   # 经验记忆:同模块历史结论(有则参考复发形态)
         }
         d = llm.decide("classify", payload)
         hyp = d.get("hypothesis", "unknown")

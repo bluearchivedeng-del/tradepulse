@@ -42,6 +42,6 @@ docker compose run --rm doctor python3 -m src.cli incidents            # 诊断�
 
 ## 会话收尾规则
 
-1. `docker compose run --rm doctor python3 -m src.cli replay` 全绿;
+1. `make test`(unit 33 例 + 判例回放 9 例)全绿;
 2. 更新 `docs/PROGRESS.md`;
 3. 提醒用户 commit(代理不主动提交)。

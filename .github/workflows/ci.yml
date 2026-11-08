@@ -1,0 +1,18 @@
+# CI:单测层(tests/ 为纯逻辑,不依赖 trade-pulse 挂载)。
+# 判例回放(eval)需要真实 trade-pulse 仓库与数据,留在本地/沙箱跑(make eval)。
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r docker/requirements.txt
+      - run: python -m pytest tests -q
