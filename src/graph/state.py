@@ -23,4 +23,5 @@ class IncidentState(TypedDict, total=False):
     report: str
     steps: int            # investigate 已用步数(预算控制)
     max_steps: int
+    investigate_done: bool  # 本轮无新证可取(收敛标记,防预算循环空转)
     llm: str              # 实际使用的模型名(mock/deepseek)——落报告供审计

@@ -44,7 +44,8 @@ def _run_incident(incident: dict) -> None:
 
 
 def cmd_incident(args):
-    incident = {"module": args.module, "error": args.error, "source": "manual"}
+    incident = {"module": args.module, "error": args.error,
+                "kind": args.kind, "source": "manual"}
     if args.replay_fixture:
         # 借评测 fixture 的 replay 数据跑单事件(离线演示用)
         fxs = runner.load_fixtures([args.replay_fixture])
@@ -84,6 +85,8 @@ def main():
     s = sub.add_parser("incident", help="手工事件入图")
     s.add_argument("-m", "--module", required=True, help="采集器装载名")
     s.add_argument("-e", "--error", default="", help="错误信息")
+    s.add_argument("-k", "--kind", choices=["error", "data_quality"],
+                   default="error", help="事件类型:error=运行失败 data_quality=数据缺口")
     s.add_argument("--replay-fixture", help="借用该 fixture 的 replay 数据(离线)")
     s.set_defaults(fn=cmd_incident)
 

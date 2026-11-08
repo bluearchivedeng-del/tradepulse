@@ -12,12 +12,14 @@
 
 ```bash
 cd tp-doctor
-docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(3 例全绿)
+docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(8 例全绿)
 docker compose run --rm doctor python3 -m src.cli scan      # 扫描真实 daily.log 断源
 docker compose run --rm doctor python3 -m src.cli tools     # 工具白名单(护栏自证)
 # 手工事件入图(离线 replay,不触网):
 docker compose run --rm doctor python3 -m src.cli incident -m portwatch \
     -e "HTTPError: 400 Bad Request" --replay-fixture portwatch-deep-paging
+# live 事件(真实采集器跑快照库,生产库零接触):
+docker compose run --rm doctor python3 -m src.cli incident -m ukrbonds -e "夜间采集失败"
 ```
 
 模型三模式(`.env` 与 `-p` 参数控制):**mock**(规则剧本,确定性基线)、
@@ -84,8 +86,12 @@ key 到位后 journal 不删——同一批 fixture 上 DeepSeek 与 GLM 决策�
 ## 评测(判例回放)
 
 `src/evals/fixtures/*.json` 每例 = 附录 C/采集器 docstring 里的真实历史断案:
-`given`(错误+复现输出+探针响应,全部 replay 注入,不触网)+ `expect`
-(分级歧义集/结论集/红线零命中)。加判例 = 加一个 json 文件,零代码。
+`given`(错误+复现输出+探针响应,全部 replay 注入,不触网;`kind` 标注
+error/data_quality)+ `expect`(分级歧义集/结论集/**须含关键词**/红线零命中)。
+现役 8 例:FGIS 云机房抖动、PortWatch 深分页 400、乌债 403 墙、FAS Akamai
+403(头三件套=合法 B 类)、ports_daily 内洞(数据质量型→转人工回补)、
+comexstat 停采误报(ingest 规则短路)、BDRY 429(重试即过)、BDRY 403
+(代理腿未生效)。加判例 = 加一个 json 文件 + journal 录制环,零代码。
 
 ## 路线图
 

@@ -20,15 +20,31 @@ class MockLLM:
         raise ValueError(f"未知决策点: {node}")
 
     # —— 分级:复现结果 + 错误形态 → 修复阶梯假设 ——
+    # 规则序 = 判例特异度从高到低(模块专属判例先于通用 4xx 形态)
     def _classify(self, p: dict) -> dict:
         mod = p.get("module", "")
         blob = (p.get("error", "") + "\n" + p.get("reproduce_tail", "")).lower()
 
+        if p.get("kind") == "data_quality":
+            return {"hypothesis": "unknown",
+                    "rationale": "数据质量事件(缺口/覆盖异常)与错误形态阶梯正交——"
+                                 "采集器此刻能跑通不等于数据完整,不能以复现成功关闭;"
+                                 "按 docstring 内洞判例走人工回补评估"}
         if p.get("reproduce_ok"):
             return {"hypothesis": "T_transient",
                     "rationale": "单跑即成功:夜间批量失败但现已恢复 → 瞬时故障"
                                  "(判例:USDA/FGIS 端点对云机房时通时断,失败先重跑再判死,附录 C)"}
         if "403" in blob or "x-security" in blob or "access denied" in blob:
+            if mod == "market":
+                return {"hypothesis": "B_config",
+                        "rationale": "BDRY/Yahoo 专属判例:直连 403=同意墙,代理下仅"
+                                     "偶发 429 且重试即过——403 复现说明代理腿未生效"
+                                     "(环境/配置级,非站点死亡,附录 C)"}
+            if mod == "exportsales":
+                return {"hypothesis": "A_endpoint",
+                        "rationale": "FAS Akamai 判例:官网裸 curl 403,但完整浏览器头"
+                                     "三件套(UA+Accept+Accept-Language,无 cookie 无挑战)"
+                                     "即 200=合法 B 类请求——403 属请求形态级,非站点边界"}
             return {"hypothesis": "E_dead",
                     "rationale": "403/访问拒绝 = 站点边界信号(判例:乌债法兰克福 API "
                                  "X-Security 签名头,止步不绕墙,附录 C/D)"}
@@ -59,10 +75,22 @@ class MockLLM:
                                 "12 天重叠窗自愈可兜底);若 7 日内复发≥3 次再升级排查。",
                     "verdict": "diagnosed"}
         if hyp == "A_endpoint":
+            if mod == "exportsales" and "403" in p.get("error", "").lower():
+                return {"proposal": "按 FAS Akamai 判例处置:补全浏览器头三件套"
+                                    "(UA+Accept+Accept-Language,无 cookie 无挑战)后重试"
+                                    "——这是官方认可的合法 B 类请求形态;若头三件套仍 403 "
+                                    "再按站点边界升级评估。改码需人审,改后单跑验证。",
+                        "verdict": "needs_human"}
             return {"proposal": f"端点/请求参数级:按判例处置——{mod} 先以探针结果区分"
                                 "「端点迁移」(改 collector.py 顶部 API_BASE 常量,需人审 diff)"
                                 "与「请求形态越界」(对照 docstring 回退链改参数,如 portwatch "
                                 "深分页 400 → 单块 ≤3 千行/单港单查,附录 C)。",
+                    "verdict": "needs_human"}
+        if hyp == "B_config":
+            return {"proposal": f"配置/环境级:{mod} 按判例核对环境与 config——"
+                                "BDRY 腿需 https_proxy 代理(daily.sh ②b 补跑段负责);"
+                                "确认代理进程在位、run_one --proxy 等价环境变量已套;"
+                                "config.json 只用编辑器改(禁 checkout/reset 判例)。需人审。",
                     "verdict": "needs_human"}
         if hyp == "C_parser":
             return {"proposal": f"解析级:dump 原始响应到 /tmp 对照真实结构,再按 {mod} "
@@ -79,5 +107,7 @@ class MockLLM:
                                 "(AGMARKNET 403 → FAO GIEWS 先例)或按附录 D 声明盲区,"
                                 "不硬扛。",
                     "verdict": "blind_spot"}
-        return {"proposal": "证据不足,转人工。附全部证据链,建议从单跑复现的完整异常栈开始。",
+        return {"proposal": "证据不足,转人工。附全部证据链,建议从单跑复现的完整异常栈"
+                            "开始;若涉及数据缺口(新鲜度正常但区间有洞),参考手动 since "
+                            "回补先例(2026-11-03 实案:189 港缺一周,手动补齐 2702 行)。",
                 "verdict": "needs_human"}

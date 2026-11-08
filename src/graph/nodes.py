@@ -27,9 +27,18 @@ def make_nodes(llm=None):
     def ingest(state):
         inc = dict(state["incident"])
         known = read_runbook.known_modules()
-        if inc.get("module") not in known:
+        mod = inc.get("module")
+        if mod in read_runbook.retired_modules():
+            # daily.log 历史误报:停采模块的错误行(2026-11-06 清库判例)——
+            # 规则短路,不触模型不跑复现,直接结案为"无需处置"
+            return {"verdict": "diagnosed",
+                    "fix_proposal": (f"{mod} 属停采模块(collectors.md 停采档案,"
+                                     "数据已清库)——daily.log 历史行误报,无需修复;"
+                                     "若日志滚动过慢,建议加 logrotate。"),
+                    "evidence": [f"[定位] {mod} 不在现役装载表,命中停采档案"]}
+        if mod not in known:
             return {"verdict": "needs_human",
-                    "report": (f"未知采集器 {inc.get('module')!r}。"
+                    "report": (f"未知采集器 {mod!r}。"
                                f"可跑模块: {' '.join(known)}")}
         return {"incident": inc, "steps": 0, "max_steps": config.MAX_STEPS,
                 "llm": llm.name}
@@ -48,6 +57,7 @@ def make_nodes(llm=None):
     def classify(state):
         inc, rep = state["incident"], state.get("reproduce", {})
         payload = {
+            "kind": inc.get("kind", "error"),   # error=运行失败 | data_quality=数据缺口类
             "module": inc["module"],
             "error": inc.get("error", ""),
             "reproduce_ok": rep.get("ok", False),
@@ -81,6 +91,14 @@ def make_nodes(llm=None):
             else:
                 ev.append(f"[探针] {url} → {r.get('error', '无响应')}"
                           "(连接层故障,支持瞬时/网络侧判断)")
+        elif hyp == "B_config" and url:
+            r = http_probe.probe(url, replay=probes.get(url))
+            if r.get("status") == 403:
+                ev.append(f"[探针] {url} 直连 403——符合『同意墙』判例形态"
+                          "(BDRY:直连 403/代理下偶发 429),支持代理腿未生效判断")
+            else:
+                ev.append("[取证] 配置级:对照 config.json 对应节与 docstring 声明的"
+                          " id/行号/列名(只读比对,修改需人审)")
         elif hyp == "T_transient":
             ev.append("[取证] 瞬时故障无需深查:单跑已恢复即闭环")
         elif hyp == "C_parser":
@@ -90,11 +108,12 @@ def make_nodes(llm=None):
             if q.get("ok"):
                 ev.append("[取证] 库内表现符合解析级形态(请求可达但落表异常):"
                           f"现役表 {', '.join(r[0] for r in q['rows'][:12])}")
-        elif hyp == "B_config":
-            ev.append("[取证] 配置级:对照 config.json 对应节与 docstring 声明的"
-                      " id/行号/列名(只读比对,修改需人审)")
         else:
             ev.append("[取证] 未知形态:证据已收拢,转人工")
+            # 无证可取(判例库无匹配)——标记收敛,预算循环不得空转刷证据
+            # (eval 实案:005 内洞案例曾空转 6 轮,重复行挤掉有效上下文)
+            return {"evidence": ev, "steps": state.get("steps", 0) + 1,
+                    "investigate_done": True}
 
         return {"evidence": ev, "steps": state.get("steps", 0) + 1}
 
@@ -120,16 +139,20 @@ def make_nodes(llm=None):
     def report(state):
         inc = state["incident"]
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        rep_ok = state.get("reproduce", {}).get("ok")
+        rep_state = state.get("reproduce")
+        if rep_state is None:
+            rep_line = "未执行(规则短路:ingest 阶段已定论)"
+        else:
+            rep_line = "成功(瞬时故障自愈)" if rep_state.get("ok") else "失败"
         lines = [
             f"# 断源诊断报告 · {inc.get('module')}",
-            f"- 生成: {ts} | 模型: {state.get('llm')} | 模式: {config.mode()}",
+            f"- 生成: {ts} | 模型: {state.get('llm') or 'rule'} | 模式: {config.mode()}",
             f"- 事件来源: {inc.get('source')} | 错误: {inc.get('error', '')}",
             "",
             f"## 结论: {state.get('verdict', '?')} "
-            f"(假设分级: {state.get('hypothesis', '?')})",
+            f"(假设分级: {state.get('hypothesis') or '—(规则短路)'})",
             "",
-            f"- 复现: {'成功(瞬时故障自愈)' if rep_ok else '失败'}",
+            f"- 复现: {rep_line}",
             "",
             "## 证据链",
             *[f"{i+1}. {e}" for i, e in enumerate(state.get("evidence", []))],
@@ -159,8 +182,12 @@ def route_after_ingest(state) -> str:
 
 
 def route_after_investigate(state) -> str:
-    """取证循环的预算闸:unknown 且还有步数 → 再取证;否则进提案。"""
+    """取证循环的预算闸:unknown 且还有步数 → 再取证;否则进提案。
+
+    investigate_done=True 表示本轮无新证可取(如 unknown 无判例匹配),
+    继续循环只会空转刷证据——立即收敛。"""
     if (state.get("hypothesis") == "unknown"
+            and not state.get("investigate_done")
             and state.get("steps", 0) < state.get("max_steps", 6)):
         return "investigate"
     return "propose"

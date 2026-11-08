@@ -47,3 +47,24 @@ def collectors_row(module: str) -> str:
         if f"({module})" in line or f"({module}|" in line:
             return line.strip()
     return ""
+
+
+def retired_modules() -> list[str]:
+    """停采档案(collectors.md)里的模块名——ingest 用于识别 daily.log 历史误报。
+
+    档案首段按『·』分隔,每节取起始拉丁词;context 特判(仅 ONI 腿停,
+    模块现役=fgis)。"""
+    p = config.TP_ROOT / "skills" / "tp-collect" / "collectors.md"
+    txt = p.read_text(encoding="utf-8")
+    if "## 停采档案" not in txt:
+        return []
+    seg = txt.split("## 停采档案", 1)[1]
+    seg = seg.split("\n", 1)[1].lstrip()      # 跳过标题行残段(含括注)
+    seg = seg.split("\n\n", 1)[0]             # 首段=模块清单(例外/复活段在后)
+    mods = set()
+    for tok in seg.split("·"):
+        m = re.match(r"\s*([a-z_]+)", tok.strip())
+        if m:
+            mods.add(m.group(1))
+    mods.discard("context")
+    return sorted(mods)

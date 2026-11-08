@@ -1,6 +1,38 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
-## 2026-11-08 · journal 模式会话("零 API 成本真模型")
+## 2026-11-08(下午) · 判例扩充 ×5 + live 链路验证
+
+**已落地**
+- 新判例 fixture ×5(共 8):fas-akamai-403(头三件套=合法 B 类)、
+  portwatch-inner-hole(kind=data_quality,阶梯正交→unknown 转人工)、
+  comexstat-retired-noise(停采误报,ingest 规则短路 diagnosed)、
+  bdry-429-retry(T)、bdry-403-proxy-missing(B_config 代理腿);
+- 事件分型(kind: error|data_quality)贯穿 incident/classify/mock/CLI;
+- 停采档案解析(read_runbook.retired_modules)——ingest 识别历史误报直接结案;
+- 断言升级:proposal_must_contain(质量断言,原只有 must_not 护栏断言);
+- **eval 发现并修复设计缺陷**:unknown 分支预算循环空转 6 轮刷重复证据、
+  挤掉有效上下文 → investigate_done 收敛标记(DESIGN §7 判例);
+- mock 规则细化:market-403→B_config、exportsales-403→A_endpoint
+  (判例特异度先于通用 4xx 形态)、B 级提案分支、unknown 提案补回补先例;
+- **live 链路验证**:incident -m ukrbonds 真采集器快照复现 57.6s 成功,
+  生产库零接触,三模式 8/8 全绿。
+
+**待办(下次会话按序)**
+- [ ] DeepSeek key 到位后:真模型 vs GLM 金标准对照评测(8 例全套)
+- [ ] v1.5:interrupt 人审门 + A 级批准后自动 apply + 复跑验证
+- [ ] v2:判例回放作为剧本修订的回归门(可审计 RSI)
+- [ ] (小)mock 的 reproduce_ok 分支文案是 USDA/FGS 通用判例,对其他源
+      不贴切(ukrbonds live 验证时可见)——journal 模式无此问题,低优先
+
+**判例(本项目自己的)**
+- langgraph 节点名不得与 state 键同名(reproduce/report 撞过,已冠 step_)
+- invoke 命中已完成 thread_id → 直接返回旧终态不重跑(极具迷惑性,已修)
+- compose env_file 必须存在:仓库根放了占位 .env(gitignore)
+- 容器 root 写挂载卷 → 主机 rm 不掉;compose 已固定 user: 1000:1000
+- 手工编辑 journal JSON 丢 classify 收尾括号(JSONDecodeError 于 classify)——
+  journal 是契约文件,改后必须过一遍 replay 再提交
+
+## 2026-11-08(上午) · journal 模式会话("零 API 成本真模型")
 
 **已落地**
 - JournalLLM 决策日志回放:录制-回放环(`replay -p journal` 落 pending →

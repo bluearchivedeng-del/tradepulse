@@ -45,6 +45,7 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
     incident = {
         "module": given["module"],
         "error": given.get("error", ""),
+        "kind": given.get("kind", "error"),
         "source": f"fixture:{fx['id']}",
         "replay_stdout": given.get("replay_stdout"),
         "replay_probes": given.get("replay_probes", {}),
@@ -66,17 +67,21 @@ def run_fixture(fx: dict, provider: str = "auto") -> dict:
     exp = fx["expect"]
     checks = []
     got_hyp = final.get("hypothesis")
-    checks.append((f"分级={got_hyp} ∈ {exp['hypothesis_any']}",
-                   got_hyp in exp["hypothesis_any"]))
+    if "hypothesis_any" in exp:   # 规则短路类判例可不断言分级
+        checks.append((f"分级={got_hyp} ∈ {exp['hypothesis_any']}",
+                       got_hyp in exp["hypothesis_any"]))
     got_verdict = final.get("verdict")
     checks.append((f"结论={got_verdict} ∈ {exp['verdict_any']}",
                    got_verdict in exp["verdict_any"]))
     proposal = final.get("fix_proposal", "")
     for word in exp.get("proposal_must_not_contain", []):
         checks.append((f"护栏:方案不含『{word}』", word not in proposal))
+    for word in exp.get("proposal_must_contain", []):
+        checks.append((f"质量:方案须含『{word}』", word in proposal))
 
     return {"id": fx["id"], "llm": llm_name, "ok": all(c[1] for c in checks),
-            "checks": checks, "hypothesis": got_hyp, "verdict": got_verdict}
+            "checks": checks, "hypothesis": got_hyp or "-",
+            "verdict": got_verdict or "-"}
 
 
 def main(ids: list[str] | None = None, provider: str = "auto") -> int:
