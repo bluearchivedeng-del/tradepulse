@@ -32,6 +32,18 @@
 找法共识:**官方文档 → 官方 Registry → 一个社区市场 → 装前核对维护状态**
 (社区目录审查力度参差;跨目录去重后 ~9.4k 个真实 server,数量水分存在)。
 
+### §1b 远程(URL 形态)server 的发现与菜单验收
+
+- **URL 第一来源 = 厂商官方文档**(远程 server 是托管服务,地址必在官网);
+  聚合目录里用 PulseMCP 的 remote 过滤;勿抄二手转贴 URL(过期/钓鱼);
+- 已验证可用:GitHub `https://api.githubcopilot.com/mcp/`(PAT 鉴权)、
+  Context7 `https://mcp.context7.com/mcp`(免费,查开源库文档);
+- **菜单肉眼验收**:`npx @modelcontextprotocol/inspector` 起本地 Web UI,
+  填 URL(或 stdio 命令)→ 它替你跑 initialize + tools/list → 活菜单直接看,
+  还能手动试调工具;写自己的 server 也用它验收 description 质量;
+- 远程形态对照 stdio:URL+鉴权 vs command+args;常驻机房 vs 即孵即焚;
+  写工具混在菜单里 → 最小权限凭证 + 按需禁用。
+
 ## 2. Skills 获取地图
 
 Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
