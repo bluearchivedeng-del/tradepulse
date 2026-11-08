@@ -1,0 +1,13 @@
+{
+  "code_edit": {
+    "target": "skills/src-portwatch/collector.py",
+    "edits": [
+      {
+        "find": "for chunk in _chunks(names, 3):",
+        "replace": "for chunk in _chunks(names, 2):  # 深分页 400 判例:压低单块分页深度(3/块≈7.6k 行贴近 1 万危险区,2/块留余量;数值待人审复核)",
+        "why": "探针 200 排除端点迁移 → 请求形态越界;按判例『单块 ≤3 千行』方向先收紧海峡回填块"
+      }
+    ],
+    "note": "海峡回填块 3→2:单查询行数约 7.6k→5.1k,分页深度远离 offset>1 万的 400 区。沙箱验证=增量 run() 无回归;原失败场景(backfill 全史腿)的修复确认需人审后以 --backfill 复现验证。"
+  }
+}

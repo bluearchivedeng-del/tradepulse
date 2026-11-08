@@ -42,6 +42,20 @@ PRICE_OUT_MTOK = float(os.environ.get("TPD_PRICE_OUT_MTOK", "0") or 0)
 PROBE_EXTRA_HOSTS = [h.strip() for h in
                      os.environ.get("TPD_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()]
 
+# —— Code Agent(改码执行人)——
+CODE_AGENT = os.environ.get("TPD_CODE_AGENT", "journal").strip().lower()  # journal|api|off
+CODE_API_KEY = os.environ.get("TPD_CODE_API_KEY", "").strip()
+CODE_BASE_URL = os.environ.get("TPD_CODE_BASE_URL", "").strip()
+CODE_MODEL = os.environ.get("TPD_CODE_MODEL", "").strip()
+
+
+def sandboxed() -> bool:
+    """是否运行在 Docker 沙箱内(compose 注入 TPD_SANDBOX=1)。
+
+    code agent 强制沙箱内运行(用户裁决 2026-11-08):改码能力只在容器里
+    存在,宿主机路径下直接拒绝。"""
+    return os.environ.get("TPD_SANDBOX", "") == "1"
+
 
 def mode() -> str:
     """deepseek(真实模型) | mock(规则剧本,开发/评测基线)。"""

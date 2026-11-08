@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from .. import config
 
@@ -40,13 +41,15 @@ finally:
 
 
 def run_collector(module: str, replay_stdout: str | None = None,
-                  timeout: int = 300) -> dict:
+                  timeout: int = 300, tp_root=None) -> dict:
+    """tp_root 默认生产挂载;code agent 传工作区根以验证"改过的"采集器。"""
+    tp_root = Path(tp_root) if tp_root else config.TP_ROOT
     if replay_stdout is not None:
         ok = "[adapter] FAIL" not in replay_stdout
         return {"ok": ok, "replayed": True, "exit_code": 0 if ok else 2,
                 "tail": replay_stdout[-3000:], "snapshot": None}
 
-    src_db = config.TP_ROOT / "data" / "trade_pulse.db"
+    src_db = config.TP_ROOT / "data" / "trade_pulse.db"   # 数据永远取生产快照
     if not src_db.exists():
         return {"ok": False, "replayed": False, "exit_code": -1,
                 "tail": f"生产库不存在: {src_db}(检查 TPD_TP_ROOT 挂载)", "snapshot": None}
@@ -55,7 +58,7 @@ def run_collector(module: str, replay_stdout: str | None = None,
     snap = config.SCRATCH / f"snap-{module}-{time.strftime('%Y%m%d-%H%M%S')}.db"
     shutil.copy(src_db, snap)
     script = config.SCRATCH / f"adapter-{module}.py"
-    script.write_text(_ADAPTER.format(tp_root=str(config.TP_ROOT)), encoding="utf-8")
+    script.write_text(_ADAPTER.format(tp_root=str(tp_root)), encoding="utf-8")
 
     env = dict(os.environ)
     if module in config.NEED_PROXY:

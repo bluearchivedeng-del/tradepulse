@@ -14,6 +14,7 @@ services:
     environment:
       TPD_TP_ROOT: /srv/trade-pulse
       TPD_SCRATCH: /work/scratch
+      TPD_SANDBOX: "1"          # code agent 沙箱标记:改码能力仅容器内存在
     volumes:
       - ./src:/app/src:ro
       - ./scratch:/work/scratch

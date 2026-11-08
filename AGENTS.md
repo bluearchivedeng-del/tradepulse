@@ -32,8 +32,11 @@ docker compose run --rm doctor python3 -m src.cli incidents            # 诊断�
   的红线词(DESIGN §3b);
 - **工具白名单 additions 需谨慎**:新工具=新权限,先过 DESIGN.md §6 的分层
   (能力层最小化),写类工具必须走"受审写"设计(v1.5);
+- **code agent 仅容器内**:TPD_SANDBOX≠1 必须拒绝(沙箱门);patch 只落
+  scratch/patches/,应用主线永远是人;编辑规格只许查找-替换对;
 - **新增判例 fixture 优先从真实运维素材取**(trade-pulse 附录 C / 采集器
-  docstring / daily.log 实况),不编造;
+  docstring / daily.log 实况),不编造;code journal 的编辑规格必须对着
+  pending payload 里的真实源码写;
 - **.env 是密钥位**:DEEPSEEK_API_KEY 由用户填写,代码与文档中不得出现真实 key;
 - scratch/ 是运行时产物(快照库/报告/检查点/pending),gitignore,可随时清空。
 

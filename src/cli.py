@@ -82,6 +82,55 @@ def cmd_incidents(args):
     return 0
 
 
+def cmd_apply(args):
+    from .codeagent import run_code_agent
+    fxs = runner.load_fixtures([args.replay_fixture])
+    if not fxs:
+        print(f"fixture 不存在: {args.replay_fixture}")
+        return 1
+    given = fxs[0]["given"]
+    incident = {"module": given["module"], "error": given.get("error", ""),
+                "kind": given.get("kind", "error"),
+                "source": f"apply-replay:{args.replay_fixture}",
+                "replay_stdout": given.get("replay_stdout"),
+                "replay_probes": given.get("replay_probes", {})}
+    graph, llm_name = build_graph()
+    import uuid as _uuid
+    final = graph.invoke({"incident": incident, "evidence": []},
+                         config={"recursion_limit": 20,
+                                 "configurable": {"thread_id":
+                                                  f"apply-{_uuid.uuid4().hex[:8]}"}})
+    verdict = final.get("verdict")
+    print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")
+    if verdict != "needs_human":
+        print("该结论无需改码(code agent 仅服务 needs_human 修复项)")
+        return 0
+    proposal = final.get("fix_proposal", "")
+    print(f"—— 进入 code agent(沙箱工作区;模式 {config.CODE_AGENT})——")
+    result = run_code_agent(given["module"], proposal,
+                            case_id=args.replay_fixture,
+                            verify_live=not args.no_verify)
+    if not result.get("ok"):
+        print(f"[{result.get('stage')}] 失败: {result.get('error')}")
+        if result.get("diff"):
+            print(result["diff"])
+        return 2
+    print(f"目标: {result['target']} | 决策: {result['llm']}"
+          f"(api {result['usage']['calls']} 次)")
+    for e in result["edits"]:
+        print(f"  · {e['find'][:70]}  ← {e['why'][:60]}")
+    print(f"说明: {result['note']}")
+    print("\n===== diff(已过红线 veto)=====")
+    print(result["diff"])
+    v = result.get("verify")
+    if v:
+        dur = f", {v['duration_s']}s" if v.get("duration_s") else ""
+        print(f"\n===== 沙箱验证({'通过' if v['ok'] else '失败'}{dur})=====")
+        print(v["tail"][-600:])
+    print(f"\npatch 已存: {result['patch']}(人审后应用于主线;主线至今零接触)")
+    return 0
+
+
 def _run_incident(incident: dict) -> None:
     graph, llm_name = build_graph()
     print(f"\n—— 事件 {incident['module']}(模型 {llm_name},模式 {config.mode()})——")
@@ -160,6 +209,12 @@ def main():
     s = sub.add_parser("incidents", help="诊断历史(事件存储)")
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_incidents)
+
+    s = sub.add_parser("apply", help="code agent:沙箱工作区改码+验证+patch(仅容器内)")
+    s.add_argument("--replay-fixture", required=True,
+                   help="以该 fixture 场景驱动(诊断→方案→改码)")
+    s.add_argument("--no-verify", action="store_true", help="跳过沙箱 live 验证")
+    s.set_defaults(fn=cmd_apply)
 
     args = ap.parse_args()
     config.ensure_dirs()

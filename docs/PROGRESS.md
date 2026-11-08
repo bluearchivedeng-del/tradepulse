@@ -1,5 +1,31 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(夜) · code agent(用户裁决:必须全程 Docker,开发期 GLM 模拟)
+
+**已落地**
+- `src/codeagent/`:runner/workspace/provider 三件;
+- 六层安全:沙箱门(TPD_SANDBOX)→ 工作区覆盖层 → 受限编辑词汇
+  (查找-替换对,find 恰好一次)→ 目标白名单 → 快照库验证 → patch 待人审;
+- `.env` 预留 TPD_CODE_AGENT/TPD_CODE_API_KEY/TPD_CODE_BASE_URL/TPD_CODE_MODEL;
+- GLM 编辑规格金标准 ×1(journals/code/portwatch-deep-paging:海峡回填块
+  3→2,对着真实源码写,数值注明待人审复核);
+- 实测闭环:apply 全链路(诊断→改码→diff veto→live 验证 12.1s→patch 落盘),
+  主线零接触;沙箱门验证(清 TPD_SANDBOX 即拒绝);三模式回归 8/8。
+- run_one.run_collector 参数化 tp_root(工作区验证复用同一 adapter)。
+
+**限制(诚实声明,README/DESIGN 已记)**
+- 沙箱验证=无回归,≠修复确认(需触发原失败场景,如 backfill 腿);
+- cmd_apply 诊断段用 auto provider(独立跑 build_graph 未过 journal 映射,
+  proposal 文案与金标准略异——不影响方向,待 v1.5 统一)。
+
+**待办(下次会话按序)**
+- [ ] code journal 扩:fas-akamai(加浏览器头三件套的编辑规格)、
+      bdry-403(config.json 环境段?属环境类不动码,适合做"拒绝改码"用例)
+- [ ] DeepSeek key 到位后:真模型 vs GLM 金标准对照(8 例+code journal)
+- [ ] v1.5:interrupt 人审门接 apply(patch 批准后由人类执行 → 批准后自动
+      应用到主线分支?需用户裁决应用边界)
+- [ ] v2:判例回放作为剧本修订的回归门(可审计 RSI)
+
 ## 2026-11-08(晚) · 审计补齐:token 计量/多agent并行/结果交互/egress
 
 **背景**:用户对照 agent 工程清单审计(模型配置/护栏/token/并行/交互),

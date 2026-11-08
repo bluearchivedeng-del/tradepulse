@@ -76,6 +76,25 @@ worker 为 async 节点 + 子图 ainvoke,live 复现(网络阻塞)获得真并�
 关联规则(确定性代码,判例驱动):同上游主机并发失败(如 portwatch/tradenow
 同源 ArcGIS 且含 429 → "上游限流风暴,勿逐例改码")、多源瞬时自愈(网络抖动面)。
 
+## Code Agent:改码执行人(必须全程 Docker)
+
+诊断图说"怎么修",code agent 在沙箱里把它变成**可审的 patch**:
+
+```
+诊断(needs_human 方案)→ ① 沙箱门(TPD_SANDBOX≠1 直接拒绝,宿主机无改码能力)
+→ ② 工作区覆盖层(skills+tp装载器+config 拷进 scratch,代码版快照库)
+→ ③ 受限编辑(GLM journal/api 只产"精确查找-替换"对,find 须恰好一次)
+→ ④ diff + 红线 veto → ⑤ 沙箱验证(改过的采集器对数据快照跑,无回归)
+→ ⑥ patch 落盘 scratch/patches/,人审后由人类应用于主线
+```
+
+实测:`apply --replay-fixture portwatch-deep-paging` 全链路 12s——海峡回填块
+3→2 的编辑、unified diff、改后采集器 live 验证通过、patch 待审,主线零接触。
+配置位 `.env`(TPD_CODE_AGENT=journal|api|off + TPD_CODE_* 预留);
+开发阶段由 GLM 决策日志模拟(`src/evals/journals/code/`),接入真模型=填 key。
+限制(诚实声明):沙箱验证证明"无回归",不证明"原 bug 已修"——后者需人审后
+触发原失败场景(如 backfill 腿)复现验证。
+
 ## token 计量与成本
 
 三层:LLM 实例累计(DeepSeek 逐响应记 `usage`,**含校验失败的重试轮**;
