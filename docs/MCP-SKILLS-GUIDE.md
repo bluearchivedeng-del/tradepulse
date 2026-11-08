@@ -148,7 +148,36 @@ Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
 GitHub/npm 直连不稳走代理(7897);Docker MCP Catalog 可走 daocloud;
 Smithery/PulseMCP 为 Web 站,一般可直连。
 
-## 8. 建议学习路径
+## 9. 热门榜单 TOP50×2(调研时点 2026-11;口径:头部带多源热度信号,其余为 curated 清单高频代表,无统一使用计数器)
+
+**生态数据**:官方 Registry 47,879 个 server 名(月增数千)、SDK 月下载 9700 万、
+~49% 软件公司已用 MCP;22/30 头部由公司发布;安全警示:82% 实现有路径类漏洞。
+头部装机四件:**Filesystem / GitHub / Playwright / Context7**;Playwright 为
+全生态流量第一(周访问 ~550 万)。趋势:远程 OAuth 托管端点成默认形态。
+
+**MCP 50**:浏览器=playwright★/chrome-devtools★/firecrawl★/puppeteer/browser-use/fetch;
+官方参考=filesystem★/github★/context7★/git/sqlite/postgres/slack/google-drive/
+google-maps/memory/sequential-thinking/time/everything;
+代码=serena/desktop-commander/vercel/sentry/docker/kubernetes/shadcn-ui/gitlab;
+数据库云=supabase★/neon/prisma/mongodb/redis/cloudflare;
+搜索=tavily/exa/brave-search/duckduckgo/perplexity-ask/deepwiki;
+SaaS=notion★/linear/stripe/zapier/atlassian/figma/gmail/airtable/salesforce;
+AI 平台=vectara/pinecone/langchain-mcp。
+
+**Skills 50**:公认头部=superpowers★(obra,#1 装机)/官方 docx★/pptx★/xlsx★/
+pdf★(表单抽取口碑王)/mcp-builder★/skill-creator★/webapp-testing★/GSD/GStack;
+官方其余=artifacts-builder/brand-guidelines/canvas-design/algorithmic-art/
+slack-gif-creator/internal-comms/theme-factory;
+工作流=wayfinder/research/implement/code-review/commit-message/git-workflow/
+debugging/prompt-writing;
+编码=frontend-design/tailwind/react/nextjs/typescript-style/python-style/
+api-design/sql-optimizer/regex/refactoring/performance/security-audit;
+测试运维=pytest/playwright-测试/docker-compose/k8s-debug/aws-cli/sentry/
+supabase/webhook/mermaid/文档生成。
+两派分裂:**大工作流技能**(Superpowers/GSD,操控行为)vs**工具型技能**(PDF/XLSX,单点能力)。
+本地免费样本:ZCode 已装的 browser-use/document-skills/skill-creator/extract-json/zcode-guide。
+
+## 10. 建议学习路径
 
 1. 在 ZCode 里多用几个 skills(体感"知识注入");
 2. 给某个客户端配一个 MCP server(推荐 playwright-mcp,体感"能力插座");
