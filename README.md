@@ -20,8 +20,9 @@ docker compose run --rm doctor python3 -m src.cli incident -m portwatch \
     -e "HTTPError: 400 Bad Request" --replay-fixture portwatch-deep-paging
 ```
 
-模型双模式(`.env` 控制,见 §5):不填 key = **Mock 模式**(规则剧本,确定性,
-离线全跑通);填入 `DEEPSEEK_API_KEY` = **DeepSeek 模式**(真实分级/提案)。
+模型三模式(`.env` 与 `-p` 参数控制):**mock**(规则剧本,确定性基线)、
+**glm5.3-journal**(决策日志回放——开发期"零 API 成本的真实模型"模式,见下)、
+**deepseek**(填 key 即启)。判例回放默认 auto:有决策日志的 fixture 走 journal。
 
 ## 一次诊断的完整流程(剧本 → 状态机的翻译)
 
@@ -66,16 +67,19 @@ daily.log [ERROR] portwatch ...
 4. **工具白名单+红线 veto**:SQL 只许 SELECT、探针只许 GET;修复方案文本
    命中红线词(东财/绕反爬/git checkout/purge…)→ 强制 `needs_human`。
 
-## 双模型模式与切换
+## 模型三模式与"零成本真模型"开发环(journal)
 
-| | Mock(默认,无 key) | DeepSeek |
-|---|---|---|
-| 何时用 | 开发、图结构回归、离线演示 | 真实诊断、评测真模型 |
-| 行为 | 规则剧本,确定性 | chat/completions + JSON 校验重试 |
-| 切换 | `.env` 填 `DEEPSEEK_API_KEY=` 即切 | 报告头部记录实际模型,可审计 |
+| | mock(基线) | glm5.3-journal(开发主力) | deepseek(待 key) |
+|---|---|---|---|
+| 决策来源 | 规则剧本 | GLM-5.3 预先给出的决策日志(`src/evals/journals/`) | API 实时生成 |
+| 真实链路 | 部分 | **全真**(payload 构造→校验→红线 veto→图流转,仅缺 HTTP) | 全真 |
+| 用途 | 编排回归锚点 | 开发/演示/真模型行为金标准 | 上线诊断 |
 
-评测策略:**Mock 是必须全绿的下限**(编排没坏),DeepSeek 的判例通过率是
-真实能力指标——两者差距本身就是回归信号。
+journal 工作流(录制-回放):`replay -p journal` 时缺决策的节点把完整 payload
+落到 `scratch/journal-pending/` 并停住 → 模型读 pending、按同一 JSON 契约把
+决策填入 `src/evals/journals/<case>.json` → 重跑,决策走真实校验链入图。
+key 到位后 journal 不删——同一批 fixture 上 DeepSeek 与 GLM 决策金标准对照,
+差距即回归信号。
 
 ## 评测(判例回放)
 

@@ -7,19 +7,10 @@ TypedDict total=False:增量更新是 LangGraph 节点返回值的常规形态�
 import operator
 from typing import Annotated, TypedDict
 
-# 修复阶梯假设空间(tp-collect 技能 + 附录 C 判例的代码化;
-# T_transient 是从判例提炼的第六类:FGIS/USDA 云机房抖动,重跑即愈)
-HYPOTHESES = (
-    "T_transient",   # 瞬时故障:单跑恢复
-    "A_endpoint",    # 端点/请求参数级(404/301/400/超时迁移)
-    "B_config",      # 配置级(源侧 id/行号/列名变更)
-    "C_parser",      # 解析级(200 但 0 行/值错乱)
-    "D_spa",         # SPA/JS 渲染端点
-    "E_dead",        # 源死亡/站点边界(403/签名墙/付费墙)
-    "unknown",
-)
-
-VERDICTS = ("diagnosed", "needs_human", "blind_spot")
+# 修复阶梯假设空间(单一事实源在 llm/graph_state_enums.py,tp-collect 技能
+# + 附录 C 判例的代码化;T_transient 是从判例提炼的第六类:FGIS/USDA 云机房
+# 抖动,重跑即愈)
+from ..llm.graph_state_enums import HYPOTHESES, VERDICTS  # noqa: F401  re-export
 
 
 class IncidentState(TypedDict, total=False):

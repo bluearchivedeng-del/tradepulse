@@ -21,14 +21,19 @@ docker compose run --rm doctor python3 -m src.cli replay   # 判例回放(必须
 
 ## 不可违反的约定
 
-- **Mock 全绿是合并门槛**:改图结构后 `replay` 必须 3/3 通过;DeepSeek 评测
-  结果与 Mock 基线的差距要如实记录在 PROGRESS.md;
+- **回放三模式必须全绿**:`replay`(auto)与 `replay -p mock` 是合并门槛;
+  GLM 决策日志(src/evals/journals/)变更后同样要全绿;
+- **journal 决策必须"看着 payload 写"**:`replay -p journal` 落 pending →
+  读 pending 里的真实上下文(速查行/docstring/证据链)再写决策,禁止照抄
+  mock 规则的文案——journal 的价值就是真模型判断;
+- **方案文本用正面表述**:veto 是关键词匹配,"不要 XX"式否定句会命中自己
+  的红线词(DESIGN §3b);
 - **工具白名单 additions 需谨慎**:新工具=新权限,先过 DESIGN.md §6 的分层
   (能力层最小化),写类工具必须走"受审写"设计(v1.5);
 - **新增判例 fixture 优先从真实运维素材取**(trade-pulse 附录 C / 采集器
   docstring / daily.log 实况),不编造;
 - **.env 是密钥位**:DEEPSEEK_API_KEY 由用户填写,代码与文档中不得出现真实 key;
-- scratch/ 是运行时产物(快照库/报告/检查点),gitignore,可随时清空。
+- scratch/ 是运行时产物(快照库/报告/检查点/pending),gitignore,可随时清空。
 
 ## 会话收尾规则
 

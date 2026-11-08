@@ -9,6 +9,7 @@
 import argparse
 import sys
 import time
+import uuid
 
 from . import config
 from .evals import runner
@@ -37,7 +38,8 @@ def _run_incident(incident: dict) -> None:
     final = graph.invoke({"incident": incident, "evidence": []},
                          config={"recursion_limit": 20,
                                  "configurable": {"thread_id":
-                                                  f"inc-{time.strftime('%Y%m%d%H%M%S')}"}})
+                                                  f"inc-{time.strftime('%Y%m%d%H%M%S')}"
+                                                  f"-{uuid.uuid4().hex[:6]}"}})
     print(final.get("report", "(无报告)"))
 
 
@@ -57,7 +59,7 @@ def cmd_incident(args):
 
 
 def cmd_replay(args):
-    return runner.main(args.fixtures or None)
+    return runner.main(args.fixtures or None, provider=args.provider)
 
 
 def cmd_tools(_args):
@@ -87,6 +89,10 @@ def main():
 
     s = sub.add_parser("replay", help="判例回放评测")
     s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")
+    s.add_argument("-p", "--provider", choices=["auto", "mock", "journal"],
+                   default="auto",
+                   help="auto=有 GLM 决策日志走 journal,否则按 .env;mock=剧本基线;"
+                        "journal=强制决策日志(缺决策落 pending,供模型填写)")
     s.set_defaults(fn=cmd_replay)
 
     s = sub.add_parser("tools", help="工具白名单")

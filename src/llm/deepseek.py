@@ -10,7 +10,8 @@ import json
 import httpx
 
 from .. import config
-from ..graph.state import HYPOTHESES, VERDICTS
+from .graph_state_enums import VERDICTS
+from .validate import validate_decision
 
 _CLASSIFY = f"""你是 trade-pulse(粮食+海运贸易观测系统)的断源排障分级器。
 对给定采集器故障事件,从修复阶梯(tp-collect 技能)中选一个假设:
@@ -57,26 +58,10 @@ class DeepSeekLLM:
             resp.raise_for_status()
             try:
                 out = json.loads(resp.json()["choices"][0]["message"]["content"])
-                err = _validate(node, out)
+                err = validate_decision(node, out)
                 if not err:
                     return out
                 last_err = err
             except (KeyError, ValueError, json.JSONDecodeError) as e:
                 last_err = f"{type(e).__name__}: {e}"
         raise RuntimeError(f"决策点 {node} 连续 3 次输出不合法({last_err})")
-
-
-def _validate(node: str, out: dict) -> str:
-    if not isinstance(out, dict):
-        return "输出不是 JSON 对象"
-    if node == "classify":
-        if out.get("hypothesis") not in HYPOTHESES:
-            return f"hypothesis 非法: {out.get('hypothesis')!r}"
-        if not out.get("rationale"):
-            return "缺 rationale"
-    if node == "propose":
-        if out.get("verdict") not in VERDICTS:
-            return f"verdict 非法: {out.get('verdict')!r}"
-        if not out.get("proposal"):
-            return "缺 proposal"
-    return ""

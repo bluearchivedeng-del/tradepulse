@@ -10,9 +10,12 @@
 """
 import json
 import sys
+import uuid
 from pathlib import Path
 
 from ..graph.build import build_graph
+from ..llm.journal_llm import JournalLLM, PendingDecision, journal_exists
+from ..llm.mock_llm import MockLLM
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
@@ -26,8 +29,18 @@ def load_fixtures(ids: list[str] | None = None) -> list[dict]:
     return out
 
 
-def run_fixture(fx: dict, llm=None) -> dict:
-    graph, llm_name = build_graph(llm)
+def _llm_for(fx: dict, provider: str):
+    """provider=auto:有 GLM 决策日志的 fixture 走 journal(真实链路+真模型决策),
+    其余走 .env 决定的默认(Mock/DeepSeek);mock=强制剧本基线;
+    journal=强制走决策日志(缺决策即落 pending——录制捕获模式)。"""
+    if provider == "mock":
+        return MockLLM()
+    if provider == "journal" or journal_exists(fx["id"]):
+        return JournalLLM(fx["id"])
+    return None
+
+
+def run_fixture(fx: dict, provider: str = "auto") -> dict:
     given = fx["given"]
     incident = {
         "module": given["module"],
@@ -36,11 +49,19 @@ def run_fixture(fx: dict, llm=None) -> dict:
         "replay_stdout": given.get("replay_stdout"),
         "replay_probes": given.get("replay_probes", {}),
     }
-    final = graph.invoke(
-        {"incident": incident, "evidence": []},
-        config={"recursion_limit": 20,
-                "configurable": {"thread_id": f"eval-{fx['id']}"}},
-    )
+    try:
+        graph, llm_name = build_graph(_llm_for(fx, provider))
+        # thread_id 必须每次唯一:invoke 命中已完成线程会直接返回旧终态、
+        # 不重跑任何节点(langgraph 语义,DESIGN §8 判例)——评测天然是一次性运行
+        final = graph.invoke(
+            {"incident": incident, "evidence": []},
+            config={"recursion_limit": 20,
+                    "configurable": {"thread_id": f"eval-{fx['id']}-{uuid.uuid4().hex[:8]}"}},
+        )
+    except PendingDecision as e:
+        return {"id": fx["id"], "llm": "glm5.3-journal", "ok": False,
+                "checks": [(str(e), False)],
+                "hypothesis": "-", "verdict": "-"}
 
     exp = fx["expect"]
     checks = []
@@ -58,13 +79,13 @@ def run_fixture(fx: dict, llm=None) -> dict:
             "checks": checks, "hypothesis": got_hyp, "verdict": got_verdict}
 
 
-def main(ids: list[str] | None = None) -> int:
+def main(ids: list[str] | None = None, provider: str = "auto") -> int:
     fixtures = load_fixtures(ids)
     if not fixtures:
         print(f"无匹配 fixture({FIXTURE_DIR})")
         return 1
-    results = [run_fixture(fx) for fx in fixtures]
-    print(f"\n=== 判例回放({len(results)} 例)===")
+    results = [run_fixture(fx, provider) for fx in fixtures]
+    print(f"\n=== 判例回放({len(results)} 例,provider={provider})===")
     for r in results:
         mark = "PASS" if r["ok"] else "FAIL"
         print(f"[{mark}] {r['id']:<28} 分级={r['hypothesis']:<12} "
