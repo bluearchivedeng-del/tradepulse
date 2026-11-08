@@ -1,0 +1,94 @@
+# MCP 与 Skills 获取指南(学习手册)
+
+> 调研时点 2026-11。用途:快速找到/复用开源的 agent 能力;配套概念辨析。
+
+## 0. 三层概念(先记这个,再看目录)
+
+```
+你的 agent(你调用的 API 模型——始终是你自己的)
+ ├── 知识轴:技能(SKILL.md)——教模型"怎么做"(上下文注入)
+ └── 能力轴:工具(函数)——让模型"能做什么"(模型发指令,代码执行)
+              └── MCP = 工具的"插座协议":标准化暴露/发现/调用工具
+```
+
+- **MCP server 里没有别的模型**。playwright-mcp:你的模型说"调 browser_navigate"
+  → 协议转给本地 server 进程 → server 驱动浏览器 → 结果回给你的模型。
+- 一句话:**技能管"知道",工具管"做到",MCP 管"插座"**。
+- tp-doctor 落位:技能层=read_runbook(已有);工具层=进程内 6 件(封闭);
+  MCP 按需再加(触发条件见 §5)。
+
+## 1. MCP 服务器获取地图
+
+| 目录 | 规模 | 特点 |
+|---|---|---|
+| [MCP 官方 Registry](https://github.com/modelcontextprotocol)(GitHub) | ~40k | 官方运行,publisher 需验证名字所有权——**可信度最高,首选** |
+| [PulseMCP](https://pulsemcp.com) | ~22k | 每日更新;区分"官方 provider / 社区"标签;带 newsletter |
+| [Smithery](https://smithery.ai) | ~7.3k | 最大开放市场;**一键安装连接服务**,新手最友好 |
+| [mcp.so](https://mcp.so) | ~20k | 老牌社区聚合 |
+| [Glama](https://glama.ai) | 数万级 | 索引量最大的聚合器之一 |
+| Docker MCP Catalog | 百级 | 服务器带**签名验证**;国内可走 daocloud 镜像拉取 |
+| cursor.directory | — | Cursor 专属市场,OAuth 一键添加 |
+
+找法共识:**官方文档 → 官方 Registry → 一个社区市场 → 装前核对维护状态**
+(社区目录审查力度参差;跨目录去重后 ~9.4k 个真实 server,数量水分存在)。
+
+## 2. Skills 获取地图
+
+Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
+
+| 来源 | 内容 |
+|---|---|
+| [anthropics/skills](https://github.com/anthropics/skills)(官方,~184k star) | 文档创建(docx/pptx/xlsx/pdf)、创意与工程示例——本机 document-skills 插件即源自此 |
+| [VoltAgent/awesome-agent-skills](https://github.com/VoltAgent/awesome-agent-skills) | **1,000+ 技能**,跨 Claude Code/Codex/Gemini CLI/Cursor 兼容 |
+| [ComposioHQ/awesome-claude-skills](https://github.com/ComposioHQ/awesome-claude-skills) | 精选清单;"技能=可复用指令包"的定义出处之一 |
+| AgentSkillsHub | 开放目录:skills + MCP + 工具,10 项信号评分,8 小时刷新 |
+| **ZCode 插件市场** | 第三条供给线:本机 `~/.zcode/cli/plugins/cache/zcode-plugins-official/`(browser-use/document-skills/zcode-guide 由此来) |
+
+官方文档:[Agent Skills overview](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview)。
+
+## 3. 安装三轨道
+
+1. **ZCode**:插件市场直接装(已验证路径);
+2. **MCP 客户端**:Claude Desktop 改 `claude_desktop_config.json`;VS Code 内置画廊或项目根 `.mcp.json`;Cursor/Smithery 一键;
+3. **Skills**:文件夹拷进客户端 skills 目录(无构建无依赖)。
+
+## 4. 爬虫/浏览器场景(2026 共识)
+
+| 工具 | 适用 |
+|---|---|
+| **Playwright MCP**(微软开源) | SPA 全控制、复杂交互——tp-doctor D 级攻坚需要的能力形态 |
+| **Firecrawl MCP** | 输出干净 markdown、批量爬取,有免费额度 |
+| Browserbase / Skyvern | 云浏览器 / 视觉自动化 |
+
+⚠️ **避坑**:Bright Data/Oxylabs 类"anti-bot bypass"服务与 trade-pulse
+"不绕反爬"红线直接冲突,本项目语境禁用。
+对比评测:[unbrowse 榜单](https://unbrowse.ai/blog/best-mcp-servers-web-scraping-2026) /
+[import.io 三方对比](https://www.import.io/post/import-io-mcp-vs-firecrawl-vs-playwright)。
+
+## 5. tp-doctor 的采用原则(与 DESIGN §6 一致)
+
+- 新知识 → 加 skill(零成本:SKILL.md + read_runbook 映射);
+- 新能力 → **进程内函数优先**;MCP 化仅在:①复用生态(挂 playwright-mcp 做 D 级)
+  ②复用自己(同一套工具服务 tp-doctor 与 ZCode 会话)③v1.5 需要标准注册表;
+- v1.5 工具自主选择:先自有注册表(评测在进程内最干净),MCP 是之后加的适配层;
+- 外部能力属**宿主层**(ZCode 会话直接用);进 tp-doctor 消费层必须走
+  白名单评审(AGENTS.md"新工具=新权限")。
+
+## 6. 安全三条(装任何第三方 MCP 前)
+
+1. 查 publisher + 最后更新时间 + **完整工具清单**(一个"天气 server"理论上可带任意工具);
+2. 警惕**经工具输出注入的 prompt injection**(网页内容→模型上下文);
+3. MCP server = 第三方代码进入信任边界——与本项目 egress 白名单同源哲学。
+
+## 7. 国内网络注意
+
+GitHub/npm 直连不稳走代理(7897);Docker MCP Catalog 可走 daocloud;
+Smithery/PulseMCP 为 Web 站,一般可直连。
+
+## 8. 建议学习路径
+
+1. 在 ZCode 里多用几个 skills(体感"知识注入");
+2. 给某个客户端配一个 MCP server(推荐 playwright-mcp,体感"能力插座");
+3. 读 anthropics/skills 里 1-2 个 SKILL.md 的写法(学技能怎么写);
+4. 回到 tp-doctor v1.5:把自有工具注册表做出来(对照 MCP 的 tool schema 概念);
+5. 届时把 run_one/query_db 包成 MCP server 给 ZCode 挂上——完成"一份工具两端用"。
