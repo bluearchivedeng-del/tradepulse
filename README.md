@@ -10,6 +10,9 @@
 
 ## 快速开始(容器内,主机零污染)
 
+常用入口已 Makefile 化(`make test / batch / doctor-day / trace-up`),
+以下为等价的原始命令:
+
 ```bash
 cd tp-doctor
 docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(8 例全绿)

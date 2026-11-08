@@ -11,14 +11,15 @@ trade-pulse 的 AGENTS.md 对本项目无管辖,但红线(东财禁用/不绕反
 2. `docs/DESIGN.md` —— 设计决策(改设计先改这里)
 3. `docs/PROGRESS.md` —— 进度与待办(**每会话结束前更新**)
 
-## 运行(一切经 Docker,主机零依赖)
+## 运行(一切经 Docker,主机零依赖;常用入口已 Makefile 化)
 
 ```bash
 cd tp-doctor
-docker compose build                                   # 改依赖/代码入镜像时
-docker compose run --rm doctor python3 -m src.cli replay   # 判例回放(9 例必须全绿)
-docker compose run --rm doctor python3 -m src.cli batch --from-scan   # supervisor 并行批
-docker compose run --rm doctor python3 -m src.cli incidents            # 诊断历史
+make build          # 改依赖/代码入镜像时
+make test           # 收尾门槛:unit 33 例 + 判例回放 9 例
+make batch          # live 并行批(daily.log 断源)
+make doctor-day     # 日常档手动触发(=cron 11:30 行为)
+make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 ```
 
 ## 不可违反的约定
