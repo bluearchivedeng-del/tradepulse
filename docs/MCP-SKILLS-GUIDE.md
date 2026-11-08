@@ -34,6 +34,10 @@
 
 ### §1b 远程(URL 形态)server 的发现与菜单验收
 
+- **商店式体验的映射**:货架=Smithery/PulseMCP/Claude Connectors Directory;
+  商品页=server 详情(工具清单预览+传输类型+厂商链接);**价格页在厂商官网**
+  ("发现在店、成交在厂"——计费属底层服务,MCP 皮不代管);本地 stdio 开源
+  server 无价格概念(代码免费,算力自付);
 - **URL 第一来源 = 厂商官方文档**(远程 server 是托管服务,地址必在官网);
   聚合目录里用 PulseMCP 的 remote 过滤;勿抄二手转贴 URL(过期/钓鱼);
 - 已验证可用:GitHub `https://api.githubcopilot.com/mcp/`(PAT 鉴权)、
