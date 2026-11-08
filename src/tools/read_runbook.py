@@ -3,7 +3,7 @@
 三类知识,粒度递减:
   collectors_row(module)  速查表一行(源/端点/落表/特殊注意)——classify 必备
   docstring(module)       采集器模块 docstring(端点结构/解析坑/判例)——分级与提案依据
-  skill(name)             整份 SKILL.md 剧本(tp-collect 五步流程等)——needs_human 时给人看
+(HITL 人审门挂起中:原设整份 SKILL.md 的取用入口待门上线时再接,判例留档 DESIGN §5)
 """
 import re
 import sys
@@ -33,11 +33,6 @@ def docstring(module: str, max_chars: int = 2500) -> str:
     src = collector_path(module).read_text(encoding="utf-8")
     m = re.search(r'"""(.*?)"""', src, re.S)
     return (m.group(1) if m else "")[:max_chars].strip()
-
-
-def skill(skill_name: str, max_chars: int = 4000) -> str:
-    p = config.TP_ROOT / "skills" / skill_name / "SKILL.md"
-    return p.read_text(encoding="utf-8")[:max_chars]
 
 
 def collectors_row(module: str) -> str:

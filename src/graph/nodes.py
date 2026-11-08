@@ -194,13 +194,17 @@ def make_nodes(llm=None):
         ]
         text = "\n".join(lines)
         report_path = None
-        try:
-            config.ensure_dirs()
-            path = config.REPORTS / f"{time.strftime('%Y%m%d-%H%M%S')}-{inc.get('module')}.md"
-            path.write_text(text, encoding="utf-8")
-            report_path = path
-        except OSError:
-            pass
+        # 与 incident_store 同款防污染:离线回放(fixture/batch-replay/apply-replay)
+        # 不落报告文件——判例:评测一天刷 200+ 报告文件,真实运维史被噪音淹没
+        src = (inc.get("source") or "")
+        if not (src.startswith("fixture") or "replay_stdout" in inc):
+            try:
+                config.ensure_dirs()
+                path = config.REPORTS / f"{time.strftime('%Y%m%d-%H%M%S')}-{inc.get('module')}.md"
+                path.write_text(text, encoding="utf-8")
+                report_path = path
+            except OSError:
+                pass
         try:
             from ..tools import incident_store
             incident_store.record(incident=inc, final=state, report_path=str(report_path) if report_path else "")

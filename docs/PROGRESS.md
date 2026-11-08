@@ -1,5 +1,20 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-08(夜 V) · 全量整理:审计出两个真实缺陷 + 330MB 清理
+
+**审计发现并修复**
+- **报告噪音缺陷**:report 节点写文件无 fixture 过滤(事件入库有)——评测一天
+  刷 200+ 报告;修复=同款防污染守卫(replay 源不落盘),清 260 个噪音,
+  留 12(incidents.db 引用的 10 个审计链 + ATTENTION/daily);
+- **检查点虚耗**:评测一次性回放竟写 langgraph checkpoint;修复=run_fixture
+  checkpointer=False(单事件路径保留,人审门要用);
+- 删死代码 read_runbook.skill(HITL 挂起无调用方;DESIGN §5 留档注释)。
+
+**清理成果**:scratch 330MB→112KB(快照/工作区/adapter/检查点全再生件);
+docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验证**。
+
+**判例**:防污染守卫要做两处(入库+落盘)——只堵一处,另一处照样刷噪音。
+
 ## 2026-11-08(夜 IV) · tradenow 裁决 + 两大件挂起
 
 - **tradenow 停滞=误报**(用户裁决"比较延迟",2026-11-08):wto_monthly 容忍
