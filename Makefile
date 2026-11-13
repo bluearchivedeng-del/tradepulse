@@ -1,4 +1,4 @@
-.PHONY: build test unit eval eval-mock batch trace watchdog compare trace-up trace-down clean
+.PHONY: build test unit eval eval-mock batch watchdog compare trace-up trace-down doctor-day
 
 build:            ## 构建镜像(改依赖/代码入镜像时)
 	docker compose build

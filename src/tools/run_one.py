@@ -15,28 +15,42 @@ from pathlib import Path
 
 from .. import config
 
-# 与 trade-pulse run_one.py 的手写片段等价,但连接指向快照库
+# 与 trade-pulse main.py collect 的 _safe 调用等价(各腿独立隔离),但连接指向快照库。
+# 入口按模块分腿:ukrbonds 现役独腿 run_mi(EAVEX 周频 2026-11-11 停采删除)、
+# exportsales 周报+日度双腿——其余默认 run(conn, cfg)。
+ENTRIES = {
+    "ukrbonds": ("run_mi",),
+    "exportsales": ("run", "run_daily"),
+}
+
 _ADAPTER = '''\
 import json, sqlite3, sys
 sys.path.insert(0, {tp_root!r})
 import tp                                   # 装载器:懒加载,import 不触网
-module, db_path = sys.argv[1], sys.argv[2]
+module, db_path, entries = sys.argv[1], sys.argv[2], sys.argv[3:]
 cfg = json.load(open({tp_root!r} + "/config.json", encoding="utf-8"))
 conn = sqlite3.connect(db_path)
 mod = getattr(tp, module)
-try:
-    mod.run(conn, cfg)
-    print("[adapter] run() 完成")
-except Exception as e:
-    print(f"[adapter] FAIL {{type(e).__name__}}: {{e}}")
-    raise SystemExit(2)
-finally:
+failed = False
+for entry in entries or ["run"]:
+    fn = getattr(mod, entry, None)
+    if fn is None:
+        print(f"[adapter] {{module}} 无入口 {{entry}},跳过")
+        continue
     try:
-        print("[adapter] 各表新鲜度:")
-        for t, info in tp.db.table_freshness(conn).items():
-            print(f"  {{t:<22}} 最新 {{info['latest']}}  共 {{info['rows']}} 行")
-    finally:
-        conn.close()
+        fn(conn, cfg)
+        print(f"[adapter] {{entry}}() 完成")
+    except Exception as e:
+        print(f"[adapter] FAIL {{entry}} {{type(e).__name__}}: {{e}}")
+        failed = True
+if failed:
+    raise SystemExit(2)
+try:
+    print("[adapter] 各表新鲜度:")
+    for t, info in tp.db.table_freshness(conn).items():
+        print(f"  {{t:<22}} 最新 {{info['latest']}}  共 {{info['rows']}} 行")
+finally:
+    conn.close()
 '''
 
 
@@ -77,13 +91,19 @@ def run_collector(module: str, replay_stdout: str | None = None,
             env[k] = config.PROXY
 
     t0 = time.time()
+    cmd = [sys.executable, str(script), module, str(snap),
+           *ENTRIES.get(module, ("run",))]
     try:
-        proc = subprocess.run([sys.executable, str(script), module, str(snap)],
-                              capture_output=True, text=True, timeout=timeout, env=env)
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout, env=env)
         out, code = (proc.stdout + "\n" + proc.stderr), proc.returncode
     except subprocess.TimeoutExpired as e:
         out, code = (e.stdout or "") + f"\n[adapter] 超时 {timeout}s", -9
 
-    return {"ok": code == 0, "replayed": False, "exit_code": code,
+    # 退出码之外还看采集器失败标记:run_mi 首错即停是"打印『拉取失败』后
+    # 返回 0"的吞异常形态(2026-11-12 实测)——只认退出码会把腿失败误报成
+    # 复现成功,分级会错走 T_transient。
+    ok = code == 0 and "拉取失败" not in out
+    return {"ok": ok, "replayed": False, "exit_code": code,
             "tail": out[-3000:], "snapshot": str(snap),
             "duration_s": round(time.time() - t0, 1)}

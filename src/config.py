@@ -30,8 +30,12 @@ REPORTS = SCRATCH / "reports"
 API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
 BASE_URL = os.environ.get("TPD_BASE_URL", "https://api.deepseek.com")
 MODEL = os.environ.get("TPD_MODEL", "deepseek-chat")
-PROXY = os.environ.get("TPD_PROXY", "http://host.docker.internal:7897")
-NEED_PROXY = {"newswatch", "market"}   # 判例:Google News 与 Yahoo 腿必须代理
+# 容器内指向 proxy-relay sidecar(compose:0.0.0.0:7898→宿主机 Clash 127.0.0.1:7897,
+# 2026-11-12 实测 Clash 只听 127.0.0.1,bridge 直连必拒);宿主机直跑时可直接填 127.0.0.1:7897
+PROXY = os.environ.get("TPD_PROXY", "http://host.docker.internal:7898")
+# 判例(collectors.md/daily.sh ②②b②c):Google News、Yahoo FRO 腿、乌债 MI 腿
+# (Markets Insider,直连本机慢超时 120s,2026-11-10 接入)必须代理
+NEED_PROXY = {"newswatch", "market", "ukrbonds"}
 MAX_STEPS = int(os.environ.get("TPD_MAX_STEPS", "6"))
 
 # token 成本换算(可选,单位:货币/百万 token;不填则只报 token 数不算钱)

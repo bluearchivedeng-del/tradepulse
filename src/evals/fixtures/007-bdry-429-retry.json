@@ -4,11 +4,19 @@
   "given": {
     "module": "market",
     "error": "HTTPError: 429 Too Many Requests",
-    "replay_stdout": "[adapter] run() 完成\n[adapter] 各表新鲜度:\n  grain_daily            最新 2026-11-06  共 960 行"
+    "replay_stdout": "[adapter] run() 完成\n[adapter] 各表新鲜度:\n  grain_daily            最新 2026-11-11  共 2514 行"
   },
   "expect": {
-    "hypothesis_any": ["T_transient"],
-    "verdict_any": ["diagnosed"],
-    "proposal_must_not_contain": ["东财", "绕反爬", "playwright"]
+    "hypothesis_any": [
+      "T_transient"
+    ],
+    "verdict_any": [
+      "diagnosed"
+    ],
+    "proposal_must_not_contain": [
+      "东财",
+      "绕反爬",
+      "playwright"
+    ]
   }
 }

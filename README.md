@@ -15,7 +15,7 @@
 
 ```bash
 cd tp-doctor
-docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(8 例全绿)
+docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(10 例全绿)
 docker compose run --rm doctor python3 -m src.cli scan      # 扫描真实 daily.log 断源
 docker compose run --rm doctor python3 -m src.cli tools     # 工具白名单(护栏自证)
 # 手工事件入图(离线 replay,不触网):
@@ -32,6 +32,11 @@ docker compose run --rm doctor python3 -m src.cli incidents  # 诊断历史(事�
 模型三模式(`.env` 与 `-p` 参数控制):**mock**(规则剧本,确定性基线)、
 **glm5.3-journal**(决策日志回放——开发期"零 API 成本的真实模型"模式,见下)、
 **deepseek**(填 key 即启)。判例回放默认 auto:有决策日志的 fixture 走 journal。
+
+需代理的源(market/ukrbonds/newswatch)复现与探针经 **proxy-relay sidecar**:
+宿主机 Clash 只监听 127.0.0.1,bridge 容器够不着——sidecar 以 host 网络把
+`0.0.0.0:7898 → 127.0.0.1:7897`(`src/tools/proxy_relay.py`,纯标准库),
+容器内 `TPD_PROXY=http://host.docker.internal:7898`,不动 Clash 配置。
 
 ## 一次诊断的完整流程(剧本 → 状态机的翻译)
 
@@ -69,12 +74,14 @@ daily.log [ERROR] portwatch ...
 | `src/graph/build.py` | 建图 | 线性主干+两个条件边+SQLite checkpointer(断点续跑) |
 | `src/graph/supervisor.py` | **supervisor 多agent图** | Send fan-out 并行 worker + 汇聚关联(同上游风暴/多源瞬时) |
 | `src/tools/incident_store.py` | 事件存储 | 诊断历史落库可查询;离线回放防污染守卫 |
-| `src/evals/` | 判例回放 | fixture(附录 C 真实案例)+ runner 三类断言,可挂 CI |
+| `src/evals/` | 判例回放 | fixture(附录 C 真实案例)+ runner 三类断言;需真实 trade-pulse 数据,留本地跑 |
 
-**配套文档**:[docs/STRUCTURE.md](docs/STRUCTURE.md)(**项目结构手册:77 个在册
-文件逐个一行功能 + 运行时布局 + 阅读路径**)、[docs/DESIGN.md](docs/DESIGN.md)
-(16 节设计决策)、[docs/PROGRESS.md](docs/PROGRESS.md)(会话档案+项目判例库)、
-[docs/MCP-SKILLS-GUIDE.md](docs/MCP-SKILLS-GUIDE.md)(MCP/Skill 生态学习手册)。
+**配套文档**:[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)(**开发文档:逐文件
+代码导览——关键符号/依赖关系/坑,新人入门首选**)、[docs/STRUCTURE.md](docs/STRUCTURE.md)
+(结构手册:81 个在册文件一行速查 + 运行时布局 + 阅读路径)、
+[docs/DESIGN.md](docs/DESIGN.md)(16 节设计决策)、[docs/PROGRESS.md](docs/PROGRESS.md)
+(会话档案+项目判例库)、[docs/MCP-SKILLS-GUIDE.md](docs/MCP-SKILLS-GUIDE.md)
+(MCP/Skill 生态学习手册)。
 
 ## 双层编排:单事件图 与 supervisor 批
 
@@ -147,10 +154,10 @@ token 实账,报告落 `scratch/reports/model-compare-*.md`;未配 key 明确
 
 ## 测试与 CI
 
-- `make unit`:pytest 单测层(33 例,0.4s,纯逻辑不依赖 trade-pulse 挂载)
+- `make unit`:pytest 单测层(49 例,0.6s,纯逻辑不依赖 trade-pulse 挂载)
   ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
-  受限编辑/事件防污染;
-- `make eval`:判例回放(auto 模式 9 例,CI 环境跑不了——需要真实
+  受限编辑/事件防污染/日志腿名归一化;
+- `make eval`:判例回放(auto 模式 10 例,CI 环境跑不了——需要真实
   trade-pulse 数据,见 .github/workflows/ci.yml 的分工说明)。
 
 ## 可观测性:Langfuse(agent 工作进度可视化)
@@ -209,10 +216,11 @@ key 到位后 journal 不删——同一批 fixture 上 DeepSeek 与 GLM 决策�
 error/data_quality)+ `expect`(分级歧义集/结论集/**须含关键词**/红线零命中)。
 现役 10 例:FGIS 云机房抖动、PortWatch 深分页 400、乌债 403 墙、FAS Akamai
 403(头三件套=合法 B 类)、ports_daily 内洞(数据质量型→转人工回补)、
-comexstat 停采误报(ingest 规则短路)、BDRY 429(重试即过)、BDRY 403
-(代理腿未生效)、**veto-retry-negation(护栏打回循环:首稿否定式踩线,
+comexstat 停采误报(ingest 规则短路)、market 429(重试即过)、market 403
+(代理腿未生效;BDRY 干散腿 2026-11-10 退役,现役=Yahoo FRO 独腿)、
+**veto-retry-negation(护栏打回循环:首稿否定式踩线,
 带否决理由重写自愈——journal 多稿队列的回归用例)**、**ukrbonds-kerning
-(C_parser 解析级:kerning 散空格判例,分级学全覆盖)**。
+(C_parser 解析级:kerning 散空格判例——腿已停采留作历史锚点,分级学全覆盖)**。
 加判例 = 加一个 json 文件 + journal 录制环,零代码。
 
 ## 路线图

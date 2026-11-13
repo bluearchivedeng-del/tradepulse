@@ -70,8 +70,7 @@ _SESSION = {"id": None}
 def _session():
     """批内全部事件共用一个 session_id——Langfuse session 视图=本批工作进度。"""
     if _SESSION["id"] is None:
-        import time as _t
-        _SESSION["id"] = f"batch:{_t.strftime('%Y%m%d-%H%M%S')}"
+        _SESSION["id"] = f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
     return _SESSION["id"]
 
 

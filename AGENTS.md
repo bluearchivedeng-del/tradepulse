@@ -8,15 +8,17 @@ trade-pulse 的 AGENTS.md 对本项目无管辖,但红线(东财禁用/不绕反
 ## 新会话开工前必读(按序)
 
 1. `README.md` —— 全项目主文档(架构/目录导览/安全模型/双模型模式)
-2. `docs/DESIGN.md` —— 设计决策(改设计先改这里)
-3. `docs/PROGRESS.md` —— 进度与待办(**每会话结束前更新**)
+2. `docs/DEVELOPMENT.md` —— 逐文件开发文档(关键符号/依赖/坑;"我想改 X"
+   落点速查在其 §3.3)
+3. `docs/DESIGN.md` —— 设计决策(改设计先改这里)
+4. `docs/PROGRESS.md` —— 进度与待办(**每会话结束前更新**)
 
 ## 运行(一切经 Docker,主机零依赖;常用入口已 Makefile 化)
 
 ```bash
 cd tp-doctor
 make build          # 改依赖/代码入镜像时
-make test           # 收尾门槛:unit 43 例 + 判例回放 10 例
+make test           # 收尾门槛:unit 49 例 + 判例回放 10 例
 make batch          # live 并行批(daily.log 断源)
 make doctor-day     # 日常档手动触发(=cron 11:30 行为)
 make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
@@ -43,6 +45,6 @@ make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 
 ## 会话收尾规则
 
-1. `make test`(unit 43 例 + 判例回放 10 例)全绿;
+1. `make test`(unit 49 例 + 判例回放 10 例)全绿;
 2. 更新 `docs/PROGRESS.md`;
 3. 提醒用户 commit(代理不主动提交)。

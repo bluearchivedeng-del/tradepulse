@@ -1,0 +1,74 @@
+"""read_log:腿名归一化(main.py _safe 腿名→装载名)+ daily.sh 补跑失败行识别
++ 行日期(daily.log 不轮转,旧行重扫会污染复发统计)。"""
+import time
+from pathlib import Path
+
+from src.tools.read_log import scan
+
+
+def _log(tmp_path: Path, text: str) -> Path:
+    p = tmp_path / "daily.log"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_leg_suffix_normalized(tmp_path):
+    """main.py collect 现役腿名:ukrbonds-mi(连字符)与 esrdaily(无分隔)→ 装载名。"""
+    p = _log(tmp_path, "\n".join([
+        "[ERROR] ukrbonds-mi 采集失败,跳过: HTTP Error 403: Forbidden",
+        "[ERROR] esrdaily 采集失败,跳过: HTTP Error 429",
+        "[ERROR] portwatch 采集失败,跳过: HTTP Error 500",
+    ]))
+    mods = {e["module"] for e in scan(path=p)}
+    assert mods == {"ukrbonds", "exportsales", "portwatch"}
+
+
+def test_same_module_keeps_latest(tmp_path):
+    p = _log(tmp_path, "\n".join([
+        "[ERROR] ukrbonds-mi 采集失败,跳过: HTTP Error 403",
+        "===== 2026-11-12 10:30:00 本地日常采集开始 =====",
+        "[ERROR] ukrbonds-mi 采集失败,跳过: HTTP Error 503",
+    ]))
+    out = scan(path=p)
+    assert len(out) == 1 and "503" in out[0]["error"]
+
+
+def test_daily_sh_proxy_leg_failure(tmp_path):
+    """daily.sh ②②b②c 代理补跑失败行(Clash 未开形态)——代理腿断源信号。"""
+    p = _log(tmp_path, "\n".join([
+        "===== 2026-11-12 10:30:00 本地日常采集开始 =====",
+        "[daily] newswatch 代理补跑失败(Clash 未开?),跳过",
+        "[daily] market 代理补跑失败(Clash 未开?),跳过",
+        "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过",
+    ]))
+    out = {e["module"]: e["error"] for e in scan(path=p)}
+    assert set(out) == {"newswatch", "market", "ukrbonds"}
+    assert all("代理补跑失败" in e for e in out.values())
+
+
+def test_marker_and_success_lines_ignored(tmp_path):
+    p = _log(tmp_path, "\n".join([
+        "===== 2026-11-12 10:30:00 本地日常采集开始 =====",
+        "== USDA PSD 供需平衡 ==",
+        "[backup] db-20261112.gz(20480 KB)",
+    ]))
+    assert scan(path=p) == []
+
+
+def test_line_date_and_today_only(tmp_path):
+    """旧行(daily.log 不轮转)不进日常档:11-06 的 429 旧行曾连记 5 天『惯犯』。"""
+    today = time.strftime("%Y-%m-%d")
+    p = _log(tmp_path, "\n".join([
+        "[ERROR] portwatch 采集失败,跳过: HTTP 429(无段标记=更早的历史行)",
+        "===== 2026-11-07 10:30:00 本地日常采集开始 =====",
+        "[ERROR] tradenow 采集失败,跳过: HTTP 429(11-07 旧行)",
+        f"===== {today} 14:05:37 本地日常采集开始 =====",
+        "[ERROR] ukrbonds-mi 采集失败,跳过: HTTP 403(今日新失败)",
+        "===== 2026-11-12 14:20:24 完成 =====",
+    ]))
+    all_hits = {h["module"]: h for h in scan(path=p)}
+    assert all_hits["portwatch"]["line_date"] is None       # 段标记前=无日期
+    assert all_hits["tradenow"]["line_date"] == "2026-11-07"
+    assert all_hits["ukrbonds"]["line_date"] == today
+    today_hits = scan(path=p, today_only=True)
+    assert [h["module"] for h in today_hits] == ["ukrbonds"]

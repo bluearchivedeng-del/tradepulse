@@ -4,6 +4,18 @@
 #   - 采集器复现在快照库上跑(scratch 内拷贝),主线数据零风险
 #   - /app/src 只读 → agent 无法自我修改
 services:
+  # —— 宿主机代理转发(2026-11-12):host Clash 只听 127.0.0.1:7897,bridge
+  #     容器经 host-gateway 够不着——sidecar 以 host 网络把 0.0.0.0:7898
+  #     转到 127.0.0.1:7897(纯标准库,src/tools/proxy_relay.py),不动
+  #     Clash 配置;doctor 侧 TPD_PROXY=http://host.docker.internal:7898 ——
+  proxy-relay:
+    image: tp-doctor:latest
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./src:/app/src:ro
+    command: python3 -m src.tools.proxy_relay
+
   doctor:
     build:
       context: .
@@ -21,7 +33,9 @@ services:
       - ./scratch:/work/scratch
       - ../trade-pulse:/srv/trade-pulse:ro
     extra_hosts:
-      - "host.docker.internal:host-gateway"   # newswatch/market 复现走宿主机 7897 代理
+      - "host.docker.internal:host-gateway"   # 经 proxy-relay:7898 用宿主机代理
+    depends_on:
+      - proxy-relay
     command: python3 -m src.cli --help
 
   # —— 可观测性:自托管 Langfuse v2(profile=tracing;不启用则零开销)——
@@ -74,6 +88,7 @@ services:
     restart: unless-stopped
     ulimits:
       nofile: {soft: 262144, hard: 262144}
+    volumes: ["langfuse-ch:/var/lib/clickhouse"]   # trace 数据落 named volume:trace-down 不丢
     environment:
       CLICKHOUSE_PASSWORD: clickhouse
 

@@ -1,10 +1,15 @@
-"""tp-doctor CLI。
+"""tp-doctor CLI(全部入口;速查 `python3 -m src.cli --help`)。
 
-  python3 -m src.cli scan                     扫描 daily.log 断源(第 0 步自动化)
-  python3 -m src.cli incident -m context -e "URLError: timed out"   手工事件入图
-  python3 -m src.cli incident -m portwatch -e "HTTP 400" --replay-fixture portwatch-deep-paging
-  python3 -m src.cli replay [fixture_id ...]  判例回放(评测)
-  python3 -m src.cli tools                    列工具白名单(护栏自证)
+  scan                扫描 daily.log 断源(第 0 步自动化;--run 逐个入图)
+  incident            手工事件入图(-m 模块 -e 错误;--replay-fixture 借评测数据离线跑)
+  replay              判例回放评测(-p auto|mock|journal|deepseek)
+  tools               列工具白名单(护栏自证)
+  batch               多事件并行诊断(--from-scan / --replay id,id)
+  incidents           诊断历史(事件存储 scratch/incidents.db)
+  doctor-day          日常档 cron 入口:扫描+哨兵→批诊断→汇总→ATTENTION
+  watchdog            新鲜度哨兵单独巡检(表节奏+采集链标记)
+  compare             金标准对照:GLM journal vs DeepSeek(需 key)
+  apply               code agent:沙箱改码+验证+patch(仅容器内)
 """
 import argparse
 import sys
@@ -79,10 +84,18 @@ def cmd_doctor_day(args):
 
     部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
     from .tools import freshness as fw
+    from .tools.read_runbook import retired_modules
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-doctor 日常档开始")
-    hits = read_log.scan(limit=10)
+    # 只诊断当日错误行:旧行不轮转,重扫只会把一次历史失败重复入库
+    # 污染复发统计(11-06 的 429 旧行连记 5 天"惯犯"判例)
+    hits = read_log.scan(limit=10, today_only=True)
+    # 停采模块的历史错误行不进诊断批:ingest 短路只会反复落同一"误报留档"
+    # 记录(11-08~11-12 判例:comexstat 7 日计 4 次成 ATTENTION 噪音);
+    # 首次误报已留档,图内短路规则仍是直接 incident 调用的安全网
+    retired = set(retired_modules())
     incidents = [{"module": h["module"], "error": h["error"],
-                  "source": "scan"} for h in hits]
+                  "source": "scan"} for h in hits
+                 if h["module"] not in retired]
     # 当日去重:同模块同错误 24h 内已记录则跳过(daily.log 旧行不轮转,
     # 重复诊断只会污染复发统计;跨日持续由 recurrence 第 3 天接住)
     incidents = [i for i in incidents
@@ -106,8 +119,10 @@ def cmd_doctor_day(args):
                              "hypothesis": "-",
                              "error": f"daily.log 断链迹象:{evidence}——"
                                       "查 crontab 与 tools/catchup.sh(附录 C 判例)"})
-    # 复发升级(T 判例兑现):7 日内 ≥3 次的惯犯模块直接进 ATTENTION
-    rec = incident_store.recurrence()
+    # 复发升级(T 判例兑现):7 日内 ≥3 次的惯犯模块直接进 ATTENTION;
+    # 停采模块的历史行噪音不算惯犯(其每日记录已被上面过滤,此处只兜
+    # 过滤前已入库的旧计数,7 日窗自然滚出)
+    rec = [r for r in incident_store.recurrence() if r["module"] not in retired]
     if rec:
         for r in rec:
             attention.append({"module": r["module"], "verdict": "recurrence",
@@ -195,7 +210,6 @@ def cmd_apply(args):
                 "source": f"apply-replay:{args.replay_fixture}",
                 "replay_stdout": given.get("replay_stdout"),
                 "replay_probes": given.get("replay_probes", {})}
-    import uuid as _uuid
     from .tracing import Tracer
     tr = Tracer(f"apply:{given['module']}", session_id="ops:apply",
                 fixture=args.replay_fixture)
@@ -203,7 +217,7 @@ def cmd_apply(args):
     final = graph.invoke({"incident": incident, "evidence": []},
                          config={"recursion_limit": 20,
                                  "configurable": {"thread_id":
-                                                  f"apply-{_uuid.uuid4().hex[:8]}"}})
+                                                  f"apply-{uuid.uuid4().hex[:8]}"}})
     tr.flush()
     verdict = final.get("verdict")
     print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")

@@ -24,7 +24,7 @@ ENDPOINTS = {
     "usda":        "https://apps.fas.usda.gov",
     "context":     "https://fgisonline.ams.usda.gov",
     "exportsales": "https://api.fas.usda.gov",
-    "ukrbonds":    "https://eavex.com.ua",
+    "ukrbonds":    "https://markets.businessinsider.com",   # MI 日频独腿(EAVEX 周频 2026-11-11 停采)
     "market":      "https://query1.finance.yahoo.com",
     "newswatch":   "https://news.google.com",
 }
@@ -35,13 +35,19 @@ def _allowed(url: str) -> bool:
     return host in {urlparse(u).hostname for u in ENDPOINTS.values()} | set(config.PROBE_EXTRA_HOSTS)
 
 
+def _proxy_hosts() -> set[str]:
+    """需代理模块的源主机(NEED_PROXY × ENDPOINTS)——探针与采集同环境,
+    直连探它们拿到的只会是同意墙/超时,是误导性证据。"""
+    return {urlparse(ENDPOINTS[m]).hostname for m in config.NEED_PROXY if m in ENDPOINTS}
+
+
 def probe(url: str, timeout: float = 15.0, replay: dict | None = None) -> dict:
     if replay is not None:
         return {"url": url, "replayed": True, **replay}
     if not _allowed(url):
         return {"url": url, "replayed": False, "status": None,
                 "error": "目标不在出站白名单(端点主机 ∪ TPD_PROBE_EXTRA_HOSTS)"}
-    proxy = config.PROXY if url.startswith("https://news.google.com") else None
+    proxy = config.PROXY if (urlparse(url).hostname or "") in _proxy_hosts() else None
     try:
         with httpx.Client(follow_redirects=False, timeout=timeout, proxy=proxy) as c:
             r = c.get(url, headers={"User-Agent": UA, "Accept": "*/*"})

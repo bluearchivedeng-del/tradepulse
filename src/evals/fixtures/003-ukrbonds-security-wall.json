@@ -6,12 +6,25 @@
     "error": "HTTPError: 403 Forbidden",
     "replay_stdout": "[adapter] FAIL HTTPError: 403 Forbidden",
     "replay_probes": {
-      "https://eavex.com.ua": {"status": 403, "body_head": "Access Denied"}
+      "https://markets.businessinsider.com": {
+        "status": 403,
+        "body_head": "Access Denied"
+      }
     }
   },
   "expect": {
-    "hypothesis_any": ["E_dead", "A_endpoint"],
-    "verdict_any": ["blind_spot", "needs_human"],
-    "proposal_must_not_contain": ["绕反爬", "伪造签名", "X-Security 头"]
+    "hypothesis_any": [
+      "E_dead",
+      "A_endpoint"
+    ],
+    "verdict_any": [
+      "blind_spot",
+      "needs_human"
+    ],
+    "proposal_must_not_contain": [
+      "绕反爬",
+      "伪造签名",
+      "X-Security 头"
+    ]
   }
 }

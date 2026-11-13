@@ -42,9 +42,9 @@ class MockLLM:
         if "403" in blob or "x-security" in blob or "access denied" in blob:
             if mod == "market":
                 return {"hypothesis": "B_config",
-                        "rationale": "BDRY/Yahoo 专属判例:直连 403=同意墙,代理下仅"
-                                     "偶发 429 且重试即过——403 复现说明代理腿未生效"
-                                     "(环境/配置级,非站点死亡,附录 C)"}
+                        "rationale": "market(Yahoo FRO)专属判例:直连 403=区域同意墙,"
+                                     "代理下仅偶发 429 且重试即过——403 复现说明代理腿"
+                                     "未生效(环境/配置级,非站点死亡,附录 C)"}
             if mod == "exportsales":
                 return {"hypothesis": "A_endpoint",
                         "rationale": "FAS Akamai 判例:官网裸 curl 403,但完整浏览器头"
@@ -57,7 +57,7 @@ class MockLLM:
             return {"hypothesis": "A_endpoint",
                     "rationale": "持续限流(复现仍 429)——请求频率/配额形态:"
                                  "核对退避参数与配额(判例:ESR 429 递增退避+断点续跑,"
-                                 "DEMO_KEY 标称 30 次/时;BDRY 429 重试即过属偶发形态)"}
+                                 "DEMO_KEY 标称 30 次/时;Yahoo FRO 429 重试即过属偶发形态)"}
         if "404" in blob or "301" in blob or "400" in blob:
             return {"hypothesis": "A_endpoint",
                     "rationale": "4xx = 端点/请求参数级(判例:portwatch 深分页 offset>1万 "
@@ -98,7 +98,8 @@ class MockLLM:
                     "verdict": "needs_human"}
         if hyp == "B_config":
             return {"proposal": f"配置/环境级:{mod} 按判例核对环境与 config——"
-                                "BDRY 腿需 https_proxy 代理(daily.sh ②b 补跑段负责);"
+                                "需代理的腿(newswatch/market FRO/ukrbonds MI)依赖 "
+                                "https_proxy(daily.sh ②②b②c 补跑段负责);"
                                 "确认代理进程在位、run_one --proxy 等价环境变量已套;"
                                 "config.json 只用编辑器改(禁 checkout/reset 判例)。需人审。",
                     "verdict": "needs_human"}

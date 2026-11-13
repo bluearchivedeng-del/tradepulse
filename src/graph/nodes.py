@@ -105,7 +105,8 @@ def make_nodes(llm=None):
             r = http_probe.probe(url, replay=probes.get(url))
             if r.get("status") == 403:
                 ev.append(f"[探针] {url} 直连 403——符合『同意墙』判例形态"
-                          "(BDRY:直连 403/代理下偶发 429),支持代理腿未生效判断")
+                          "(market FRO/ukrbonds MI:直连 403、代理下偶发 429),"
+                          "支持代理腿未生效判断")
             else:
                 ev.append("[取证] 配置级:对照 config.json 对应节与 docstring 声明的"
                           " id/行号/列名(只读比对,修改需人审)")

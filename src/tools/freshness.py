@@ -4,7 +4,7 @@
 两层检测:
   ① 表级节奏:现役表最新值 vs 预期节奏(collectors.md:海峡/港口日更滞后
      8-10 天、周源周一/周四发布、tradenow 月度全量、psd_vintage 月快照、
-     BDRY 交易日)。超龄 → 生成 kind=data_quality 事件喂进现有诊断图
+     FRO/乌债 MI 交易日)。超龄 → 生成 kind=data_quality 事件喂进现有诊断图
      (内洞判例已铺好 data_quality 通道)。
   ② 链级标记:当日 daily.log 是否有「本地日常采集开始」行(判例原文),
      以 mtime=今日 + 尾部含标记行判定——行内无日期戳,靠 mtime 锚定。
@@ -17,8 +17,10 @@ import re
 
 from .. import config
 
-# 表 → (装载模块, 最大容忍天数)。冻结表(freight_daily)与无日历键表
-# (psd_annual 营销年,由同源 psd_vintage 覆盖)不列。
+# 表 → (装载模块, 最大容忍天数)。已清库表(freight_daily 2026-11-12 整表
+# 删除,BDI 族系东财禁源)与无日历键表(psd_annual 营销年,由同源 psd_vintage
+# 覆盖)不列;bond_daily 现役=MI 交易日收盘(EAVEX 周频腿 2026-11-11 停采)、
+# grain_daily 现役=仅 FRO(BDRY 干散腿 2026-11-10 退役)。
 CADENCE = {
     "chokepoints_daily": ("portwatch", 14),
     "ports_daily": ("portwatch", 14),
@@ -29,7 +31,11 @@ CADENCE = {
     "news_event": ("newswatch", 4),
     "psd_vintage": ("usda", 40),
     "fgis_weekly": ("context", 10),
-    "esr_weekly": ("exportsales", 10),
+    # ESR 周报源发布停滞形态(2026-11-12 核实):采集链健康——每日 API 正常
+    # 写入 343 行 upsert、key 有效、esr_daily 公告照发,但最新周停在第 43 周
+    # (2026-10-29)——源侧没发新周报,非断链。容忍放宽到 3 期(21 天),
+    # 连续漏三期才报;源恢复后可回调(tradenow 90 天裁决同款先例)
+    "esr_weekly": ("exportsales", 21),
     "esr_daily": ("exportsales", 14),
     "bond_daily": ("ukrbonds", 10),
 }

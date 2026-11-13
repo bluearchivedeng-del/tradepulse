@@ -13,8 +13,6 @@ Langfuse UI 的 session 视图即"这一批断源的完整工作进度"。
 import json
 import os
 
-from . import config
-
 _LF = "unset"   # unset | client | False(不可用)
 
 

@@ -27,3 +27,9 @@ def test_purge_and_backup():
     assert veto("跑 purge 清库")[0]
     assert veto("rm -rf scratch/")[0]
     assert veto("快照存到 data/backup")[0]
+
+
+def test_eastmoney_family_cleared_tables():
+    """东财禁源清库族(2026-11-12 freight_daily 整表清库裁决)——提案引回即拦。"""
+    assert veto("恢复 freight_daily 表以补 BDI 序列")[0]
+    assert veto("接 HARPEX 运价源")[0]

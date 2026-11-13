@@ -13,6 +13,7 @@ import sys
 import uuid
 from pathlib import Path
 
+from .. import config
 from ..graph.build import build_graph
 from ..llm.journal_llm import JournalLLM, PendingDecision, journal_exists
 from ..llm.mock_llm import MockLLM

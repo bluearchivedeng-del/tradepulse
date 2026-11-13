@@ -1,5 +1,125 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-13 · 全量巡检+开发文档(逐文件导览)
+
+**背景**:用户要求①逐文件检查清理遗留内容 ②写新人可凭代码掌握每个文件的开发文档。
+
+**全量巡检(81 文件逐个读)+ 清理 10 处**
+- **真缺陷**:`evals/runner.py` main 用 `config.mode()` 但从未 import——
+  `replay -p deepseek` 无 key 时 NameError 崩溃(而非设计的"明确拒绝");
+  修复后验证:输出拒绝文案 + 退出码 2;
+- 死代码:tracing.py 未使用的 `from . import config`;cli.py cmd_apply 与
+  supervisor._session 的函数内重复 import(模块顶已有);
+- 配置遗留:Makefile .PHONY 含幽灵目标 trace/clean 且漏 doctor-day;
+  compose 声明的 `langfuse-ch` 卷从未挂载——clickhouse 无卷,trace 数据
+  重启即失,与 trace-down 注释"数据不丢"矛盾(已挂 `/var/lib/clickhouse`);
+  .env.example TPD_PROXY 仍写旧端口 7897(架构已 7898 经 proxy-relay);
+- 文档失真:cli.py docstring 只列 4 子命令(实 10);README"auto 模式 9 例"
+  (实 10)、evals 表"可挂 CI"(实留本地);STRUCTURE journals 8 件(实 9)、
+  总数 78(工作树 81)。
+- 非遗留的疑点核实后不动:DESIGN 缺 §10/§14 编号(git 全历史从未存在,
+  系编号跳跃非删除残留);state.py 的 VERDICTS re-export(成对 API 面约定)。
+
+**新增 `docs/DEVELOPMENT.md`(约 400 行)**
+- §0 全局观(数据流/六节点图/supervisor/三模式/安全四层/目录树)→
+  §1 逐文件精讲(全部 81 文件:关键符号/依赖关系/坑,含 10 fixture 与
+  13 journal 逐个一句话)→ §2 机制深潜×5(journal 录制环/打回循环/
+  防污染两处/worker 并发/三处预算)→ §3 实操(加判例四步/"我想改 X
+  去哪"速查表/scratch 布局/收尾门槛);
+- README 配套文档、STRUCTURE(docs 5 件+阅读路径)、AGENTS 必读序均已挂链。
+
+**回归**:unit 49 + 回放 auto 10/10 + mock 10/10;deepseek 无 key 拒绝路径
+文案与退出码验证;scratch 零残留。
+
+**判例**:①声明的 named volume 不挂载=降级承诺悬空——"数据不丢"注释对
+无卷服务是空话,巡检要看 volumes 是否真被引用;②例数/端口号类文档失真
+最易积累(本次 9→10、8→9、78→81、7897→7898 同批抓出四处)——写文档时
+带具体数字,就要接受数字过期时它是第一批撒谎的;③函数内重复 import 模块
+级名字是无感的死代码,静态扫描(定义零引用/import 后零出现)比人眼可靠。
+
+## 2026-11-12(午后) · esr 裁决落地/容器代理打通/日常档噪音根治
+
+**esr_weekly 停滞=源停发非断链(用户裁决"数据在库")**
+- 核实(直接拿 trade-pulse 数据):daily.log 连续两日"[exportsales] 写入 343 行"
+  + live 复现同形——API/key/采集全健康,但最新周停在第 43 周(2026-10-29),
+  esr_daily 公告照发 → USDA 源侧没发新周报;
+- 处置:watchdog 事件先入库留档(#17 needs_human,诚实记录),再容忍 10→21 天
+  (漏三期才报,tradenow 90 天裁决同款先例;源恢复可回调)。
+
+**容器用宿主机代理:proxy-relay sidecar(通)**
+- 根因:`ss` 证实 Clash 只监听 127.0.0.1:7897,bridge 容器经 host-gateway
+  必 Connection refused;docker.io 又拉不了 socat 镜像(minio 判例同款环境);
+- 方案:`src/tools/proxy_relay.py`(纯标准库 TCP 直通,0.0.0.0:7898→127.0.0.1:7897)
+  以 `network_mode: host` sidecar 跑在本镜像里;doctor depends_on 它;
+  `.env` TPD_PROXY 固化了旧 7897 端口是最后一环(实测 urllib 经 7898 → 200);
+- 端到端验证:ukrbonds live 复现 10.1s 真拉 4 只债(ok=True 是真成功)。
+
+**日常档噪音根治(两处)**
+- **旧行重扫**:daily.log 不轮转,11-07 的 429 旧行每天被重扫重录,
+  portwatch/tradenow 连记 5 天"惯犯"而每日单跑其实已恢复——修=read_log
+  行日期标注(`=====` 段标记)+ doctor-day `today_only=True`;
+- **停采模块复发榜**:comexstat 7 日计 4 次进 ATTENTION,与 ingest 短路的
+  "无需修复"结论自相矛盾——修=doctor-day 诊断批滤停采模块+复发榜兜底过滤
+  (图内短路规则保留,是直接 incident 调用的安全网)。
+
+**cron 断链真相**:不是 crontab 坏——机器上午不在运行(11-09 全天无、
+10~12 日 14:00 才开机,trade-pulse 自己的 10:30 档同样错过、@reboot
+catchup 在补)。沿袭该先例给 tp-doctor 加了 @reboot 补跑行(sleep 120)。
+
+**清档**:AGENTS/README/STRUCTURE 例数同步(49 例/79 文件/15 红线/
+tools 9 件)、DESIGN §4 快照体积改实数、tools 包 docstring 澄清
+proxy_relay 不在白名单、README 补 proxy-relay 说明。
+
+**回归**:unit 49 + 三模式 10/10×3;doctor-day 复跑安静(仅剩修复前
+已入库的冻结复发计数,7 日窗自然滚出);scratch 零残留。
+
+**判例**:①"复现成功"契约要认采集器的吞异常形态(退出码+『拉取失败』
+标记双认);②不轮转日志的"复发"必须带行日期,否则一次历史失败会被
+计数成惯犯;③主机代理只听 127.0.0.1 时,host 网络 sidecar 转发是不动
+用户代理配置的最小侵入解。
+
+## 2026-11-12 · 对齐 trade-pulse 重构收尾(EAVEX/BDRY 退役、freight 清库)
+
+**背景**:trade-pulse「代码随技能存放」重构后连发三次退役裁决——EAVEX 周频腿
+2026-11-11 停采删除(ukrbonds 现役独腿=run_mi/Markets Insider,需代理)、
+BDRY 干散腿 2026-11-10 退役+11-12 序列清出(market 现役=Yahoo FRO 独腿)、
+freight_daily 2026-11-12 整表清库(东财禁源族)。本次把 tp-doctor 全链对齐。
+
+**代码对齐(硬破坏三处 + 语义若干)**
+- **run_one 多腿入口**:ukrbonds 无 run() 只有 run_mi()(adapter 原先必崩
+  AttributeError)——ENTRIES 按模块分腿(ukrbonds→run_mi、exportsales→
+  run+run_daily,与 main.py collect _safe 等价);**『拉取失败』标记判定**:
+  run_mi 首错即停是"打印失败返回 0"的吞异常形态,只认退出码会把腿失败
+  误报成复现成功→错走 T_transient(实测抓到);
+- **read_log 腿名归一化**:main.py _safe 现役腿名 ukrbonds-mi/esrdaily
+  连字符/无分隔两种形态旧正则都漏——归一化到装载名;新增 daily.sh
+  ②②b②c 代理补跑失败行识别(Clash 未开=代理腿断源信号);
+- **探针对齐**:ENDPOINTS ukrbonds eavex.com.ua→markets.businessinsider.com;
+  代理从"news.google.com 特判"改为 NEED_PROXY 主机集(market/ukrbonds 同环境,
+  直连探它们只会拿到同意墙/慢超时的误导证据);NEED_PROXY + ukrbonds;
+- guardrails +BDI/HARPEX/freight_daily 三词(东财禁源清库族,2026-11-12
+  用户裁决代码化);mock/nodes/freshness 的 BDRY 措辞全部换 market FRO 语境。
+
+**journal 重录 ×4**(003/007/009/010:payload 里的 docstring/速查行已换新,
+旧决策全引 EAVEX/BDRY 时代语境)——按录制-回放环走:删→replay 落 pending→
+对着新 payload 写。010 kerning 判例**留作历史锚点**(腿已停采,决策明示
+"优先怀疑已退役路径误接线");007 复现输出换真实库数字(2514 行 FRO)。
+fixtures 探针 key 随 ENDPOINTS 同步换主机(不同步=回放真触网)。
+
+**live 验证时抓到两个环境事实(→ 均已在本日午后档处置,见上)**
+- **esr_weekly 停滞**:最新 2026-10-29(14 天>容忍 10,ESR 周四发布已漏两期,
+  esr_daily 却新鲜)——哨兵真发现,建议触发一次 exportsales 诊断核实;
+- **容器内代理不可达**:主机 Clash(127.0.0.1:7897)curl 200,容器到
+  host.docker.internal:7897 与 172.17.0.1:7897 均 Connection refused
+  (疑 Clash 只听 127.0.0.1)——market/ukrbonds 的沙箱内复现/探针必失败。
+  修法=Clash 开允许局域网(0.0.0.0)即可,TPD_PROXY 已指向 host.docker.internal。
+
+**回归**:单测 43→48(read_log×4+guardrails 东财清库族×1);回放三模式
+10/10×3;scan/watchdog 真数据走通;ukrbonds live 复现 ok=False(诚实判定)。
+
+**判例**:trade-pulse 的采集器吞异常形态(打印失败返回 0)会穿透 tp-doctor
+的"退出码=成败"契约——复现判定要退出码+失败标记双认。
+
 ## 2026-11-08(夜 V) · 全量整理:审计出两个真实缺陷 + 330MB 清理
 
 **审计发现并修复**

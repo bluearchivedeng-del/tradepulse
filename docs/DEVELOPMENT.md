@@ -1,0 +1,599 @@
+# tp-doctor 开发文档 —— 逐文件代码导览
+
+> 文档分工:[README](../README.md)=是什么 / [DESIGN](DESIGN.md)=为什么这样设计 /
+> [STRUCTURE](STRUCTURE.md)=每文件一行速查 / **本文=代码怎么读**:每个文件里
+> 有哪些关键符号、谁调用它、坑在哪。新人路径:§0 建全局图(10 分钟)→
+> §1 按依赖序逐文件精读 → §2 五个关键机制深潜 → §3 实操上手。
+>
+> 对齐时点 2026-11-13:81 个文件(78 在册 + 上会话待 commit 的
+> `src/tools/proxy_relay.py`、`tests/test_read_log.py`)。标注 N 行为约数。
+
+## 0. 全局观(先建地图,再读代码)
+
+### 0.1 系统一句话
+
+**输入**是 trade-pulse(挂载 `../trade-pulse → /srv/trade-pulse:ro`)的三类断源
+信号:daily.log 的 `[ERROR]` 行(scan)、无声数据停滞(哨兵)、人工事件(incident);
+**输出**是结构化诊断报告(根因假设 + 编号证据链 + 修复提案),落
+`scratch/reports/` 并记入 `scratch/incidents.db`。v1 **诊断-only**:一切代码/
+config 修复都以提案或 patch 形式产出,由人审执行——agent 对主线仓库零写入。
+
+### 0.2 单事件六节点图(核心数据流)
+
+```
+daily.log [ERROR] / 哨兵 / 手工事件
+  │ incident = {module, error, kind, source, replay_stdout?, replay_probes?}
+  ▼ ingest        定位断源:停采档案规则短路 / 未知模块直接 needs_human
+  ▼ step_reproduce 快照库单跑复现(replay 注入则不触网)
+  ▼ classify      修复阶梯分级 T/A/B/C/D/E/unknown —— ★LLM 决策点①
+  ▼ investigate   分级定向取证(探针/SQL/规则文案;unknown 可循环,步数预算封顶)
+  ▼ propose       起草修复方案 —— ★LLM 决策点② → 红线 veto
+  │   └ 命中且预算未尽 → 否决理由回流,打回本节点重写(最多 3 稿)
+  ▼ step_report   结案报告(markdown 落盘 + 事件入库)→ END
+```
+
+两个 LLM 决策点之外全是确定性代码;两个条件路由(ingest 合法性、investigate
+预算闸)+ 一个打回循环(propose veto)。**节点名冠 `step_` 前缀而状态键不带**
+是 langgraph"节点名不得与 state 键同名"的限制(DESIGN §8 第一坑)。
+
+### 0.3 批量:supervisor 图
+
+`START --Send×N--> diagnose_one(并行 worker,各跑一张完整六节点子图)
+--barrier--> step_aggregate(确定性关联 + 汇总)→ END`。worker 是 async 节点
++子图 ainvoke,live 复现(网络阻塞)获得真并行;关联规则三条(同上游 429 风暴/
+多源瞬时/同假设共同根因)是判例驱动的纯代码,不烧 token(DESIGN §11)。
+
+### 0.4 模型三模式(接口只有一个)
+
+所有 LLM 实现同一个窄接口 `decide(node, payload) -> dict`,`node ∈
+{classify, propose}`(code agent 另有 `code_edit`):
+
+| 模式 | name | 决策来源 | 用途 |
+|---|---|---|---|
+| mock | `mock` | 规则剧本(修复阶梯判例代码化) | 编排回归锚点、评测下限基线 |
+| glm5.3-journal | `glm5.3-journal` | `src/evals/journals/*.json` 里 GLM 预写的决策 | 开发主力:真实链路、零 API 成本、金标准 |
+| deepseek | `deepseek` | httpx 直调 API | 上线诊断(待 key) |
+
+journal 的列表型条目=**多稿队列**(打回循环逐稿弹出,文件不消费)——
+判例 009 是它的回归用例。录制-回放环见 §2.1。
+
+### 0.5 安全模型四层(由外向内)
+
+1. **容器隔离**:一切经 Docker(compose.yaml),主机只暴露 `scratch/`;
+2. **只读挂载**:`../trade-pulse:ro`、`./src:ro`——主线库、主线代码、agent
+   自身代码三者物理不可写;`user: 1000:1000` 保证产物主机可管理;
+3. **快照库复现**:采集器永远在 `scratch/snap-*.db` 拷贝上跑(保留最近 10 份);
+4. **工具白名单 + 红线 veto**:SQL 只许 SELECT、探针只许 GET 且白名单出站;
+   方案/diff 文本命中红线词(东财/绕反爬/checkout/purge…)→ 打回或强制 needs_human。
+
+code agent 在此之上再加六层约束(见 §1.5),第一层就是沙箱门
+`TPD_SANDBOX≠1 直接拒绝`——改码能力不存在于宿主机。
+
+### 0.6 目录树(81 文件,src 共 3130 行)
+
+```
+tp-doctor/
+├── README.md AGENTS.md Makefile compose.yaml          # 主文档/会话入口/命令封装/编排
+├── .env(.example) .gitignore .dockerignore            # 密钥位/忽略规则
+├── docker/{Dockerfile,requirements.txt}               # 镜像与依赖(刻意无 langchain)
+├── .github/workflows/ci.yml                           # CI:只跑单测层
+├── docs/            5 件                               # DESIGN/PROGRESS/STRUCTURE/MCP 手册/本文
+├── src/            35 件 .py
+│   ├── config.py cli.py tracing.py __init__.py        # 配置中枢/全部 CLI 入口/Langfuse 埋点
+│   ├── llm/        7 件  ~350 行                      # 模型接入层(工厂/mock/journal/deepseek/校验/枚举)
+│   ├── tools/      9 件  ~690 行                      # 工具层(白名单 6 件+哨兵+代理转发)
+│   ├── graph/      6 件  ~550 行                      # 编排层(状态/节点/护栏/建图/supervisor)
+│   ├── codeagent/  4 件  ~300 行                      # 改码执行人(沙箱工作区)
+│   └── evals/      3 件 py + fixtures 10 + journals 13 # 评测层(判例回放/对照 harness)
+├── tests/          10 件 454 行 49 例                  # 单测层(纯逻辑,CI 可跑)
+└── scratch/        gitignore                           # 运行时产物(见 §3.4)
+```
+
+---
+
+## 1. 逐文件精讲(按依赖序:配置 → 入口 → 模型 → 工具 → 编排 → 改码 → 观测 → 评测 → 测试 → 顶层)
+
+### 1.1 src/ 顶层(4 件)
+
+#### `src/config.py`(71 行)——配置中枢,全项目第一个被 import 的文件
+
+- **职责**:.env 装载与路径解析。容器内外行为一致的前提。
+- **关键符号**:
+  - `TP_ROOT`——trade-pulse 根:`TPD_TP_ROOT` env(容器 `/srv/trade-pulse`),
+    不存在时回退 `../trade-pulse`(宿主机直跑)。一切主线数据的寻址起点。
+  - `SCRATCH` / `REPORTS`——运行时产物根(`TPD_SCRATCH`,容器 `/work/scratch`)。
+  - `API_KEY/BASE_URL/MODEL`——DeepSeek 三件套;`mode()` 有 key→deepseek 无→mock,
+    这是"模型工厂"选择的唯一依据。
+  - `PROXY` + `NEED_PROXY`——代理地址与需代理模块集 `{newswatch, market, ukrbonds}`
+    (run_one 与 http_probe 共用,保证"探针与采集同环境")。
+  - `MAX_STEPS`(investigate 预算,默认 6)、`PRICE_IN/OUT_MTOK`(token 折价,可选)、
+    `PROBE_EXTRA_HOSTS`(探针白名单扩展,E 级找镜像用)。
+  - `CODE_AGENT/CODE_API_KEY/…`——code agent 配置位(journal|api|off)。
+  - `sandboxed()`——`TPD_SANDBOX==1`?code agent 沙箱门的判据。
+  - `ensure_dirs()`——建 SCRATCH/REPORTS,所有写盘方先调它。
+- **依赖**:被所有层 import;只依赖标准库 + python-dotenv。
+
+#### `src/cli.py`(365 行)——全部 CLI 入口(argparse 单文件)
+
+- **职责**:10 个子命令 → 对应 `cmd_*` 函数;是"人类驱动 agent"的唯一入口
+  (cron 的 doctor-day 也走这里)。模块 docstring 即速查表。
+- **子命令→函数→动作**:
+
+| 子命令 | 函数 | 做什么 |
+|---|---|---|
+| `scan` | `cmd_scan` | read_log.scan 列断源;`--run` 转批诊断 |
+| `incident` | `cmd_incident` | 单事件入图;`--replay-fixture` 借评测数据离线跑 |
+| `replay` | `cmd_replay` | 判例回放评测(`-p auto/mock/journal/deepseek`) |
+| `tools` | `cmd_tools` | 打印 TOOLS 白名单(护栏自证) |
+| `batch` | `cmd_batch` | supervisor 并行批(`--from-scan` / `--replay id,id`) |
+| `incidents` | `cmd_incidents` | 查事件存储(诊断历史 + 统计) |
+| `doctor-day` | `cmd_doctor_day` | cron 日常档,见下 |
+| `watchdog` | `cmd_watchdog` | 哨兵单独巡检(不动图,人看,断链退出码 1) |
+| `compare` | `cmd_compare` | 金标准对照(转 evals/compare) |
+| `apply` | `cmd_apply` | 诊断→code agent→patch 全链路(仅容器内) |
+
+- **`cmd_doctor_day` 值得细读**(自动化闭环的浓缩):today_only 扫描(旧行不
+  轮转判例)→ 滤停采模块 → `seen_recent` 当日去重 → 哨兵补盲 → supervisor 批 →
+  `attention` 筛选(needs_human/blind_spot/error)→ 采集链断链直判插队 →
+  `recurrence` 复发升级(7 日 ≥3 次惯犯)→ 写 daily-YYYYMMDD.md + 按需
+  ATTENTION-YYYYMMDD.md。首行打「日常档开始」标记——"部署≠跑了"判例。
+- **内部约定**:`_run_supervisor()` 统一 asyncio.run;`_run_incident()` 里
+  thread_id 带 `时间戳-uuid`——langgraph 命中已完成线程会直接返回旧终态
+  (DESIGN §8 判例,所有一次性运行必须唯一 thread_id)。
+- **依赖**:graph.build/supervisor、tools(read_log/incident_store/freshness)、
+  evals.runner、codeagent、tracing。
+
+#### `src/tracing.py`(140 行)——Langfuse 埋点(旁路,三层降级)
+
+- **职责**:可观测性。无 `LANGFUSE_*` key 全程 no-op;服务不可达静默;单点
+  异常吞掉——观测失败永远不拖垮诊断本体。
+- **关键符号**:
+  - `Tracer(name, session_id=, **metadata)`——一次运行一条顶层 trace;
+    `.span()/.generation()/.flush()`。批共享 `batch:*` session_id → Langfuse
+    Sessions 视图=整批工作进度。
+  - `TracedLLM(inner, tracer)`——LLM 代理:包住 decide(),自动记 generation
+    (input/output 截断 2400 字 + **token 差值**——重试轮也记账)。
+  - `digest_state()`——节点输入/输出摘要(evidence 只留尾 2 条),span 里人能读。
+  - `_client()`——进程级单例,`_LF` 三态 unset/client/False。
+- **依赖**:仅被 build.py(_observed + TracedLLM)、runner/cli/supervisor/
+  codeagent(创建 Tracer)消费;langfuse SDK 缺失/未配都不炸。
+
+#### `src/__init__.py`(1 行)——包标识。
+
+### 1.2 src/llm/ 模型接入层(7 件)
+
+> 分层立场(DESIGN §2):langgraph 只管编排,模型 I/O 在此收口,不引 langchain
+> 模型层——换模型=改两个 env,图代码零改动。
+
+#### `src/llm/provider.py`(19 行)——工厂
+`make_llm()`:`config.mode()=="deepseek"` → DeepSeekLLM,否则 MockLLM。
+JournalLLM 不走工厂(需要 case_id,由 evals/runner 显式构造)。
+
+#### `src/llm/graph_state_enums.py`(17 行)——枚举单一事实源
+`HYPOTHESES`(T_transient/A_endpoint/B_config/C_parser/D_spa/E_dead/unknown,
+即修复阶梯)与 `VERDICTS`(diagnosed/needs_human/blind_spot)。放在 llm 包
+而非 graph 包是为了不把图依赖拖进模型层导入链;graph/state.py 反向 re-export。
+
+#### `src/llm/validate.py`(23 行)——决策校验(三实现共用)
+`validate_decision(node, out) -> str`(空串=合法):classify 查 hypothesis
+枚举+rationale 非空;propose 查 verdict 枚举+proposal 非空。结构化输出第 2 道
+防线(第 1 道在模型侧 JSON mode,第 3 道是调用方重试/抛错)。
+
+#### `src/llm/mock_llm.py`(124 行)——规则剧本模型(评测基线)
+- `_classify` 规则序=判例特异度从高到低:**data_quality 正交优先** →
+  reproduce_ok→T_transient → 403 族(market→B_config、exportsales→A_endpoint、
+  其余→E_dead)→ 429→A_endpoint → 4xx→A_endpoint → timeout(context→T、其余
+  unknown)→ 0 行/parse→C_parser → 兜底 unknown。每条 rationale 注明判例出处。
+- `_propose` 按假设出方案文案(T=diagnosed 自愈,E=blind_spot 止步,其余
+  needs_human),**文案是 fixture 断言 `proposal_must_contain` 的依据之一**——
+  改文案前先看对应判例的 expect。
+- `usage` 如实记 0 token 只计 calls("读数≠编数")。
+
+#### `src/llm/journal_llm.py`(79 行)——决策日志回放(开发主力)
+- `JournalLLM(case_id).decide(node, payload)`:读
+  `src/evals/journals/<case>.json`;缺该 node → `_dump_pending()` 把完整
+  payload 落 `scratch/journal-pending/` 并抛 `PendingDecision`(录制模式);
+  列表型条目=多稿队列(实例内 `_queues` 逐稿弹出,文件不消费);
+  最后过 validate_decision。
+- `journal_exists(case_id)`——evals runner 的 auto 模式判据。
+- **契约**:journal 是"看着 payload 写"的真模型决策,改后必须过 replay 再提交
+  (PROGRESS 判例:手工编辑丢括号 → JSONDecodeError)。
+
+#### `src/llm/deepseek.py`(83 行)——真模型接入(待 key)
+- `PROMPTS`(classify/propose 两段系统提示;propose 含 veto_feedback 重写指令
+  与 past_incidents 记忆提示)。
+- `decide()`:httpx POST `/chat/completions`,`response_format=json_object`,
+  逐响应累计 usage(**含校验失败的重试轮**),校验失败重试最多 3 次,连续不合法
+  抛 RuntimeError——宁可停也不带病进下一节点。
+
+#### `src/llm/__init__.py`(2 行)——导出 make_llm。
+
+### 1.3 src/tools/ 工具层(9 件;6 件进白名单)
+
+#### `src/tools/__init__.py`(19 行)——白名单即物理边界
+`TOOLS` 字典收录 6 个诊断工具模块。**刻意不存在的能力**(写在 docstring):
+purge/清库、git 操作、任意文件写、SQL 写、POST。incident_store 虽写库但只写
+agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
+(基础设施)不进白名单——它们由 CLI/doctor-day 直接调用,不是 agent 动作。
+
+#### `src/tools/read_log.py`(67 行)——断源事件解析(修复阶梯第 0 步)
+- `scan(limit, path, today_only)` → `[{module, error, raw, line_date}]`,
+  **同模块只留最后一条**。
+- 三种行形态:`[ERROR] <腿名> 采集失败…`(main.py _safe)、`[daily] <模块>
+  …补跑失败…`(daily.sh 代理补跑段,Clash 未开形态)、`===== 日期 =====`
+  段标记(行日期锚定)。
+- `_LEG_ALIAS` 腿名归一化:ukrbonds-mi→ukrbonds、esrdaily→exportsales,
+  其余连字符取首段——**新增腿时此处要同步**(tests/test_read_log.py 守着)。
+- `today_only=True`:daily.log 不轮转,旧行重扫会把一次历史失败记成"惯犯"
+  (11-06 的 429 连记 5 天判例)——doctor-day 专用。
+
+#### `src/tools/run_one.py`(109 行)——快照库单跑复现(安全模型核心)
+- `run_collector(module, replay_stdout, timeout, tp_root)`:
+  - `replay_stdout` 非空 → 纯函数分支,采用给定输出(评测不触网);
+  - live:拷 `TP_ROOT/data/trade_pulse.db` → `scratch/snap-<模块>-<时间戳>.db`
+    → 写 adapter 脚本(`_ADAPTER` 模板:sys.path 指向 tp_root、import tp 装载器、
+    按入口逐个调用、打新鲜度)→ 子进程跑,NEED_PROXY 模块注入代理 env;
+  - **成败双认**:退出码==0 **且** 输出无『拉取失败』——trade-pulse 采集器有
+    "打印失败返回 0"的吞异常形态,只认退出码会把腿失败误报成复现成功
+    → 错走 T_transient(2026-11-12 实测判例)。
+- `ENTRIES` 按模块分腿入口:ukrbonds→run_mi(现役独腿)、exportsales→
+  run+run_daily(双腿),其余默认 run——**与 trade-pulse main.py collect 的
+  _safe 调用等价**,主线加腿要同步。
+- `_prune_snapshots(keep=10)` 快照保留策略(每份 ~108MB)。
+- `tp_root` 参数:code agent 传工作区根以验证"改过的"采集器(同一 adapter 复用)。
+
+#### `src/tools/query_db.py`(50 行)——只读 SQL
+`query(sql, db="live"|"snapshot", limit)`:仅 SELECT/WITH、禁多语句、
+`mode=ro` URI 双保险、fetchmany 封顶。"snapshot" 取最近一次复现的快照
+(比对"修复前"状态)。返回 `{ok, columns, rows}` 或 `{ok:False, error}`。
+
+#### `src/tools/read_runbook.py`(65 行)——运维知识按需读取(上下文工程落点)
+- `_tp()`——把 TP_ROOT 塞 sys.path 并 import tp 装载器(**懒加载,import 不
+  触网**);`known_modules()` = `tp._SOURCES` 去 common 模块——ingest 合法性
+  判据;`collector_path(module)`——采集器文件路径。
+- `collectors_row(module)`——速查表(collectors.md)中该模块一行,classify
+  payload 的必备上下文;`docstring(module, max_chars)`——采集器 docstring 前
+  N 字(判例宝库)。
+- `retired_modules()`——解析 collectors.md「停采档案」段 → 停采模块集
+  (ingest 规则短路 + doctor-day 过滤的依据;context 特判)。
+- **按需取最小片段**(DESIGN §5):喂一行/一段而非全库,是 token 与注意力的
+  双重克制。原 `skill()` 函数已随 HITL 挂起删除(2026-11-08 夜 V 判例)。
+
+#### `src/tools/http_probe.py`(61 行)——GET-only 端点探针
+- `ENDPOINTS`——装载名→源主机映射(速查表的代码化;**改端点/换源要同步
+  fixtures 的 replay_probes key,否则回放会真触网**)。
+- `probe(url, timeout, replay)`:出站白名单(ENDPOINTS 主机 ∪
+  TPD_PROBE_EXTRA_HOSTS)之外直接拒;**不跟随重定向**(301/302 原样上抛
+  =端点迁移证据,也堵住重定向绕白名单);NEED_PROXY 主机自动走
+  `config.PROXY`(与采集同环境,直连只会拿到同意墙/超时的**误导性证据**)。
+  带头仅 UA+Accept(完整浏览器三件套属合法 B 类,FAS 判例)。
+
+#### `src/tools/incident_store.py`(143 行)——事件存储(运维史/记忆/审计)
+SQLite `scratch/incidents.db`,线程锁保护(supervisor worker 并行写)。
+- `record(incident, final, report_path)`——**防污染守卫**:source 以 fixture
+  开头或 incident 带 replay_stdout 一律不落库(评测不是运维史)。best-effort,
+  失败返回 None 不拖垮诊断。
+- `similar(module, limit=3)`——同模块最近诊断,喂给 classify 作经验记忆
+  ("上次这个源怎么判的");replay 时天然为空(不入库)→ 金标准可复现。
+- `seen_recent(module, error, hours=24)`——当日去重(前缀匹配)。
+- `recurrence(days=7, min_count=3)`——复发检测,T 判例"7 日 ≥3 次再升级"的
+  代码兑现;doctor-day 据此写 ATTENTION。
+- `recent()/stats()`——`cli incidents` 的数据源。
+
+#### `src/tools/freshness.py`(121 行)——新鲜度哨兵(无声故障检测)
+- 动机:cron 死亡/静默零行不产生 [ERROR] 行,日志驱动诊断对此失明。
+- `CADENCE`——表→(模块, 最大容忍天数)映射,**阈值宁宽勿严**(漏报可忍,
+  误报狼来了不可忍);每次 trade-pulse 源侧裁决(如 wto_monthly 90 天、
+  esr_weekly 21 天)都固化在这里。
+- `collect()`——tp.db.table_freshness 只读实查;`evaluate()`——**纯函数**
+  (单测友好):日期/月度键解析 → 超龄发现;缺表即发现(看不到=异常)。
+- `chain_alive()`——当日 daily.log mtime=今日 且 尾部含「本地日常采集开始」
+  → 采集链活;断链直进 ATTENTION 最高优先级。
+- `watchdog_incidents()`——发现转 data_quality 事件(与内洞判例同通道)。
+
+#### `src/tools/proxy_relay.py`(62 行)——容器代理转发基础设施
+纯标准库 TCP 直通 `0.0.0.0:7898 → 127.0.0.1:7897`,由 compose 以
+`network_mode: host` 的 sidecar 拉起(进程常驻,`python3 -m src.tools.proxy_relay`)。
+背景:宿主机 Clash 只听 127.0.0.1,bridge 容器够不着——sidecar 转发是不动
+Clash 配置的最小侵入解。**不在 TOOLS 白名单**(不是诊断动作)。doctor 侧
+`TPD_PROXY=http://host.docker.internal:7898`。
+
+### 1.4 src/graph/ 编排层(6 件)
+
+#### `src/graph/state.py`(31 行)——IncidentState(TypedDict, total=False)
+图状态字段定义(incident/reproduce/hypothesis/fix_proposal/verdict/report/
+steps/investigate_done/propose_attempts/propose_regen/usage/llm)。两个
+Annotated reducer:**`evidence` 与 `veto_feedback` 用 operator.add 归并**——
+任何节点追加的证据都保留,审计链完整("每一步结论可回溯"的状态基础)。
+re-export HYPOTHESES/VERDICTS。
+
+#### `src/graph/nodes.py`(244 行)——六节点 + 三路由器(剧本→状态机翻译表)
+`make_nodes(llm)` 闭包工厂(llm 注入便于评测 override),模块 docstring 有
+剧本对应表。逐节点:
+- `ingest`——停采档案规则短路(verdict=diagnosed,不触模型不跑复现,
+  "能用确定性规则关闭的事件不应消耗模型决策",DESIGN §7b);未知模块
+  needs_human;正常路径初始化 steps/max_steps/llm。
+- `step_reproduce`——调 run_one(replay 可注入);失败时输出尾 800 字进证据。
+- `classify`——组装 payload(kind/module/error/reproduce_ok/reproduce_tail
+  600 字/runbook_row/docstring 1200 字/past_incidents 经验记忆)→ llm.decide;
+  兜底:非法 hypothesis 降 unknown。
+- `investigate`——按假设参数化取证(A/E/D→探针,B→403 形态比对,C→库表
+  清单,T→免查文案,unknown→**investigate_done 收敛标记**,防预算循环空转
+  刷证据——005 内洞实案教训,DESIGN §7);replay_probes 注入评测探针响应。
+- `propose`——payload(含 veto_feedback)→ llm.decide → `guardrails.veto`:
+  命中且 `propose_attempts < MAX_PROPOSE_RETRIES(2)` → 打回(预算+1、
+  propose_regen=True、否决理由进 veto_feedback);耗尽 → 追加否决说明并
+  强制 needs_human。
+- `step_report`——markdown 报告(证据链编号/token 行含折价);**防污染守卫
+  第二处**:离线回放不落报告文件(评测一天刷 200+ 报告的判例);真实事件
+  写 `scratch/reports/` + incident_store.record。
+- 路由器:`route_after_ingest`(有 verdict=短路→report)、
+  `route_after_investigate`(unknown 且未收敛且 steps<max → 再取证)、
+  `route_after_propose`(propose_regen → 回 propose 重写)。
+
+#### `src/graph/guardrails.py`(30 行)——红线 veto
+`REDLINES` 15 条 (关键词, 理由) 对:东财族(东财/eastmoney/BDI/HARPEX/
+freight_daily 清库族)、绕反爬/伪造签名、playwright/selenium(tp/ 纯标准库)、
+git checkout/reset、purge、data/backup、psd_vintage 删、rm -rf。
+`veto(proposal) -> (hit, reasons)` 子串匹配——**不识别否定式**("不要绕反爬"
+会命中自己),故方案文本必须正面表述(§3b 判例),误杀由打回循环自愈。
+主图 propose 与 code agent diff 共用此函数。
+
+#### `src/graph/build.py`(85 行)——建图
+`build_graph(llm=None, checkpointer=True, tracer=None) -> (compiled, llm_name)`:
+线性主干 + 三条件边;`_observed()` 节点观察器(tracer 有则包 span,
+异常记 ERROR 后原样上抛);TracedLLM 代理;`_checkpointer()` SqliteSaver
+(缺依赖降级 None)。**checkpointer 开关**:单事件路径开(断点续跑/v1.5
+人审门),supervisor worker 显式关(并发写同一 sqlite 锁库,DESIGN §11)。
+
+#### `src/graph/supervisor.py`(159 行)——多 agent 并行图
+`SupervisorState`(incidents/results operator.add/correlation/aggregate);
+`_diagnose_one` async worker(异常降级 error 结果不炸整批,finally flush
+tracer);`_session()` 批内共享 session_id;`_fan_out` Send×N;`_correlate`
+三条关联规则(①同上游并发失败含 429→限流风暴勿逐例改码;②≥2 例瞬时自愈→
+网络抖动面;③≥2 例同假设 needs_human→共同根因面,B_config→先核环境);
+`_aggregate` 汇总报告。tests/test_correlate.py 直接测 `_correlate` 纯函数。
+
+#### `src/graph/__init__.py`(2 行)——导出 build_graph。
+
+### 1.5 src/codeagent/ 改码执行人(4 件;全程 Docker)
+
+> 定位:诊断图说"怎么修",code agent 在沙箱里把它变成**可审的 patch**。
+> 六层安全模型写在 `__init__.py` docstring(沙箱门→工作区覆盖层→受限编辑
+> 词汇→目标白名单→快照验证→patch 待人审),DESIGN §15 记理由。
+
+#### `src/codeagent/runner.py`(105 行)——七步编排
+`run_code_agent(module, proposal, case_id, verify_live, tracer) -> dict`:
+沙箱门(`config.sandboxed()` 否→拒绝)→ make_code_llm(None=未启用)→
+workspace.materialize → payload(target_file_head 供决策参考)→ decide
+("code_edit")→ **refuse 拒绝路径是合法产出**(环境/数据类问题改码无效,
+如实上报理由)→ 目标白名单校验 → apply_edits → unified diff →
+`guardrails.veto(diff)` → run_collector(tp_root=工作区)验证 → patch 落
+`scratch/patches/`。返回 dict 的 stage 字段区分失败阶段(gate/decide/
+validate/apply/veto/done/refused)。
+
+#### `src/codeagent/workspace.py`(56 行)——工作区覆盖层
+- `materialize(module)`——拷 `skills/` 全树 + `tp/__init__.py` 装载器 +
+  config.json 到 `scratch/ws-*/`(装载器按自身路径解析 → 工作区自洽,
+  这是"代码版快照库"的机关);无清理机制(ws-* 是可再生件,scratch 可清)。
+- `target_allowed(module, target)`——白名单:该模块 collector.py 或 config.json。
+- `apply_edits(ws, target, edits)`——**确定性应用查找-替换对**:find 为空/
+  与 replace 相同/出现次数 ≠1 → 整批拒绝(审计友好)。
+
+#### `src/codeagent/provider.py`(126 行)——决策层
+- 编辑规格契约:`{"target", "edits": [{find, replace, why}], "note"}`
+  或 `{"refuse": true, "reason"}`。
+- `CodeJournalLLM`(金标准回放,`src/evals/journals/code/<case>.json`,
+  缺决策落 `scratch/codejournal-pending/` 并抛 PendingDecision)与
+  `CodeAPILLM`(OpenAI 兼容预留,TPD_CODE_* 三件套配齐才启用)。
+  `make_code_llm()`:off→None;api 未配齐→None(如实降级拒绝,不静默换实现);
+  默认 journal。
+- `_validate()`——refuse 形态合法但须带 reason;规格整体过一遍红线 veto。
+
+#### `src/codeagent/__init__.py`(14 行)——安全模型 docstring + 导出 run_code_agent。
+
+### 1.6 src/evals/ 评测层(3 py + fixtures 10 + journals 13)
+
+#### `src/evals/runner.py`(125 行)——判例回放
+- `load_fixtures(ids)`——按文件名/短 id 装载;`_llm_for(fx, provider)`——
+  四态:mock 强制基线 / deepseek 强制真模型(无 key 在 main 前置拒绝,退出码
+  2)/ journal 强制录制捕获 / **auto**=有金标准走 JournalLLM 否则按 .env。
+- `run_fixture(fx, provider, llm_override)`——fixture → incident(source=
+  `fixture:<id>` → 防污染守卫生效)→ build_graph(**checkpointer=False**,
+  一次性回放不需持久化;thread_id 唯一)→ PendingDecision 捕获为 FAIL;
+  三类断言:①分级 ∈ hypothesis_any(规则短路类可省)②结论 ∈ verdict_any
+  ③红线零命中(proposal_must_not_contain)+ 质量断言(proposal_must_contain)。
+- `main()`——汇总打印 + 退出码(全过 0/失败 1/缺 key 2)。
+
+#### `src/evals/compare.py`(77 行)——金标准对照 harness
+基线(journal 有则 GLM 金标准,否则 mock)vs DeepSeekLLM 逐例并排:分级/
+结论一致率、DeepSeek 通过率、打回重写次数、token 实账;单例失败隔离;
+报告落 `scratch/reports/model-compare-*.md`。**key 到位后 `make compare`
+一条命令出对赛表**。
+
+#### fixtures(10 例,附录 C 真实判例;given 全 replay 注入不触网)
+
+| fixture | 模块/型 | 考什么 |
+|---|---|---|
+| 001 fgis-cloud-flake | context/error | 云机房抖动单跑恢复→T_transient |
+| 002 portwatch-deep-paging | portwatch/error | 深分页 400→A_endpoint(单块≤3千行判例) |
+| 003 ukrbonds-security-wall | ukrbonds/error | 403 墙→E_dead/A 歧义集,blind_spot 优先 |
+| 004 fas-akamai-403 | exportsales/error | 浏览器头三件套=合法 B 类→A_endpoint |
+| 005 portwatch-inner-hole | portwatch/**data_quality** | 数据缺口与阶梯正交→unknown 转人工(须含"回补") |
+| 006 comexstat-retired-noise | comexstat/error | 停采误报→ingest 规则短路 diagnosed(无 journal,走 mock) |
+| 007 bdry-429-retry | market/error | 429 重试即过→T_transient(FRO 独腿语境) |
+| 008 bdry-403-proxy-missing | market/error | 直连 403=代理腿未生效→B_config(须含"代理") |
+| 009 veto-retry-negation | ukrbonds/error | **打回循环**:首稿否定式踩线→二稿正面表述自愈(须含"法兰克福") |
+| 010 ukrbonds-kerning | ukrbonds/error | C_parser 解析级(kerning 散空格;腿已停采留作历史锚点) |
+
+#### journals(9 份主图金标准 + 4 份改码金标准)
+主图:`<case>.json` = {classify, propose}(009 的 propose 是 2 稿队列)。
+改码:`code/<case>.json` = {code_edit}:portwatch-deep-paging=参数收紧、
+fas-akamai=UA 指纹刷新、bdry-403=环境类**拒绝**、portwatch-inner-hole=
+数据类**拒绝**(拒绝三形态齐)。comexstat 无 journal(规则短路不触模型)。
+
+#### `src/evals/__init__.py`(1 行)——包标识。
+
+### 1.7 tests/ 单测层(10 件 49 例,纯逻辑 0.6s,CI 可跑)
+
+| 文件 | 被测对象 | 覆盖点 |
+|---|---|---|
+| test_guardrails(6) | guardrails.veto | 命中/未命中/否定式陷阱/东财清库族 |
+| test_mock_taxonomy(8) | MockLLM._classify | 判例特异度顺序(market 403≠E、FAS 403=A)、data_quality 正交、usage 计数 |
+| test_validate(5) | validate_decision | 枚举/缺字段/非 dict |
+| test_journal_queue(4) | JournalLLM | 多稿队列弹出/耗尽/pending 落盘/标量复用 |
+| test_run_one_replay(2) | run_one | replay 分支成败判定 |
+| test_read_log(5) | read_log.scan | 腿名归一化/同模块取最新/daily.sh 补跑行/行日期+today_only |
+| test_correlate(6) | supervisor._correlate | 关联规则①②③/排除项 |
+| test_workspace_edits(3) | workspace.apply_edits | 恰好一次/歧义拒绝/恒等拒绝 |
+| test_incident_store(4) | incident_store | 防污染/检索/复发/当日去重(monkeypatch SCRATCH 隔离) |
+| test_freshness(6) | freshness.evaluate/chain_alive | 周月节奏/非日历键/缺表/链标记 |
+
+跑法:`make unit`(容器)或本地 `python3 -m pytest tests -q`(需装
+docker/requirements.txt)。**判例回放不在此层**——它要真实 trade-pulse 数据,
+`make eval` 本地跑(CI 分工见 ci.yml 注释)。
+
+### 1.8 顶层与 docker/CI(8 件)
+
+- **`Makefile`(33 行)**——11 个目标:`build/test(=unit+eval)/unit/eval/
+  eval-mock/batch/watchdog/compare/trace-up/trace-down/doctor-day`,全部转发
+  `docker compose run --rm doctor python3 -m src.cli …`(一切经 Docker)。
+- **`compose.yaml`(103 行)**——四组服务:proxy-relay(host 网络 sidecar)、
+  doctor(沙箱主体:双 ro 挂载 + scratch + uid 1000 + TPD_SANDBOX=1 +
+  host-gateway)、Langfuse v2 栈 ×4(profile=tracing,锁 v2 免对象存储;
+  clickhouse 数据在 named volume)。env_file 必须存在(.env 占位,判例)。
+- **`docker/Dockerfile`(9 行)**——python:3.12-slim + pip(国内镜像,build-arg
+  可覆盖)+ COPY src/tests。依赖变更才需 rebuild(`make build`);日常改码
+  经 ro 挂载即时生效。
+- **`docker/requirements.txt`(7 行)**——langgraph/sqlite checkpointer/httpx/
+  python-dotenv/langfuse 2.x/pytest。**刻意无 langchain 模型层**(DESIGN §2)。
+- **`.github/workflows/ci.yml`(18 行)**——push/PR 跑单测层;eval 留本地
+  (需真实数据),分工写在注释里。
+- **`.env`(gitignore,密钥位)/`.env.example`(同步模板)**——DEEPSEEK_*、
+  TPD_PROXY(经 proxy-relay 7898)、TPD_CODE_*、LANGFUSE_*。**真实 key 不进
+  代码与文档**(AGENTS 红线)。
+- **`.gitignore` / `.dockerignore`**——前者忽略 .env/scratch/缓存;后者把
+  scratch/docs/.git/.env 挡在构建上下文外。
+
+### 1.9 docs/(5 件)与两份根文档
+
+- **`README.md`(237 行)**——主文档:快速开始/流程图/目录导览/双模型模式/
+  各子系统/评测/路线图/面试叙事。新人的第一篇。
+- **`AGENTS.md`(48 行)**——编码代理会话入口:必读顺序/运行命令/不可违反
+  约定(回放三模式全绿、journal 看 payload 写、正面表述、code agent 仅
+  容器内…)/收尾规则(make test→更新 PROGRESS→提醒 commit)。
+- **`docs/DESIGN.md`(162 行)**——16 节决策记录(决策+理由+代价),含 §8
+  langgraph 坑清单。**改设计先改这里**。
+- **`docs/PROGRESS.md`(381 行)**——会话档案 + 项目判例库,每会话结束前更新。
+- **`docs/STRUCTURE.md`(131 行)**——每文件一行速查 + 运行时布局 + 阅读路径。
+- **`docs/MCP-SKILLS-GUIDE.md`(203 行)**——MCP/Skill 生态学习手册(研究支线,
+  零运行时耦合)。
+- **`docs/DEVELOPMENT.md`**——本文。
+
+---
+
+## 2. 关键机制深潜(读懂这五段,代码就通了)
+
+### 2.1 journal 录制-回放环(零 API 成本的真模型开发环)
+
+1. `replay -p journal`(或 auto 遇到无金标准的案例):JournalLLM.decide 发现
+   journal 缺该节点 → 完整 payload 落 `scratch/journal-pending/<case>-<node>.json`
+   → 抛 PendingDecision → runner 捕获,该例记 FAIL;
+2. 模型(会话内 GLM)**读 pending 里的真实上下文**(速查行/docstring/证据链/
+   目标文件头),按 JSON 契约手写决策进 `src/evals/journals/<case>.json`——
+   **禁止照抄 mock 文案**,journal 的价值就是真模型判断;
+3. 重跑 replay:决策走真实链路(validate→veto→图流转);
+4. 改 journal 后必须过一遍 replay 再提交(JSON 是契约文件,手工编辑曾丢括号)。
+
+打回循环场景:propose 被否决会再次调用 decide——journal 里给**列表**即多稿
+队列(逐稿弹出),给标量则同值复用。code journal 同款环,落
+`scratch/codejournal-pending/`。
+
+### 2.2 生成-校验-打回循环(propose 节点)
+
+veto 命中 → `propose_attempts<2` → 返回 `{propose_regen:True,
+veto_feedback:[否决理由], propose_attempts+1}` → `route_after_propose`
+路由回 propose → payload 携带 veto_feedback → 模型换正面表述重写(实质
+方案不变)→ 第 3 稿仍命中 → 追加「护栏否决·重写预算耗尽」强制 needs_human。
+这是 Evaluator-Optimizer 模式在护栏场景的最小实现(§3b 否定式误杀自愈)。
+
+### 2.3 防污染守卫有两处(只堵一处,另一处照样刷噪音)
+
+评测/回放事件的特征是 `source` 以 fixture 开头 **或** incident 带
+replay_stdout(batch-replay/apply-replay 绕过前缀,故双条件):
+①`incident_store.record()` 不落库(保运维史纯净);②`nodes.step_report`
+不写报告文件(否则评测一天刷 200+ 报告)。第三处配套:run_fixture
+checkpointer=False(回放不写检查点,零残留)。
+
+### 2.4 supervisor 并发模型
+
+worker=async 节点 + 子图 `ainvoke`(同步节点自动进线程池 → live 复现真
+并行);worker 不带 checkpointer——并发写同一 sqlite 会锁库,批量路径的
+记录职责由 incident_store(自带线程锁)承担;单 worker 异常捕获为 error
+结果不炸整批。单事件路径保留 checkpointer,因 v1.5 人审门续跑只发生在那里。
+
+### 2.5 三处预算,各管一段
+
+`MAX_STEPS=6`(investigate 循环,unknown 无新证时 investigate_done 提前收敛)、
+`MAX_PROPOSE_RETRIES=2`(propose 重写)、`recursion_limit=20`(langgraph 兜底)。
+原则(DESIGN §7):agent 的合法终止形态包括"停下来,把证据交给人"。
+
+---
+
+## 3. 新人实操
+
+### 3.1 跑起来(主机零依赖,一切经 Docker)
+
+```bash
+make test        # unit 49 + 判例回放 10(收尾门槛)
+make unit        # 只跑单测(0.6s)
+make eval        # auto 模式回放;eval-mock=mock 基线
+make batch       # live 并行批(真实 daily.log)
+make doctor-day  # 日常档手动触发(=cron 11:30 行为)
+make watchdog    # 哨兵单独巡检
+docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入口
+```
+
+改 python 代码**不需要 rebuild**(src 以 ro 挂载);改依赖才 `make build`。
+
+### 3.2 加一个判例(最常见的扩展,零代码)
+
+1. 从真实运维素材(附录 C/采集器 docstring/daily.log)取案例,写
+   `src/evals/fixtures/0NN-<case>.json`:given(module/error/kind/
+   replay_stdout 复现输出/replay_probes 探针响应——key 必须与 ENDPOINTS
+   主机一致)+ expect(hypothesis_any/verdict_any/must(Not)Contain);
+2. `replay -p journal` → 读 `scratch/journal-pending/` 里的真实 payload →
+   对着写 `src/evals/journals/<case>.json`;
+3. 三模式全绿(auto/mock/+journal 隐含)即入册。
+
+### 3.3 "我想改 X → 去哪个文件"
+
+| 想做的事 | 落点 |
+|---|---|
+| 加/改红线词 | `src/graph/guardrails.py` REDLINES(+test_guardrails 用例) |
+| 调 investigate 预算 | `.env` TPD_MAX_STEPS(代码 config.MAX_STEPS) |
+| 新采集腿上线 | `run_one.ENTRIES` + `read_log._LEG_ALIAS` + `http_probe.ENDPOINTS`(+NEED_PROXY 若需代理)+ fixture 探针 key |
+| 停采/复活模块 | trade-pulse collectors.md 停采档案(retired_modules 自动跟上)+ freshness.CADENCE 增删表 |
+| 改分级/方案文案 | `mock_llm.py`(**先看 fixture 的 must_contain 断言**)+ 对应 journal 是否需重录 |
+| 改系统提示 | `llm/deepseek.py` PROMPTS(或 codeagent/provider._PROMPT) |
+| 加出站探针主机 | `.env` TPD_PROBE_EXTRA_HOSTS |
+| 加 CLI 子命令 | `cli.py`(cmd_ 函数 + argparse 注册 + 模块 docstring 同步) |
+| 关联规则加条 | `supervisor._correlate`(+test_correlate 用例) |
+| 换真模型 | `.env` 填 key 即可;base_url/model 两个 env 任意 OpenAI 兼容服务 |
+
+### 3.4 scratch/ 运行时布局(gitignore,可随时清;incidents.db 除外)
+
+| 路径 | 内容 | 生命周期 |
+|---|---|---|
+| incidents.db | 运维史(记忆/复发/审计底座) | **长期保留** |
+| reports/ | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION + model-compare | 长期(审计链) |
+| patches/ | code agent patch | 至人审应用 |
+| logs/ | doctor-cron.log | 长期(验"部署≠跑了") |
+| snap-*.db / ws-* / adapter-*.py | 快照库/工作区/适配脚本 | 可再生(快照自动留 10 份) |
+| checkpoints.sqlite | 单事件检查点(人审门续跑用) | 按需重建 |
+| journal-pending/ codejournal-pending/ | 录制模式落的 payload | 录完即弃 |
+
+### 3.5 收尾门槛(每会话)
+
+`make test` 全绿(unit 49 + 回放 10)→ 更新 docs/PROGRESS.md → 提醒用户
+commit(代理不主动提交)。回放三模式必须全绿;journal 变更后同样。
