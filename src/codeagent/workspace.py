@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .. import config
-from ..tools.read_runbook import _tp
+from ..registry import SKILL_FILE
 
 
 def _prune_workspaces(keep: int = 10) -> None:
@@ -38,8 +38,8 @@ def materialize(tag: str) -> Path:
 
 
 def target_allowed(module: str, target: str) -> bool:
-    """编辑目标白名单:该模块的 collector.py(装载器 _SOURCES 映射)或 config.json。"""
-    rel = _tp()._SOURCES.get(module, "")
+    """编辑目标白名单:该模块的 collector.py(registry.SKILL_FILE 映射)或 config.json。"""
+    rel = SKILL_FILE.get(module, "")
     return target in (f"skills/{rel}", "config.json")
 
 

@@ -82,7 +82,7 @@ def run_collector(module: str, replay_stdout: str | None = None,
     src_db = config.TP_ROOT / "data" / "trade_pulse.db"   # 数据永远取生产快照
     if not src_db.exists():
         return {"ok": False, "replayed": False, "exit_code": -1,
-                "tail": f"生产库不存在: {src_db}(检查 TPD_TP_ROOT 挂载)", "snapshot": None}
+                "tail": f"生产库不存在: {src_db}(检查 TPA_TP_ROOT 挂载)", "snapshot": None}
 
     config.ensure_dirs()
     _prune_snapshots()

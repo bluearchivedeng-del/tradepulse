@@ -4,7 +4,7 @@
   - 只发 GET;带头仅 UA/Accept——刻意最小形态:补全浏览器三件套属
     合法 B 类"修复动作"(FAS 判例),应由诊断方案提出、人审后进采集器,
     探针不替修复方案提前做实验;
-  - 目标主机必须在 ENDPOINTS 白名单 ∪ TPD_PROBE_EXTRA_HOSTS(env 扩展,
+  - 目标主机必须在 ENDPOINTS 白名单 ∪ TPA_PROBE_EXTRA_HOSTS(env 扩展,
     E 级找镜像时放行候选源)——防 LLM 驱动探测时的任意出站(含内网);
   - 不跟随重定向(301/302 是"端点迁移"证据,原样上抛;也堵住重定向绕白名单)。
 replay 参数供评测注入固定响应。
@@ -45,7 +45,7 @@ def probe(url: str, timeout: float = 15.0, replay: dict | None = None) -> dict:
         return {"url": url, "replayed": True, **replay}
     if not _allowed(url):
         return {"url": url, "replayed": False, "status": None,
-                "error": "目标不在出站白名单(端点主机 ∪ TPD_PROBE_EXTRA_HOSTS)"}
+                "error": "目标不在出站白名单(端点主机 ∪ TPA_PROBE_EXTRA_HOSTS)"}
     proxy = config.PROXY if (urlparse(url).hostname or "") in _proxy_hosts() else None
     try:
         with httpx.Client(follow_redirects=False, timeout=timeout, proxy=proxy) as c:

@@ -1,8 +1,12 @@
-# tp-doctor —— trade-pulse 断源自愈 agent
+# tp-agent —— trade-pulse 的 agent 化升级(断源自愈)
 
 把 [trade-pulse](../trade-pulse)(粮食+海运贸易观测系统)的**断源排障剧本**
 (`skills/tp-collect/SKILL.md`,人照着执行的五步流程)改造成 LangGraph 状态机:
 日志里的采集失败事件进来,结构化诊断报告(根因假设/证据链/修复方案/结论)出去。
+
+**独立可运行**:本仓库是 trade-pulse 的继任升级而非附属——单测与判例回放
+零依赖 live 数据,删除 ../trade-pulse 仓库后 `make test` 照常全绿;live
+诊断/改码才需要以只读挂载接入被诊目标(见 compose.yaml)。
 
 **v1 是诊断-only**:agent 只读不写——一切代码/config 修复都以提案形式产出,
 由人审执行。自主性按风险等级逐级释放(v1.5 计划),这是本项目的核心设计立场,
@@ -10,11 +14,11 @@
 
 ## 快速开始(容器内,主机零污染)
 
-常用入口已 Makefile 化(`make test / batch / doctor-day / trace-up`),
+常用入口已 Makefile 化(`make test / batch / agent-day / trace-up`),
 以下为等价的原始命令:
 
 ```bash
-cd tp-doctor
+cd tp-agent
 docker compose run --rm doctor python3 -m src.cli check     # 环境自检(挂载/数据库/写权限/代理/模型)
 docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(10 例全绿)
 docker compose run --rm doctor python3 -m src.cli scan      # 扫描真实 daily.log 断源
@@ -37,7 +41,7 @@ docker compose run --rm doctor python3 -m src.cli incidents  # 诊断历史(事�
 需代理的源(market/ukrbonds/newswatch)复现与探针经 **proxy-relay sidecar**:
 宿主机 Clash 只监听 127.0.0.1,bridge 容器够不着——sidecar 以 host 网络把
 `0.0.0.0:7898 → 127.0.0.1:7897`(`src/tools/proxy_relay.py`,纯标准库),
-容器内 `TPD_PROXY=http://host.docker.internal:7898`,不动 Clash 配置。
+容器内 `TPA_PROXY=http://host.docker.internal:7898`,不动 Clash 配置。
 
 ## 一次诊断的完整流程(剧本 → 状态机的翻译)
 
@@ -99,7 +103,7 @@ worker 为 async 节点 + 子图 ainvoke,live 复现(网络阻塞)获得真并�
 诊断图说"怎么修",code agent 在沙箱里把它变成**可审的 patch**:
 
 ```
-诊断(needs_human 方案)→ ① 沙箱门(TPD_SANDBOX≠1 直接拒绝,宿主机无改码能力)
+诊断(needs_human 方案)→ ① 沙箱门(TPA_SANDBOX≠1 直接拒绝,宿主机无改码能力)
 → ② 工作区覆盖层(skills+tp装载器+config 拷进 scratch,代码版快照库)
 → ③ 受限编辑(GLM journal/api 只产"精确查找-替换"对,find 须恰好一次)
 → ④ diff + 红线 veto → ⑤ 沙箱验证(改过的采集器对数据快照跑,无回归)
@@ -111,15 +115,15 @@ worker 为 async 节点 + 子图 ainvoke,live 复现(网络阻塞)获得真并�
 code journal 现役 3 例:portwatch 参数收紧、**FAS UA 指纹刷新**(看码后不做
 "加头"无效功——头三件套已在位)、**BDRY 拒绝改码**(环境类问题 refuse 是
 合法产出——agent 知道何时不该动手同样是能力)。
-配置位 `.env`(TPD_CODE_AGENT=journal|api|off + TPD_CODE_* 预留);
+配置位 `.env`(TPA_CODE_AGENT=journal|api|off + TPA_CODE_* 预留);
 开发阶段由 GLM 决策日志模拟(`src/evals/journals/code/`),接入真模型=填 key。
 限制(诚实声明):沙箱验证证明"无回归",不证明"原 bug 已修"——后者需人审后
 触发原失败场景(如 backfill 腿)复现验证。
 
-## 自动化闭环:doctor-day(cron 日常档)
+## 自动化闭环:agent-day(cron 日常档)
 
 agent 自己知道什么时候干活——宿主机 crontab 每日 11:30(trade-pulse 10:30
-采集后一小时)触发 `make doctor-day`:
+采集后一小时)触发 `make agent-day`:
 
 ```
 扫描 daily.log 断源 → supervisor 并行批 → scratch/reports/daily-YYYYMMDD.md
@@ -127,7 +131,7 @@ agent 自己知道什么时候干活——宿主机 crontab 每日 11:30(trade-p
 另写 ATTENTION-YYYYMMDD.md(高优先级标记,人只需要瞄这个文件)
 ```
 
-运维判例沿袭:doctor-cron.log 有「日常档开始」标记行——**部署≠跑了**,
+运维判例沿袭:agent-cron.log 有「日常档开始」标记行——**部署≠跑了**,
 次日须验。worker 故障隔离:单事件崩溃降级为 error 结果,不炸整批;
 快照库只保留最近 10 份(自动清理)。**新鲜度哨兵**(无声故障检测,附录 C
 自动化断链判例的代码化):表级节奏巡查(10 现役表 vs collectors.md 节奏,
@@ -155,7 +159,7 @@ token 实账,报告落 `scratch/reports/model-compare-*.md`;未配 key 明确
 
 ## 测试与 CI
 
-- `make unit`:pytest 单测层(55 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
+- `make unit`:pytest 单测层(59 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
   ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
   受限编辑/事件防污染/日志腿名归一化;
 - `make eval`:判例回放(auto 模式 10 例,CI 环境跑不了——需要真实
@@ -184,7 +188,7 @@ UI 里看什么:**Traces** 视图=每事件一条(六节点 span 时间线 + 每
 
 三层:LLM 实例累计(DeepSeek 逐响应记 `usage`,**含校验失败的重试轮**;
 mock/journal 如实记 0 只计调用数)→ state 快照 → 报告头与评测合计行渲染。
-配 `TPD_PRICE_IN_MTOK/TPD_PRICE_OUT_MTOK` 可再折算货币成本。
+配 `TPA_PRICE_IN_MTOK/TPA_PRICE_OUT_MTOK` 可再折算货币成本。
 批量汇总同时给出全批 token 合计。
 
 ## 安全模型(四层,由外向内)

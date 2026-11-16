@@ -1,4 +1,43 @@
-# tp-doctor 进度档案(每会话结束前更新)
+# tp-agent 进度档案(每会话结束前更新)
+
+## 2026-11-16(二) · 项目定位升级 + 改名 tp-doctor→tp-agent + 独立可运行落地
+
+**用户裁决(定位)**:本项目是 trade-pulse 的 **agent 化升级(继任)**,不是
+从属工具——"把 trade-pulse 完全删除,本项目也应能单独运行"。名字弃 doctor
+(暗示外部医生)改 **tp-agent**。
+
+**已落地**
+- **改名(全量)**:目录 tp-doctor→tp-agent;compose 服务 doctor→agent、
+  镜像 tp-agent:latest;环境变量前缀 TPD_→TPA_(.env 同步,值原样);
+  CLI/Makefile/cron 命令 doctor-day→agent-day;日志 doctor-cron.log→
+  agent-cron.log;README/AGENTS/DEVELOPMENT/STRUCTURE/DESIGN 定位文案改
+  "升级继任+独立可运行";文档单测计数 55→59。旧路径留过渡软链
+  tp-doctor→tp-agent(确认无引用后可删);旧 compose 容器/镜像已清
+  (langfuse 栈 4 容器属旧项目名,trace 数据在旧 named volume,未动);
+  **crontab 两行已改**(11:30 agent-day → scratch/logs/agent-cron.log,
+  备份 /tmp/crontab.bak);
+- **独立可运行(本次真正的工程收获)**:/tmp 隔离副本(无 trade-pulse
+  兄弟目录)暴露了回放链的隐藏挂载依赖——ingest 经 read_runbook
+  `import tp` 读 _SOURCES、解析 collectors.md 停采档案。收口方案:
+  registry 新增 `skill` 路径视图(SKILL_FILE,不规则目录 src-fgis/
+  src-esr/src-bdry 显式声明)+ `RETIRED` 停采快照(烘焙自 collectors.md
+  2026-11-06 清库档案);read_runbook 的 known/retired/collector_path 全部
+  改 registry 派生,collectors_row/docstring 挂载缺失时优雅降级空串;
+  workspace/runner 的 _SOURCES 查询换 SKILL_FILE;_tp() 仅剩
+  freshness.collect() live 路径使用;
+- **sync 防漂移**:test_registry 新增 4 例——known/skill/retired 独立派生
+  (零挂载,CI 可跑)+ 挂载在场时 registry 快照 ↔ collectors.md 档案 ↔
+  tp._SOURCES 三方逐值同步(不在场自动 skip);
+
+**回归(实际运行)**:主仓 unit 59 例全过(含 2 例 sync)+ 回放 10/10;
+**独立副本(无挂载)回放 10/10**——"删除 trade-pulse 仍可单独运行"验证成立。
+
+**判例(本项目自己的)**:①"回放不依赖挂载"此前只是断言——/tmp 隔离副本
+一跑就打回原形(ingest import tp 当场崩);独立可运行必须是**跑出来的**,
+不是文档写的;②compose 项目名随目录走,改名后 proxy-relay(image 无 build
+段)会去 registry 拉 tp-agent:latest——先 `make build` 再 run;③agent 会话
+中途 mv 项目目录会把 shell 的 cwd 锚点搞丢(ENOENT),Write 一个占位目录
+再软链恢复。
 
 ## 2026-11-16 · 交接维护(scratch 大扫除 + 全文件核查)
 
@@ -33,7 +72,7 @@
 - **LLM 自愈重试与 Code Agent 去重(`src/llm/*`, `src/codeagent/*`)**:
   在 `llm/provider.py` 定义 `LLMProvider(Protocol)` 与公共 `call_openai_json()` 引擎(支持 HTTP 异常指数退避重试 + 校验失败将错误原因追加回对话自愈),`DeepSeekLLM` 与 `CodeAPILLM` 共用;`CodeJournalLLM` 继承 `JournalLLM`(天然获得多稿队列支持);`validate_decision` 补齐未知 node 名拦截;`workspace.py` 增加 `_prune_workspaces(keep=10)` 并放宽源码读取窗口至 20,000 字;未通过沙箱验证的 patch 自动冠以 `FAILED-VERIFY-` 前缀。
 - **图编排与护栏加固(`src/graph/*`, `src/cli.py`)**:
-  `guardrails.veto()` 支持英文红线词大小写不敏感匹配并对短词 `BDI` 加 `\b` 词边界保护;修复 `nodes.ingest` 未知模块提示被 `step_report` 覆盖丢失的问题;`build.py` 按路径缓存 `SqliteSaver` 防连接泄漏并过滤 `allowed_objects` 弃用告警;`supervisor.py` 移除全局可变字典 `_SESSION`,改为在 `_fan_out` 中按批次生成 `session_id`;`cli.py` 新增 `check` 环境自检子命令(`make check`),并统一 `scan --run` / `batch --from-scan` / `doctor-day` 的停采过滤与 24h 去重。
+  `guardrails.veto()` 支持英文红线词大小写不敏感匹配并对短词 `BDI` 加 `\b` 词边界保护;修复 `nodes.ingest` 未知模块提示被 `step_report` 覆盖丢失的问题;`build.py` 按路径缓存 `SqliteSaver` 防连接泄漏并过滤 `allowed_objects` 弃用告警;`supervisor.py` 移除全局可变字典 `_SESSION`,改为在 `_fan_out` 中按批次生成 `session_id`;`cli.py` 新增 `check` 环境自检子命令(`make check`),并统一 `scan --run` / `batch --from-scan` / `agent-day` 的停采过滤与 24h 去重。
 
 **落地方式与审查裁决(本会话,ZCode)**
 - 上述修改由外部模型(Gemini)走查产出、打包为 34 文件;本会话逐文件 diff 审查后应用。
@@ -43,7 +82,7 @@
   方案提前做实验;且该改动未同步 DESIGN.md,违反"改设计先改这里"约定。
   已回退为最小头(保留 `PROBE_HEADERS` 常量名),docstring 写明设计理由。
 - **微调 2 处**:ci.yml 恢复被误删的 `cache: pip`、修正提及不存在桩回放的注释;
-  doctor-day 复发升级加"今日仍有该模块断源或最近事件在今日"门槛(健康日
+  agent-day 复发升级加"今日仍有该模块断源或最近事件在今日"门槛(健康日
   不重复炒旧惯犯——行为变化,接受理由:ATTENTION 是"今天要看什么"而非
   惯犯总榜)。
 - **核实过的数值迁移**:registry.py 五项元数据与原 5 处常量逐值比对一致
@@ -74,10 +113,10 @@ live 行为会变,审查时对"诊断工具与修复动作的边界"要单独过
   修复后验证:输出拒绝文案 + 退出码 2;
 - 死代码:tracing.py 未使用的 `from . import config`;cli.py cmd_apply 与
   supervisor._session 的函数内重复 import(模块顶已有);
-- 配置遗留:Makefile .PHONY 含幽灵目标 trace/clean 且漏 doctor-day;
+- 配置遗留:Makefile .PHONY 含幽灵目标 trace/clean 且漏 agent-day;
   compose 声明的 `langfuse-ch` 卷从未挂载——clickhouse 无卷,trace 数据
   重启即失,与 trace-down 注释"数据不丢"矛盾(已挂 `/var/lib/clickhouse`);
-  .env.example TPD_PROXY 仍写旧端口 7897(架构已 7898 经 proxy-relay);
+  .env.example TPA_PROXY 仍写旧端口 7897(架构已 7898 经 proxy-relay);
 - 文档失真:cli.py docstring 只列 4 子命令(实 10);README"auto 模式 9 例"
   (实 10)、evals 表"可挂 CI"(实留本地);STRUCTURE journals 8 件(实 9)、
   总数 78(工作树 81)。
@@ -115,26 +154,26 @@ live 行为会变,审查时对"诊断工具与修复动作的边界"要单独过
   必 Connection refused;docker.io 又拉不了 socat 镜像(minio 判例同款环境);
 - 方案:`src/tools/proxy_relay.py`(纯标准库 TCP 直通,0.0.0.0:7898→127.0.0.1:7897)
   以 `network_mode: host` sidecar 跑在本镜像里;doctor depends_on 它;
-  `.env` TPD_PROXY 固化了旧 7897 端口是最后一环(实测 urllib 经 7898 → 200);
+  `.env` TPA_PROXY 固化了旧 7897 端口是最后一环(实测 urllib 经 7898 → 200);
 - 端到端验证:ukrbonds live 复现 10.1s 真拉 4 只债(ok=True 是真成功)。
 
 **日常档噪音根治(两处)**
 - **旧行重扫**:daily.log 不轮转,11-07 的 429 旧行每天被重扫重录,
   portwatch/tradenow 连记 5 天"惯犯"而每日单跑其实已恢复——修=read_log
-  行日期标注(`=====` 段标记)+ doctor-day `today_only=True`;
+  行日期标注(`=====` 段标记)+ agent-day `today_only=True`;
 - **停采模块复发榜**:comexstat 7 日计 4 次进 ATTENTION,与 ingest 短路的
-  "无需修复"结论自相矛盾——修=doctor-day 诊断批滤停采模块+复发榜兜底过滤
+  "无需修复"结论自相矛盾——修=agent-day 诊断批滤停采模块+复发榜兜底过滤
   (图内短路规则保留,是直接 incident 调用的安全网)。
 
 **cron 断链真相**:不是 crontab 坏——机器上午不在运行(11-09 全天无、
 10~12 日 14:00 才开机,trade-pulse 自己的 10:30 档同样错过、@reboot
-catchup 在补)。沿袭该先例给 tp-doctor 加了 @reboot 补跑行(sleep 120)。
+catchup 在补)。沿袭该先例给 tp-agent 加了 @reboot 补跑行(sleep 120)。
 
 **清档**:AGENTS/README/STRUCTURE 例数同步(49 例/79 文件/15 红线/
 tools 9 件)、DESIGN §4 快照体积改实数、tools 包 docstring 澄清
 proxy_relay 不在白名单、README 补 proxy-relay 说明。
 
-**回归**:unit 49 + 三模式 10/10×3;doctor-day 复跑安静(仅剩修复前
+**回归**:unit 49 + 三模式 10/10×3;agent-day 复跑安静(仅剩修复前
 已入库的冻结复发计数,7 日窗自然滚出);scratch 零残留。
 
 **判例**:①"复现成功"契约要认采集器的吞异常形态(退出码+『拉取失败』
@@ -147,7 +186,7 @@ proxy_relay 不在白名单、README 补 proxy-relay 说明。
 **背景**:trade-pulse「代码随技能存放」重构后连发三次退役裁决——EAVEX 周频腿
 2026-11-11 停采删除(ukrbonds 现役独腿=run_mi/Markets Insider,需代理)、
 BDRY 干散腿 2026-11-10 退役+11-12 序列清出(market 现役=Yahoo FRO 独腿)、
-freight_daily 2026-11-12 整表清库(东财禁源族)。本次把 tp-doctor 全链对齐。
+freight_daily 2026-11-12 整表清库(东财禁源族)。本次把 tp-agent 全链对齐。
 
 **代码对齐(硬破坏三处 + 语义若干)**
 - **run_one 多腿入口**:ukrbonds 无 run() 只有 run_mi()(adapter 原先必崩
@@ -176,12 +215,12 @@ fixtures 探针 key 随 ENDPOINTS 同步换主机(不同步=回放真触网)。
 - **容器内代理不可达**:主机 Clash(127.0.0.1:7897)curl 200,容器到
   host.docker.internal:7897 与 172.17.0.1:7897 均 Connection refused
   (疑 Clash 只听 127.0.0.1)——market/ukrbonds 的沙箱内复现/探针必失败。
-  修法=Clash 开允许局域网(0.0.0.0)即可,TPD_PROXY 已指向 host.docker.internal。
+  修法=Clash 开允许局域网(0.0.0.0)即可,TPA_PROXY 已指向 host.docker.internal。
 
 **回归**:单测 43→48(read_log×4+guardrails 东财清库族×1);回放三模式
 10/10×3;scan/watchdog 真数据走通;ukrbonds live 复现 ok=False(诚实判定)。
 
-**判例**:trade-pulse 的采集器吞异常形态(打印失败返回 0)会穿透 tp-doctor
+**判例**:trade-pulse 的采集器吞异常形态(打印失败返回 0)会穿透 tp-agent
 的"退出码=成败"契约——复现判定要退出码+失败标记双认。
 
 ## 2026-11-08(夜 V) · 全量整理:审计出两个真实缺陷 + 330MB 清理
@@ -210,7 +249,7 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
 
 **已落地**
 - **新鲜度哨兵**(src/tools/freshness.py):表级节奏(CADENCE 10 表,阈值宁宽
-  勿严)+ 链标记(mtime+「本地日常采集开始」);doctor-day 集成 + `make
+  勿严)+ 链标记(mtime+「本地日常采集开始」);agent-day 集成 + `make
   watchdog` 单巡;**首巡即真发现:tradenow wto_monthly 停在 2026-09
   (68 天>45 容忍)——已走通 哨兵→图→needs_human→ATTENTION 全程**(待人工
   核实:源滞后 vs 真停滞);
@@ -241,7 +280,7 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
 - 判例 010 ukrbonds-kerning(C_parser 解析级,kerning 散空格判例)——
   **分级学全覆盖**(T/A/B/C/E/unknown/规则短路/打回循环/数据质量 全有 fixture);
   journal 金标准 ×2 决策(取证含 query_db 对真实库实查);
-- **复发升级落地**:incident_store.recurrence(7 日 ≥3 次)→ doctor-day
+- **复发升级落地**:incident_store.recurrence(7 日 ≥3 次)→ agent-day
   把惯犯写进 ATTENTION("勿再按瞬时自愈关闭")——T 判例从文案变代码;
 - **关联规则③**:≥2 例同假设 needs_human → 共同根因面提示
   (B_config → "环境共同根因,先核代理/网络");
@@ -260,7 +299,7 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
 
 **已落地(纯文档,零运行时改动)**
 - 手册九章:三层概念(说法/事实判据+快递员)/获取地图(MCP 目录+Skills
-  来源+商店式映射)/安装三轨道/爬虫选型/tp-doctor 采用原则/安全/网络/
+  来源+商店式映射)/安装三轨道/爬虫选型/tp-agent 采用原则/安全/网络/
   **热门榜单 TOP50×2 逐行注释版**/学习路径;
 - 关键沉淀:§1d 协议角色与报文时序(发起方/接收方、模型不直接说协议、
   自述对称 tools/list↔frontmatter)、§1b 远程发现(URL=厂商文档,
@@ -268,14 +307,14 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
 - 生态数据入档:Registry 47,879 / SDK 月下载 9700 万 / 49% 公司采用 /
   82% 路径漏洞警示;头部装机四件=Filesystem/GitHub/Playwright/Context7。
 
-**结论(对 tp-doctor 的影响)**:概念问答验证了现有设计的正确性——技能层
+**结论(对 tp-agent 的影响)**:概念问答验证了现有设计的正确性——技能层
 (read_runbook)与工具层(进程内)已按正确分层存在;MCP 化维持"三触发条件"
 原则(§5);浏览器工具是唯一值得排期的平台型能力(D 级工作负载)。
 
 ## 2026-11-08(午夜) · 无人工干预五连:自动化闭环/健壮性/记忆/测试/code journal ×2
 
 **已落地**
-- **doctor-day + cron**:唯一日常入口(扫描→批→daily 汇总→ATTENTION 文件),
+- **agent-day + cron**:唯一日常入口(扫描→批→daily 汇总→ATTENTION 文件),
   crontab 11:30 已装(trade-pulse 10:30 后);实测全链路 ✓;
 - **worker 故障隔离**(单事件崩溃→error 结果不炸整批)+ **快照保留 10 份**;
 - **经验记忆**:classify payload 携带同模块最近 3 次真实诊断(评测不入库,
@@ -290,7 +329,7 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
 - pytest 在容器里收集 0 例:tests/ 未挂载未 COPY——两处都要;
 - `*[gen] or [x]` 语法非法,starred 表达式不能参与 or——先算列表再展开。
 
-**明天待验(部署≠跑了判例)**:11:30 后查 scratch/logs/doctor-cron.log
+**明天待验(部署≠跑了判例)**:11:30 后查 scratch/logs/agent-cron.log
 有无「日常档开始」行 + daily-YYYYMMDD.md 生成。
 
 **待办(需用户输入/下会话)**
@@ -346,13 +385,13 @@ Evaluator-Optimizer 模式(生成-校验-打回)在护栏场景的最小实现�
 
 **已落地**
 - `src/codeagent/`:runner/workspace/provider 三件;
-- 六层安全:沙箱门(TPD_SANDBOX)→ 工作区覆盖层 → 受限编辑词汇
+- 六层安全:沙箱门(TPA_SANDBOX)→ 工作区覆盖层 → 受限编辑词汇
   (查找-替换对,find 恰好一次)→ 目标白名单 → 快照库验证 → patch 待人审;
-- `.env` 预留 TPD_CODE_AGENT/TPD_CODE_API_KEY/TPD_CODE_BASE_URL/TPD_CODE_MODEL;
+- `.env` 预留 TPA_CODE_AGENT/TPA_CODE_API_KEY/TPA_CODE_BASE_URL/TPA_CODE_MODEL;
 - GLM 编辑规格金标准 ×1(journals/code/portwatch-deep-paging:海峡回填块
   3→2,对着真实源码写,数值注明待人审复核);
 - 实测闭环:apply 全链路(诊断→改码→diff veto→live 验证 12.1s→patch 落盘),
-  主线零接触;沙箱门验证(清 TPD_SANDBOX 即拒绝);三模式回归 8/8。
+  主线零接触;沙箱门验证(清 TPA_SANDBOX 即拒绝);三模式回归 8/8。
 - run_one.run_collector 参数化 tp_root(工作区验证复用同一 adapter)。
 
 **限制(诚实声明,README/DESIGN 已记)**
@@ -376,13 +415,13 @@ Evaluator-Optimizer 模式(生成-校验-打回)在护栏场景的最小实现�
 **已落地**
 - **token 计量三层**:LLM 实例累计(DeepSeek 逐响应 usage,重试轮也记账;
   mock/journal 记 0 只计调用)→ state 快照 → 报告头/评测合计/批量汇总;
-  TPD_PRICE_*_MTOK 可选货币换算;
+  TPA_PRICE_*_MTOK 可选货币换算;
 - **supervisor 多 agent 图**(src/graph/supervisor.py):Send fan-out 并行
   worker(async+ainvoke 真并行)+ 确定性汇聚(同上游风暴/多源瞬时关联,
   判例驱动);live 实测 3 事件 14.2s(含 2× ArcGIS 真复现+快照拷贝);
 - **事件存储**(incident_store):诊断历史落 scratch/incidents.db 可查询
   (`cli incidents`);防污染守卫两轮加固(fixture 前缀 → replay_stdout 特征);
-- **egress 白名单**:探针仅 ENDPOINTS∪TPD_PROBE_EXTRA_HOSTS,不跳重定向
+- **egress 白名单**:探针仅 ENDPOINTS∪TPA_PROBE_EXTRA_HOSTS,不跳重定向
   (301 上抛=端点迁移证据);
 - mock 补 429 规则(持续限流→A_endpoint,引 ESR 退避判例);
 - 回归:三模式 8/8、离线批不落库、运维史干净(3 例 live)。

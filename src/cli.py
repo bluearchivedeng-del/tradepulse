@@ -1,4 +1,4 @@
-"""tp-doctor CLI(全部入口;速查 `python3 -m src.cli --help`)。
+"""tp-agent CLI(全部入口;速查 `python3 -m src.cli --help`)。
 
   check               环境自检(新人上手第一命令:检查挂载/数据库/代理/目录/模型配置)
   scan                扫描 daily.log 断源(第 0 步自动化;--run 逐个入图)
@@ -7,7 +7,7 @@
   tools               列工具白名单(护栏自证)
   batch               多事件并行诊断(--from-scan / --replay id,id)
   incidents           诊断历史(事件存储 scratch/incidents.db)
-  doctor-day          日常档 cron 入口:扫描+哨兵→批诊断→汇总→ATTENTION
+  agent-day          日常档 cron 入口:扫描+哨兵→批诊断→汇总→ATTENTION
   watchdog            新鲜度哨兵单独巡检(表节奏+采集链标记)
   compare             金标准对照:GLM journal vs DeepSeek(需 key)
   apply               code agent:沙箱改码+验证+patch(仅容器内)
@@ -26,7 +26,7 @@ from .tools import TOOLS, incident_store, read_log
 
 
 def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict]:
-    """扫描结果统一过滤(供 scan --run / batch --from-scan / doctor-day 共用):
+    """扫描结果统一过滤(供 scan --run / batch --from-scan / agent-day 共用):
     1. 过滤停采模块的历史错误行(避免反复落无效误报记录);
     2. 24h 内已记录过的同模块同错误自动去重(防止手动跑批把单次故障刷成『7日惯犯』)。"""
     try:
@@ -49,7 +49,7 @@ def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict
 
 def cmd_check(_args):
     """新人上手环境自检:一键核查挂载、数据库、写权限、代理连通性与模型配置。"""
-    print("=== tp-doctor 环境自检 ===")
+    print("=== tp-agent 环境自检 ===")
     ok_all = True
 
     # 1. trade-pulse 根目录与生产库
@@ -147,13 +147,13 @@ def cmd_batch(args):
     return _run_batch(incidents)
 
 
-def cmd_doctor_day(_args):
+def cmd_agent_day(_args):
     """日常档(cron 入口):扫描+哨兵→批诊断→汇总落盘→需要人关注时写 ATTENTION。
 
     部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
     from .tools import freshness as fw
     from .tools.read_runbook import retired_modules
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-doctor 日常档开始")
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-agent 日常档开始")
     today_str = time.strftime("%Y-%m-%d")
 
     # 1. 扫描当日错误行 + 过滤停采模块 + 24h 去重
@@ -211,7 +211,7 @@ def cmd_doctor_day(_args):
         for r in recent_rows
     ]
     lines = [
-        f"# tp-doctor 日常汇总 · {today_str}",
+        f"# tp-agent 日常汇总 · {today_str}",
         f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项 | 今日批 {len(results)} 例"
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
         "",
@@ -369,7 +369,7 @@ def cmd_tools(_args):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="tp-doctor",
+    ap = argparse.ArgumentParser(prog="tp-agent",
                                  description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -413,9 +413,9 @@ def main():
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_incidents)
 
-    s = sub.add_parser("doctor-day",
+    s = sub.add_parser("agent-day",
                        help="日常档(cron 入口):扫描→批诊断→汇总→ATTENTION")
-    s.set_defaults(fn=cmd_doctor_day)
+    s.set_defaults(fn=cmd_agent_day)
 
     s = sub.add_parser("watchdog", help="新鲜度哨兵单独巡检(表节奏+链标记)")
     s.set_defaults(fn=cmd_watchdog)

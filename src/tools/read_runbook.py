@@ -1,6 +1,9 @@
 """读取 trade-pulse 运维知识(上下文工程落点:按需取最小片段,不整库塞入)。
 
-三类知识,粒度递减:
+现役模块/停采档案/采集器路径自 registry 派生(单一事实源)——本仓库独立
+可运行,判例回放零依赖挂载;速查行/docstring 读挂载文件,缺失时优雅降级
+为空串(live 诊断前先 `make check` 自检挂载):
+
   collectors_row(module)  速查表一行(源/端点/落表/特殊注意)——classify 必备
   docstring(module)       采集器模块 docstring(端点结构/解析坑/判例)——分级与提案依据
 (HITL 人审门挂起中:原设整份 SKILL.md 的取用入口待门上线时再接,判例留档 DESIGN §5)
@@ -11,11 +14,13 @@ import re
 import sys
 
 from .. import config
-
-_COMMON = {"db", "indicators", "charts", "report"}
+from ..registry import COLLECTORS, RETIRED, SKILL_FILE
 
 
 def _tp():
+    """trade-pulse 装载器(live 路径专用:freshness 读 kernel.table_freshness)。
+
+    回放/离线路径不再触碰:模块清单与路径已收口进 registry。"""
     tp_root_str = str(config.TP_ROOT)
     if tp_root_str not in sys.path:
         sys.path.insert(0, tp_root_str)
@@ -25,15 +30,26 @@ def _tp():
 
 
 def known_modules() -> list[str]:
-    return sorted(set(_tp()._SOURCES) - _COMMON)
+    """现役采集器模块(registry 派生;原从挂载 import tp 读 _SOURCES,已收口)。"""
+    return sorted(c.module for c in COLLECTORS)
+
+
+def retired_modules() -> list[str]:
+    """停采档案(registry.RETIRED 快照)——ingest 用于识别 daily.log 历史误报。
+
+    档案解析器保留为 _retired_from_runbook(),仅供挂载在场时的 sync 单测使用。"""
+    return sorted(RETIRED)
 
 
 def collector_path(module: str) -> Path:
-    return config.TP_ROOT / "skills" / _tp()._SOURCES[module]
+    return config.TP_ROOT / "skills" / SKILL_FILE.get(module, f"src-{module}/collector.py")
 
 
 def docstring(module: str, max_chars: int = 2500) -> str:
-    src = collector_path(module).read_text(encoding="utf-8")
+    try:
+        src = collector_path(module).read_text(encoding="utf-8")
+    except OSError:   # 挂载缺失/文件不存在:优雅降级,不影响独立回放
+        return ""
     try:
         doc = ast.get_docstring(ast.parse(src)) or ""
     except SyntaxError:
@@ -45,14 +61,18 @@ def docstring(module: str, max_chars: int = 2500) -> str:
 def collectors_row(module: str) -> str:
     """速查表(8 行存活采集器)中该模块的一行,格式 `src-xxx(装载名) | ...`。"""
     p = config.TP_ROOT / "skills" / "tp-collect" / "collectors.md"
-    for line in p.read_text(encoding="utf-8").splitlines():
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:   # 挂载缺失:优雅降级
+        return ""
+    for line in text.splitlines():
         if f"({module})" in line or f"({module}|" in line:
             return line.strip()
     return ""
 
 
-def retired_modules() -> list[str]:
-    """停采档案(collectors.md)里的模块名——ingest 用于识别 daily.log 历史误报。
+def _retired_from_runbook() -> list[str]:
+    """解析挂载 collectors.md 的停采档案(仅 sync 单测用;正文走 registry.RETIRED)。
 
     档案首段按『·』分隔,每节取起始拉丁词;context 特判(仅 ONI 腿停,
     模块现役=fgis)。"""

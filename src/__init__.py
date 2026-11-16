@@ -1,1 +1,1 @@
-"""tp-doctor:trade-pulse 断源自愈 agent(v1 诊断-only)。"""
+"""tp-agent:trade-pulse 的 agent 化升级——断源自愈(v1 诊断-only)。"""

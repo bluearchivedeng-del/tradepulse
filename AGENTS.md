@@ -1,8 +1,9 @@
-# AGENTS.md — tp-doctor 会话入口(自动读取)
+# AGENTS.md — tp-agent 会话入口(自动读取)
 
-trade-pulse 的断源自愈 agent(LangGraph,诊断-only v1)。**关系**:本项目只读
-消费 ../trade-pulse(挂载 /srv/trade-pulse:ro),永不写主线仓库;反向亦然——
-trade-pulse 的 AGENTS.md 对本项目无管辖,但红线(东财禁用/不绕反爬/vintage 勿动)
+trade-pulse 的 agent 化升级(LangGraph,诊断-only v1):把其断源排障剧本
+编译为状态机。**独立可运行**——单测/判例回放零依赖 ../trade-pulse,删除该
+仓库 `make test` 照常全绿;live 诊断/改码时以只读挂载消费 ../trade-pulse
+(/srv/trade-pulse:ro),永不写主线仓库。红线(东财禁用/不绕反爬/vintage 勿动)
 在本项目 guardrails.py 代码化强制。
 
 ## 新会话开工前必读(按序)
@@ -16,12 +17,12 @@ trade-pulse 的 AGENTS.md 对本项目无管辖,但红线(东财禁用/不绕反
 ## 运行(一切经 Docker,主机零依赖;常用入口已 Makefile 化)
 
 ```bash
-cd tp-doctor
+cd tp-agent
 make build          # 改依赖/代码入镜像时
 make check          # 环境自检(新人上手第一命令:挂载/数据库/代理/模型)
-make test           # 收尾门槛:unit 55 例 + 判例回放 10 例
+make test           # 收尾门槛:unit 59 例 + 判例回放 10 例
 make batch          # live 并行批(daily.log 断源)
-make doctor-day     # 日常档手动触发(=cron 11:30 行为)
+make agent-day     # 日常档手动触发(=cron 11:30 行为)
 make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 ```
 
@@ -36,7 +37,7 @@ make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
   的红线词(DESIGN §3b);
 - **工具白名单 additions 需谨慎**:新工具=新权限,先过 DESIGN.md §6 的分层
   (能力层最小化),写类工具必须走"受审写"设计(v1.5);
-- **code agent 仅容器内**:TPD_SANDBOX≠1 必须拒绝(沙箱门);patch 只落
+- **code agent 仅容器内**:TPA_SANDBOX≠1 必须拒绝(沙箱门);patch 只落
   scratch/patches/,应用主线永远是人;编辑规格只许查找-替换对;
 - **新增判例 fixture 优先从真实运维素材取**(trade-pulse 附录 C / 采集器
   docstring / daily.log 实况),不编造;code journal 的编辑规格必须对着
@@ -46,6 +47,6 @@ make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 
 ## 会话收尾规则
 
-1. `make test`(unit 55 例 + 判例回放 10 例)全绿;
+1. `make test`(unit 59 例 + 判例回放 10 例)全绿;
 2. 更新 `docs/PROGRESS.md`;
 3. 提醒用户 commit(代理不主动提交)。

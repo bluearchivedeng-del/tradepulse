@@ -3,7 +3,7 @@
 与主图的 journal/deepseek 模式同构复用(消除重复代码):
 - CodeJournalLLM:继承 JournalLLM,决策日志回放(src/evals/journals/code/<case>.json),
   缺决策落 pending 并抛 PendingDecision,天然支持多稿队列;
-- CodeAPILLM:复用 call_openai_json 自愈重试引擎(.env TPD_CODE_*),唯一差异是提示词与校验函数。
+- CodeAPILLM:复用 call_openai_json 自愈重试引擎(.env TPA_CODE_*),唯一差异是提示词与校验函数。
 
 编辑规格契约(受限编辑词汇,见 workspace.apply_edits):
   {"target": "<白名单文件>", "edits": [{"find","replace","why"}], "note": "..."}

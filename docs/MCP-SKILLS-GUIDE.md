@@ -18,7 +18,7 @@
   永远不可能知道的是事实(端点此刻通不通),必须用工具拿。
   **缺知识=说得蠢;缺工具=瞎编(幻觉)。** read_runbook 是"快递员"(工具),
   包裹里装的是知识(SKILL.md 文本)——分层切在内容上,不在有无函数调用。
-- tp-doctor 落位:技能层=read_runbook(已有);工具层=进程内 6 件(封闭);
+- tp-agent 落位:技能层=read_runbook(已有);工具层=进程内 6 件(封闭);
   MCP 按需再加(触发条件见 §5)。
 
 ## 1. MCP 服务器获取地图
@@ -64,7 +64,7 @@
 ### §1d 协议角色与时序(发起方/接收运行方)
 
 ```
-┌─────────── 宿主 Host(装模型的应用:ZCode/Claude/未来的 tp-doctor)──┐
+┌─────────── 宿主 Host(装模型的应用:ZCode/Claude/未来的 tp-agent)──┐
 │  模型 ←→ MCP Client(发起方,每 server 一条连接)                    │
 └──────────────┬─────────────────────────────────────────┘
                │ JSON-RPC 2.0(stdio 管道 | Streamable HTTP)
@@ -119,7 +119,7 @@ Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
 
 | 工具 | 适用 |
 |---|---|
-| **Playwright MCP**(微软开源) | SPA 全控制、复杂交互——tp-doctor D 级攻坚需要的能力形态 |
+| **Playwright MCP**(微软开源) | SPA 全控制、复杂交互——tp-agent D 级攻坚需要的能力形态 |
 | **Firecrawl MCP** | 输出干净 markdown、批量爬取,有免费额度 |
 | Browserbase / Skyvern | 云浏览器 / 视觉自动化 |
 
@@ -128,13 +128,13 @@ Skills = 文件夹 + SKILL.md,无协议层,拷贝即用:
 对比评测:[unbrowse 榜单](https://unbrowse.ai/blog/best-mcp-servers-web-scraping-2026) /
 [import.io 三方对比](https://www.import.io/post/import-io-mcp-vs-firecrawl-vs-playwright)。
 
-## 5. tp-doctor 的采用原则(与 DESIGN §6 一致)
+## 5. tp-agent 的采用原则(与 DESIGN §6 一致)
 
 - 新知识 → 加 skill(零成本:SKILL.md + read_runbook 映射);
 - 新能力 → **进程内函数优先**;MCP 化仅在:①复用生态(挂 playwright-mcp 做 D 级)
-  ②复用自己(同一套工具服务 tp-doctor 与 ZCode 会话)③v1.5 需要标准注册表;
+  ②复用自己(同一套工具服务 tp-agent 与 ZCode 会话)③v1.5 需要标准注册表;
 - v1.5 工具自主选择:先自有注册表(评测在进程内最干净),MCP 是之后加的适配层;
-- 外部能力属**宿主层**(ZCode 会话直接用);进 tp-doctor 消费层必须走
+- 外部能力属**宿主层**(ZCode 会话直接用);进 tp-agent 消费层必须走
   白名单评审(AGENTS.md"新工具=新权限")。
 
 ## 6. 安全三条(装任何第三方 MCP 前)
@@ -199,5 +199,5 @@ skill-creator/extract-json/zcode-guide。
 1. 在 ZCode 里多用几个 skills(体感"知识注入");
 2. 给某个客户端配一个 MCP server(推荐 playwright-mcp,体感"能力插座");
 3. 读 anthropics/skills 里 1-2 个 SKILL.md 的写法(学技能怎么写);
-4. 回到 tp-doctor v1.5:把自有工具注册表做出来(对照 MCP 的 tool schema 概念);
+4. 回到 tp-agent v1.5:把自有工具注册表做出来(对照 MCP 的 tool schema 概念);
 5. 届时把 run_one/query_db 包成 MCP server 给 ZCode 挂上——完成"一份工具两端用"。

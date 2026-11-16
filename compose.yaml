@@ -1,4 +1,4 @@
-# tp-doctor 沙箱:代码/工具跑在容器内,trade-pulse 以只读挂载进入。
+# tp-agent 沙箱:代码/工具跑在容器内,trade-pulse 以只读挂载进入。
 # 安全模型(见 docs/DESIGN.md §3):
 #   - /srv/trade-pulse 只读 → 主线库/代码物理不可写
 #   - 采集器复现在快照库上跑(scratch 内拷贝),主线数据零风险
@@ -7,26 +7,26 @@ services:
   # —— 宿主机代理转发(2026-11-12):host Clash 只听 127.0.0.1:7897,bridge
   #     容器经 host-gateway 够不着——sidecar 以 host 网络把 0.0.0.0:7898
   #     转到 127.0.0.1:7897(纯标准库,src/tools/proxy_relay.py),不动
-  #     Clash 配置;doctor 侧 TPD_PROXY=http://host.docker.internal:7898 ——
+  #     Clash 配置;agent 侧 TPA_PROXY=http://host.docker.internal:7898 ——
   proxy-relay:
-    image: tp-doctor:latest
+    image: tp-agent:latest
     network_mode: host
     restart: unless-stopped
     volumes:
       - ./src:/app/src:ro
     command: python3 -m src.tools.proxy_relay
 
-  doctor:
+  agent:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: tp-doctor:latest
+    image: tp-agent:latest
     user: "1000:1000"          # 与主机同 uid:scratch 产物主机可直接管理(判例:root 属主 rm 不掉)
     env_file: .env
     environment:
-      TPD_TP_ROOT: /srv/trade-pulse
-      TPD_SCRATCH: /work/scratch
-      TPD_SANDBOX: "1"          # code agent 沙箱标记:改码能力仅容器内存在
+      TPA_TP_ROOT: /srv/trade-pulse
+      TPA_SCRATCH: /work/scratch
+      TPA_SANDBOX: "1"          # code agent 沙箱标记:改码能力仅容器内存在
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro

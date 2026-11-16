@@ -1,7 +1,7 @@
 """Code Agent 编排:诊断方案 →(沙箱)工作区改码 → 快照库验证 → patch 待人审。
 
 流程七步,全部容器内:
-  0 沙箱门:TPD_SANDBOX≠1 直接拒绝(改码能力不存在于宿主机);
+  0 沙箱门:TPA_SANDBOX≠1 直接拒绝(改码能力不存在于宿主机);
   1 物化工作区(skills + tp 装载器 + config 的副本);
   2 决策:decide("code_edit", payload)(journal=GLM 金标准 / api=预留);
   3 目标白名单 + 受限编辑(find 恰好一次)确定性应用;
@@ -14,7 +14,7 @@
 import difflib
 import time
 
-from .. import config
+from .. import config, registry
 from ..graph import guardrails
 from ..tools import read_runbook, run_one
 from . import workspace
@@ -27,11 +27,11 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     if not config.sandboxed():
         return {"ok": False, "stage": "gate",
                 "error": "code agent 拒绝运行:非 Docker 沙箱环境"
-                         "(TPD_SANDBOX≠1;改码能力仅容器内存在)"}
+                         "(TPA_SANDBOX≠1;改码能力仅容器内存在)"}
     llm = make_code_llm(case_id)
     if llm is None:
         return {"ok": False, "stage": "gate",
-                "error": f"code agent 未启用或未配置(TPD_CODE_AGENT={config.CODE_AGENT})"}
+                "error": f"code agent 未启用或未配置(TPA_CODE_AGENT={config.CODE_AGENT})"}
     if tracer:
         llm = TracedLLM(llm, tracer)
 
@@ -42,7 +42,7 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         "collectors_row": read_runbook.collectors_row(module),
         "target_file_head": "",
     }
-    rel = read_runbook._tp()._SOURCES.get(module, "")
+    rel = registry.SKILL_FILE.get(module, "")
     if rel:
         payload["target_file_head"] = workspace.read_target(ws, f"skills/{rel}")
 

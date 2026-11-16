@@ -1,4 +1,4 @@
-# tp-doctor 项目结构手册(83 个在册文件,每文件一行功能;2026-11-13 更新)
+# tp-agent 项目结构手册(83 个在册文件,每文件一行功能;2026-11-13 更新)
 
 > 配套 [README.md](../README.md)(主文档)/[DESIGN.md](DESIGN.md)(设计决策)/
 > [DEVELOPMENT.md](DEVELOPMENT.md)(逐文件开发文档,本文的深度版)。
@@ -10,9 +10,9 @@
 |---|---|
 | `README.md` | 主文档:是什么/快速开始/架构/安全模型/各子系统/评测/路线图 |
 | `AGENTS.md` | 编码代理会话入口:必读顺序/运行命令/红线约定/收尾规则 |
-| `Makefile` | 常用入口封装:`build/test/unit/eval/batch/watchdog/compare/doctor-day/trace-up(down)` |
-| `compose.yaml` | Docker 编排:doctor 沙箱(只读挂载+uid1000+TPD_SANDBOX)+ Langfuse v2 栈(profile=tracing) |
-| `.env` / `.env.example` | 密钥与开关(DEEPSEEK_* / TPD_CODE_* / LANGFUSE_*,example 为同步模板) |
+| `Makefile` | 常用入口封装:`build/test/unit/eval/batch/watchdog/compare/agent-day/trace-up(down)` |
+| `compose.yaml` | Docker 编排:doctor 沙箱(只读挂载+uid1000+TPA_SANDBOX)+ Langfuse v2 栈(profile=tracing) |
+| `.env` / `.env.example` | 密钥与开关(DEEPSEEK_* / TPA_CODE_* / LANGFUSE_*,example 为同步模板) |
 | `.gitignore` / `.dockerignore` | 忽略 scratch/.env 等(前者对 git,后者对构建上下文) |
 
 ## docker/ 与 CI(3 件)
@@ -38,9 +38,9 @@
 | 文件 | 功能 |
 |---|---|
 | `src/__init__.py` | 包标识 |
-| `src/registry.py` | 采集器注册表(单一事实源):8 现役采集器的 entries/腿别名/endpoint/need_proxy/表节奏,派生 ENDPOINTS/NEED_PROXY/ENTRIES/LEG_ALIASES/CADENCE 供 5 处消费方引用 |
+| `src/registry.py` | 采集器注册表(单一事实源):8 现役采集器的 entries/腿别名/endpoint/need_proxy/表节奏/skill 路径 + RETIRED 停采快照,派生 ENDPOINTS/NEED_PROXY/ENTRIES/LEG_ALIASES/CADENCE/SKILL_FILE 供 6 处消费方引用——**独立可运行的根基**(回放零依赖挂载) |
 | `src/config.py` | 配置中枢:.env 装载(剥行内注释)/路径解析(容器内外回退)/价格与代理/沙箱标记 `sandboxed()`;NEED_PROXY 自 registry 派生 |
-| `src/cli.py` | 全部 CLI 入口:`check 环境自检`/scan/incident/replay/tools/batch/incidents/apply/doctor-day/watchdog/compare |
+| `src/cli.py` | 全部 CLI 入口:`check 环境自检`/scan/incident/replay/tools/batch/incidents/apply/agent-day/watchdog/compare |
 | `src/tracing.py` | Langfuse 埋点:Tracer(span/generation)三层降级 + TracedLLM 代理 + 节点摘要 |
 
 ## src/llm/ —— 模型接入层(7 件)
@@ -63,7 +63,7 @@
 | `read_log.py` | 解析 daily.log 断源事件:[ERROR] 行(腿名→装载名归一化,ukrbonds-mi/esrdaily)+ daily.sh 代理补跑失败行;行日期标注+today_only(旧行重扫污染复发统计判例) |
 | `run_one.py` | 快照库单跑采集器(复现/验证;按模块分腿入口 ukrbonds→run_mi 等+『拉取失败』标记判定;replay 注入;快照保留 10 份;tp_root 可指向工作区) |
 | `query_db.py` | 只读 SQL(SELECT/WITH 单语句,ro 模式,行数封顶) |
-| `read_runbook.py` | 运维知识按需读取:速查表行/判例 docstring/停采档案解析(含 retired_modules) |
+| `read_runbook.py` | 运维知识按需读取:现役/停采/路径自 registry 派生;速查表行/判例 docstring 读挂载,缺失优雅降级空串 |
 | `http_probe.py` | GET-only 端点探针:出站白名单+不跳重定向(301=迁移证据)+需代理主机(NEED_PROXY)与采集同环境 |
 | `incident_store.py` | 事件存储:诊断历史落库(防污染守卫)+ similar 经验检索 + recurrence 复发 + seen_recent 当日去重 |
 | `freshness.py` | 新鲜度哨兵:表级节奏巡查(CADENCE)+ 采集链标记(mtime+开始行)+ 纯函数 evaluate |
@@ -100,7 +100,7 @@
 | `journals/code/*.json`(4 件) | GLM 改码金标准:portwatch 参数收紧/FAS UA 指纹刷新/BDRY 环境类拒绝/inner-hole 数据类拒绝——**拒绝三形态** |
 | `__init__.py` | 包标识 |
 
-## tests/ —— 单测层(11 件,55 例,纯逻辑不依赖挂载)
+## tests/ —— 单测层(11 件,59 例,纯逻辑不依赖挂载)
 
 | 文件 | 覆盖 |
 |---|---|
@@ -114,7 +114,7 @@
 | `test_workspace_edits.py` | 受限编辑:恰好一次/歧义拒绝/恒等拒绝 |
 | `test_incident_store.py` | 防污染守卫/similar 检索/recurrence/seen_recent 去重 |
 | `test_freshness.py` | 节奏判定纯函数(周/月/非日历键/缺表)+ 链标记 |
-| `test_registry.py` | 注册表一致性:5 处消费方派生视图与 registry 单一事实源对齐 |
+| `test_registry.py` | 注册表一致性:6 处消费方派生视图对齐 + known/retired/skill 独立派生(零挂载)+ 挂载在场时两侧 sync(不在场自动跳过) |
 
 ## 运行时(scratch/,gitignore,随时可清)
 
@@ -123,7 +123,7 @@
 | `incidents.db` | 运维史(记忆/复发/审计的数据底座) | **长期保留** |
 | `reports/` | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION | 长期保留(审计链) |
 | `patches/` | code agent 产出待人审 patch | 至人审应用 |
-| `logs/` | cron 运行日志(doctor-cron.log) | 长期(验证"部署≠跑了") |
+| `logs/` | cron 运行日志(agent-cron.log) | 长期(验证"部署≠跑了") |
 | `snap-*.db` `ws-*` | 快照库/工作区(adapter 已内存直传,不再落脚本文件) | 可再生,各自动保留最近 10 份 |
 | `checkpoints.sqlite` | 单事件路径 langgraph 检查点(人审门续跑用) | 按需重建 |
 

@@ -1,4 +1,4 @@
-# tp-doctor 开发文档 —— 逐文件代码导览
+# tp-agent 开发文档 —— 逐文件代码导览
 
 > 文档分工:[README](../README.md)=是什么 / [DESIGN](DESIGN.md)=为什么这样设计 /
 > [STRUCTURE](STRUCTURE.md)=每文件一行速查 / **本文=代码怎么读**:每个文件里
@@ -67,12 +67,12 @@ journal 的列表型条目=**多稿队列**(打回循环逐稿弹出,文件不�
    方案/diff 文本命中红线词(东财/绕反爬/checkout/purge…)→ 打回或强制 needs_human。
 
 code agent 在此之上再加六层约束(见 §1.5),第一层就是沙箱门
-`TPD_SANDBOX≠1 直接拒绝`——改码能力不存在于宿主机。
+`TPA_SANDBOX≠1 直接拒绝`——改码能力不存在于宿主机。
 
 ### 0.6 目录树(83 文件,src 共 ~3140 行)
 
 ```
-tp-doctor/
+tp-agent/
 ├── README.md AGENTS.md Makefile compose.yaml          # 主文档/会话入口/命令封装/编排
 ├── .env(.example) .gitignore .dockerignore            # 密钥位/忽略规则
 ├── docker/{Dockerfile,requirements.txt}               # 镜像与依赖(刻意无 langchain)
@@ -85,7 +85,7 @@ tp-doctor/
 │   ├── graph/      6 件  ~560 行                      # 编排层(状态/节点/护栏/建图/supervisor)
 │   ├── codeagent/  4 件  ~300 行                      # 改码执行人(沙箱工作区)
 │   └── evals/      3 件 py + fixtures 10 + journals 13 # 评测层(判例回放/对照 harness)
-├── tests/          11 件 506 行 55 例                  # 单测层(纯逻辑,CI 可跑)
+├── tests/          11 件 549 行 59 例                  # 单测层(纯逻辑,CI 可跑)
 └── scratch/        gitignore                           # 运行时产物(见 §3.4)
 ```
 
@@ -109,9 +109,9 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
 - **关键符号**:
   - `_clean_env(key, default)`——读 env 并剥行内 `#` 注释与空白(防 .env
     手工编辑带注释导致解析崩溃);`_env_int/_env_float` 带默认值兜底。
-  - `TP_ROOT`——trade-pulse 根:`TPD_TP_ROOT` env(容器 `/srv/trade-pulse`),
+  - `TP_ROOT`——trade-pulse 根:`TPA_TP_ROOT` env(容器 `/srv/trade-pulse`),
     不存在时回退 `../trade-pulse`(宿主机直跑)。一切主线数据的寻址起点。
-  - `SCRATCH` / `REPORTS`——运行时产物根(`TPD_SCRATCH`,容器 `/work/scratch`);
+  - `SCRATCH` / `REPORTS`——运行时产物根(`TPA_SCRATCH`,容器 `/work/scratch`);
     `reports_dir()` 动态解析报告目录(单测 monkeypatch SCRATCH 时报告跟走)。
   - `API_KEY/BASE_URL/MODEL`——DeepSeek 三件套;`mode()` 有 key→deepseek 无→mock,
     这是"模型工厂"选择的唯一依据。
@@ -120,14 +120,14 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
   - `MAX_STEPS`(investigate 预算,默认 6)、`PRICE_IN/OUT_MTOK`(token 折价,可选)、
     `PROBE_EXTRA_HOSTS`(探针白名单扩展,E 级找镜像用)。
   - `CODE_AGENT/CODE_API_KEY/…`——code agent 配置位(journal|api|off)。
-  - `sandboxed()`——`TPD_SANDBOX==1`?code agent 沙箱门的判据。
+  - `sandboxed()`——`TPA_SANDBOX==1`?code agent 沙箱门的判据。
   - `ensure_dirs()`——建 SCRATCH/REPORTS,所有写盘方先调它。
 - **依赖**:被所有层 import;只依赖标准库 + python-dotenv。
 
 #### `src/cli.py`(440 行)——全部 CLI 入口(argparse 单文件)
 
 - **职责**:11 个子命令 → 对应 `cmd_*` 函数;是"人类驱动 agent"的唯一入口
-  (cron 的 doctor-day 也走这里)。模块 docstring 即速查表。
+  (cron 的 agent-day 也走这里)。模块 docstring 即速查表。
 - **子命令→函数→动作**:
 
 | 子命令 | 函数 | 做什么 |
@@ -139,12 +139,12 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
 | `tools` | `cmd_tools` | 打印 TOOLS 白名单(护栏自证) |
 | `batch` | `cmd_batch` | supervisor 并行批(`--from-scan` / `--replay id,id`) |
 | `incidents` | `cmd_incidents` | 查事件存储(诊断历史 + 统计) |
-| `doctor-day` | `cmd_doctor_day` | cron 日常档,见下 |
+| `agent-day` | `cmd_agent_day` | cron 日常档,见下 |
 | `watchdog` | `cmd_watchdog` | 哨兵单独巡检(不动图,人看,断链退出码 1) |
 | `compare` | `cmd_compare` | 金标准对照(转 evals/compare) |
 | `apply` | `cmd_apply` | 诊断→code agent→patch 全链路(仅容器内) |
 
-- **`cmd_doctor_day` 值得细读**(自动化闭环的浓缩):today_only 扫描(旧行不
+- **`cmd_agent_day` 值得细读**(自动化闭环的浓缩):today_only 扫描(旧行不
   轮转判例)→ 滤停采模块 → `seen_recent` 当日去重 → 哨兵补盲 → supervisor 批 →
   `attention` 筛选(needs_human/blind_spot/error)→ 采集链断链直判插队 →
   `recurrence` 复发升级(7 日 ≥3 惯犯,**且今日仍有该模块断源或最近事件在
@@ -154,7 +154,7 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
   单事件入图公共执行器(incident/apply 共用);thread_id 带 `时间戳-uuid`
   ——langgraph 命中已完成线程会直接返回旧终态(DESIGN §8 判例,所有一次性
   运行必须唯一 thread_id)。`_filter_scan_incidents()` 统一 scan --run /
-  batch --from-scan / doctor-day 三处的停采过滤+当日去重。
+  batch --from-scan / agent-day 三处的停采过滤+当日去重。
 - **依赖**:graph.build/supervisor、tools(read_log/incident_store/freshness)、
   evals.runner、codeagent、tracing。
 
@@ -237,7 +237,7 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
 `TOOLS` 字典收录 6 个诊断工具模块。**刻意不存在的能力**(写在 docstring):
 purge/清库、git 操作、任意文件写、SQL 写、POST。incident_store 虽写库但只写
 agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
-(基础设施)不进白名单——它们由 CLI/doctor-day 直接调用,不是 agent 动作。
+(基础设施)不进白名单——它们由 CLI/agent-day 直接调用,不是 agent 动作。
 
 #### `src/tools/read_log.py`(89 行)——断源事件解析(修复阶梯第 0 步)
 - `scan(limit, path, today_only)` → `[{module, error, raw, line_date}]`,
@@ -251,7 +251,7 @@ agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
   esrdaily→exportsales,其余连字符取首段——**新增腿改 registry.py**
   (tests/test_read_log.py + test_registry.py 守着)。
 - `today_only=True`:daily.log 不轮转,旧行重扫会把一次历史失败记成"惯犯"
-  (11-06 的 429 连记 5 天判例)——doctor-day 专用。
+  (11-06 的 429 连记 5 天判例)——agent-day 专用。
 
 #### `src/tools/run_one.py`(116 行)——快照库单跑复现(安全模型核心)
 - `run_collector(module, replay_stdout, timeout, tp_root)`:
@@ -277,14 +277,17 @@ agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
 (比对"修复前"状态)。返回 `{ok, columns, rows}` 或 `{ok:False, error}`。
 
 #### `src/tools/read_runbook.py`(65 行)——运维知识按需读取(上下文工程落点)
+- `known_modules()`/`retired_modules()`/`collector_path()`——现役清单/停采
+  档案/采集器路径全部自 **registry**(COLLECTORS/RETIRED/SKILL_FILE)派生,
+  本仓库独立可运行:判例回放零依赖挂载(2026-11-16 收口;挂载在场时
+  test_registry 的 sync 用例保证两侧同步)。
 - `_tp()`——把 TP_ROOT 塞 sys.path 并 import tp 装载器(**懒加载,import 不
-  触网**);`known_modules()` = `tp._SOURCES` 去 common 模块——ingest 合法性
-  判据;`collector_path(module)`——采集器文件路径。
+  触网**);仅剩 freshness.collect() 这条 live 路径使用。
 - `collectors_row(module)`——速查表(collectors.md)中该模块一行,classify
   payload 的必备上下文;`docstring(module, max_chars)`——采集器 docstring 前
-  N 字(判例宝库)。
-- `retired_modules()`——解析 collectors.md「停采档案」段 → 停采模块集
-  (ingest 规则短路 + doctor-day 过滤的依据;context 特判)。
+  N 字(判例宝库);两者读挂载文件,**缺失时优雅降级为空串**(先 `make check`)。
+- `_retired_from_runbook()`——collectors.md「停采档案」段解析器,仅 sync
+  单测用(ingest 规则短路 + agent-day 过滤走 registry.RETIRED;context 特判)。
 - **按需取最小片段**(DESIGN §5):喂一行/一段而非全库,是 token 与注意力的
   双重克制。原 `skill()` 函数已随 HITL 挂起删除(2026-11-08 夜 V 判例)。
 
@@ -292,7 +295,7 @@ agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
 - `ENDPOINTS`——装载名→源主机映射(registry 派生;**改端点/换源要同步
   fixtures 的 replay_probes key,否则回放会真触网**)。
 - `probe(url, timeout, replay)`:出站白名单(ENDPOINTS 主机 ∪
-  TPD_PROBE_EXTRA_HOSTS)之外直接拒;**不跟随重定向**(301/302 原样上抛
+  TPA_PROBE_EXTRA_HOSTS)之外直接拒;**不跟随重定向**(301/302 原样上抛
   =端点迁移证据,也堵住重定向绕白名单);NEED_PROXY 主机自动走
   `config.PROXY`(与采集同环境,直连只会拿到同意墙/超时的**误导性证据**)。
   带头仅 UA+Accept——**刻意最小形态**:补全三件套(Accept-Language)属
@@ -332,7 +335,7 @@ SQLite `scratch/incidents.db`,线程锁保护(supervisor worker 并行写);
 `network_mode: host` 的 sidecar 拉起(进程常驻,`python3 -m src.tools.proxy_relay`)。
 背景:宿主机 Clash 只听 127.0.0.1,bridge 容器够不着——sidecar 转发是不动
 Clash 配置的最小侵入解。**不在 TOOLS 白名单**(不是诊断动作)。doctor 侧
-`TPD_PROXY=http://host.docker.internal:7898`。
+`TPA_PROXY=http://host.docker.internal:7898`。
 
 ### 1.4 src/graph/ 编排层(6 件)
 
@@ -428,7 +431,7 @@ validate/apply/veto/done/refused)。
 - `CodeJournalLLM`(**继承 JournalLLM**,journal_dir 指向
   `src/evals/journals/code/`、pending 落 `scratch/codejournal-pending/`,
   天然获得多稿队列;缺决策抛 PendingDecision)与 `CodeAPILLM`(复用
-  `call_openai_json` 引擎,TPD_CODE_* 三件套配齐才启用)。
+  `call_openai_json` 引擎,TPA_CODE_* 三件套配齐才启用)。
   `make_code_llm()`:off→None;api 未配齐→None(如实降级拒绝,不静默换实现);
   默认 journal。
 - `_validate()`——refuse 形态合法但须带 reason;规格整体过一遍红线 veto。
@@ -479,7 +482,7 @@ fas-akamai=UA 指纹刷新、bdry-403=环境类**拒绝**、portwatch-inner-hole
 
 #### `src/evals/__init__.py`(1 行)——包标识。
 
-### 1.7 tests/ 单测层(11 件 55 例,纯逻辑 <1s,CI 可跑)
+### 1.7 tests/ 单测层(11 件 59 例,纯逻辑 <1s,CI 可跑)
 
 | 文件 | 被测对象 | 覆盖点 |
 |---|---|---|
@@ -502,10 +505,10 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 trade-
 ### 1.8 顶层与 docker/CI(8 件)
 
 - **`Makefile`(36 行)**——12 个目标:`build/check/test(=unit+eval)/unit/
-  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/doctor-day`,
+  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/agent-day`,
   全部转发 `docker compose run --rm doctor python3 -m src.cli …`(一切经 Docker)。
 - **`compose.yaml`(103 行)**——四组服务:proxy-relay(host 网络 sidecar)、
-  doctor(沙箱主体:双 ro 挂载 + scratch + uid 1000 + TPD_SANDBOX=1 +
+  doctor(沙箱主体:双 ro 挂载 + scratch + uid 1000 + TPA_SANDBOX=1 +
   host-gateway)、Langfuse v2 栈 ×4(profile=tracing,锁 v2 免对象存储;
   clickhouse 数据在 named volume)。env_file 必须存在(.env 占位,判例)。
 - **`docker/Dockerfile`(9 行)**——python:3.12-slim + pip(国内镜像,build-arg
@@ -516,7 +519,7 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 trade-
 - **`.github/workflows/ci.yml`(18 行)**——push/PR 跑单测层;eval 留本地
   (需真实数据),分工写在注释里。
 - **`.env`(gitignore,密钥位)/`.env.example`(同步模板)**——DEEPSEEK_*、
-  TPD_PROXY(经 proxy-relay 7898)、TPD_CODE_*、LANGFUSE_*。**真实 key 不进
+  TPA_PROXY(经 proxy-relay 7898)、TPA_CODE_*、LANGFUSE_*。**真实 key 不进
   代码与文档**(AGENTS 红线)。
 - **`.gitignore` / `.dockerignore`**——前者忽略 .env/scratch/缓存;后者把
   scratch/docs/.git/.env 挡在构建上下文外。
@@ -593,11 +596,11 @@ worker=async 节点 + 子图 `ainvoke`(同步节点自动进线程池 → live �
 
 ```bash
 make check       # 环境自检(新人第一命令)
-make test        # unit 55 + 判例回放 10(收尾门槛)
+make test        # unit 59 + 判例回放 10(收尾门槛)
 make unit        # 只跑单测(<1s)
 make eval        # auto 模式回放;eval-mock=mock 基线
 make batch       # live 并行批(真实 daily.log)
-make doctor-day  # 日常档手动触发(=cron 11:30 行为)
+make agent-day  # 日常档手动触发(=cron 11:30 行为)
 make watchdog    # 哨兵单独巡检
 docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入口
 ```
@@ -619,12 +622,12 @@ docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入
 | 想做的事 | 落点 |
 |---|---|
 | 加/改红线词 | `src/graph/guardrails.py` REDLINES(+test_guardrails 用例) |
-| 调 investigate 预算 | `.env` TPD_MAX_STEPS(代码 config.MAX_STEPS) |
+| 调 investigate 预算 | `.env` TPA_MAX_STEPS(代码 config.MAX_STEPS) |
 | 新采集腿上线 | `registry.py`(五项元数据一处改齐,5 个消费方自动跟上)+ fixture 探针 key |
 | 停采/复活模块 | trade-pulse collectors.md 停采档案(retired_modules 自动跟上)+ freshness.CADENCE 增删表 |
 | 改分级/方案文案 | `mock_llm.py`(**先看 fixture 的 must_contain 断言**)+ 对应 journal 是否需重录 |
 | 改系统提示 | `llm/deepseek.py` PROMPTS(或 codeagent/provider._PROMPT) |
-| 加出站探针主机 | `.env` TPD_PROBE_EXTRA_HOSTS |
+| 加出站探针主机 | `.env` TPA_PROBE_EXTRA_HOSTS |
 | 加 CLI 子命令 | `cli.py`(cmd_ 函数 + argparse 注册 + 模块 docstring 同步) |
 | 关联规则加条 | `supervisor._correlate`(+test_correlate 用例) |
 | 换真模型 | `.env` 填 key 即可;base_url/model 两个 env 任意 OpenAI 兼容服务 |
@@ -636,12 +639,12 @@ docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入
 | incidents.db | 运维史(记忆/复发/审计底座) | **长期保留** |
 | reports/ | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION + model-compare | 长期(审计链) |
 | patches/ | code agent patch | 至人审应用 |
-| logs/ | doctor-cron.log | 长期(验"部署≠跑了") |
+| logs/ | agent-cron.log | 长期(验"部署≠跑了") |
 | snap-*.db / ws-* | 快照库/工作区(各自动留最近 10 份;adapter 已内存直传,不再落脚本文件) | 可再生 |
 | checkpoints.sqlite | 单事件检查点(人审门续跑用) | 按需重建 |
 | journal-pending/ codejournal-pending/ | 录制模式落的 payload | 录完即弃 |
 
 ### 3.5 收尾门槛(每会话)
 
-`make test` 全绿(unit 55 + 回放 10)→ 更新 docs/PROGRESS.md → 提醒用户
+`make test` 全绿(unit 59 + 回放 10)→ 更新 docs/PROGRESS.md → 提醒用户
 commit(代理不主动提交)。回放三模式必须全绿;journal 变更后同样。

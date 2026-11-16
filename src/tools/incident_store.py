@@ -121,7 +121,7 @@ def seen_recent(module: str, error: str, hours: int = 24) -> bool:
 
 def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
     """复发检测(T 判例"7 日内复发 ≥3 次再升级"的代码兑现):
-    返回窗口内事件数达标的模块及样本,doctor-day 据此把惯犯写进 ATTENTION。
+    返回窗口内事件数达标的模块及样本,agent-day 据此把惯犯写进 ATTENTION。
 
     算法修复:使用关联子查询按 ORDER BY id DESC LIMIT 1 取该模块最新一次诊断的
     hypothesis,替代原先 MAX(hypothesis) 的 ASCII 字典序比较(避免 'unknown' 因

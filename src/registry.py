@@ -1,11 +1,16 @@
 """采集器注册表(单一事实源):新采集器/新腿上线或退役只改此文件。
 
-集中声明每个现役采集器的五项元数据:
+集中声明每个现役采集器的六项元数据:
   1. entries       run_one 单跑复现入口(默认 ("run",))
   2. leg_aliases   daily.log 腿名 → 装载名映射(read_log 归一化用)
   3. endpoint      源主机 URL(http_probe 白名单与 supervisor 同源关联用)
   4. need_proxy    是否必须走代理(config.NEED_PROXY / run_one / http_probe 共用)
   5. tables        产出的现役表 → 最大容忍天数(freshness.CADENCE 哨兵巡检用)
+  6. skill         采集器文件(skills/ 下相对路径;不规则目录显式声明)
+
+另烘焙 RETIRED(停采档案快照,源:trade-pulse collectors.md 2026-11-06 清库):
+本仓库独立可运行——判例回放不依赖挂载;挂载在场时单测校验两侧同步
+(tests/test_registry.py 的 sync 用例)。
 """
 from dataclasses import dataclass, field
 
@@ -18,6 +23,7 @@ class CollectorSpec:
     leg_aliases: tuple[str, ...] = ()
     need_proxy: bool = False
     tables: dict[str, int] = field(default_factory=dict)
+    skill: str = ""   # 空 = f"src-{module}/collector.py"
 
 
 COLLECTORS: tuple[CollectorSpec, ...] = (
@@ -40,6 +46,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="context",
         endpoint="https://fgisonline.ams.usda.gov",
+        skill="src-fgis/collector.py",
         tables={"fgis_weekly": 10},
     ),
     CollectorSpec(
@@ -47,6 +54,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         endpoint="https://api.fas.usda.gov",
         entries=("run", "run_daily"),
         leg_aliases=("esrdaily",),
+        skill="src-esr/collector.py",
         # esr_weekly 源侧停发容忍 3 期(21 天,2026-11-12 裁决)
         tables={"esr_weekly": 21, "esr_daily": 14},
     ),
@@ -61,6 +69,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="market",
         endpoint="https://query1.finance.yahoo.com",
+        skill="src-bdry/collector.py",
         need_proxy=True,
         tables={"grain_daily": 7},
     ),
@@ -72,7 +81,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     ),
 )
 
-# —— 派生视图(供 config / run_one / read_log / http_probe / freshness 直接引用)——
+# —— 派生视图(供 config / run_one / read_log / http_probe / freshness / read_runbook 直接引用)——
 ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
 NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
 ENTRIES: dict[str, tuple[str, ...]] = {
@@ -86,3 +95,14 @@ CADENCE: dict[str, tuple[str, int]] = {
     for c in COLLECTORS
     for table, max_age in c.tables.items()
 }
+SKILL_FILE: dict[str, str] = {
+    c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
+}
+
+# 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役)。
+# read_runbook.retired_modules() 由此派生;挂载在场时 sync 单测保证与档案同步。
+RETIRED: tuple[str, ...] = (
+    "comexstat", "comtrade", "cot", "dbnomics", "disruptions", "eucereals",
+    "fao", "freight", "fx", "giews", "grainprices", "intlprices", "sovrates",
+    "weather",
+)
