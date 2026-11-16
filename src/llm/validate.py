@@ -13,11 +13,15 @@ def validate_decision(node: str, out) -> str:
     if node == "classify":
         if out.get("hypothesis") not in HYPOTHESES:
             return f"hypothesis 非法: {out.get('hypothesis')!r}"
-        if not out.get("rationale"):
+        rationale = out.get("rationale")
+        if not isinstance(rationale, str) or not rationale.strip():
             return "缺 rationale"
+        return ""
     if node == "propose":
         if out.get("verdict") not in VERDICTS:
             return f"verdict 非法: {out.get('verdict')!r}"
-        if not out.get("proposal"):
+        proposal = out.get("proposal")
+        if not isinstance(proposal, str) or not proposal.strip():
             return "缺 proposal"
-    return ""
+        return ""
+    return f"未知决策点: {node!r}"

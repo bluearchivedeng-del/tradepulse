@@ -17,11 +17,7 @@ import operator
 import time
 from typing import Annotated, TypedDict
 
-from langgraph.constants import Send
-from langgraph.graph import END, START, StateGraph
-
 from ..tools import http_probe
-from .build import build_graph
 
 
 class SupervisorState(TypedDict, total=False):
@@ -32,9 +28,11 @@ class SupervisorState(TypedDict, total=False):
 
 
 async def _diagnose_one(state):
-    inc = dict(state["incident"])
     from ..tracing import Tracer
-    tr = Tracer(f"incident:{inc.get('module')}", session_id=_session(),
+    from .build import build_graph
+    inc = dict(state["incident"])
+    session_id = state.get("session_id") or f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
+    tr = Tracer(f"incident:{inc.get('module')}", session_id=session_id,
                 batch=True, error=inc.get("error", "")[:120])
     try:
         graph, llm_name = build_graph(checkpointer=False, tracer=tr)
@@ -64,19 +62,14 @@ async def _diagnose_one(state):
         tr.flush()
 
 
-_SESSION = {"id": None}
-
-
-def _session():
-    """批内全部事件共用一个 session_id——Langfuse session 视图=本批工作进度。"""
-    if _SESSION["id"] is None:
-        _SESSION["id"] = f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
-    return _SESSION["id"]
-
-
 def _fan_out(state):
-    return [Send("diagnose_one", {"incident": inc, "evidence": []})
-            for inc in state.get("incidents", [])]
+    """按批次生成唯一的 session_id 并随 Send 下发给各并行 worker(消除全局可变字典)。"""
+    from langgraph.constants import Send
+    batch_session = f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
+    return [
+        Send("diagnose_one", {"incident": inc, "evidence": [], "session_id": batch_session})
+        for inc in state.get("incidents", [])
+    ]
 
 
 def _correlate(results: list[dict]) -> list[str]:
@@ -150,6 +143,7 @@ def _aggregate(state):
 
 
 def build_supervisor():
+    from langgraph.graph import END, START, StateGraph
     g = StateGraph(SupervisorState)
     g.add_node("diagnose_one", _diagnose_one)
     g.add_node("step_aggregate", _aggregate)   # 节点名不得与 state 键同名(§8 判例)

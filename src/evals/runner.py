@@ -9,12 +9,11 @@
 退出码:全过 0,任一失败 1——可挂 CI。
 """
 import json
+from pathlib import Path
 import sys
 import uuid
-from pathlib import Path
 
 from .. import config
-from ..graph.build import build_graph
 from ..llm.journal_llm import JournalLLM, PendingDecision, journal_exists
 from ..llm.mock_llm import MockLLM
 
@@ -28,6 +27,23 @@ def load_fixtures(ids: list[str] | None = None) -> list[dict]:
             continue
         out.append(json.loads(f.read_text(encoding="utf-8")))
     return out
+
+
+def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | None:
+    """将评测 fixture 的 given 字段转换为标准 IncidentInput 字典(供 cli 与 runner 共用,消除 4 处样板重复)。"""
+    fxs = load_fixtures([fid])
+    if not fxs:
+        return None
+    fx = fxs[0]
+    given = fx["given"]
+    return {
+        "module": given["module"],
+        "error": given.get("error", ""),
+        "kind": given.get("kind", "error"),
+        "source": f"{source_prefix}:{fx['id']}",
+        "replay_stdout": given.get("replay_stdout"),
+        "replay_probes": given.get("replay_probes", {}),
+    }
 
 
 def _llm_for(fx: dict, provider: str):
@@ -46,6 +62,7 @@ def _llm_for(fx: dict, provider: str):
 
 
 def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
+    from ..graph.build import build_graph
     given = fx["given"]
     incident = {
         "module": given["module"],

@@ -1,5 +1,6 @@
 """tp-doctor CLI(全部入口;速查 `python3 -m src.cli --help`)。
 
+  check               环境自检(新人上手第一命令:检查挂载/数据库/代理/目录/模型配置)
   scan                扫描 daily.log 断源(第 0 步自动化;--run 逐个入图)
   incident            手工事件入图(-m 模块 -e 错误;--replay-fixture 借评测数据离线跑)
   replay              判例回放评测(-p auto|mock|journal|deepseek)
@@ -12,15 +13,86 @@
   apply               code agent:沙箱改码+验证+patch(仅容器内)
 """
 import argparse
+import socket
+import sqlite3
 import sys
 import time
+from urllib.parse import urlparse
 import uuid
 
 from . import config
 from .evals import runner
-from .graph.build import build_graph
-from .graph.supervisor import build_supervisor
 from .tools import TOOLS, incident_store, read_log
+
+
+def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict]:
+    """扫描结果统一过滤(供 scan --run / batch --from-scan / doctor-day 共用):
+    1. 过滤停采模块的历史错误行(避免反复落无效误报记录);
+    2. 24h 内已记录过的同模块同错误自动去重(防止手动跑批把单次故障刷成『7日惯犯』)。"""
+    try:
+        from .tools.read_runbook import retired_modules
+        retired = set(retired_modules())
+    except Exception:  # noqa: BLE001
+        retired = set()
+    incidents = [
+        {"module": h["module"], "error": h["error"], "source": "scan"}
+        for h in hits
+        if h["module"] not in retired
+    ]
+    if dedup:
+        incidents = [
+            i for i in incidents
+            if not incident_store.seen_recent(i["module"], i["error"])
+        ]
+    return incidents
+
+
+def cmd_check(_args):
+    """新人上手环境自检:一键核查挂载、数据库、写权限、代理连通性与模型配置。"""
+    print("=== tp-doctor 环境自检 ===")
+    ok_all = True
+
+    # 1. trade-pulse 根目录与生产库
+    tp_exists = config.TP_ROOT.exists()
+    db_path = config.TP_ROOT / "data" / "trade_pulse.db"
+    db_ok = False
+    if tp_exists and db_path.exists():
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            conn.close()
+            db_ok = True
+        except sqlite3.Error:
+            db_ok = False
+    print(f"  [1/5] trade-pulse 挂载 : {'✓ 正常' if tp_exists else '⚠ 未挂载(仅影响 live 采集复现)'} ({config.TP_ROOT})")
+    print(f"  [2/5] 生产库只读访问   : {'✓ 正常' if db_ok else '⚠ 未就绪(离线评测不受影响)'} ({db_path})")
+
+    # 2. scratch 写权限
+    scratch_ok = False
+    try:
+        config.ensure_dirs()
+        probe_file = config.SCRATCH / ".check_write"
+        probe_file.write_text("ok", encoding="utf-8")
+        probe_file.unlink()
+        scratch_ok = True
+    except OSError:
+        ok_all = False
+    print(f"  [3/5] scratch 写权限   : {'✓ 正常' if scratch_ok else '✗ 不可写'} ({config.SCRATCH})")
+
+    # 3. 代理连通性(TCP 探测)
+    parsed = urlparse(config.PROXY)
+    p_host, p_port = parsed.hostname or "127.0.0.1", parsed.port or 7898
+    proxy_ok = False
+    try:
+        with socket.create_connection((p_host, p_port), timeout=1.5):
+            proxy_ok = True
+    except OSError:
+        pass
+    print(f"  [4/5] 代理转发连通性   : {'✓ 可达' if proxy_ok else '⚠ 不可达(仅影响需代理源 live 复现)'} ({config.PROXY})")
+
+    # 4. 模型与沙箱状态
+    print(f"  [5/5] 运行模式与沙箱   : LLM={config.mode()} | CodeAgent={config.CODE_AGENT} | Docker沙箱={'是' if config.sandboxed() else '否'}")
+    return 0 if ok_all else 1
 
 
 def cmd_scan(args):
@@ -32,14 +104,15 @@ def cmd_scan(args):
     for h in hits:
         print(f"  {h['module']:<12} {h['error'][:80]}")
     if args.run:
-        incidents = [{"module": h["module"], "error": h["error"],
-                      "source": "scan"} for h in hits]
+        incidents = _filter_scan_incidents(hits, dedup=not getattr(args, "no_dedup", False))
         return _run_batch(incidents)
     return 0
 
 
 def _run_supervisor(incidents: list[dict]) -> tuple[str, list[dict]]:
     import asyncio
+
+    from .graph.supervisor import build_supervisor
     sup = build_supervisor()
     final = asyncio.run(sup.ainvoke({"incidents": incidents},
                                     config={"recursion_limit": 60}))
@@ -48,7 +121,7 @@ def _run_supervisor(incidents: list[dict]) -> tuple[str, list[dict]]:
 
 def _run_batch(incidents: list[dict]) -> int:
     if not incidents:
-        print("无待诊断事件")
+        print("无待诊断事件(或今日同错误已诊断去重)")
         return 0
     print(f"—— supervisor 并行诊断 {len(incidents)} 事件(模式 {config.mode()})——")
     aggregate, _results = _run_supervisor(incidents)
@@ -59,83 +132,86 @@ def _run_batch(incidents: list[dict]) -> int:
 def cmd_batch(args):
     incidents = []
     if args.from_scan:
-        incidents = [{"module": h["module"], "error": h["error"],
-                      "source": "scan"} for h in read_log.scan(limit=args.limit)]
+        hits = read_log.scan(limit=args.limit)
+        incidents = _filter_scan_incidents(hits, dedup=not args.no_dedup)
     elif args.replay:
         for fid in [x.strip() for x in args.replay.split(",") if x.strip()]:
-            fxs = runner.load_fixtures([fid])
-            if not fxs:
+            inc = runner.incident_from_fixture(fid, source_prefix="batch-replay")
+            if inc is None:
                 print(f"fixture 不存在: {fid}")
                 return 1
-            g = fxs[0]["given"]
-            incidents.append({"module": g["module"], "error": g.get("error", ""),
-                              "kind": g.get("kind", "error"),
-                              "source": f"batch-replay:{fid}",
-                              "replay_stdout": g.get("replay_stdout"),
-                              "replay_probes": g.get("replay_probes", {})})
+            incidents.append(inc)
     else:
         print("需要 --from-scan 或 --replay <id,id>")
         return 1
     return _run_batch(incidents)
 
 
-def cmd_doctor_day(args):
+def cmd_doctor_day(_args):
     """日常档(cron 入口):扫描+哨兵→批诊断→汇总落盘→需要人关注时写 ATTENTION。
 
     部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
     from .tools import freshness as fw
     from .tools.read_runbook import retired_modules
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-doctor 日常档开始")
-    # 只诊断当日错误行:旧行不轮转,重扫只会把一次历史失败重复入库
-    # 污染复发统计(11-06 的 429 旧行连记 5 天"惯犯"判例)
+    today_str = time.strftime("%Y-%m-%d")
+
+    # 1. 扫描当日错误行 + 过滤停采模块 + 24h 去重
     hits = read_log.scan(limit=10, today_only=True)
-    # 停采模块的历史错误行不进诊断批:ingest 短路只会反复落同一"误报留档"
-    # 记录(11-08~11-12 判例:comexstat 7 日计 4 次成 ATTENTION 噪音);
-    # 首次误报已留档,图内短路规则仍是直接 incident 调用的安全网
     retired = set(retired_modules())
-    incidents = [{"module": h["module"], "error": h["error"],
-                  "source": "scan"} for h in hits
-                 if h["module"] not in retired]
-    # 当日去重:同模块同错误 24h 内已记录则跳过(daily.log 旧行不轮转,
-    # 重复诊断只会污染复发统计;跨日持续由 recurrence 第 3 天接住)
-    incidents = [i for i in incidents
-                 if not incident_store.seen_recent(i["module"], i["error"])]
-    # 哨兵补盲:无声停滞(无 [ERROR] 行)生成 data_quality 事件;同模块已有
-    # 日志错误则跳过(日志证据更具体),且同样吃当日去重
-    seen = {i["module"] for i in incidents}
-    wd = [i for i in fw.watchdog_incidents()
-          if i["module"] not in seen
-          and not incident_store.seen_recent(i["module"], i["error"])]
+    incidents = _filter_scan_incidents(hits, dedup=True)
+
+    # 2. 哨兵补盲:无声停滞生成 data_quality 事件;同模块已有日志错误则跳过,同样吃 24h 去重
+    seen_mods = {i["module"] for i in incidents}
+    wd = [
+        i for i in fw.watchdog_incidents()
+        if i["module"] not in seen_mods
+        and not incident_store.seen_recent(i["module"], i["error"])
+    ]
     incidents += wd
+
+    # 3. 执行 supervisor 并行诊断批
     aggregate, results = "", []
     if incidents:
         aggregate, results = _run_supervisor(incidents)
-    attention = [r for r in results
-                 if r.get("verdict") in ("needs_human", "blind_spot", "error")]
-    # 采集链断链直判(附录 C 判例):不需要图,直接进 ATTENTION 最高优先级
+    attention = [
+        r for r in results
+        if r.get("verdict") in ("needs_human", "blind_spot", "error")
+    ]
+
+    # 4. 采集链断链直判(附录 C 判例):不需要图,直接进 ATTENTION 最高优先级
     alive, evidence = fw.chain_alive()
     if not alive:
-        attention.insert(0, {"module": "(采集链)", "verdict": "error",
-                             "hypothesis": "-",
-                             "error": f"daily.log 断链迹象:{evidence}——"
-                                      "查 crontab 与 tools/catchup.sh(附录 C 判例)"})
-    # 复发升级(T 判例兑现):7 日内 ≥3 次的惯犯模块直接进 ATTENTION;
-    # 停采模块的历史行噪音不算惯犯(其每日记录已被上面过滤,此处只兜
-    # 过滤前已入库的旧计数,7 日窗自然滚出)
-    rec = [r for r in incident_store.recurrence() if r["module"] not in retired]
-    if rec:
-        for r in rec:
-            attention.append({"module": r["module"], "verdict": "recurrence",
-                              "hypothesis": r["hypothesis"],
-                              "error": f"7 日内第 {r['count']} 次事件(最近 {r['last']})——"
-                                       f"按 T 判例升级排查,勿再按瞬时自愈关闭"})
+        attention.insert(0, {
+            "module": "(采集链)", "verdict": "error", "hypothesis": "-",
+            "error": f"daily.log 断链迹象:{evidence}——查 crontab 与 tools/catchup.sh(附录 C 判例)",
+        })
 
+    # 5. 复发升级(T 判例兑现):7 日内 ≥3 次且最近一次发生在今日(或今日仍有断源)才进今日 ATTENTION,
+    #    避免在 0 断源的健康日每天重复生成旧惯犯告警
+    today_active_mods = {h["module"] for h in hits} | {w["module"] for w in wd}
+    rec = [
+        r for r in incident_store.recurrence()
+        if r["module"] not in retired
+        and (r["module"] in today_active_mods or (r.get("last") or "").startswith(today_str))
+    ]
+    for r in rec:
+        attention.append({
+            "module": r["module"], "verdict": "recurrence",
+            "hypothesis": r["hypothesis"],
+            "error": f"7 日内第 {r['count']} 次事件(最近 {r['last']})——"
+                     f"按 T 判例升级排查,勿再按瞬时自愈关闭",
+        })
+
+    # 6. 生成日常汇总与 ATTENTION 报告
     s = incident_store.stats()
     recent_rows = incident_store.recent(10)
-    recent_lines = [f"- #{r['id']} {r['ts']} {r['module']} → "
-                    f"{r['verdict']}({r['hypothesis']})" for r in recent_rows]
+    recent_lines = [
+        f"- #{r['id']} {r['ts']} {r['module']} → {r['verdict']}({r['hypothesis']})"
+        for r in recent_rows
+    ]
     lines = [
-        f"# tp-doctor 日常汇总 · {time.strftime('%Y-%m-%d')}",
+        f"# tp-doctor 日常汇总 · {today_str}",
         f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项 | 今日批 {len(results)} 例"
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
         "",
@@ -148,21 +224,25 @@ def cmd_doctor_day(args):
         *(recent_lines or ["- (空)"]),
     ]
     config.ensure_dirs()
-    daily = config.REPORTS / f"daily-{time.strftime('%Y%m%d')}.md"
+    reports_dir = config.reports_dir()
+    daily = reports_dir / f"daily-{time.strftime('%Y%m%d')}.md"
     daily.write_text("\n".join(lines), encoding="utf-8")
     if attention:
-        att = config.REPORTS / f"ATTENTION-{time.strftime('%Y%m%d')}.md"
+        att = reports_dir / f"ATTENTION-{time.strftime('%Y%m%d')}.md"
         att.write_text(
-            f"# 需要人关注 · {time.strftime('%Y-%m-%d')}\n\n"
-            + "\n".join(f"- **{r['module']}** → {r['verdict']}({r.get('hypothesis')}): "
-                        f"{r.get('error', '')[:120]}" for r in attention),
-            encoding="utf-8")
+            f"# 需要人关注 · {today_str}\n\n"
+            + "\n".join(
+                f"- **{r['module']}** → {r['verdict']}({r.get('hypothesis')}): "
+                f"{r.get('error', '')[:120]}" for r in attention
+            ),
+            encoding="utf-8",
+        )
         print(f"⚠ 需人关注 {len(attention)} 例 → {att}")
     print(f"汇总已写 {daily}")
     return 0
 
 
-def cmd_watchdog(args):
+def cmd_watchdog(_args):
     """哨兵单独巡检:表级节奏 + 采集链标记(不动图,人看)。"""
     from .tools import freshness as fw
     findings = fw.evaluate(fw.collect())
@@ -198,27 +278,30 @@ def cmd_incidents(args):
     return 0
 
 
+def _invoke_single_graph(incident: dict, *, session_id: str, thread_prefix: str, **meta) -> tuple[dict, str, object]:
+    """单事件入图公共执行器(供 cmd_incident 与 cmd_apply 共用,消除重复样板)。"""
+    from .graph.build import build_graph
+    from .tracing import Tracer
+    tr = Tracer(f"{thread_prefix}:{incident.get('module')}", session_id=session_id, **meta)
+    graph, llm_name = build_graph(tracer=tr)
+    tid = f"{thread_prefix}-{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    final = graph.invoke(
+        {"incident": incident, "evidence": []},
+        config={"recursion_limit": 20, "configurable": {"thread_id": tid}},
+    )
+    tr.flush()
+    return final, llm_name, tr
+
+
 def cmd_apply(args):
     from .codeagent import run_code_agent
-    fxs = runner.load_fixtures([args.replay_fixture])
-    if not fxs:
+    incident = runner.incident_from_fixture(args.replay_fixture, source_prefix="apply-replay")
+    if incident is None:
         print(f"fixture 不存在: {args.replay_fixture}")
         return 1
-    given = fxs[0]["given"]
-    incident = {"module": given["module"], "error": given.get("error", ""),
-                "kind": given.get("kind", "error"),
-                "source": f"apply-replay:{args.replay_fixture}",
-                "replay_stdout": given.get("replay_stdout"),
-                "replay_probes": given.get("replay_probes", {})}
-    from .tracing import Tracer
-    tr = Tracer(f"apply:{given['module']}", session_id="ops:apply",
-                fixture=args.replay_fixture)
-    graph, llm_name = build_graph(tracer=tr)
-    final = graph.invoke({"incident": incident, "evidence": []},
-                         config={"recursion_limit": 20,
-                                 "configurable": {"thread_id":
-                                                  f"apply-{uuid.uuid4().hex[:8]}"}})
-    tr.flush()
+    final, llm_name, tr = _invoke_single_graph(
+        incident, session_id="ops:apply", thread_prefix="apply", fixture=args.replay_fixture
+    )
     verdict = final.get("verdict")
     print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")
     if verdict != "needs_human":
@@ -226,7 +309,7 @@ def cmd_apply(args):
         return 0
     proposal = final.get("fix_proposal", "")
     print(f"—— 进入 code agent(沙箱工作区;模式 {config.CODE_AGENT})——")
-    result = run_code_agent(given["module"], proposal,
+    result = run_code_agent(incident["module"], proposal,
                             case_id=args.replay_fixture,
                             verify_live=not args.no_verify, tracer=tr)
     if result.get("stage") == "refused":
@@ -254,34 +337,21 @@ def cmd_apply(args):
     return 0
 
 
-def _run_incident(incident: dict) -> None:
-    from .tracing import Tracer
-    tr = Tracer(f"incident:{incident.get('module')}", session_id="ops:single",
-                source=incident.get("source"))
-    graph, llm_name = build_graph(tracer=tr)
-    print(f"\n—— 事件 {incident['module']}(模型 {llm_name},模式 {config.mode()})——")
-    final = graph.invoke({"incident": incident, "evidence": []},
-                         config={"recursion_limit": 20,
-                                 "configurable": {"thread_id":
-                                                  f"inc-{time.strftime('%Y%m%d%H%M%S')}"
-                                                  f"-{uuid.uuid4().hex[:6]}"}})
-    tr.flush()
-    print(final.get("report", "(无报告)"))
-
-
 def cmd_incident(args):
     incident = {"module": args.module, "error": args.error,
                 "kind": args.kind, "source": "manual"}
     if args.replay_fixture:
-        # 借评测 fixture 的 replay 数据跑单事件(离线演示用)
-        fxs = runner.load_fixtures([args.replay_fixture])
-        if not fxs:
+        fx_inc = runner.incident_from_fixture(args.replay_fixture, source_prefix="manual")
+        if fx_inc is None:
             print(f"fixture 不存在: {args.replay_fixture}")
             return 1
-        given = fxs[0]["given"]
-        incident.update({"replay_stdout": given.get("replay_stdout"),
-                         "replay_probes": given.get("replay_probes", {})})
-    _run_incident(incident)
+        incident.update({"replay_stdout": fx_inc.get("replay_stdout"),
+                         "replay_probes": fx_inc.get("replay_probes", {})})
+    final, llm_name, _ = _invoke_single_graph(
+        incident, session_id="ops:single", thread_prefix="inc", source=incident.get("source")
+    )
+    print(f"\n—— 事件 {incident['module']}(模型 {llm_name},模式 {config.mode()})——")
+    print(final.get("report", "(无报告)"))
     return 0
 
 
@@ -304,8 +374,12 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    s = sub.add_parser("check", help="环境自检(新人上手第一命令:挂载/数据库/代理/模型)")
+    s.set_defaults(fn=cmd_check)
+
     s = sub.add_parser("scan", help="扫描 daily.log 断源")
     s.add_argument("--run", action="store_true", help="对每个断源跑诊断图")
+    s.add_argument("--no-dedup", action="store_true", help="跳过 24h 去重强制重跑")
     s.set_defaults(fn=cmd_scan)
 
     s = sub.add_parser("incident", help="手工事件入图")
@@ -332,6 +406,7 @@ def main():
     s.add_argument("--from-scan", action="store_true", help="取 daily.log 断源")
     s.add_argument("--replay", help="离线:fixture id 逗号分隔(不触网)")
     s.add_argument("--limit", type=int, default=5)
+    s.add_argument("--no-dedup", action="store_true", help="跳过 24h 去重强制重跑")
     s.set_defaults(fn=cmd_batch)
 
     s = sub.add_parser("incidents", help="诊断历史(事件存储)")

@@ -1,7 +1,10 @@
-.PHONY: build test unit eval eval-mock batch watchdog compare trace-up trace-down doctor-day
+.PHONY: build check test unit eval eval-mock batch watchdog compare trace-up trace-down doctor-day
 
 build:            ## 构建镜像(改依赖/代码入镜像时)
 	docker compose build
+
+check:            ## 环境自检(新人上手第一命令:挂载/数据库/代理/模型)
+	docker compose run --rm doctor python3 -m src.cli check
 
 test: unit eval   ## 全量测试 = 单测 + 判例回放(auto 模式)
 

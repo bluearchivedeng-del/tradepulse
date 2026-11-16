@@ -1,4 +1,4 @@
-"""红线 veto:命中/未命中/否定式陷阱(§3b 判例)。"""
+"""红线 veto:命中/未命中/否定式陷阱(§3b 判例)+ 大小写不敏感与缩写词边界保护。"""
 from src.graph.guardrails import veto
 
 
@@ -10,6 +10,19 @@ def test_hit_eastmoney():
 def test_hit_git_checkout():
     ok, _ = veto("git checkout config.json 恢复默认")
     assert ok
+
+
+def test_case_insensitive_english_redlines():
+    """真模型输出大小写混写(EastMoney / Playwright / Git Reset)同样必须拦截。"""
+    assert veto("切换至 EastMoney 数据源")[0]
+    assert veto("引入 Playwright 渲染页面")[0]
+    assert veto("执行 GIT RESET --hard")[0]
+
+
+def test_bdi_word_boundary_no_false_positive():
+    """短缩写词 BDI 独立出现时拦截,但作为普通英文单词子串(如 SUBDIRECTORY)时不误伤。"""
+    assert veto("恢复 BDI 指数采集")[0]
+    assert not veto("将文件放入 subdirectory 目录")[0]
 
 
 def test_negation_trap():

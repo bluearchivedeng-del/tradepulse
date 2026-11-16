@@ -1,5 +1,52 @@
 # tp-doctor 进度档案(每会话结束前更新)
 
+## 2026-11-13(晚) · 全量算法/并发缺陷修复与新人上手工程化落地
+
+**背景**:针对全仓逐文件代码走查发现的 6 处算法/并发缺陷、跨模块样板重复与新人上手摩擦点进行一次性落地修复。
+
+**核心修复与优化(共涉及 24 个文件)**
+- **修复 `incident_store.recurrence()` SQL 字典序 Bug(`src/tools/incident_store.py`)**:
+  原 SQL 使用 `MAX(COALESCE(NULLIF(hypothesis,'-'),'?'))` 取模块假设分级,因 SQLite 字符串 `MAX` 按 ASCII 字典序排列(`'unknown' > 'T_transient' > 'A_endpoint'`),导致 7 日窗内只要有过一次 `unknown`,后续即使全部恢复为 `T_transient` 仍会在 `ATTENTION-YYYYMMDD.md` 错报为 `recurrence(unknown)`。现改为关联子查询按 `ORDER BY id DESC LIMIT 1` 取最新一次有效分级;同时将 `seen_recent()` 优化为 SQL `substr` O(1) 查询,并提炼 `is_replay_incident()` 作为 `incident_store` 与 `nodes.step_report` 共用的单一防污染守卫。
+- **消除并行 Worker 快照与脚本竞态(`src/tools/run_one.py`)**:
+  去掉每次落盘 `scratch/adapter-{module}.py` 临时脚本文件,改为 `python3 -c` 内存直传参执行;快照文件名追加 `uuid4().hex[:6]` 防同秒撞名;`_prune_snapshots()` 增加 120s 新文件保护窗,防止并行 worker 误删正在运行的快照库。
+- **不轮转日志尾部定长读取与日期戳校验(`src/tools/read_log.py`, `src/tools/freshness.py`)**:
+  新增 `read_tail_lines()` 从文件末尾按 512KB 窗口读取,避免 `daily.log` 长期运行膨胀后每次 `scan()`/`chain_alive()` 全量读入内存;`chain_alive()` 增加标记行内 `YYYY-MM-DD` 日期与今日比对,防昨日标记+今日文件被 touch 产生假阳性。
+- **收口采集器元数据单一事实源(`src/registry.py`, `tests/test_registry.py`)**:
+  新建 `src/registry.py` 集中声明 8 个现役采集器的 `entries`/`leg_aliases`/`endpoint`/`need_proxy`/`tables`,原分散在 `config.py`、`run_one.py`、`read_log.py`、`http_probe.py`、`freshness.py` 5 处的配置全部改为从注册表派生(保持原有导出名 100% 兼容),新人增删采集腿只需改一处。
+- **LLM 自愈重试与 Code Agent 去重(`src/llm/*`, `src/codeagent/*`)**:
+  在 `llm/provider.py` 定义 `LLMProvider(Protocol)` 与公共 `call_openai_json()` 引擎(支持 HTTP 异常指数退避重试 + 校验失败将错误原因追加回对话自愈),`DeepSeekLLM` 与 `CodeAPILLM` 共用;`CodeJournalLLM` 继承 `JournalLLM`(天然获得多稿队列支持);`validate_decision` 补齐未知 node 名拦截;`workspace.py` 增加 `_prune_workspaces(keep=10)` 并放宽源码读取窗口至 20,000 字;未通过沙箱验证的 patch 自动冠以 `FAILED-VERIFY-` 前缀。
+- **图编排与护栏加固(`src/graph/*`, `src/cli.py`)**:
+  `guardrails.veto()` 支持英文红线词大小写不敏感匹配并对短词 `BDI` 加 `\b` 词边界保护;修复 `nodes.ingest` 未知模块提示被 `step_report` 覆盖丢失的问题;`build.py` 按路径缓存 `SqliteSaver` 防连接泄漏并过滤 `allowed_objects` 弃用告警;`supervisor.py` 移除全局可变字典 `_SESSION`,改为在 `_fan_out` 中按批次生成 `session_id`;`cli.py` 新增 `check` 环境自检子命令(`make check`),并统一 `scan --run` / `batch --from-scan` / `doctor-day` 的停采过滤与 24h 去重。
+
+**落地方式与审查裁决(本会话,ZCode)**
+- 上述修改由外部模型(Gemini)走查产出、打包为 34 文件;本会话逐文件 diff 审查后应用。
+- **拒绝 1 处**:http_probe 探针头改为"完整浏览器三件套"(含 Accept-Language)
+  ——设计翻转:现行设计刻意让探针发最小头(UA+Accept),补全三件套是
+  FAS 判例的 **B 类修复动作**(方案提出→人审→进采集器),探针不应替修复
+  方案提前做实验;且该改动未同步 DESIGN.md,违反"改设计先改这里"约定。
+  已回退为最小头(保留 `PROBE_HEADERS` 常量名),docstring 写明设计理由。
+- **微调 2 处**:ci.yml 恢复被误删的 `cache: pip`、修正提及不存在桩回放的注释;
+  doctor-day 复发升级加"今日仍有该模块断源或最近事件在今日"门槛(健康日
+  不重复炒旧惯犯——行为变化,接受理由:ATTENTION 是"今天要看什么"而非
+  惯犯总榜)。
+- **核实过的数值迁移**:registry.py 五项元数据与原 5 处常量逐值比对一致
+  (含 wto_monthly 90/esr_weekly 21 裁决值)。
+
+**回归(实际运行,非声明)**:unit 55 例全过(49→55:registry×2/
+guardrails×2/incident_store×1/validate×1);回放 auto 10/10 + mock 10/10;
+`make check` 五项全绿;watchdog/scan 真数据走通(scan 结果与改前一致);
+batch --replay 双事件 fan-out 正常(session_id 经 Send 传递);
+incident --replay-fixture 单事件路径正常。文档数字同步(49→55、81→83 文件、
+AGENTS/README/STRUCTURE/DEVELOPMENT 增 check 命令与 registry 条目)。
+
+**判例(本项目自己的)**:①SQLite `MAX(字符串列)` 是字典序聚合不是"取
+最新"——聚合语义与时间语义混用时,关联子查询 `ORDER BY id DESC LIMIT 1`
+才是对的;②外部模型的批量改动要按 hunk 裁决而非整文件二进制接受——
+本次 34 文件里 31 原样接受、2 修改后接受、1 处设计翻转被拒,整文件接受
+会把未经 DESIGN.md 的设计变更悄悄带进来;③"取证工具带上了修复动作"
+(probe 发三件套)这类改动回放测不出来——fixtures 注入探针响应,只有
+live 行为会变,审查时对"诊断工具与修复动作的边界"要单独过一遍。
+
 ## 2026-11-13 · 全量巡检+开发文档(逐文件导览)
 
 **背景**:用户要求①逐文件检查清理遗留内容 ②写新人可凭代码掌握每个文件的开发文档。

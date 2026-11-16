@@ -9,7 +9,12 @@
 checkpointer:LangGraph 状态持久化到 scratch/checkpoints.sqlite,thread_id
 = 事件 id——同一线程可断点续跑(v1.5 人审门 interrupt 的前提)。
 """
+from pathlib import Path
 import sqlite3
+import warnings
+
+# 过滤 langgraph.checkpoint 内部触发的 LangChainPendingDeprecationWarning,避免污染 cron 日志
+warnings.filterwarnings("ignore", message=".*allowed_objects.*")
 
 from langgraph.graph import END, START, StateGraph
 
@@ -19,6 +24,8 @@ from ..tracing import TracedLLM, digest_state
 from .nodes import (make_nodes, route_after_ingest, route_after_investigate,
                     route_after_propose)
 from .state import IncidentState
+
+_SAVER_CACHE: dict[Path, object] = {}
 
 
 def _observed(fn, name, tracer):
@@ -46,12 +53,15 @@ def _observed(fn, name, tracer):
 
 
 def _checkpointer():
+    """按路径缓存 SqliteSaver 单例,避免多次调用 build_graph 产生 SQLite 连接泄漏。"""
     try:
         from langgraph.checkpoint.sqlite import SqliteSaver
         config.ensure_dirs()
-        conn = sqlite3.connect(config.SCRATCH / "checkpoints.sqlite",
-                               check_same_thread=False)
-        return SqliteSaver(conn)
+        db_path = config.SCRATCH / "checkpoints.sqlite"
+        if db_path not in _SAVER_CACHE:
+            conn = sqlite3.connect(db_path, check_same_thread=False)
+            _SAVER_CACHE[db_path] = SqliteSaver(conn)
+        return _SAVER_CACHE[db_path]
     except Exception:   # noqa: BLE001——缺可选依赖时降级为无持久化,不阻塞诊断
         return None
 

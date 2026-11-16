@@ -1,4 +1,4 @@
-"""事件存储:防污染守卫(带 replay 数据的离线事件不入运维史)。"""
+"""事件存储:防污染守卫 + 经验检索 + 复发检测(最新假设优先级而非字典序)+ 24h 去重。"""
 import pytest
 
 import src.config as config
@@ -13,8 +13,8 @@ def isolated_store(tmp_path, monkeypatch):
     yield
 
 
-def _final(verdict="needs_human"):
-    return {"verdict": verdict, "hypothesis": "A_endpoint", "usage": {},
+def _final(verdict="needs_human", hypothesis="A_endpoint"):
+    return {"verdict": verdict, "hypothesis": hypothesis, "usage": {},
             "evidence": ["e1"], "llm": "mock"}
 
 
@@ -47,6 +47,21 @@ def test_recurrence_flags_repeat_offenders():
                           _final(), "")
     assert "usda" not in [r["module"] for r in
                           incident_store.recurrence(days=7, min_count=3)]
+
+
+def test_recurrence_uses_latest_hypothesis_not_ascii_max():
+    """回归测试:早期记录为 unknown,后续记录为 T_transient 时,recurrence 必须报最新的
+    T_transient,而非按 SQLite MAX(hypothesis) 字典序错报 unknown('u' > 'T')。"""
+    incident_store.record({"module": "tradenow", "source": "watchdog",
+                           "error": "stale"}, _final("needs_human", "unknown"), "")
+    incident_store.record({"module": "tradenow", "source": "scan",
+                           "error": "429 #1"}, _final("diagnosed", "T_transient"), "")
+    incident_store.record({"module": "tradenow", "source": "scan",
+                           "error": "429 #2"}, _final("diagnosed", "T_transient"), "")
+    rec = incident_store.recurrence(days=7, min_count=3)
+    assert len(rec) == 1
+    assert rec[0]["module"] == "tradenow"
+    assert rec[0]["hypothesis"] == "T_transient"
 
 
 def test_seen_recent_dedup_window():

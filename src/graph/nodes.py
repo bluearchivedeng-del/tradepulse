@@ -16,7 +16,7 @@ import time
 
 from .. import config
 from ..llm.provider import make_llm
-from ..tools import http_probe, query_db, read_runbook, run_one
+from ..tools import http_probe, incident_store, query_db, read_runbook, run_one
 from . import guardrails
 from .state import HYPOTHESES
 
@@ -39,9 +39,11 @@ def make_nodes(llm=None):
                                      "若日志滚动过慢,建议加 logrotate。"),
                     "evidence": [f"[定位] {mod} 不在现役装载表,命中停采档案"]}
         if mod not in known:
+            # 未知采集器同样走 step_report 统一渲染,故写入 fix_proposal 与 evidence
+            # (避免写 report 字段被下游 step_report 覆盖丢失)
             return {"verdict": "needs_human",
-                    "report": (f"未知采集器 {mod!r}。"
-                               f"可跑模块: {' '.join(known)}")}
+                    "fix_proposal": f"未知采集器 {mod!r}。现役可跑模块: {' '.join(known)}",
+                    "evidence": [f"[定位] 未知模块 {mod!r},不在现役装载表"]}
         return {"incident": inc, "steps": 0, "max_steps": config.MAX_STEPS,
                 "llm": llm.name}
 
@@ -60,7 +62,6 @@ def make_nodes(llm=None):
         inc, rep = state["incident"], state.get("reproduce", {})
         past = []
         try:
-            from ..tools import incident_store
             past = incident_store.similar(inc["module"])
         except Exception:  # noqa: BLE001——经验记忆是增益不是依赖
             pass
@@ -121,8 +122,9 @@ def make_nodes(llm=None):
                           f"现役表 {', '.join(r[0] for r in q['rows'][:12])}")
         else:
             ev.append("[取证] 未知形态:证据已收拢,转人工")
-            # 无证可取(判例库无匹配)——标记收敛,预算循环不得空转刷证据
-            # (eval 实案:005 内洞案例曾空转 6 轮,重复行挤掉有效上下文)
+            # v1 单步取证说明:unknown 分支当前无额外确定性探针可跑,故直接设
+            # investigate_done=True 提前收敛(防止空转 6 轮刷重复证据行,见 DESIGN §7);
+            # route_after_investigate 的多步循环边为 v1.5 LLM 自主多轮选工具预留。
             return {"evidence": ev, "steps": state.get("steps", 0) + 1,
                     "investigate_done": True}
 
@@ -195,20 +197,19 @@ def make_nodes(llm=None):
         ]
         text = "\n".join(lines)
         report_path = None
-        # 与 incident_store 同款防污染:离线回放(fixture/batch-replay/apply-replay)
-        # 不落报告文件——判例:评测一天刷 200+ 报告文件,真实运维史被噪音淹没
-        src = (inc.get("source") or "")
-        if not (src.startswith("fixture") or "replay_stdout" in inc):
+        # 与 incident_store 共用 is_replay_incident 单一防污染守卫:
+        # 离线回放不落报告文件——判例:评测一天刷 200+ 报告文件,真实运维史被噪音淹没
+        if not incident_store.is_replay_incident(inc):
             try:
                 config.ensure_dirs()
-                path = config.REPORTS / f"{time.strftime('%Y%m%d-%H%M%S')}-{inc.get('module')}.md"
+                path = config.reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}-{inc.get('module')}.md"
                 path.write_text(text, encoding="utf-8")
                 report_path = path
             except OSError:
                 pass
         try:
-            from ..tools import incident_store
-            incident_store.record(incident=inc, final=state, report_path=str(report_path) if report_path else "")
+            incident_store.record(incident=inc, final=state,
+                                  report_path=str(report_path) if report_path else "")
         except Exception:   # noqa: BLE001——存储故障不拖垮诊断本体
             pass
         return {"report": text,
@@ -229,8 +230,8 @@ def route_after_ingest(state) -> str:
 def route_after_investigate(state) -> str:
     """取证循环的预算闸:unknown 且还有步数 → 再取证;否则进提案。
 
-    investigate_done=True 表示本轮无新证可取(如 unknown 无判例匹配),
-    继续循环只会空转刷证据——立即收敛。"""
+    investigate_done=True 表示本轮无新证可取(如 v1 的 unknown 分支直接置 True),
+    继续循环只会空转刷证据——立即收敛。该循环条件边为 v1.5 多步自主取证预留。"""
     if (state.get("hypothesis") == "unknown"
             and not state.get("investigate_done")
             and state.get("steps", 0) < state.get("max_steps", 6)):

@@ -7,61 +7,67 @@
 replay 模式:评测/离线场景直接采用给定输出,不触网不落盘——判例回放的前提。
 """
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
+import uuid
 
 from .. import config
+from ..registry import ENTRIES  # noqa: F401  单一事实源在 registry.py,保持导出兼容
 
-# 与 trade-pulse main.py collect 的 _safe 调用等价(各腿独立隔离),但连接指向快照库。
-# 入口按模块分腿:ukrbonds 现役独腿 run_mi(EAVEX 周频 2026-11-11 停采删除)、
-# exportsales 周报+日度双腿——其余默认 run(conn, cfg)。
-ENTRIES = {
-    "ukrbonds": ("run_mi",),
-    "exportsales": ("run", "run_daily"),
-}
-
-_ADAPTER = '''\
+_ADAPTER = """\
 import json, sqlite3, sys
-sys.path.insert(0, {tp_root!r})
+tp_root, module, db_path, entries = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+sys.path.insert(0, tp_root)
 import tp                                   # 装载器:懒加载,import 不触网
-module, db_path, entries = sys.argv[1], sys.argv[2], sys.argv[3:]
-cfg = json.load(open({tp_root!r} + "/config.json", encoding="utf-8"))
+cfg = json.load(open(tp_root + "/config.json", encoding="utf-8"))
 conn = sqlite3.connect(db_path)
 mod = getattr(tp, module)
 failed = False
 for entry in entries or ["run"]:
     fn = getattr(mod, entry, None)
     if fn is None:
-        print(f"[adapter] {{module}} 无入口 {{entry}},跳过")
+        print(f"[adapter] {module} 无入口 {entry},跳过")
         continue
     try:
         fn(conn, cfg)
-        print(f"[adapter] {{entry}}() 完成")
+        print(f"[adapter] {entry}() 完成")
     except Exception as e:
-        print(f"[adapter] FAIL {{entry}} {{type(e).__name__}}: {{e}}")
+        print(f"[adapter] FAIL {entry} {type(e).__name__}: {e}")
         failed = True
 if failed:
     raise SystemExit(2)
 try:
     print("[adapter] 各表新鲜度:")
     for t, info in tp.db.table_freshness(conn).items():
-        print(f"  {{t:<22}} 最新 {{info['latest']}}  共 {{info['rows']}} 行")
+        print(f"  {t:<22} 最新 {info['latest']}  共 {info['rows']} 行")
 finally:
     conn.close()
-'''
+"""
 
 
-def _prune_snapshots(keep: int = 10) -> None:
-    """快照保留策略:只留最近 keep 份(每份 ~108MB,无界增长会吃满磁盘)。"""
+def _prune_snapshots(keep: int = 10, min_age_s: float = 120.0) -> None:
+    """快照保留策略:只留最近 keep 份(每份 ~108MB,无界增长会吃满磁盘)。
+    并发保护:跳过刚创建不足 min_age_s 秒的快照,避免并行 worker 误删正在运行的快照。"""
+    now = time.time()
     snaps = sorted(config.SCRATCH.glob("snap-*.db"))
     for old in snaps[:-keep]:
         try:
+            if now - old.stat().st_mtime < min_age_s:
+                continue
             old.unlink()
         except OSError:
             pass
+
+
+def _decode_stream(data: str | bytes | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
 
 
 def run_collector(module: str, replay_stdout: str | None = None,
@@ -80,10 +86,9 @@ def run_collector(module: str, replay_stdout: str | None = None,
 
     config.ensure_dirs()
     _prune_snapshots()
-    snap = config.SCRATCH / f"snap-{module}-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    uid = uuid.uuid4().hex[:6]
+    snap = config.SCRATCH / f"snap-{module}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}.db"
     shutil.copy(src_db, snap)
-    script = config.SCRATCH / f"adapter-{module}.py"
-    script.write_text(_ADAPTER.format(tp_root=str(tp_root)), encoding="utf-8")
 
     env = dict(os.environ)
     if module in config.NEED_PROXY:
@@ -91,14 +96,16 @@ def run_collector(module: str, replay_stdout: str | None = None,
             env[k] = config.PROXY
 
     t0 = time.time()
-    cmd = [sys.executable, str(script), module, str(snap),
+    # 直接通过 python3 -c 执行适配逻辑,消除并行 worker 覆写 adapter-{module}.py 的文件竞态
+    cmd = [sys.executable, "-c", _ADAPTER, str(tp_root), module, str(snap),
            *ENTRIES.get(module, ("run",))]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout, env=env)
         out, code = (proc.stdout + "\n" + proc.stderr), proc.returncode
     except subprocess.TimeoutExpired as e:
-        out, code = (e.stdout or "") + f"\n[adapter] 超时 {timeout}s", -9
+        partial = (_decode_stream(e.stdout) + "\n" + _decode_stream(e.stderr)).strip()
+        out, code = f"{partial}\n[adapter] 超时 {timeout}s", -9
 
     # 退出码之外还看采集器失败标记:run_mi 首错即停是"打印『拉取失败』后
     # 返回 0"的吞异常形态(2026-11-12 实测)——只认退出码会把腿失败误报成

@@ -15,6 +15,7 @@
 
 ```bash
 cd tp-doctor
+docker compose run --rm doctor python3 -m src.cli check     # 环境自检(挂载/数据库/写权限/代理/模型)
 docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(10 例全绿)
 docker compose run --rm doctor python3 -m src.cli scan      # 扫描真实 daily.log 断源
 docker compose run --rm doctor python3 -m src.cli tools     # 工具白名单(护栏自证)
@@ -78,7 +79,7 @@ daily.log [ERROR] portwatch ...
 
 **配套文档**:[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)(**开发文档:逐文件
 代码导览——关键符号/依赖关系/坑,新人入门首选**)、[docs/STRUCTURE.md](docs/STRUCTURE.md)
-(结构手册:81 个在册文件一行速查 + 运行时布局 + 阅读路径)、
+(结构手册:83 个在册文件一行速查 + 运行时布局 + 阅读路径)、
 [docs/DESIGN.md](docs/DESIGN.md)(16 节设计决策)、[docs/PROGRESS.md](docs/PROGRESS.md)
 (会话档案+项目判例库)、[docs/MCP-SKILLS-GUIDE.md](docs/MCP-SKILLS-GUIDE.md)
 (MCP/Skill 生态学习手册)。
@@ -154,7 +155,7 @@ token 实账,报告落 `scratch/reports/model-compare-*.md`;未配 key 明确
 
 ## 测试与 CI
 
-- `make unit`:pytest 单测层(49 例,0.6s,纯逻辑不依赖 trade-pulse 挂载)
+- `make unit`:pytest 单测层(55 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
   ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
   受限编辑/事件防污染/日志腿名归一化;
 - `make eval`:判例回放(auto 模式 10 例,CI 环境跑不了——需要真实

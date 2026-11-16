@@ -4,16 +4,30 @@
 + config.json。装载器 _ROOT 按自身路径解析,工作区内 import 自洽——
 验证时 adapter 的 sys.path 指向工作区根即加载"改过的"采集器。
 """
+from pathlib import Path
 import shutil
 import time
-from pathlib import Path
+import uuid
 
 from .. import config
+from ..tools.read_runbook import _tp
+
+
+def _prune_workspaces(keep: int = 10) -> None:
+    """工作区保留策略:只留最近 keep 份(与 run_one._prune_snapshots 对齐)。"""
+    workspaces = sorted(config.SCRATCH.glob("ws-*"))
+    for old in workspaces[:-keep]:
+        try:
+            shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def materialize(tag: str) -> Path:
     config.ensure_dirs()
-    ws = config.SCRATCH / f"ws-{tag}-{time.strftime('%Y%m%d-%H%M%S')}"
+    _prune_workspaces()
+    uid = uuid.uuid4().hex[:6]
+    ws = config.SCRATCH / f"ws-{tag}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}"
     ws.mkdir(parents=True, exist_ok=True)
     shutil.copytree(config.TP_ROOT / "skills", ws / "skills",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -25,14 +39,12 @@ def materialize(tag: str) -> Path:
 
 def target_allowed(module: str, target: str) -> bool:
     """编辑目标白名单:该模块的 collector.py(装载器 _SOURCES 映射)或 config.json。"""
-    import sys
-    sys.path.insert(0, str(config.TP_ROOT))
-    import tp  # noqa: F401
-    rel = tp._SOURCES.get(module, "")
+    rel = _tp()._SOURCES.get(module, "")
     return target in (f"skills/{rel}", "config.json")
 
 
-def read_target(ws: Path, target: str, max_chars: int = 6000) -> str:
+def read_target(ws: Path, target: str, max_chars: int = 20000) -> str:
+    """读取目标文件内容(默认上限放宽至 20000 字,覆盖完整单文件采集器,防尾部函数被截断)。"""
     p = ws / target
     return p.read_text(encoding="utf-8")[:max_chars]
 

@@ -9,12 +9,38 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .registry import NEED_PROXY  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 
+def _clean_env(key: str, default: str = "") -> str:
+    """读取环境变量并剥离行内注释与首尾空白(防 .env 手工编辑带 # 注释导致解析崩溃)。"""
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    return raw.split("#", 1)[0].strip()
+
+
+def _env_int(key: str, default: int) -> int:
+    val = _clean_env(key)
+    try:
+        return int(val) if val else default
+    except ValueError:
+        return default
+
+
+def _env_float(key: str, default: float) -> float:
+    val = _clean_env(key)
+    try:
+        return float(val) if val else default
+    except ValueError:
+        return default
+
+
 def _resolve_tp_root() -> Path:
-    p = Path(os.environ.get("TPD_TP_ROOT", "/srv/trade-pulse"))
+    p = Path(_clean_env("TPD_TP_ROOT", "/srv/trade-pulse"))
     if p.exists():
         return p
     local = PROJECT_ROOT.parent / "trade-pulse"   # 宿主机直跑回退
@@ -24,33 +50,38 @@ def _resolve_tp_root() -> Path:
 
 
 TP_ROOT = _resolve_tp_root()
-SCRATCH = Path(os.environ.get("TPD_SCRATCH", str(PROJECT_ROOT / "scratch")))
+SCRATCH = Path(_clean_env("TPD_SCRATCH", str(PROJECT_ROOT / "scratch")))
 REPORTS = SCRATCH / "reports"
 
-API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-BASE_URL = os.environ.get("TPD_BASE_URL", "https://api.deepseek.com")
-MODEL = os.environ.get("TPD_MODEL", "deepseek-chat")
+API_KEY = _clean_env("DEEPSEEK_API_KEY", "")
+BASE_URL = _clean_env("TPD_BASE_URL", "https://api.deepseek.com")
+MODEL = _clean_env("TPD_MODEL", "deepseek-chat")
 # 容器内指向 proxy-relay sidecar(compose:0.0.0.0:7898→宿主机 Clash 127.0.0.1:7897,
 # 2026-11-12 实测 Clash 只听 127.0.0.1,bridge 直连必拒);宿主机直跑时可直接填 127.0.0.1:7897
-PROXY = os.environ.get("TPD_PROXY", "http://host.docker.internal:7898")
-# 判例(collectors.md/daily.sh ②②b②c):Google News、Yahoo FRO 腿、乌债 MI 腿
-# (Markets Insider,直连本机慢超时 120s,2026-11-10 接入)必须代理
-NEED_PROXY = {"newswatch", "market", "ukrbonds"}
-MAX_STEPS = int(os.environ.get("TPD_MAX_STEPS", "6"))
+PROXY = _clean_env("TPD_PROXY", "http://host.docker.internal:7898")
+MAX_STEPS = _env_int("TPD_MAX_STEPS", 6)
 
 # token 成本换算(可选,单位:货币/百万 token;不填则只报 token 数不算钱)
-PRICE_IN_MTOK = float(os.environ.get("TPD_PRICE_IN_MTOK", "0") or 0)
-PRICE_OUT_MTOK = float(os.environ.get("TPD_PRICE_OUT_MTOK", "0") or 0)
+PRICE_IN_MTOK = _env_float("TPD_PRICE_IN_MTOK", 0.0)
+PRICE_OUT_MTOK = _env_float("TPD_PRICE_OUT_MTOK", 0.0)
 
 # 出站探针白名单之外的额外主机(逗号分隔;E 级找镜像时放行候选源)
-PROBE_EXTRA_HOSTS = [h.strip() for h in
-                     os.environ.get("TPD_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()]
+PROBE_EXTRA_HOSTS = [
+    h.strip() for h in _clean_env("TPD_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()
+]
 
 # —— Code Agent(改码执行人)——
-CODE_AGENT = os.environ.get("TPD_CODE_AGENT", "journal").strip().lower()  # journal|api|off
-CODE_API_KEY = os.environ.get("TPD_CODE_API_KEY", "").strip()
-CODE_BASE_URL = os.environ.get("TPD_CODE_BASE_URL", "").strip()
-CODE_MODEL = os.environ.get("TPD_CODE_MODEL", "").strip()
+CODE_AGENT = _clean_env("TPD_CODE_AGENT", "journal").lower()  # journal|api|off
+CODE_API_KEY = _clean_env("TPD_CODE_API_KEY", "")
+CODE_BASE_URL = _clean_env("TPD_CODE_BASE_URL", "")
+CODE_MODEL = _clean_env("TPD_CODE_MODEL", "")
+
+
+def reports_dir() -> Path:
+    """动态解析报告目录:单测 monkeypatch SCRATCH 时无需同步 patch REPORTS 亦不串目录。"""
+    if REPORTS.parent != SCRATCH and REPORTS == Path(_clean_env("TPD_SCRATCH", str(PROJECT_ROOT / "scratch"))) / "reports":
+        return SCRATCH / "reports"
+    return REPORTS
 
 
 def sandboxed() -> bool:
@@ -58,7 +89,7 @@ def sandboxed() -> bool:
 
     code agent 强制沙箱内运行(用户裁决 2026-11-08):改码能力只在容器里
     存在,宿主机路径下直接拒绝。"""
-    return os.environ.get("TPD_SANDBOX", "") == "1"
+    return _clean_env("TPD_SANDBOX", "") == "1"
 
 
 def mode() -> str:
@@ -67,5 +98,5 @@ def mode() -> str:
 
 
 def ensure_dirs() -> None:
-    for p in (SCRATCH, REPORTS):
+    for p in (SCRATCH, reports_dir()):
         p.mkdir(parents=True, exist_ok=True)

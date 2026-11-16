@@ -3,8 +3,9 @@
 写入方=report 节点(单事件图尾部,两条路径——incident 与 supervisor worker
 ——都经过它);读方=`cli incidents`(人类)与未来的模式分析。
 并发说明:supervisor 的 worker 在线程池里并行跑,写库必须持锁。
-eval 防污染:source 以 fixture 开头的事件不落库(评测不是运维史)。
+eval 防污染:source 以 fixture 开头或带 replay_stdout 的事件不落库(评测不是运维史)。
 """
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -13,6 +14,7 @@ from .. import config
 
 _LOCK = threading.Lock()
 _CONN: sqlite3.Connection | None = None
+_CONN_PATH: Path | None = None
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS incidents(
@@ -37,25 +39,37 @@ CREATE INDEX IF NOT EXISTS idx_incidents_ts ON incidents(ts);
 """
 
 
+def is_replay_incident(incident: dict) -> bool:
+    """防污染守卫单一事实源:凡离线回放(fixture / batch-replay / apply-replay,
+    特征=source 以 fixture 开头或携带 replay_stdout)一律不进运维史、不落报告文件。"""
+    src = incident.get("source") or ""
+    return src.startswith("fixture") or (
+        "replay_stdout" in incident and incident.get("replay_stdout") is not None
+    )
+
+
 def _conn() -> sqlite3.Connection:
-    global _CONN
-    if _CONN is None:
+    global _CONN, _CONN_PATH
+    target_path = config.SCRATCH / "incidents.db"
+    if _CONN is None or _CONN_PATH != target_path:
+        if _CONN is not None:
+            try:
+                _CONN.close()
+            except sqlite3.Error:
+                pass
         config.ensure_dirs()
-        _CONN = sqlite3.connect(config.SCRATCH / "incidents.db",
-                                check_same_thread=False)
+        _CONN = sqlite3.connect(target_path, check_same_thread=False)
         _CONN.executescript(_SCHEMA)
         _CONN.commit()
+        _CONN_PATH = target_path
     return _CONN
 
 
 def record(incident: dict, final: dict, report_path: str) -> int | None:
-    """best-effort 落库;失败返回 None,不拖垮诊断。
-
-    防污染守卫:凡离线回放(fixture / batch-replay / --replay-fixture,
-    特征=incident 携带 replay_stdout)一律不进运维史。"""
-    src = (incident.get("source") or "")
-    if src.startswith("fixture") or "replay_stdout" in incident:
+    """best-effort 落库;失败返回 None,不拖垮诊断。"""
+    if is_replay_incident(incident):
         return None
+    src = incident.get("source") or ""
     u = final.get("usage") or {}
     try:
         with _LOCK:
@@ -91,30 +105,49 @@ def similar(module: str, limit: int = 3) -> list[dict]:
 
 
 def seen_recent(module: str, error: str, hours: int = 24) -> bool:
-    """窗口内是否已记录过同模块同错误(前缀匹配)——doctor-day 的当日去重:
+    """窗口内是否已记录过同模块同错误(前缀匹配)——当日去重:
     daily.log 旧错误行不轮转,同一错误一天内只应诊断/记录一次;跨日持续
     的问题由复发检测(7 日 ≥3 次)在第 3 天接住,不靠重复报警刷存在感。"""
     prefix = (error or "")[:80]
     with _LOCK:
-        rows = _conn().execute(
-            "SELECT error FROM incidents WHERE module=? AND ts >= "
-            "datetime('now', 'localtime', ?)", (module, f"-{hours} hours")).fetchall()
-    return any((r[0] or "").startswith(prefix) for r in rows)
+        row = _conn().execute(
+            "SELECT 1 FROM incidents WHERE module=? "
+            "AND ts >= datetime('now', 'localtime', ?) "
+            "AND substr(COALESCE(error, ''), 1, ?) = ? LIMIT 1",
+            (module, f"-{hours} hours", len(prefix), prefix),
+        ).fetchone()
+    return row is not None
 
 
 def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
     """复发检测(T 判例"7 日内复发 ≥3 次再升级"的代码兑现):
-    返回窗口内事件数达标的模块及样本,doctor-day 据此把惯犯写进 ATTENTION。"""
+    返回窗口内事件数达标的模块及样本,doctor-day 据此把惯犯写进 ATTENTION。
+
+    算法修复:使用关联子查询按 ORDER BY id DESC LIMIT 1 取该模块最新一次诊断的
+    hypothesis,替代原先 MAX(hypothesis) 的 ASCII 字典序比较(避免 'unknown' 因
+    字母序大于 'T_transient' 而永远覆盖最新分级)。"""
+    window = f"-{days} days"
     with _LOCK:
         rows = _conn().execute(
-            "SELECT module, COUNT(*) n, MAX(ts) last, "
-            "       MAX(COALESCE(NULLIF(hypothesis,'-'),'?')) hyp "
-            "FROM incidents "
-            "WHERE ts >= datetime('now', 'localtime', ?) "
-            "GROUP BY module HAVING n >= ? ORDER BY n DESC",
-            (f"-{days} days", min_count)).fetchall()
-    return [{"module": r[0], "count": r[1], "last": r[2],
-             "hypothesis": r[3]} for r in rows]
+            "SELECT i.module, COUNT(*) AS n, MAX(i.ts) AS last, "
+            "  COALESCE(("
+            "    SELECT NULLIF(i2.hypothesis, '-') FROM incidents i2 "
+            "    WHERE i2.module = i.module "
+            "      AND i2.ts >= datetime('now', 'localtime', ?) "
+            "      AND i2.hypothesis IS NOT NULL AND i2.hypothesis != '-' "
+            "    ORDER BY i2.id DESC LIMIT 1"
+            "  ), '?') AS hyp, "
+            "  COUNT(DISTINCT date(i.ts)) AS active_days "
+            "FROM incidents i "
+            "WHERE i.ts >= datetime('now', 'localtime', ?) "
+            "GROUP BY i.module HAVING n >= ? ORDER BY n DESC",
+            (window, window, min_count),
+        ).fetchall()
+    return [
+        {"module": r[0], "count": r[1], "last": r[2],
+         "hypothesis": r[3], "active_days": r[4]}
+        for r in rows
+    ]
 
 
 def recent(limit: int = 20) -> list[dict]:

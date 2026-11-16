@@ -7,7 +7,7 @@
      FRO/乌债 MI 交易日)。超龄 → 生成 kind=data_quality 事件喂进现有诊断图
      (内洞判例已铺好 data_quality 通道)。
   ② 链级标记:当日 daily.log 是否有「本地日常采集开始」行(判例原文),
-     以 mtime=今日 + 尾部含标记行判定——行内无日期戳,靠 mtime 锚定。
+     以 mtime=今日 + 尾部含今日标记行判定。
 
 取值原则:哨兵要高置信,阈值宁宽勿严(漏报可忍,误报狼来了不可忍)。
 evaluate() 为纯函数(单测友好),collect()/chain_alive() 触只读库/日志。
@@ -16,29 +16,8 @@ import datetime as _dt
 import re
 
 from .. import config
-
-# 表 → (装载模块, 最大容忍天数)。已清库表(freight_daily 2026-11-12 整表
-# 删除,BDI 族系东财禁源)与无日历键表(psd_annual 营销年,由同源 psd_vintage
-# 覆盖)不列;bond_daily 现役=MI 交易日收盘(EAVEX 周频腿 2026-11-11 停采)、
-# grain_daily 现役=仅 FRO(BDRY 干散腿 2026-11-10 退役)。
-CADENCE = {
-    "chokepoints_daily": ("portwatch", 14),
-    "ports_daily": ("portwatch", 14),
-    # tradenow 月度源重滞后(2026-11-08 用户裁决"比较延迟",wto_monthly 停在
-    # 2026-09 属常态)——容忍放宽到 90 天:真死亡(整季无数据)仍会命中
-    "wto_monthly": ("tradenow", 90),
-    "grain_daily": ("market", 7),
-    "news_event": ("newswatch", 4),
-    "psd_vintage": ("usda", 40),
-    "fgis_weekly": ("context", 10),
-    # ESR 周报源发布停滞形态(2026-11-12 核实):采集链健康——每日 API 正常
-    # 写入 343 行 upsert、key 有效、esr_daily 公告照发,但最新周停在第 43 周
-    # (2026-10-29)——源侧没发新周报,非断链。容忍放宽到 3 期(21 天),
-    # 连续漏三期才报;源恢复后可回调(tradenow 90 天裁决同款先例)
-    "esr_weekly": ("exportsales", 21),
-    "esr_daily": ("exportsales", 14),
-    "bond_daily": ("ukrbonds", 10),
-}
+from ..registry import CADENCE  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from .read_log import _MARK_RE, read_tail_lines
 
 _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
@@ -66,7 +45,7 @@ def _parse_date(latest: str) -> _dt.date | None:
         except ValueError:
             continue
     m = _MONTH_RE.match(s)
-    if m:   # 月度键:按月首日起算(45 天容忍窗覆盖整月节奏)
+    if m:   # 月度键:按月首日起算(容忍窗覆盖整月节奏)
         return _dt.date(int(m.group(1)), int(m.group(2)), 1)
     return None   # 营销年("2026/27")等非日历键 → 不评
 
@@ -93,16 +72,24 @@ def evaluate(freshness: dict[str, str],
 
 
 def chain_alive() -> tuple[bool, str]:
-    """当日采集链是否跑过:log mtime=今日 且 尾部含「本地日常采集开始」。
+    """当日采集链是否跑过:log mtime=今日 且 尾部含今日「本地日常采集开始」。
 
     判例原文:当日 daily.log 无该行 = crontab/@reboot 都没跑(断链)。
-    行内无统一时间戳,故以 mtime 锚定"今日"。"""
+    加固:若标记行自带 ===== YYYY-MM-DD 日期戳,则同时校验日期==今日,
+    防止昨日标记残留+今日文件被 touch 产生假阳性;无日期戳的简写行仍以 mtime 锚定。"""
     p = config.TP_ROOT / "data" / "logs" / "daily.log"
     if not p.exists():
         return False, "daily.log 不存在"
+    today_str = _dt.date.today().isoformat()
     mtime_today = _dt.date.fromtimestamp(p.stat().st_mtime) == _dt.date.today()
-    tail = p.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]
-    marked = any("本地日常采集开始" in line for line in tail)
+    tail = read_tail_lines(p, max_bytes=65536)[-100:]
+    marked = False
+    for line in tail:
+        if "本地日常采集开始" in line:
+            m = _MARK_RE.search(line)
+            if m is None or m.group(1) == today_str:
+                marked = True
+                break
     if mtime_today and marked:
         return True, "今日有开始标记(mtime=今日)"
     return False, (f"mtime={'今日' if mtime_today else '非今日'},"

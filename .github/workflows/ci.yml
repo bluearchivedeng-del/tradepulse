@@ -1,5 +1,5 @@
-# CI:单测层(tests/ 为纯逻辑,不依赖 trade-pulse 挂载)。
-# 判例回放(eval)需要真实 trade-pulse 仓库与数据,留在本地/沙箱跑(make eval)。
+# CI 只跑纯逻辑单测层(tests/);判例回放(make eval)需挂载真实
+# ../trade-pulse 仓库读取 collectors.md 与采集器 docstring,留本地跑。
 name: ci
 on:
   push:
@@ -15,4 +15,4 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r docker/requirements.txt
-      - run: python -m pytest tests -q
+      - run: python3 -m pytest tests -q

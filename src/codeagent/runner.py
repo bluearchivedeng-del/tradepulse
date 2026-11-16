@@ -16,7 +16,7 @@ import time
 
 from .. import config
 from ..graph import guardrails
-from ..tools import run_one
+from ..tools import read_runbook, run_one
 from . import workspace
 from .provider import PendingDecision, make_code_llm
 
@@ -39,12 +39,10 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     payload = {
         "module": module,
         "proposal": proposal,
-        "collectors_row": _row(module),
+        "collectors_row": read_runbook.collectors_row(module),
         "target_file_head": "",
     }
-    # 目标文件内容供决策参考(consumer 常见常量都在文件头部)
-    from ..tools.read_runbook import _tp
-    rel = _tp()._SOURCES.get(module, "")
+    rel = read_runbook._tp()._SOURCES.get(module, "")
     if rel:
         payload["target_file_head"] = workspace.read_target(ws, f"skills/{rel}")
 
@@ -84,22 +82,19 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     if verify_live:
         verify = run_one.run_collector(module, tp_root=ws)
 
+    ok = verify["ok"] if verify else True
     config.ensure_dirs()
     patch_dir = config.SCRATCH / "patches"
     patch_dir.mkdir(parents=True, exist_ok=True)
-    patch_path = patch_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{module}.patch"
+    prefix = "" if ok else "FAILED-VERIFY-"
+    patch_path = patch_dir / f"{prefix}{time.strftime('%Y%m%d-%H%M%S')}-{module}.patch"
     patch_path.write_text(diff + "\n", encoding="utf-8")
 
     return {
-        "ok": verify["ok"] if verify else True,
+        "ok": ok,
         "stage": "done", "workspace": str(ws),
         "target": target, "edits": applied["applied"],
         "note": spec.get("note", ""), "diff": diff,
         "patch": str(patch_path), "verify": verify,
         "llm": llm.name, "usage": dict(llm.usage),
     }
-
-
-def _row(module: str) -> str:
-    from ..tools import read_runbook
-    return read_runbook.collectors_row(module)

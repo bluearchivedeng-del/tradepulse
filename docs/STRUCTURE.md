@@ -1,4 +1,4 @@
-# tp-doctor 项目结构手册(81 个在册文件,每文件一行功能;2026-11-13 更新)
+# tp-doctor 项目结构手册(83 个在册文件,每文件一行功能;2026-11-13 更新)
 
 > 配套 [README.md](../README.md)(主文档)/[DESIGN.md](DESIGN.md)(设计决策)/
 > [DEVELOPMENT.md](DEVELOPMENT.md)(逐文件开发文档,本文的深度版)。
@@ -33,13 +33,14 @@
 | `docs/MCP-SKILLS-GUIDE.md` | MCP/Skill 生态学习手册(概念/获取地图/热门榜单 TOP50×2/学习路径) |
 | `docs/STRUCTURE.md` | 本手册 |
 
-## src/ 顶层(3 件)
+## src/ 顶层(4 件)
 
 | 文件 | 功能 |
 |---|---|
 | `src/__init__.py` | 包标识 |
-| `src/config.py` | 配置中枢:.env 装载/路径解析(容器内外回退)/价格与代理/沙箱标记 `sandboxed()` |
-| `src/cli.py` | 全部 CLI 入口:`scan/incident/replay/tools/batch/incidents/apply/doctor-day/watchdog/compare` |
+| `src/registry.py` | 采集器注册表(单一事实源):8 现役采集器的 entries/腿别名/endpoint/need_proxy/表节奏,派生 ENDPOINTS/NEED_PROXY/ENTRIES/LEG_ALIASES/CADENCE 供 5 处消费方引用 |
+| `src/config.py` | 配置中枢:.env 装载(剥行内注释)/路径解析(容器内外回退)/价格与代理/沙箱标记 `sandboxed()`;NEED_PROXY 自 registry 派生 |
+| `src/cli.py` | 全部 CLI 入口:`check 环境自检`/scan/incident/replay/tools/batch/incidents/apply/doctor-day/watchdog/compare |
 | `src/tracing.py` | Langfuse 埋点:Tracer(span/generation)三层降级 + TracedLLM 代理 + 节点摘要 |
 
 ## src/llm/ —— 模型接入层(7 件)
@@ -74,10 +75,10 @@
 |---|---|
 | `state.py` | IncidentState:图状态字段+evidence/usage 归并 reducer 定义 |
 | `nodes.py` | 六节点(ingest/复现/分级/取证/提案/报告)+ 三路由器(合法性/预算/打回)+ propose 打回重写 |
-| `guardrails.py` | 15 条红线 veto(东财族含 BDI/HARPEX/freight_daily 清库词/绕反爬/checkout/purge…命中进打回循环) |
+| `guardrails.py` | 15 条红线 veto(东财族含 BDI/HARPEX/freight_daily 清库词/绕反爬/checkout/purge…英文词大小写不敏感+缩写词边界,命中进打回循环) |
 | `build.py` | 建图:节点观察器包装(埋点)+ TracedLLM + checkpointer 开关 |
 | `supervisor.py` | 多 agent 并行图:Send fan-out worker(故障隔离)+ 三条关联规则 + 批量汇总 |
-| `__init__.py` | 导出 build_graph |
+| `__init__.py` | 延迟导出 build_graph(PEP 562,轻量命令不拉起 langgraph) |
 
 ## src/codeagent/ —— 改码执行人(4 件)
 
@@ -99,11 +100,11 @@
 | `journals/code/*.json`(4 件) | GLM 改码金标准:portwatch 参数收紧/FAS UA 指纹刷新/BDRY 环境类拒绝/inner-hole 数据类拒绝——**拒绝三形态** |
 | `__init__.py` | 包标识 |
 
-## tests/ —— 单测层(10 件,49 例,纯逻辑不依赖挂载)
+## tests/ —— 单测层(11 件,55 例,纯逻辑不依赖挂载)
 
 | 文件 | 覆盖 |
 |---|---|
-| `test_guardrails.py` | 红线命中/未命中/否定式陷阱/东财清库族 |
+| `test_guardrails.py` | 红线命中/未命中/否定式陷阱/东财清库族/大小写混写拦截/缩写词边界不误伤 |
 | `test_mock_taxonomy.py` | 分级规则表:判例特异度顺序/usage 计数 |
 | `test_validate.py` | 决策校验枚举/缺字段 |
 | `test_journal_queue.py` | 多稿队列弹出/耗尽/pending 落盘/标量条目复用 |
@@ -113,6 +114,7 @@
 | `test_workspace_edits.py` | 受限编辑:恰好一次/歧义拒绝/恒等拒绝 |
 | `test_incident_store.py` | 防污染守卫/similar 检索/recurrence/seen_recent 去重 |
 | `test_freshness.py` | 节奏判定纯函数(周/月/非日历键/缺表)+ 链标记 |
+| `test_registry.py` | 注册表一致性:5 处消费方派生视图与 registry 单一事实源对齐 |
 
 ## 运行时(scratch/,gitignore,随时可清)
 
@@ -122,7 +124,7 @@
 | `reports/` | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION | 长期保留(审计链) |
 | `patches/` | code agent 产出待人审 patch | 至人审应用 |
 | `logs/` | cron 运行日志(doctor-cron.log) | 长期(验证"部署≠跑了") |
-| `snap-*.db` `ws-*` `adapter-*.py` | 快照库/工作区/适配脚本 | 可再生,自动保留最近 10 份快照 |
+| `snap-*.db` `ws-*` | 快照库/工作区(adapter 已内存直传,不再落脚本文件) | 可再生,各自动保留最近 10 份 |
 | `checkpoints.sqlite` | 单事件路径 langgraph 检查点(人审门续跑用) | 按需重建 |
 
 ## 建议阅读路径(新人/面试复习)

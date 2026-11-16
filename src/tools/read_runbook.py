@@ -5,9 +5,10 @@
   docstring(module)       采集器模块 docstring(端点结构/解析坑/判例)——分级与提案依据
 (HITL 人审门挂起中:原设整份 SKILL.md 的取用入口待门上线时再接,判例留档 DESIGN §5)
 """
+import ast
+from pathlib import Path
 import re
 import sys
-from pathlib import Path
 
 from .. import config
 
@@ -15,7 +16,9 @@ _COMMON = {"db", "indicators", "charts", "report"}
 
 
 def _tp():
-    sys.path.insert(0, str(config.TP_ROOT))
+    tp_root_str = str(config.TP_ROOT)
+    if tp_root_str not in sys.path:
+        sys.path.insert(0, tp_root_str)
     if "tp" not in sys.modules or not hasattr(sys.modules.get("tp"), "_SOURCES"):
         import tp  # noqa: F401
     return sys.modules["tp"]
@@ -31,8 +34,12 @@ def collector_path(module: str) -> Path:
 
 def docstring(module: str, max_chars: int = 2500) -> str:
     src = collector_path(module).read_text(encoding="utf-8")
-    m = re.search(r'"""(.*?)"""', src, re.S)
-    return (m.group(1) if m else "")[:max_chars].strip()
+    try:
+        doc = ast.get_docstring(ast.parse(src)) or ""
+    except SyntaxError:
+        m = re.search(r'"""(.*?)"""', src, re.S)
+        doc = m.group(1) if m else ""
+    return doc[:max_chars].strip()
 
 
 def collectors_row(module: str) -> str:

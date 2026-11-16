@@ -1,0 +1,88 @@
+"""采集器注册表(单一事实源):新采集器/新腿上线或退役只改此文件。
+
+集中声明每个现役采集器的五项元数据:
+  1. entries       run_one 单跑复现入口(默认 ("run",))
+  2. leg_aliases   daily.log 腿名 → 装载名映射(read_log 归一化用)
+  3. endpoint      源主机 URL(http_probe 白名单与 supervisor 同源关联用)
+  4. need_proxy    是否必须走代理(config.NEED_PROXY / run_one / http_probe 共用)
+  5. tables        产出的现役表 → 最大容忍天数(freshness.CADENCE 哨兵巡检用)
+"""
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class CollectorSpec:
+    module: str
+    endpoint: str
+    entries: tuple[str, ...] = ("run",)
+    leg_aliases: tuple[str, ...] = ()
+    need_proxy: bool = False
+    tables: dict[str, int] = field(default_factory=dict)
+
+
+COLLECTORS: tuple[CollectorSpec, ...] = (
+    CollectorSpec(
+        module="portwatch",
+        endpoint="https://services9.arcgis.com",
+        tables={"chokepoints_daily": 14, "ports_daily": 14},
+    ),
+    CollectorSpec(
+        module="tradenow",
+        endpoint="https://services9.arcgis.com",
+        # 月度源重滞后(2026-11-08 裁决:wto_monthly 停在 2026-09 属常态,容忍 90 天)
+        tables={"wto_monthly": 90},
+    ),
+    CollectorSpec(
+        module="usda",
+        endpoint="https://apps.fas.usda.gov",
+        tables={"psd_vintage": 40},
+    ),
+    CollectorSpec(
+        module="context",
+        endpoint="https://fgisonline.ams.usda.gov",
+        tables={"fgis_weekly": 10},
+    ),
+    CollectorSpec(
+        module="exportsales",
+        endpoint="https://api.fas.usda.gov",
+        entries=("run", "run_daily"),
+        leg_aliases=("esrdaily",),
+        # esr_weekly 源侧停发容忍 3 期(21 天,2026-11-12 裁决)
+        tables={"esr_weekly": 21, "esr_daily": 14},
+    ),
+    CollectorSpec(
+        module="ukrbonds",
+        endpoint="https://markets.businessinsider.com",   # MI 日频独腿(EAVEX 周频 2026-11-11 停采)
+        entries=("run_mi",),
+        leg_aliases=("ukrbonds-mi",),
+        need_proxy=True,
+        tables={"bond_daily": 10},
+    ),
+    CollectorSpec(
+        module="market",
+        endpoint="https://query1.finance.yahoo.com",
+        need_proxy=True,
+        tables={"grain_daily": 7},
+    ),
+    CollectorSpec(
+        module="newswatch",
+        endpoint="https://news.google.com",
+        need_proxy=True,
+        tables={"news_event": 4},
+    ),
+)
+
+# —— 派生视图(供 config / run_one / read_log / http_probe / freshness 直接引用)——
+ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
+NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
+ENTRIES: dict[str, tuple[str, ...]] = {
+    c.module: c.entries for c in COLLECTORS if c.entries != ("run",)
+}
+LEG_ALIASES: dict[str, str] = {
+    alias: c.module for c in COLLECTORS for alias in c.leg_aliases
+}
+CADENCE: dict[str, tuple[str, int]] = {
+    table: (c.module, max_age)
+    for c in COLLECTORS
+    for table, max_age in c.tables.items()
+}

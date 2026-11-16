@@ -10,30 +10,26 @@
 LLM 决策=generation(带 token 差值),批=同 session_id 归组——
 Langfuse UI 的 session 视图即"这一批断源的完整工作进度"。
 """
+import functools
 import json
 import os
 
-_LF = "unset"   # unset | client | False(不可用)
 
-
+@functools.lru_cache(maxsize=1)
 def _client():
-    global _LF
-    if _LF == "unset":
-        pk = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
-        sk = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
-        host = os.environ.get("LANGFUSE_HOST", "").strip()
-        if pk and sk and host:
-            try:
-                from langfuse import Langfuse
-                _LF = Langfuse(public_key=pk, secret_key=sk, host=host, timeout=5)
-            except Exception as e:  # noqa: BLE001
-                print(f"[trace] langfuse 客户端初始化失败({e}),降级 no-op")
-                _LF = False
-        else:
-            _LF = False
-        if _LF is False:
-            print("[trace] langfuse 未配置(LANGFUSE_* key),追踪 no-op")
-    return _LF if _LF != "unset" else None
+    """进程级懒加载单例(线程安全,消除多态全局变量)。"""
+    pk = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
+    sk = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
+    host = os.environ.get("LANGFUSE_HOST", "").strip()
+    if pk and sk and host:
+        try:
+            from langfuse import Langfuse
+            return Langfuse(public_key=pk, secret_key=sk, host=host, timeout=5)
+        except Exception as e:  # noqa: BLE001
+            print(f"[trace] langfuse 客户端初始化失败({e}),降级 no-op")
+            return None
+    print("[trace] langfuse 未配置(LANGFUSE_* key),追踪 no-op")
+    return None
 
 
 class _NoSpan:
@@ -96,7 +92,7 @@ class Tracer:
 
 
 class TracedLLM:
-    """LLM 代理:decide() 自动记 generation(输入/输出/token 差值)。"""
+    """LLM 代理:decide() 自动记 generation(输入/输出/token 差值,含异常重试消耗)。"""
 
     def __init__(self, inner, tracer: Tracer):
         self._inner, self._tr = inner, tracer
@@ -111,17 +107,28 @@ class TracedLLM:
 
     def decide(self, node: str, payload: dict) -> dict:
         before = dict(self._inner.usage)
-        out = self._inner.decide(node, payload)
-        after = self._inner.usage
-        delta = {k: after.get(k, 0) - before.get(k, 0) for k in
-                 ("prompt_tokens", "completion_tokens", "total_tokens", "calls")}
+        out = None
+        err_msg = None
         try:
-            self._tr.generation(name=f"{self._inner.name} · {node}",
-                                model=self._inner.name, usage=delta,
-                                input=_trunc(payload), output=_trunc(out))
-        except Exception:  # noqa: BLE001
-            pass
-        return out
+            out = self._inner.decide(node, payload)
+            return out
+        except Exception as e:
+            err_msg = f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            after = self._inner.usage
+            delta = {k: after.get(k, 0) - before.get(k, 0) for k in
+                     ("prompt_tokens", "completion_tokens", "total_tokens", "calls")}
+            try:
+                self._tr.generation(
+                    name=f"{self._inner.name} · {node}",
+                    model=self._inner.name,
+                    usage=delta,
+                    input=_trunc(payload),
+                    output=_trunc(out if out is not None else {"error": err_msg}),
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _trunc(x, n=2400) -> str:

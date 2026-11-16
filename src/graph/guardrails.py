@@ -1,9 +1,13 @@
 """红线护栏:把 AGENTS.md/SKILL.md 里的"约定红线"变成代码强制。
 
-v1 = 静态否决(方案文本命中红线词 → verdict 强制 needs_human 并标注);
+v1 = 静态否决(方案文本命中红线词 → 打回重写或 verdict 强制 needs_human);
 v1.5 计划 = interrupt() 人审门 + 工具级权限分级。红线清单随判例库增长。
-"""
 
+匹配策略:
+  - 英文词条统一大小写不敏感(防模型输出 EastMoney / Playwright / Git Checkout 绕过);
+  - 短缩写词(如 BDI)加正则词边界 \\b,避免误伤普通英文单词子串。
+"""
+import re
 
 REDLINES: list[tuple[str, str]] = [
     ("东财", "东财全线禁用(用户令 2026-10-30),勿以任何理由引回"),
@@ -23,8 +27,24 @@ REDLINES: list[tuple[str, str]] = [
     ("rm -rf", "破坏性命令不在 agent 权限内"),
 ]
 
+# 短大写英文缩写词用正则词边界匹配,其余英文词大小写不敏感匹配
+_WORD_BOUNDARY_KEYS = {"BDI"}
+
+
+def _matches(kw: str, text: str, text_lower: str) -> bool:
+    if kw in _WORD_BOUNDARY_KEYS:
+        return bool(re.search(rf"\b{re.escape(kw)}\b", text, re.IGNORECASE))
+    if kw.isascii():
+        return kw.lower() in text_lower
+    return kw in text
+
 
 def veto(proposal: str) -> tuple[bool, list[str]]:
     """返回 (是否否决, 命中说明列表)。命中即否决——宁可多拦,不放过。"""
-    hits = [f"『{kw}』{why}" for kw, why in REDLINES if kw in proposal]
+    text_lower = proposal.lower()
+    hits = [
+        f"『{kw}』{why}"
+        for kw, why in REDLINES
+        if _matches(kw, proposal, text_lower)
+    ]
     return bool(hits), hits
