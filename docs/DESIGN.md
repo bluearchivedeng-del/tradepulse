@@ -55,6 +55,19 @@ REPLACE)使快照跑出的结果与生产行为一致。
 **代价**:分级器看不到跨源全局(如"多个源同时 429 = 上游限流风暴"),
 这类聚合判断留给 v1.5 的多事件视图。
 
+**修订(2026-11-18 用户裁决)**:
+1. **code_edit 阶段开放 SKILL.md 全文**(payload 新增 business_rules 字段,
+   read_runbook.skill_md() 取该源技能剧本;实测每份 1.7-3KB、修复低频单调,
+   成本可忽略)——改码需业务规则约束("纯标准库/单港单查/浏览器绝不进
+   生产"这类约束只在剧本里);classify/propose **维持最小上下文不变**
+   (docstring 已蒸馏判例,剧本大半是人的操作流程,高频节点不稀释注意力)。
+   诊断侧全剧本取用仍待 HITL 门(原 skill() 判例注记继续有效)。
+2. **用户消息由 json.dumps 改为 XML 分节渲染**(provider.render_sections):
+   键名即标签名,长文本(源码/docstring/SKILL.md)保留原始换行,不再被
+   JSON 字符串转义压扁成一行;mock/journal 不渲染 prompt,回放门槛零波及。
+3. **§3b 回声防护**:SKILL.md 满是"不要 XX"式否定句,为防 why/note 照抄
+   原句命中 veto,code_edit 系统提示明确"红线作背景知识、输出用正面表述转述"。
+
 ## §6 护栏是代码,不是提示词
 
 **决策**:红线分两层——能力层(工具白名单里根本不存在 purge/git/写操作)
@@ -133,6 +146,14 @@ mock/journal 如实记 0、只计调用数。价格换算走 env(可配可不配
 **理由**:v1 探针由代码调用,v1.5 将由 LLM 选目标——白名单必须先行,
 否则"agent 可以 GET 任意 URL"含内网面。env 扩展位服务 E 级找镜像的
 正当需求。
+**代理形态演进(2026-11-16 用户裁决)**:现状 proxy-relay 的 host 网络
+转发(0.0.0.0:7898→本机 Clash)是开发机形态,部署换两形态——Codespace
+免代理(TPA_PROXY 置空 + registry need_proxy 置 False)或容器化代理
+(代理进 compose 同网络,服务名即 DNS,host 暴露消失)。`TPA_PROXY`
+置空统一为"直连"语义(探针 `or None`、复现空串注入被 urllib 跳过、
+check 显示直连形态)。三消费点与切换步骤详见 DEVELOPMENT §3.6;
+不变式不变:探针与采集同环境。待办:need_proxy 做成 env 可覆盖
+(TPA_NEED_PROXY),免代理环境一处切换免改 registry。
 
 ## §15 code agent:能力与边界(2026-11-08,用户裁决"必须全程 Docker")
 
@@ -160,3 +181,48 @@ payload 携带同模块最近 3 次真实诊断(incident_store),不用向量库�
 检索对这个规模(每模块个位数历史)已够用,向量库是杀鸡用牛刀;
 **边界**:评测回放不入 incident_store,因此 replay 时记忆为空——
 金标准的可复现性优先于记忆的参与度(取舍显式化)。
+
+## §17 完全继任落地:patient 子树吸收 + 采集容器化(2026-11-16,用户裁决)
+
+**决策**:trade-pulse 仓库将删除,其"被诊目标"整体吸收为本仓 `patient/`
+子树(采集器 skills 全树 + tp 装载器 + config.json + main.py + tools/daily.sh
++ docs 判例档案);每日采集职责由 tp-agent 接管,收进 Docker(compose
+`collector` 服务,`make daily` = cron 行为);HTML 控制台(tp-console)
+随迁保留。**agent 与被诊目标的边界不因同居而消失**:patient 仍以 ro 挂载
+进 agent 容器(容器路径沿用 `/srv/trade-pulse`,故容器内代码零改动),
+安全模型四层不变;采集容器只在 `data/` 与 `reality_console/` 两处叠挂 rw。
+**理由**:①"继任"的终态是自含——依赖兄弟仓库的独立是假独立(2026-11-16
+/tmp 隔离副本判例:独立必须是跑出来的);②采集与诊断同仓部署,一条
+docker compose 栈自洽,"部署 = 克隆 + 数据迁移 + crontab 四行";③路径
+机关:compose 挂载源 `../trade-pulse` → `./patient`,容器内路径不变,
+消费方代码零迁移;宿主机回退序 `TPA_TP_ROOT env → 仓内 patient →
+报错`(2026-11-16 当日即删过渡分支:patient 进 git 后 clone 即有,
+旧仓回退再无服务对象——依赖不留化石)。
+**代价与边界**:①daily.sh 代理段改读 `TPA_DAILY_PROXY`(默认仍
+127.0.0.1:7897,宿主机手动跑行为不变;容器注入 host.docker.internal:7898
+走 proxy-relay)——这是采集链唯一的行为变更点;②patient/data(库 112MB+
+备份 379MB)不进 git,独立部署靠切换清单里的 rsync 步骤;③patient/docs
+与根 README/AGENTS 不拷(双 AGENTS.md 会混淆会话入口;历史在 trade-pulse
+的 GitHub origin 可考)。
+**运行模式(2026-11-16 当日二次裁决):开发阶段手动档**——用户每日
+开关机,cron 不可靠,四行 crontab 全部注释挂起(备份
+~/crontab.backup-20261116-manual;`crontab -e` 取消注释即恢复定时)。
+手动流程 = `make daily`(采集档)→ `make agent-day`(诊断档)。
+**⚠ 由此原"最后一次 rsync data"步骤作废**:数据权已交 patient(手动
+make daily 持续产出),反向 rsync 会用 trade-pulse 侧的冻结旧数据覆盖
+patient 新数据——仅当 patient 数据损坏需回滚时才考虑。
+
+**删仓与恢复定时清单**:
+0. fresh clone 注意:三个运行时目录(scratch/、patient/data/、
+   patient/reality_console/)由 .gitkeep 带入(gitignore 用 `dir/*` +
+   `!dir/.gitkeep` 例外)——**必须让目录以 clone 用户属主存在**,否则
+   Docker bind mount 会以 root 建目录,容器 user 1000 写不进去
+   (2026-11-16 独立部署演练实打出来的判例);密钥另需 `cp` patient/.env
+   (FAS key 位),数据从旧机 rsync patient/data/;
+1. **删除 trade-pulse 本地仓库:现在即可**(crontab 已是唯一活引用且已
+   挂起;确认其 git 已推 origin 历史归档;删除模拟实验 2026-11-16 通过
+   ——隐藏旧仓后 check 5/5 + unit 59 + 回放 10/10 + scan/watchdog 全绿);
+2. 恢复定时(开发阶段结束):`crontab -e` 取消注释四行(collector
+   采集档 10:30 + catchup @reboot + agent-day 诊断档 11:30 + @reboot);
+3. 恢复后次日验证:patient/data/logs/daily.log 有新「本地日常采集开始」行;
+   scratch/logs/agent-cron.log 有「日常档开始」行(部署≠跑了判例)。

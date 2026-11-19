@@ -40,11 +40,12 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         "module": module,
         "proposal": proposal,
         "collectors_row": read_runbook.collectors_row(module),
-        "target_file_head": "",
+        "business_rules": read_runbook.skill_md(module),   # §5 2026-11-18 修订
+        "target_file": "",
     }
     rel = registry.SKILL_FILE.get(module, "")
     if rel:
-        payload["target_file_head"] = workspace.read_target(ws, f"skills/{rel}")
+        payload["target_file"] = workspace.read_target(ws, f"skills/{rel}")
 
     try:
         spec = llm.decide("code_edit", payload)

@@ -1,12 +1,16 @@
 # tp-agent —— trade-pulse 的 agent 化升级(断源自愈)
 
-把 [trade-pulse](../trade-pulse)(粮食+海运贸易观测系统)的**断源排障剧本**
+把 trade-pulse(粮食+海运贸易观测系统)的**断源排障剧本**
 (`skills/tp-collect/SKILL.md`,人照着执行的五步流程)改造成 LangGraph 状态机:
 日志里的采集失败事件进来,结构化诊断报告(根因假设/证据链/修复方案/结论)出去。
 
-**独立可运行**:本仓库是 trade-pulse 的继任升级而非附属——单测与判例回放
-零依赖 live 数据,删除 ../trade-pulse 仓库后 `make test` 照常全绿;live
-诊断/改码才需要以只读挂载接入被诊目标(见 compose.yaml)。
+**完全自含(2026-11-16 继任落地)**:被诊目标随迁本仓 `patient/` 子树
+(trade-pulse 的采集器 skills 全树 + tp 装载器 + config.json + 采集编排
+daily.sh/catchup.sh + 判例档案 docs),**每日采集职责亦由本仓接管**
+(compose `collector` 服务,`make daily`);`../trade-pulse` 仓库删除后
+诊断与采集一切照常。patient 仍以 ro 挂载进 agent 容器(容器路径沿用
+`/srv/trade-pulse`,消费方代码零改动),agent 与被诊目标的边界、安全
+模型四层均不变——继任决策与切换日清单见 [docs/DESIGN.md](docs/DESIGN.md) §17。
 
 **v1 是诊断-only**:agent 只读不写——一切代码/config 修复都以提案形式产出,
 由人审执行。自主性按风险等级逐级释放(v1.5 计划),这是本项目的核心设计立场,
@@ -19,19 +23,19 @@
 
 ```bash
 cd tp-agent
-docker compose run --rm doctor python3 -m src.cli check     # 环境自检(挂载/数据库/写权限/代理/模型)
-docker compose run --rm doctor python3 -m src.cli replay    # 判例回放评测(10 例全绿)
-docker compose run --rm doctor python3 -m src.cli scan      # 扫描真实 daily.log 断源
-docker compose run --rm doctor python3 -m src.cli tools     # 工具白名单(护栏自证)
+docker compose run --rm agent python3 -m src.cli check     # 环境自检(挂载/数据库/写权限/代理/模型)
+docker compose run --rm agent python3 -m src.cli replay    # 判例回放评测(10 例全绿)
+docker compose run --rm agent python3 -m src.cli scan      # 扫描真实 daily.log 断源
+docker compose run --rm agent python3 -m src.cli tools     # 工具白名单(护栏自证)
 # 手工事件入图(离线 replay,不触网):
-docker compose run --rm doctor python3 -m src.cli incident -m portwatch \
+docker compose run --rm agent python3 -m src.cli incident -m portwatch \
     -e "HTTPError: 400 Bad Request" --replay-fixture portwatch-deep-paging
 # live 事件(真实采集器跑快照库,生产库零接触):
-docker compose run --rm doctor python3 -m src.cli incident -m ukrbonds -e "夜间采集失败"
+docker compose run --rm agent python3 -m src.cli incident -m ukrbonds -e "夜间采集失败"
 # supervisor 并行批(多事件 fan-out + 跨事件关联;live 实测 3 事件 14s):
-docker compose run --rm doctor python3 -m src.cli batch --from-scan
-docker compose run --rm doctor python3 -m src.cli batch --replay portwatch-deep-paging,bdry-429-retry
-docker compose run --rm doctor python3 -m src.cli incidents  # 诊断历史(事件存储)
+docker compose run --rm agent python3 -m src.cli batch --from-scan
+docker compose run --rm agent python3 -m src.cli batch --replay portwatch-deep-paging,bdry-429-retry
+docker compose run --rm agent python3 -m src.cli incidents  # 诊断历史(事件存储)
 ```
 
 模型三模式(`.env` 与 `-p` 参数控制):**mock**(规则剧本,确定性基线)、
@@ -120,10 +124,13 @@ code journal 现役 3 例:portwatch 参数收紧、**FAS UA 指纹刷新**(看�
 限制(诚实声明):沙箱验证证明"无回归",不证明"原 bug 已修"——后者需人审后
 触发原失败场景(如 backfill 腿)复现验证。
 
-## 自动化闭环:agent-day(cron 日常档)
+## 自动化闭环:采集档 daily + 诊断档 agent-day
 
-agent 自己知道什么时候干活——宿主机 crontab 每日 11:30(trade-pulse 10:30
-采集后一小时)触发 `make agent-day`:
+**当前为开发阶段手动档**(2026-11-16 用户裁决:每日开关机,cron 不可靠,
+四行 crontab 注释挂起,`crontab -e` 取消注释即恢复定时):手动流程
+`make daily`(采集档,collector 容器内跑 patient/tools/daily.sh:九腿采集+
+代理补跑+控制台重生成+备份)→ `make agent-day`(诊断档,扫描采集产出
+的断源)。恢复定时后为 10:30 采集 → 11:30 诊断两条 cron 链(DESIGN §17):
 
 ```
 扫描 daily.log 断源 → supervisor 并行批 → scratch/reports/daily-YYYYMMDD.md
@@ -159,7 +166,7 @@ token 实账,报告落 `scratch/reports/model-compare-*.md`;未配 key 明确
 
 ## 测试与 CI
 
-- `make unit`:pytest 单测层(59 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
+- `make unit`:pytest 单测层(67 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
   ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
   受限编辑/事件防污染/日志腿名归一化;
 - `make eval`:判例回放(auto 模式 10 例,CI 环境跑不了——需要真实
@@ -194,8 +201,9 @@ mock/journal 如实记 0 只计调用数)→ state 快照 → 报告头与评测
 ## 安全模型(四层,由外向内)
 
 1. **容器隔离**:一切在 Docker 内跑(`compose.yaml`),主机只暴露 `scratch/`;
-2. **只读挂载**:`../trade-pulse → /srv/trade-pulse:ro`、`./src → /app/src:ro`
-   ——主线库、主线代码、agent 自身代码,三者物理不可写;
+2. **只读挂载**:`./patient → /srv/trade-pulse:ro`(被诊目标,自含本仓)、
+   `./src → /app/src:ro`——主线库、主线代码、agent 自身代码,三者物理不可写
+   (采集容器仅在 data/ 与 reality_console/ 两处叠挂 rw);
 3. **快照库复现**:采集器在 `scratch/` 里的库拷贝上跑,写坏也不碰生产;
 4. **工具白名单+红线 veto**:SQL 只许 SELECT、探针只许 GET;修复方案文本
    命中红线词(东财/绕反爬/git checkout/purge…)→ 强制 `needs_human`。

@@ -1,8 +1,8 @@
-# tp-agent 项目结构手册(83 个在册文件,每文件一行功能;2026-11-13 更新)
+# tp-agent 项目结构手册(84 个在册文件 + patient 子树,每文件一行功能;2026-11-16 更新)
 
 > 配套 [README.md](../README.md)(主文档)/[DESIGN.md](DESIGN.md)(设计决策)/
 > [DEVELOPMENT.md](DEVELOPMENT.md)(逐文件开发文档,本文的深度版)。
-> 运行时产物(scratch/,gitignore)在文末单独列出。
+> 运行时产物(scratch/ 与 patient/data|reality_console,gitignore)在文末单独列出。
 
 ## 顶层(10 件)
 
@@ -10,8 +10,8 @@
 |---|---|
 | `README.md` | 主文档:是什么/快速开始/架构/安全模型/各子系统/评测/路线图 |
 | `AGENTS.md` | 编码代理会话入口:必读顺序/运行命令/红线约定/收尾规则 |
-| `Makefile` | 常用入口封装:`build/test/unit/eval/batch/watchdog/compare/agent-day/trace-up(down)` |
-| `compose.yaml` | Docker 编排:doctor 沙箱(只读挂载+uid1000+TPA_SANDBOX)+ Langfuse v2 栈(profile=tracing) |
+| `Makefile` | 常用入口封装:`build/test/unit/eval/batch/daily/watchdog/compare/agent-day/trace-up(down)` |
+| `compose.yaml` | Docker 编排:agent 诊断沙箱(patient+src 只读挂载+uid1000+TPA_SANDBOX)+ collector 采集档 + Langfuse v2 栈(profile=tracing) |
 | `.env` / `.env.example` | 密钥与开关(DEEPSEEK_* / TPA_CODE_* / LANGFUSE_*,example 为同步模板) |
 | `.gitignore` / `.dockerignore` | 忽略 scratch/.env 等(前者对 git,后者对构建上下文) |
 
@@ -100,7 +100,22 @@
 | `journals/code/*.json`(4 件) | GLM 改码金标准:portwatch 参数收紧/FAS UA 指纹刷新/BDRY 环境类拒绝/inner-hole 数据类拒绝——**拒绝三形态** |
 | `__init__.py` | 包标识 |
 
-## tests/ —— 单测层(11 件,59 例,纯逻辑不依赖挂载)
+## patient/ —— 被诊目标子树(trade-pulse 随迁,2026-11-16 继任落地,DESIGN §17)
+
+> 不逐文件展开(内含结构见 `patient/skills/README.md` 与 `patient/docs/`);
+> 代码面进 git,运行时态(data/reality_console/.env)gitignore。
+
+| 路径 | 功能 |
+|---|---|
+| `patient/main.py` | 采集 CLI(backfill/collect/status + _safe 故障隔离);容器内由 collector 服务调用 |
+| `patient/tp/__init__.py` | PEP 562 懒加载装载器(_SOURCES 单一事实:装载名→skills 路径) |
+| `patient/config.json` | 全部采集参数(海峡/港口/查询词/PSD 窗口/quotes…) |
+| `patient/tools/daily.sh` | 采集档编排:九腿采集+三段代理补跑(TPA_DAILY_PROXY,容器/宿主机双栖)+控制台重生成+备份;= `make daily` |
+| `patient/tools/catchup.sh` | @reboot 开机补跑(三窗口判定,幂等) |
+| `patient/skills/` | 15 个技能目录:8 个 src-* 采集器(判例宝库在 docstring)+ kernel(SCHEMA)+ tp-collect(collectors.md 速查表/停采档案)+ tp-console(控制台)+ 剧本类 |
+| `patient/docs/` | 判例档案:主文档(附录 C 运维判例/D 盲区/E 档案)+ 接口复现手册 |
+
+## tests/ —— 单测层(13 件,67 例,纯逻辑不依赖挂载)
 
 | 文件 | 覆盖 |
 |---|---|
@@ -115,17 +130,21 @@
 | `test_incident_store.py` | 防污染守卫/similar 检索/recurrence/seen_recent 去重 |
 | `test_freshness.py` | 节奏判定纯函数(周/月/非日历键/缺表)+ 链标记 |
 | `test_registry.py` | 注册表一致性:6 处消费方派生视图对齐 + known/retired/skill 独立派生(零挂载)+ 挂载在场时两侧 sync(不在场自动跳过) |
+| `test_prompt_render.py` | XML 分节渲染:长文本换行不转义/结构字段 JSON 保形/分节有序(§5 2026-11-18) |
+| `test_skill_md.py` | SKILL.md 全文取用:frontmatter 全文/不规则技能文件夹/上限裁断/缺失降级(code_edit 专用) |
 
-## 运行时(scratch/,gitignore,随时可清)
+## 运行时(gitignore,随时可清;标注者除外)
 
 | 路径 | 内容 | 生命周期 |
 |---|---|---|
-| `incidents.db` | 运维史(记忆/复发/审计的数据底座) | **长期保留** |
-| `reports/` | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION | 长期保留(审计链) |
-| `patches/` | code agent 产出待人审 patch | 至人审应用 |
-| `logs/` | cron 运行日志(agent-cron.log) | 长期(验证"部署≠跑了") |
-| `snap-*.db` `ws-*` | 快照库/工作区(adapter 已内存直传,不再落脚本文件) | 可再生,各自动保留最近 10 份 |
-| `checkpoints.sqlite` | 单事件路径 langgraph 检查点(人审门续跑用) | 按需重建 |
+| `scratch/incidents.db` | 运维史(记忆/复发/审计的数据底座) | **长期保留** |
+| `scratch/reports/` | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION | 长期保留(审计链) |
+| `scratch/patches/` | code agent 产出待人审 patch | 至人审应用 |
+| `scratch/logs/` | cron 运行日志(agent-cron.log) | 长期(验证"部署≠跑了") |
+| `scratch/snap-*.db` `ws-*` | 快照库/工作区(adapter 已内存直传,不再落脚本文件) | 可再生,各自动保留最近 10 份 |
+| `scratch/checkpoints.sqlite` | 单事件路径 langgraph 检查点(人审门续跑用) | 按需重建 |
+| `patient/data/` | 生产库 trade_pulse.db(112MB)+ backup/ 快照(含 2 份 db-purge,psd_vintage 红线)+ logs/daily.log | **长期保留**(独立部署走 rsync 迁移,DESIGN §17 切换清单) |
+| `patient/reality_console/` | 控制台产物(index.html+SVG+CSV,daily.sh ③ 步重生成) | 可再生 |
 
 ## 建议阅读路径(新人/面试复习)
 

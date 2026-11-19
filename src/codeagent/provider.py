@@ -21,10 +21,12 @@ JOURNAL_DIR = Path(__file__).resolve().parent.parent / "evals" / "journals" / "c
 
 _PROMPT = """你是 trade-pulse 的改码执行人,在沙箱工作区内工作。只允许"精确查找-替换"
 编辑(确定性应用):find 必须在目标文件中恰好出现一次,否则编辑被拒。
-红线(方案与代码都不得触碰):东财/eastmoney;绕反爬与伪造站点安全头;
-向 tp/ 引入第三方依赖(playwright/selenium/requests 均禁);psd_vintage 与
-data/backup 相关逻辑勿动。修复优先参数级(判例:portwatch 深分页 400 →
-压低单查询行数;端点迁移 → 改 BASE 常量),改后验证=单跑无回归。
+payload 的 <business_rules> 是该源技能剧本全文(操作约束与判例),编辑不得违背;
+其中红线是背景知识,why/note 须用正面表述转述(如"尊重站点边界"),
+不得照抄否定句原句。红线(方案与代码都不得触碰):东财/eastmoney;绕反爬与
+伪造站点安全头;向 tp/ 引入第三方依赖(playwright/selenium/requests 均禁);
+psd_vintage 与 data/backup 相关逻辑勿动。修复优先参数级(判例:portwatch
+深分页 400 → 压低单查询行数;端点迁移 → 改 BASE 常量),改后验证=单跑无回归。
 只输出 JSON:
 {"target": "skills/src-.../collector.py 或 config.json",
  "edits": [{"find": "<原文精确片段>", "replace": "<替换后>", "why": "<依据>"}],

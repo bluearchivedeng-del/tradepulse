@@ -52,7 +52,7 @@ def cmd_check(_args):
     print("=== tp-agent 环境自检 ===")
     ok_all = True
 
-    # 1. trade-pulse 根目录与生产库
+    # 1. 被诊目标(patient 子树,容器内 ro 挂载为 /srv/trade-pulse)与生产库
     tp_exists = config.TP_ROOT.exists()
     db_path = config.TP_ROOT / "data" / "trade_pulse.db"
     db_ok = False
@@ -64,7 +64,7 @@ def cmd_check(_args):
             db_ok = True
         except sqlite3.Error:
             db_ok = False
-    print(f"  [1/5] trade-pulse 挂载 : {'✓ 正常' if tp_exists else '⚠ 未挂载(仅影响 live 采集复现)'} ({config.TP_ROOT})")
+    print(f"  [1/5] 被诊目标(patient) : {'✓ 正常' if tp_exists else '⚠ 缺失(仅影响 live 采集复现)'} ({config.TP_ROOT})")
     print(f"  [2/5] 生产库只读访问   : {'✓ 正常' if db_ok else '⚠ 未就绪(离线评测不受影响)'} ({db_path})")
 
     # 2. scratch 写权限
@@ -79,16 +79,19 @@ def cmd_check(_args):
         ok_all = False
     print(f"  [3/5] scratch 写权限   : {'✓ 正常' if scratch_ok else '✗ 不可写'} ({config.SCRATCH})")
 
-    # 3. 代理连通性(TCP 探测)
-    parsed = urlparse(config.PROXY)
-    p_host, p_port = parsed.hostname or "127.0.0.1", parsed.port or 7898
-    proxy_ok = False
-    try:
-        with socket.create_connection((p_host, p_port), timeout=1.5):
-            proxy_ok = True
-    except OSError:
-        pass
-    print(f"  [4/5] 代理转发连通性   : {'✓ 可达' if proxy_ok else '⚠ 不可达(仅影响需代理源 live 复现)'} ({config.PROXY})")
+    # 3. 代理连通性(TCP 探测);TPA_PROXY 置空 = 免代理部署形态(如 Codespace)
+    if not config.PROXY:
+        print(f"  [4/5] 代理转发连通性   : — 未配置(直连形态,需代理源将直连)")
+    else:
+        parsed = urlparse(config.PROXY)
+        p_host, p_port = parsed.hostname or "127.0.0.1", parsed.port or 7898
+        proxy_ok = False
+        try:
+            with socket.create_connection((p_host, p_port), timeout=1.5):
+                proxy_ok = True
+        except OSError:
+            pass
+        print(f"  [4/5] 代理转发连通性   : {'✓ 可达' if proxy_ok else '⚠ 不可达(仅影响需代理源 live 复现)'} ({config.PROXY})")
 
     # 4. 模型与沙箱状态
     print(f"  [5/5] 运行模式与沙箱   : LLM={config.mode()} | CodeAgent={config.CODE_AGENT} | Docker沙箱={'是' if config.sandboxed() else '否'}")

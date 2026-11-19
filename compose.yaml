@@ -1,6 +1,7 @@
-# tp-agent 沙箱:代码/工具跑在容器内,trade-pulse 以只读挂载进入。
-# 安全模型(见 docs/DESIGN.md §3):
-#   - /srv/trade-pulse 只读 → 主线库/代码物理不可写
+# tp-agent 沙箱:代码/工具跑在容器内,被诊目标(patient/ 子树)以只读挂载进入。
+# 安全模型(见 docs/DESIGN.md §3/§17):
+#   - /srv/trade-pulse 只读 → 主线库/代码物理不可写(patient 是 trade-pulse 的
+#     随迁继任体,2026-11-16 起自含本仓;容器路径沿用 /srv/trade-pulse 故零代码改动)
 #   - 采集器复现在快照库上跑(scratch 内拷贝),主线数据零风险
 #   - /app/src 只读 → agent 无法自我修改
 services:
@@ -31,12 +32,32 @@ services:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
       - ./scratch:/work/scratch
-      - ../trade-pulse:/srv/trade-pulse:ro
+      - ./patient:/srv/trade-pulse:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"   # 经 proxy-relay:7898 用宿主机代理
     depends_on:
       - proxy-relay
     command: python3 -m src.cli --help
+
+  # —— 采集档(2026-11-16 继任落地):daily.sh 九腿采集+代理补跑+控制台+备份,
+  #     全链容器内跑(用户裁决"收进 Docker");cron 形态见 docs/DESIGN.md §17
+  #     切换清单。代码只读 + data/reality_console 两处 rw 叠挂(其余物理不可写,
+  #     与 agent 的安全模型同构);代理走 proxy-relay(TPA_DAILY_PROXY 注入)——
+  collector:
+    image: tp-agent:latest
+    user: "1000:1000"
+    working_dir: /srv/trade-pulse
+    volumes:
+      - ./patient:/srv/trade-pulse:ro
+      - ./patient/data:/srv/trade-pulse/data
+      - ./patient/reality_console:/srv/trade-pulse/reality_console
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TPA_DAILY_PROXY: http://host.docker.internal:7898
+    depends_on:
+      - proxy-relay
+    command: bash tools/daily.sh
 
   # —— 可观测性:自托管 Langfuse v2(profile=tracing;不启用则零开销)——
   # 启动:docker compose --profile tracing up -d

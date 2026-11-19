@@ -1,10 +1,13 @@
 # AGENTS.md — tp-agent 会话入口(自动读取)
 
 trade-pulse 的 agent 化升级(LangGraph,诊断-only v1):把其断源排障剧本
-编译为状态机。**独立可运行**——单测/判例回放零依赖 ../trade-pulse,删除该
-仓库 `make test` 照常全绿;live 诊断/改码时以只读挂载消费 ../trade-pulse
-(/srv/trade-pulse:ro),永不写主线仓库。红线(东财禁用/不绕反爬/vintage 勿动)
-在本项目 guardrails.py 代码化强制。
+编译为状态机。**完全自含(2026-11-16 继任落地)**——被诊目标随迁本仓
+`patient/` 子树(采集器+tp 装载器+config.json+daily.sh+判例档案),
+每日采集职责已由本仓接管(collector 容器);../trade-pulse 仓库删除后
+一切照常。诊断/改码以只读挂载消费 patient(容器内 /srv/trade-pulse:ro,
+路径沿用故消费方代码零改动),永不写主线数据。红线(东财禁用/不绕反爬/
+vintage 勿动)在本项目 guardrails.py 代码化强制。继任决策与切换日清单
+见 docs/DESIGN.md §17。
 
 ## 新会话开工前必读(按序)
 
@@ -16,13 +19,17 @@ trade-pulse 的 agent 化升级(LangGraph,诊断-only v1):把其断源排障剧�
 
 ## 运行(一切经 Docker,主机零依赖;常用入口已 Makefile 化)
 
+开发阶段为**手动档**(2026-11-16 裁决:cron 四行注释挂起,恢复定时见
+DESIGN §17)——采集与诊断都手动触发:
+
 ```bash
 cd tp-agent
 make build          # 改依赖/代码入镜像时
 make check          # 环境自检(新人上手第一命令:挂载/数据库/代理/模型)
-make test           # 收尾门槛:unit 59 例 + 判例回放 10 例
+make test           # 收尾门槛:unit 67 例 + 判例回放 10 例
+make daily          # 采集档(九腿采集+代理补跑+控制台+备份;定时恢复后=cron 10:30)
 make batch          # live 并行批(daily.log 断源)
-make agent-day     # 日常档手动触发(=cron 11:30 行为)
+make agent-day     # 诊断档(扫描断源+批诊断+汇总;定时恢复后=cron 11:30)
 make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 ```
 
@@ -39,14 +46,16 @@ make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
   (能力层最小化),写类工具必须走"受审写"设计(v1.5);
 - **code agent 仅容器内**:TPA_SANDBOX≠1 必须拒绝(沙箱门);patch 只落
   scratch/patches/,应用主线永远是人;编辑规格只许查找-替换对;
-- **新增判例 fixture 优先从真实运维素材取**(trade-pulse 附录 C / 采集器
+- **新增判例 fixture 优先从真实运维素材取**(patient/docs 附录 C / 采集器
   docstring / daily.log 实况),不编造;code journal 的编辑规格必须对着
   pending payload 里的真实源码写;
+- **patient/ 是被诊目标**:代码随迁后本会话不改其行为(唯一例外:容器化
+  适配段,见 daily.sh 头注释);采集腿增删仍走 registry.py + patient 同步;
 - **.env 是密钥位**:DEEPSEEK_API_KEY 由用户填写,代码与文档中不得出现真实 key;
 - scratch/ 是运行时产物(快照库/报告/检查点/pending),gitignore,可随时清空。
 
 ## 会话收尾规则
 
-1. `make test`(unit 59 例 + 判例回放 10 例)全绿;
+1. `make test`(unit 67 例 + 判例回放 10 例)全绿;
 2. 更新 `docs/PROGRESS.md`;
 3. 提醒用户 commit(代理不主动提交)。

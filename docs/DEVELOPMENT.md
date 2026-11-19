@@ -12,7 +12,8 @@
 
 ### 0.1 系统一句话
 
-**输入**是 trade-pulse(挂载 `../trade-pulse → /srv/trade-pulse:ro`)的三类断源
+**输入**是 patient 子树(本仓自含的被诊目标,挂载 `./patient → /srv/trade-pulse:ro`)
+的三类断源
 信号:daily.log 的 `[ERROR]` 行(scan)、无声数据停滞(哨兵)、人工事件(incident);
 **输出**是结构化诊断报告(根因假设 + 编号证据链 + 修复提案),落
 `scratch/reports/` 并记入 `scratch/incidents.db`。v1 **诊断-only**:一切代码/
@@ -60,7 +61,9 @@ journal 的列表型条目=**多稿队列**(打回循环逐稿弹出,文件不�
 ### 0.5 安全模型四层(由外向内)
 
 1. **容器隔离**:一切经 Docker(compose.yaml),主机只暴露 `scratch/`;
-2. **只读挂载**:`../trade-pulse:ro`、`./src:ro`——主线库、主线代码、agent
+2. **只读挂载**:`./patient:ro`(被诊目标,2026-11-16 继任落地自含本仓;
+   采集容器 collector 仅在 patient/data 与 patient/reality_console 叠挂 rw)、
+   `./src:ro`——主线库、主线代码、agent
    自身代码三者物理不可写;`user: 1000:1000` 保证产物主机可管理;
 3. **快照库复现**:采集器永远在 `scratch/snap-*.db` 拷贝上跑(保留最近 10 份);
 4. **工具白名单 + 红线 veto**:SQL 只许 SELECT、探针只许 GET 且白名单出站;
@@ -69,7 +72,7 @@ journal 的列表型条目=**多稿队列**(打回循环逐稿弹出,文件不�
 code agent 在此之上再加六层约束(见 §1.5),第一层就是沙箱门
 `TPA_SANDBOX≠1 直接拒绝`——改码能力不存在于宿主机。
 
-### 0.6 目录树(83 文件,src 共 ~3140 行)
+### 0.6 目录树(84 文件 + patient 子树,src 共 ~3150 行)
 
 ```
 tp-agent/
@@ -85,6 +88,11 @@ tp-agent/
 │   ├── graph/      6 件  ~560 行                      # 编排层(状态/节点/护栏/建图/supervisor)
 │   ├── codeagent/  4 件  ~300 行                      # 改码执行人(沙箱工作区)
 │   └── evals/      3 件 py + fixtures 10 + journals 13 # 评测层(判例回放/对照 harness)
+├── patient/         被诊目标(trade-pulse 随迁,2026-11-16 继任落地,DESIGN §17)
+│   ├── main.py tp/__init__.py config.json tools/{daily.sh,catchup.sh}
+│   ├── skills/     15 技能目录(8 采集器+kernel+剧本+控制台;~1150 行采集器)
+│   ├── docs/       判例档案(附录 C 运维判例/接口复现手册)
+│   └── data/ reality_console/ .env                    # gitignore 运行时态(库 112MB/备份/日志/控制台产物)
 ├── tests/          11 件 549 行 59 例                  # 单测层(纯逻辑,CI 可跑)
 └── scratch/        gitignore                           # 运行时产物(见 §3.4)
 ```
@@ -109,8 +117,9 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
 - **关键符号**:
   - `_clean_env(key, default)`——读 env 并剥行内 `#` 注释与空白(防 .env
     手工编辑带注释导致解析崩溃);`_env_int/_env_float` 带默认值兜底。
-  - `TP_ROOT`——trade-pulse 根:`TPA_TP_ROOT` env(容器 `/srv/trade-pulse`),
-    不存在时回退 `../trade-pulse`(宿主机直跑)。一切主线数据的寻址起点。
+  - `TP_ROOT`——被诊目标根:`TPA_TP_ROOT` env(容器 `/srv/trade-pulse`),
+    不存在时回退仓内 `patient/`(继任落地,宿主机直跑默认)。
+    一切主线数据的寻址起点。
   - `SCRATCH` / `REPORTS`——运行时产物根(`TPA_SCRATCH`,容器 `/work/scratch`);
     `reports_dir()` 动态解析报告目录(单测 monkeypatch SCRATCH 时报告跟走)。
   - `API_KEY/BASE_URL/MODEL`——DeepSeek 三件套;`mode()` 有 key→deepseek 无→mock,
@@ -185,6 +194,10 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
   JournalLLM 不走工厂(需要 case_id,由 evals/runner 显式构造)。
 - `LLMProvider`(Protocol)——三实现的显式契约(name/usage/decide);
   `new_usage()`——token 计量字典工厂。
+- `render_sections(payload)`——用户消息渲染(§5 2026-11-18 修订):键名即
+  XML 标签名,字符串字段原样进标签(**长文本换行/引号不再被 JSON 转义
+  压扁**),列表/字典在标签内 JSON 保形;mock/journal 不渲染 prompt,
+  仅真模型调用受影响(回放门槛零波及)。
 - `call_openai_json(...)`——OpenAI 兼容 JSON 决策公共引擎(DeepSeekLLM 与
   CodeAPILLM 共用):HTTP/网络异常指数退避重试、逐响应累计 usage(**含校验
   失败的重试轮**)、校验失败把上轮输出+错误原因追加回对话自愈重试
@@ -285,11 +298,15 @@ agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
   触网**);仅剩 freshness.collect() 这条 live 路径使用。
 - `collectors_row(module)`——速查表(collectors.md)中该模块一行,classify
   payload 的必备上下文;`docstring(module, max_chars)`——采集器 docstring 前
-  N 字(判例宝库);两者读挂载文件,**缺失时优雅降级为空串**(先 `make check`)。
+  N 字(判例宝库);`skill_md(module, max_chars=6000)`——该源 SKILL.md 全文
+  (文件夹取 SKILL_FILE 父目录,**code_edit 专用**,§5 2026-11-18 修订);
+  三者读挂载文件,**缺失时优雅降级为空串**(先 `make check`)。
 - `_retired_from_runbook()`——collectors.md「停采档案」段解析器,仅 sync
   单测用(ingest 规则短路 + agent-day 过滤走 registry.RETIRED;context 特判)。
 - **按需取最小片段**(DESIGN §5):喂一行/一段而非全库,是 token 与注意力的
-  双重克制。原 `skill()` 函数已随 HITL 挂起删除(2026-11-08 夜 V 判例)。
+  双重克制。原 `skill()` 函数已随 HITL 挂起删除(2026-11-08 夜 V 判例);
+  2026-11-18 修订:以 `skill_md()` 名义重开 **code_edit 单侧**入口
+  (修复需业务规则约束,每份仅 1.7-3KB、低频单调);诊断侧全剧本仍待 HITL 门。
 
 #### `src/tools/http_probe.py`(63 行)——GET-only 端点探针
 - `ENDPOINTS`——装载名→源主机映射(registry 派生;**改端点/换源要同步
@@ -334,7 +351,7 @@ SQLite `scratch/incidents.db`,线程锁保护(supervisor worker 并行写);
 纯标准库 TCP 直通 `0.0.0.0:7898 → 127.0.0.1:7897`,由 compose 以
 `network_mode: host` 的 sidecar 拉起(进程常驻,`python3 -m src.tools.proxy_relay`)。
 背景:宿主机 Clash 只听 127.0.0.1,bridge 容器够不着——sidecar 转发是不动
-Clash 配置的最小侵入解。**不在 TOOLS 白名单**(不是诊断动作)。doctor 侧
+Clash 配置的最小侵入解。**不在 TOOLS 白名单**(不是诊断动作)。agent/collector 侧
 `TPA_PROXY=http://host.docker.internal:7898`。
 
 ### 1.4 src/graph/ 编排层(6 件)
@@ -408,7 +425,8 @@ tracer);`_fan_out` Send×N 并随 Send 下发批 session_id(替代全局可变�
 #### `src/codeagent/runner.py`(105 行)——七步编排
 `run_code_agent(module, proposal, case_id, verify_live, tracer) -> dict`:
 沙箱门(`config.sandboxed()` 否→拒绝)→ make_code_llm(None=未启用)→
-workspace.materialize → payload(target_file_head 供决策参考)→ decide
+workspace.materialize → payload(target_file 全文 + business_rules=SKILL.md
+全文供决策约束,§5 2026-11-18 修订)→ decide
 ("code_edit")→ **refuse 拒绝路径是合法产出**(环境/数据类问题改码无效,
 如实上报理由)→ 目标白名单校验 → apply_edits → unified diff →
 `guardrails.veto(diff)` → run_collector(tp_root=工作区)验证 → patch 落
@@ -499,17 +517,21 @@ fas-akamai=UA 指纹刷新、bdry-403=环境类**拒绝**、portwatch-inner-hole
 | test_registry(2) | registry 派生视图 | 5 处消费方导出与单一事实源对齐/CADENCE 模块有端点 |
 
 跑法:`make unit`(容器)或本地 `python3 -m pytest tests -q`(需装
-docker/requirements.txt)。**判例回放不在此层**——它要真实 trade-pulse 数据,
+docker/requirements.txt)。**判例回放不在此层**——它要真实 patient 数据,
 `make eval` 本地跑(CI 分工见 ci.yml 注释)。
 
 ### 1.8 顶层与 docker/CI(8 件)
 
-- **`Makefile`(36 行)**——12 个目标:`build/check/test(=unit+eval)/unit/
-  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/agent-day`,
-  全部转发 `docker compose run --rm doctor python3 -m src.cli …`(一切经 Docker)。
-- **`compose.yaml`(103 行)**——四组服务:proxy-relay(host 网络 sidecar)、
-  doctor(沙箱主体:双 ro 挂载 + scratch + uid 1000 + TPA_SANDBOX=1 +
-  host-gateway)、Langfuse v2 栈 ×4(profile=tracing,锁 v2 免对象存储;
+- **`Makefile`(38 行)**——13 个目标:`build/check/test(=unit+eval)/unit/
+  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/agent-day/daily`,
+  几乎全部转发 `docker compose run --rm agent python3 -m src.cli …`
+  (`daily` 转发 collector 服务;一切经 Docker)。
+- **`compose.yaml`(约 125 行)**——五组服务:proxy-relay(host 网络 sidecar;
+  **部署形态演进——Codespace 免代理/容器化代理见 §3.6**)、
+  agent(诊断沙箱:patient+src 双 ro 挂载 + scratch + uid 1000 +
+  TPA_SANDBOX=1 + host-gateway)、**collector**(采集档:patient ro 挂载 +
+  data/reality_console 两处 rw 叠挂 + TPA_DAILY_PROXY 走 proxy-relay,
+  DESIGN §17)、Langfuse v2 栈 ×4(profile=tracing,锁 v2 免对象存储;
   clickhouse 数据在 named volume)。env_file 必须存在(.env 占位,判例)。
 - **`docker/Dockerfile`(9 行)**——python:3.12-slim + pip(国内镜像,build-arg
   可覆盖)+ COPY src/tests。依赖变更才需 rebuild(`make build`);日常改码
@@ -521,8 +543,10 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 trade-
 - **`.env`(gitignore,密钥位)/`.env.example`(同步模板)**——DEEPSEEK_*、
   TPA_PROXY(经 proxy-relay 7898)、TPA_CODE_*、LANGFUSE_*。**真实 key 不进
   代码与文档**(AGENTS 红线)。
-- **`.gitignore` / `.dockerignore`**——前者忽略 .env/scratch/缓存;后者把
-  scratch/docs/.git/.env 挡在构建上下文外。
+- **`.gitignore` / `.dockerignore`**——前者忽略 .env/scratch/缓存/
+  patient 运行时态(data/reality_console/.env);后者把
+  scratch/docs/patient/.git/.env 挡在构建上下文外(patient 经 bind mount
+  进容器,不进镜像)。
 
 ### 1.9 docs/(5 件)与两份根文档
 
@@ -599,10 +623,11 @@ make check       # 环境自检(新人第一命令)
 make test        # unit 59 + 判例回放 10(收尾门槛)
 make unit        # 只跑单测(<1s)
 make eval        # auto 模式回放;eval-mock=mock 基线
+make daily       # 采集档手动触发(=cron 10:30 行为:九腿+代理补跑+控制台+备份)
 make batch       # live 并行批(真实 daily.log)
-make agent-day  # 日常档手动触发(=cron 11:30 行为)
+make agent-day  # 诊断档手动触发(=cron 11:30 行为)
 make watchdog    # 哨兵单独巡检
-docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入口
+docker compose run --rm agent python3 -m src.cli <子命令>  # 任意原始入口
 ```
 
 改 python 代码**不需要 rebuild**(src 以 ro 挂载);改依赖才 `make build`。
@@ -623,8 +648,10 @@ docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入
 |---|---|
 | 加/改红线词 | `src/graph/guardrails.py` REDLINES(+test_guardrails 用例) |
 | 调 investigate 预算 | `.env` TPA_MAX_STEPS(代码 config.MAX_STEPS) |
-| 新采集腿上线 | `registry.py`(五项元数据一处改齐,5 个消费方自动跟上)+ fixture 探针 key |
-| 停采/复活模块 | trade-pulse collectors.md 停采档案(retired_modules 自动跟上)+ freshness.CADENCE 增删表 |
+| 新采集腿上线 | `registry.py`(五项元数据一处改齐,5 个消费方自动跟上)+ fixture 探针 key;采集器本体放 `patient/skills/src-*/` 并同步 `patient/tp/__init__.py` _SOURCES |
+| 停采/复活模块 | `patient/skills/tp-collect/collectors.md` 停采档案 + registry.RETIRED 同步(retired_modules 自动跟上)+ freshness.CADENCE 增删表 |
+| 改采集器代码 | `patient/skills/src-*/collector.py`(被诊目标本体;agent 侧改动走 code agent patch 流程或人审直改) |
+| 改采集编排 | `patient/tools/daily.sh`(代理段读 TPA_DAILY_PROXY,容器/宿主机双栖) |
 | 改分级/方案文案 | `mock_llm.py`(**先看 fixture 的 must_contain 断言**)+ 对应 journal 是否需重录 |
 | 改系统提示 | `llm/deepseek.py` PROMPTS(或 codeagent/provider._PROMPT) |
 | 加出站探针主机 | `.env` TPA_PROBE_EXTRA_HOSTS |
@@ -648,3 +675,60 @@ docker compose run --rm doctor python3 -m src.cli <子命令>  # 任意原始入
 
 `make test` 全绿(unit 59 + 回放 10)→ 更新 docs/PROGRESS.md → 提醒用户
 commit(代理不主动提交)。回放三模式必须全绿;journal 变更后同样。
+
+### 3.6 部署形态与代理拓扑(开发机现状 → Codespace / 容器化代理)
+
+> 背景(2026-11-16 用户裁决):现状 proxy-relay 以 **host 网络**把
+> `0.0.0.0:7898 → 宿主机 Clash 127.0.0.1:7897` 转出——开发期最省事,但
+> ①host 网络占用机器端口;②本机代理被暴露到 0.0.0.0(局域网可达,非零
+> 暴露);③强绑"Clash 装在宿主机"的前提。未来部署两形态:GitHub
+> Codespace(出海网络,可能免代理)或自托管(代理也进 Docker)。
+
+**先认全代理的三个消费点**(部署换形态时缺一漏配,探针就会拿到误导性证据):
+
+| 消费点 | 开关 | 开发机现状值 |
+|---|---|---|
+| agent 容器:live 复现子进程(http_proxy 注入)、NEED_PROXY 主机探针、check [4/5] | `.env` `TPA_PROXY` | `http://host.docker.internal:7898`(经 proxy-relay) |
+| collector 容器:daily.sh 三段代理补跑 | compose 注入 `TPA_DAILY_PROXY` | `http://host.docker.internal:7898`(同上) |
+| 源级"须代理"标记:决定哪些模块/主机走上面两开关 | `registry.py` CollectorSpec.`need_proxy`(烘焙) | `{newswatch, market, ukrbonds}`——注意这是**开发机网络环境下的属性**,非源本身的固有属性 |
+
+`TPA_PROXY` 置空的语义(2026-11-16 收口):复现子进程注入空串 → urllib
+跳过空值 = 直连;探针 `or None` = 直连;check [4/5] 显示"未配置(直连形态)"。
+
+**形态一(现状,开发机)**:proxy-relay sidecar,host 网络转发本机 Clash。
+不动任何配置即为此形态。
+
+**形态二(GitHub Codespace,免代理)**:出海网络下三腿直连即可。
+1. compose:删 proxy-relay 服务、agent/collector 的 `depends_on: proxy-relay`
+   与 `extra_hosts: host-gateway` 段;
+2. `.env`:`TPA_PROXY=`(置空)——复现/探针/check 三处自动切直连语义;
+3. **必须**同步把 `registry.py` 三个 CollectorSpec 的 `need_proxy` 置
+   `False`——置空 TPA_PROXY 只解决"代理地址不可达",而 need_proxy 标记
+   决定"是否走代理"本身;两者都切才干净(待办:把 need_proxy 做成 env
+   可覆盖,如 `TPA_NEED_PROXY=none`,一处切换免改代码);
+4. daily.sh 三段补跑会尝试默认代理(127.0.0.1:7897)失败后 `|| echo`
+   容错跳过——属预期噪音,数据由 ① 直连步已采到,无损失。
+
+**形态三(自托管,容器化代理,推荐部署终态)**:代理本身进 compose,
+与 agent/collector 同一默认 bridge 网络,**服务名即 DNS**,host 网络与
+7898 端口暴露一并消失:
+
+```yaml
+# compose.yaml 示意(启用时替换 proxy-relay 段;配置文件由人准备)
+# clash:
+#   image: metacubex/mihomo:latest            # 或任意代理镜像
+#   volumes: [ ./deploy/clash:/root/.config/mihomo ]
+#   # 无需 ports 映射——同网络内服务名互访,不向宿主机/局域网暴露
+# agent / collector 的 environment 改:
+#   TPA_PROXY: http://clash:7890              # 端口以所选镜像默认为准
+#   TPA_DAILY_PROXY: http://clash:7890
+# depends_on: proxy-relay → clash;extra_hosts host-gateway 段删除
+```
+
+**换形态后的验收三件**:`make check` [4/5] 与形态一致(可达 ✓ 或"直连
+形态");`make daily` 代理腿补跑成功(或直连即中);`cli incident -m
+ukrbonds -e "live 验证"`(或任一 need_proxy 源)live 复现成功。
+
+**三种形态共同的不变式**:探针与采集同环境(http_probe 对 NEED_PROXY
+主机自动走 config.PROXY——直连探它们拿到的只是同意墙/超时的误导性证据,
+DESIGN §13)。换形态只换"代理在哪",不变式不破。

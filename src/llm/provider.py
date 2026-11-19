@@ -31,6 +31,22 @@ def new_usage() -> dict[str, int]:
     return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
 
 
+def render_sections(payload: dict) -> str:
+    """payload → XML 分节文本(用户消息体,§5 2026-11-18 修订)。
+
+    键名即标签名(payload 键须为合法标签名:字母开头的标识符);
+    字符串字段原样进标签(长文本的换行/引号保留,不再被 JSON 转义压扁),
+    列表/字典字段在标签内以 JSON 保形。mock/journal 不渲染 prompt,
+    此格式仅影响真模型调用。
+    """
+    parts = []
+    for key, val in payload.items():
+        body = val if isinstance(val, str) else json.dumps(
+            val, ensure_ascii=False, indent=1)
+        parts.append(f"<{key}>\n{body}\n</{key}>")
+    return "\n".join(parts)
+
+
 def call_openai_json(
     *,
     base_url: str,
@@ -51,7 +67,7 @@ def call_openai_json(
     """
     messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        {"role": "user", "content": render_sections(payload)},
     ]
     last_err = ""
     for attempt in range(max_retries):

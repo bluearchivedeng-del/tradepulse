@@ -46,7 +46,9 @@ def probe(url: str, timeout: float = 15.0, replay: dict | None = None) -> dict:
     if not _allowed(url):
         return {"url": url, "replayed": False, "status": None,
                 "error": "目标不在出站白名单(端点主机 ∪ TPA_PROBE_EXTRA_HOSTS)"}
-    proxy = config.PROXY if (urlparse(url).hostname or "") in _proxy_hosts() else None
+    # 空串视为直连(TPA_PROXY 置空 = 免代理部署形态,见 DEVELOPMENT §3.6;
+    # 空代理地址交给 httpx 只会报错,反而制造"连接层故障"误导性证据)
+    proxy = (config.PROXY or None) if (urlparse(url).hostname or "") in _proxy_hosts() else None
     try:
         with httpx.Client(follow_redirects=False, timeout=timeout, proxy=proxy) as c:
             r = c.get(url, headers=PROBE_HEADERS)

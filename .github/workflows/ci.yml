@@ -1,5 +1,6 @@
-# CI 只跑纯逻辑单测层(tests/);判例回放(make eval)需挂载真实
-# ../trade-pulse 仓库读取 collectors.md 与采集器 docstring,留本地跑。
+# CI 只跑纯逻辑单测层(tests/)。判例回放(make eval)已随 patient/ 子树
+# 自含本仓(2026-11-16 继任落地,collectors.md/采集器 docstring 均在 git 内),
+# 可本地随时跑;是否纳入 CI 按需另行裁决(曾因依赖 ../trade-pulse 挂载而留本地)。
 name: ci
 on:
   push:

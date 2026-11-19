@@ -1,4 +1,4 @@
-.PHONY: build check test unit eval eval-mock batch watchdog compare trace-up trace-down agent-day
+.PHONY: build check test unit eval eval-mock batch watchdog compare trace-up trace-down agent-day daily
 
 build:            ## 构建镜像(改依赖/代码入镜像时)
 	docker compose build
@@ -34,3 +34,6 @@ trace-down:       ## 停 Langfuse 栈(数据在 named volume 不丢)
 
 agent-day:       ## 日常档手动触发(=cron 行为)
 	docker compose run --rm agent python3 -m src.cli agent-day
+
+daily:           ## 采集档手动触发(=10:30 cron 行为:九腿采集+代理补跑+控制台+备份)
+	docker compose run --rm collector
