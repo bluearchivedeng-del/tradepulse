@@ -1,5 +1,12 @@
 .env
-scratch/
+scratch/*
+!scratch/.gitkeep
 __pycache__/
 *.pyc
 .pytest_cache/
+patient/.env
+patient/data/*
+!patient/data/.gitkeep
+patient/reality_console/*
+!patient/reality_console/.gitkeep
+.zcode/

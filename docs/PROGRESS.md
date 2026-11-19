@@ -1,5 +1,159 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-19(四) · patient §六 大改同步(trade-pulse → 本仓拷贝,非软链)
+
+**用户裁决**:上游 trade-pulse 对§六(库存时钟)内容做了大改,同步到
+patient/(物理拷贝,明确不用软链——patient 本就是镜像副本设计)。
+
+**同步范围(8 文件,整文件拷贝,拷前已验证两侧基线与 trade-pulse HEAD
+逐字节一致,无本仓特有适配需保留)**:
+- `skills/src-usda/`(SKILL.md+collector.py):FAS circular 官方报告接入
+  (外链制,`circular_issue` 表只登记发布日)+ 属性集切换(官方国内消费 125
+  顶替期初库存 20,食糖例外仍采 20);
+- `skills/kernel/db.py`:`circular_issue` 表 DDL + freshness 表登记;
+- `config.json`:`circulars` 键(grain/oilseeds/sugar 三系列);
+- `skills/tp-console/reality_console.py`:§六双视图重构(psd_vintage 定稿
+  锚 + 滚动修订视图)+ circular 近 7 日表归§六(903 行 diff 主体);
+- `docs/接口复现手册.md`:§6 代码表更新 + 新§6b(circular 端点/判新/节奏);
+- `docs/README.md` + `skills/src-portwatch/SKILL.md`:源数 11→12/表数
+  13→14/CSV 10→11 等;**混入§一 portwatch 499 Token Required 判例**
+  (README 附录 C+SKILL 一行指针)——与§六内容同文件交织无法干净拆分,
+  为保镜像不漂移一并同步,用户报告时已说明。
+
+**影响面核查**:registry.py 未动(usda 腿无增减,circular 端点同宿主
+apps.fas.usda.gov 已在白名单);guardrails psd_vintage 红线不受影响;
+fixtures/journals 无钉死旧属性码 20 或 usda docstring 的断言。
+**待办(未做,留裁决)**:`circular_issue` 是否纳入 registry freshness
+CADENCE(建议首次 `make daily` 采集建表后再登记,阈值参考月刊族 40 天,
+避免现在登记触发"表缺失"假警报)。
+**回归**:拷贝后 py_compile/JSON 校验通过;make test unit 67 全过 + 回放
+10/10(auto)。**注意**:上游改动尚未在 trade-pulse 侧 commit。
+
+**同会话追加:运行时产物同步(data/+reality_console/,用户提示这几天
+trade-pulse 有采集运行)**。两库自 11-16 分叉(patient 迁移日自跑一次,
+trade-pulse 续跑至 11-19),逐表主键级 diff 判定 **trade-pulse 库为严格
+超集(patient 全表零独占行)→ 整文件拷贝零损失**,无需行级合并。已拷:
+`trade_pulse.db`(vintage 至 11-19 属性切换快照,+14,484 行;/circular_issue
+3 行真实登记)、`.psd_fetch_state`、backup 链延长(db-20261117/18.gz)+
+psd 双 CSV 全量新版、`daily.log`(前缀关系已验证,直接覆盖零损失)+
+`http8642.log` 补档、reality_console 新版产物(index/charts/data 合并拷)。
+**取舍**:同名 db-20261116.gz 保留 patient 侧 16:05 较新版(同日晚于
+trade-pulse 13:38 版,后者原件留在上游未删)。integrity_check ok,
+行数与源一致;make test 重跑全绿(67+10/10)。**连带发现**:patient 侧
+容器化采集(11-16 16:0x)未写 data/logs/daily.log(日志路径与宿主跑
+法不同),下次 `make daily` 后值得核对 collector 形态日志落点,否则
+make batch 的断源素材会缺容器段实况。**同日验证(用户触发)**:make check
+5/5 → make daily 全链路 16 分钟成功(11:32-11:48 UTC,历史基准 15-27 分):
+§六 新代码全路径过(circular_issue 入新鲜度汇总 3 行;控制台 11 CSV;
+db-20261119.gz 落盘);乌债/运价/新闻首轮直连失败均被②代理补跑救回
+(设计行为);**日志落点实锤**:容器形态 daily 日志走 compose stdout,
+daily.sh 自身不写 data/logs/daily.log(写日志是宿主 crontab 重定向),
+make batch 素材缺口待收口;portwatch 499 当日恢复(海峡 104/港口 936 行
+写入)。控制台经 `python3 -m http.server 8899` 本地起服验证可看。
+
+## 2026-11-18(三) · 上下文工程双改(DESIGN §5 修订):XML 分节渲染 + code_edit 开放 SKILL.md
+
+**用户裁决**:①修复阶段(code_edit)向模型开放该源 SKILL.md 全文
+(classify/propose 维持最小上下文不变,诊断侧全剧本仍待 HITL 门);
+②用户消息拼接废弃 json.dumps,改 XML 标签分节。原设想"仅 name/description"
+经核实不存在(基线=docstring/全文源码),本裁决是在真实基线上的增量。
+
+**已落地**
+- `provider.render_sections(payload)`:键名即标签名,字符串字段原样进标签
+  (长文本换行/引号不再被 JSON 转义压扁),结构字段标签内 JSON 保形;
+  call_openai_json 用户消息切换至此;mock/journal 不渲染 prompt,回放零波及;
+- `read_runbook.skill_md(module, max_chars=6000)`:SKILL_FILE 父目录/SKILL.md,
+  缺失优雅降级空串;code_edit payload 新增 business_rules 字段,同轮
+  target_file_head 改名 target_file(用户命名);code_edit 系统提示补两句
+  (business_rules 性质说明 + §3b 回声防护:why/note 正面表述转述红线,
+  防剧本否定句被照抄命中 veto);
+- **单测 59→67**:test_prompt_render(4)+test_skill_md(4,TP_ROOT 回退
+  patient/ 故独立可跑);DESIGN §5 修订三条 + DEVELOPMENT(provider/
+  read_runbook/codeagent-runner 三条目)同步。
+
+**回归(实际运行)**:unit 67 全过 + 回放 10/10(auto+mock 双模式)。
+**风险注记**:真模型(live GLM/DeepSeek/code-api)prompt 格式已变,
+历史 journal 金标准仍可回放(decision 回放不渲染 prompt);下次 live 落
+journal 时新 prompt 生效,提案/编辑规格若现否定句回声由打回循环自愈。
+
+## 2026-11-16(三) · 完全继任落地:patient 子树吸收 + 采集容器化(DESIGN §17)
+
+**会话末追加(代理形态演进,用户裁决)**:现状 proxy-relay 的 host 网络
+0.0.0.0:7898 暴露是开发机形态,未来部署两形态——Codespace(免代理)或
+自托管容器化代理(compose 同网络服务名互访,host 暴露消失)。已落
+DEVELOPMENT §3.6(三消费点表+三形态切换步骤+验收三件)与 DESIGN §13
+注记;配套把"TPA_PROXY 置空"收口为统一"直连"语义——http_probe 空串
+`or None`(原空串交 httpx 会报"连接层故障"误导性证据)、cli check [4/5]
+未配置时显示"直连形态"。新立待办:need_proxy 环境化(见下)。
+
+**用户裁决**:①未来单独部署 tp-agent,完全不依赖 trade-pulse,后者可能
+整体删除——被诊目标须吸收进本仓;②每日采集职责由本仓接管,且**收进
+Docker**(collector 服务);③HTML 控制台(tp-console)**随迁保留**;
+④**本次不切 crontab**(吸收+验证完即收,切换写清单择日执行)。
+
+**已落地**
+- **patient/ 子树**(代码面进 git):main.py/tp 装载器/config.json/tools
+  (daily.sh+catchup.sh)/skills 全树(15 技能,判例宝库随迁)/docs 判例
+  档案;不拷 trade-pulse 根 README/AGENTS(双入口混淆)与 reality_console
+  产物(可重生成,make daily 首跑已自建 96MB);数据 rsync 487MB
+  (库 112MB+backup 379MB+daily.log,gitignore);
+- **容器路径机关**:compose 挂载源 `../trade-pulse` → `./patient`,容器内
+  仍是 /srv/trade-pulse → **agent 容器代码零改动**;config 回退序
+  TPA_TP_ROOT → 仓内 patient → 报错(追问收口:过渡回退分支当日即删,
+  patient 进 git 后 clone 即有,旧仓回退无服务对象——依赖不留化石);
+- **collector 服务 + make daily**:daily.sh 三段代理补跑改读
+  TPA_DAILY_PROXY(默认 127.0.0.1:7897 宿主机不变;容器注入
+  host.docker.internal:7898 走 proxy-relay——采集链唯一行为变更点),
+  ro 挂载 + data/reality_console 两处 rw 叠挂;
+- **文档**:DESIGN §17(继任决策+切换日清单 5 步)、README/AGENTS/
+  DEVELOPMENT/STRUCTURE 全量同步;顺手修掉改名遗漏的 13 处
+  `docker compose run --rm doctor` 旧服务名(README 9+DEVELOPMENT 3+
+  STRUCTURE 1——上会话只改了 compose,文档示例漏网)。
+
+**回归(实际运行)**:unit 59 + 回放 10/10(auto+mock);make check 5/5 绿;
+live 抽查 scan/watchdog(FGIS live 复现 19.2s ok=True);**make daily 容器
+全链一轮成功**(九腿+三段代理补跑经 relay 生效:ukrbonds 至 11-16、
+news_event 11-14、market FRO 2514 行+控制台 144 图首生成+备份)。
+**独立部署演练**:rsync 全仓到 ~/tp-drill(无 trade-pulse 兄弟,注意
+/tmp 有上次残留的 root 空目录 trade-pulse 删不掉故挪 home)→
+check 5/5 + unit 59 + 回放 10/10 全绿——"删除 trade-pulse 仍可运行"
+含 live 面成立。
+- **死内容审计(会话末追加,用户令"不再使用的删掉")**:符号级/模块级
+  复查全部有活调用方(watchdog_incidents/_prune_*/new_usage/_tp/
+  _retired_from_runbook 等;proxy_relay 由 compose `-m` 启动不算孤儿);
+  .env 无 TPD_ 陈旧键;实际删除三件运行时垃圾——src/__pycache__(本会话
+  宿主机 import 尝试残留)、patient/data/logs/http8642.log(328KB
+  http.server 访问日志,零消费方)、scratch/snap-context-*.db(108MB
+  本次 FGIS 验证快照,可再生);MCP-SKILLS-GUIDE 用户裁决**保留**
+  (上轮待人审项销号)。
+
+**判例(本项目自己的)**
+- **fresh clone 三目录属主陷阱**:gitignore 目录(scratch/patient.data/
+  reality_console)clone 后不存在,Docker bind mount 以 root 建目录,
+  容器 user 1000 写不进去(check PermissionError)——修法=.gitkeep +
+  gitignore `dir/*` + `!dir/.gitkeep` 例外(git 不能反包含被忽略目录
+  内文件,须忽略内容而非目录);已补进 DESIGN §17 切换清单第 0 步;
+- /tmp 有 root 属主残留目录(sticky 位删不掉),隔离演练选址先 ls 排查;
+- proxy-relay 是 host 网络机器级资源:同一台机两个 compose 项目不能
+  同时跑 relay(端口 7898 冲突)——演练期间停主栈 relay、完场恢复。
+
+**待办(下次会话按序)**
+- [ ] ~~切换日执行 DESIGN §17 清单 5 步~~ → **2026-11-16 晚改判:开发阶段
+      手动档**——用户每日开关机 cron 不可靠,四行 crontab 注释挂起(备份
+      ~/crontab.backup-20261116-manual,取消注释即恢复定时);手动流程
+      make daily → make agent-day;原"最后 rsync data"步骤**作废**(数据权
+      已交 patient,反向 rsync 会旧盖新);**删仓现在即可**(crontab 是
+      最后活引用且已挂起)——同晚做了删除模拟实验:隐藏 ../trade-pulse
+      后 check 5/5 + unit 59 + 回放 10/10 + scan/watchdog 全绿,恢复原样;
+- [ ] DeepSeek key 到位后:真模型 vs GLM 金标准对照评测(既有待办);
+- [ ] **need_proxy 环境化**:registry 的 need_proxy 是开发机网络环境属性,
+      部署 Codespace/容器代理形态需改 registry 或做成 env 覆盖
+      (TPA_NEED_PROXY=none,一处切换免改代码)——见 DEVELOPMENT §3.6/
+      DESIGN §13(2026-11-16 用户裁决部署形态演进时立的项);
+- [ ] v1.5:interrupt 人审门 + A 级批准后自动 apply + 复跑验证(既有待办);
+- [ ] (小)patient/docs 主文档 243KB 与 kernel SKILL.md"13 表/实 12 表"
+      文档漂移——patient 侧档案原样随迁未动,修不修待人审裁决。
+
 ## 2026-11-16(二) · 项目定位升级 + 改名 tp-doctor→tp-agent + 独立可运行落地
 
 **用户裁决(定位)**:本项目是 trade-pulse 的 **agent 化升级(继任)**,不是
@@ -53,8 +207,8 @@
 **待人审(新接手者裁决)**
 - [ ] `scratch/patches/` 两补丁对照 trade-pulse 主线仍未应用
       (portwatch 分页 3→2、esr UA 刷新 rv:140)——按规矩应用永远是人;
-- [ ] `docs/MCP-SKILLS-GUIDE.md`(研究支线,零代码引用)去留裁决:
-      保留可跳读,删除需同步 4 处文档引用。
+- [x] `docs/MCP-SKILLS-GUIDE.md`(研究支线,零代码引用)去留裁决:
+      **2026-11-16 用户裁决:保留**(可跳读,零运行时耦合)。
 
 ## 2026-11-13(晚) · 全量算法/并发缺陷修复与新人上手工程化落地
 
