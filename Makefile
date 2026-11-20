@@ -36,4 +36,5 @@ agent-day:       ## 日常档手动触发(=cron 行为)
 	docker compose run --rm agent python3 -m src.cli agent-day
 
 daily:           ## 采集档手动触发(=10:30 cron 行为:九腿采集+代理补跑+控制台+备份)
-	docker compose run --rm collector
+	mkdir -p patient/data/logs
+	docker compose run --rm collector 2>&1 | tee -a patient/data/logs/daily.log
