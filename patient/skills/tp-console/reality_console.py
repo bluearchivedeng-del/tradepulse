@@ -260,13 +260,15 @@ def _delta_section(conn):
         return cur.execute(
             f"SELECT COUNT(*), IFNULL(MAX({dcol}),'') FROM {table}").fetchone()
 
-    # (表, 日期列, 页面名)——与尾部库状态打印同一张表清单
+    # (表, 日期列, 页面名)——章节归属以§八生成时钟的"消费节区"为准
+    # (FRO 虽落 grain_daily 表,消费方=§一 油轮失真判定;wto_monthly
+    #  表名带 WTO 但内容是 TradeNow 国别物量)
     TABLES = [
         ("chokepoints_daily", "date", "一·海峡 AIS"),
         ("ports_daily", "date", "二·中国港口"),
-        ("wto_monthly", "date", "三·WTO 月度"),
-        ("grain_daily", "date", "三·日频价格"),
-        ("news_event", "published", "新闻事件"),
+        ("wto_monthly", "date", "三·国别物量"),
+        ("grain_daily", "date", "一·油轮运价 FRO"),
+        ("news_event", "published", "七·事件守望"),
         ("psd_annual", "marketing_year", "六·PSD 年度"),
         ("psd_vintage", "snapshot_date", "六·PSD 快照"),
         ("circular_issue", "published", "六·官方报告期"),
