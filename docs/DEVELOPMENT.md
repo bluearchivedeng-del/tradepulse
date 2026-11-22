@@ -707,7 +707,10 @@ commit(代理不主动提交)。回放三模式必须全绿;journal 变更后同
    决定"是否走代理"本身;两者都切才干净(待办:把 need_proxy 做成 env
    可覆盖,如 `TPA_NEED_PROXY=none`,一处切换免改代码);
 4. daily.sh 三段补跑会尝试默认代理(127.0.0.1:7897)失败后 `|| echo`
-   容错跳过——属预期噪音,数据由 ① 直连步已采到,无损失。
+   容错跳过——属预期噪音,数据由 ① 直连步已采到,无损失;
+5. `patient/.env` 的 FAS_API_KEY 手动搬运或 api.data.gov 重新申请(gitignore
+   不随仓分发;DEMO_KEY 约 30 次/时从零回填必 429——判例 2026-11-20
+   Codespace 实证,详见 patient/docs/接口复现手册 §10 与 patient/.env.example)。
 
 **形态三(自托管,容器化代理,推荐部署终态)**:代理本身进 compose,
 与 agent/collector 同一默认 bridge 网络,**服务名即 DNS**,host 网络与

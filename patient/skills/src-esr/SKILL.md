@@ -5,7 +5,7 @@ description: USDA FAS 出口销售采集技能(ESR 周度签约 keyed API + news
 
 # src-esr:USDA FAS 出口销售(周度签约 + 日度大单)
 
-**源与端点**:①ESR keyed API `GET https://api.fas.usda.gov/api/esr/exports/...`(api.data.gov 体系;key 优先级 `.env` FAS_API_KEY → config → DEMO_KEY 免注册回退);②FAS 官网 newsroom 日度大单公告(`www.fas.usda.gov/newsroom/...`,完整浏览器头三件套直连过 Akamai=合法 B 类)。
+**源与端点**:①ESR keyed API `GET https://api.fas.usda.gov/api/esr/exports/...`(api.data.gov 体系;key 优先级 `.env` FAS_API_KEY → config → DEMO_KEY 免注册回退;个人 key 于 api.data.gov 免费注册,`patient/.env` 为 gitignore 密钥位——**新机器部署须手动申请或搬运**,DEMO_KEY 约 30 次/时从零回填必 429,判例 2026-11-20);②FAS 官网 newsroom 日度大单公告(`www.fas.usda.gov/newsroom/...`,完整浏览器头三件套直连过 Akamai=合法 B 类)。
 **落表**:`esr_weekly`(周度签约/装船/在手,负净签约=洗船)+ `esr_daily`(≥10 万吨公告,slug+品种+目的地主键)。
 **频率与滞后**:周度周四 08:30 ET 当日可得 + 日度次日;按营销年返回全周记录(标签=结束年);country 5700=中国 9990=未知目的地。
 **config 键**:`exportsales`(品种码/国别/回填页数等)。

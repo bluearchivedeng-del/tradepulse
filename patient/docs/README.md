@@ -21,6 +21,7 @@ tp/__init__.py     装载器:技能内代码 → tp.<名>(旧 import 全兼容;�
 skills/
   src-*8 个        源技能 = SKILL.md(端点/判例/修复闭环) + collector.py(采集代码)
                    portwatch/tradenow/usda/ukrbonds/newswatch 同名;context→src-fgis、market→src-bdry、exportsales→src-esr
+                   (src-spot/src-pink 平价腿 2026-11-20 当日接入又随面板撤下退役,归档=data/backup/retire-pricelegs-*.tar.gz)
   kernel/          db.py(连接/SCHEMA 13 表/upsert/新鲜度)
   tp-console/      reality_console.py 生成器 + charts/indicators/report 公共件 + accept.sh 验收
   tp-collect(排障+run_one)/ tp-add-source / tp-retire(purge)/ browser-to-curl  运维剧本
@@ -221,6 +222,7 @@ python3 skills/tp-console/reality_console.py  # 生成唯一产物(内部自带�
 4. **PSD 滚动修订**(2026-11-18 用户裁决新增,2026-11-19 四轮定形——原名「WASDE 前瞻」;考古表正下方):①**逐批次修订说明**(2026-11-19 用户裁决「间期多次 PSD 修订须逐批带时间戳列明,次月 WASDE 修订后删除」+同日精简裁决「只报改了什么,具体数值看矩阵」——sync 后每份快照=一行清单式「📄 {日期}:品种——国(科目/科目)、国(科目)」,当季核心科目,世界行 |Δ|≥3%/国别 |Δ|≥10% 且世界行置前,纯历史尾差批次如实标「仅历史营销年微调」,**零变更快照(管线过渡类)不渲染批次行**(同日用户裁决「仅展示有数值变动的」,快照仍归档仅展示层静默);次月 WASDE 同步锚重立→窗口整体轮替,旧说明自然清除);②**同构现值矩阵**(2026-11-19 用户裁决恢复「之前的做法」:单独一张同构矩阵展示 PSD 修复后的下次 WASDE 预览;`_pend_n`=当季且 |Δ|≥0.1% 的实质行数作渲染门槛——历史尾差批次不再触发整表;同日评审稿的「异动解剖表」方案试装后按用户裁决换回整表,git 可考)——回答「下月报告大概会改成什么」;**口径警示**:锚快照受 PSD 同步延迟影响偶含发布前旧值(判例:2026-11 美国食糖数字迟到 8 天),迟到部分显示为待决差值、下月发布后自愈;日历尽(无 pending)时标题不带候选月注;
 5. **L2 抽屉二·趋势图**:谷物合计 1 + 6 品种×产量/消费/库存 + 印度稻米/小麦库存 2 张,合并单一折叠(**年+当季逐月混搭**:2019/20 起定稿季年度点 + 当季 WASDE 逐月修订点,月度段连续同向=斜率信号);
 6. **USDA 官方报告表**(2026-11-19 用户裁决接入§六,当日三轮改版定形:①初版落§七、改口归§六;②纯 7 日窗→**每系列常驻一行最新刊、近 7 日新刊 🆕 标记并置前**(月度节奏下纯 7 日窗一年仅约一周有行);③下载归档制→**外链制不下载**——circular_issue 只登记各系列发布日(HEAD Last-Modified 判新,日常零流量),链接直达源站当前期,取舍=同名 URL 每期整份覆盖、历史期源头即逝,用户知悉;表列=发布日/系列/源站 PDF 链,表尾注=🆕 义+覆盖警示+节奏):定位=滚动修订节的人话版(间期批次=「circular 发布→PSD 同步」链的账本面,本表=其官方叙事与政策段;糖报判例:11-17 挂网→11-18 PSD 同步 229 行);维护=config `circulars`(现 grain/oilseeds/sugar 三系列;家族另有 cotton/dairy/coffee/citrus 探针 200,2026-11-19 用户裁决不加)。
+7. **出口平价判定与中国出口流量块(均已撤下,2026-11-20 同日三~五轮用户裁决——"中期看不到中国农业大规模出海"+"不留僵尸采集";平价腿整体退役:src-spot/src-pink 停采删除、market 5 符号停采、grain_daily 15 条价格序列共 13,833 行清库(清前快照 db-purge-20261120-115019.gz),代码+config 片段归档=data/backup/retire-pricelegs-20261120-115019.tar.gz(复活公式在其 README);「中国出口流量」块纯展示层撤下,PSD/TradeNow 各有其他消费方未退役;判例=DESIGN §18 三至五轮段)**。原设计(沿革):出口平价=国际基准 FOB−中国 FOB(目的国同质关税在比较中抵消);出口流量=PSD 六商品年度出口表+TradeNow 干散月度双线(稻米 115→206→220 万吨=唯一真出口,月度源调研=Comtrade 需 key/海关平台 412,记档 PROGRESS 当日条)。
 
 **数据接口**:USDA PSD Online 内部查询接口——
 - FAS circular(官方报告 PDF,2026-11-19 接入§六;外链制)——端点 `https://apps.fas.usda.gov/psdonline/circulars/{系列}.pdf`(免 key 直连;**HEAD 读 Last-Modified 判发布日,只登记不下载**,日常零流量;页面链接直达源站当前期);月刊族 grain/oilseeds 随 WASDE 日出品、糖报 5/11 月半年刊;采集器 `src-usda`(collect_circulars);落表 `circular_issue`(series+published 主键);复现命令=docs/接口复现手册 §6b;

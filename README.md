@@ -38,6 +38,12 @@ docker compose run --rm agent python3 -m src.cli batch --replay portwatch-deep-p
 docker compose run --rm agent python3 -m src.cli incidents  # 诊断历史(事件存储)
 ```
 
+**新机器部署三件事**(clone 后、`make check` 前):①`cp .env.example .env`
+(agent 侧配置位);②`cp patient/.env.example patient/.env` 并填 `FAS_API_KEY`
+(api.data.gov 免费注册——ESR 回填必配;gitignore 密钥不随仓分发,缺省回退
+公共 DEMO_KEY 约 30 次/时仅够日常增量,从零回填必 429,判例 2026-11-20
+Codespace);③免代理环境(如 Codespace)`TPA_PROXY=` 置空(直连形态)。
+
 模型三模式(`.env` 与 `-p` 参数控制):**mock**(规则剧本,确定性基线)、
 **glm5.3-journal**(决策日志回放——开发期"零 API 成本的真实模型"模式,见下)、
 **deepseek**(填 key 即启)。判例回放默认 auto:有决策日志的 fixture 走 journal。

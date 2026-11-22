@@ -52,6 +52,9 @@ make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 - **patient/ 是被诊目标**:代码随迁后本会话不改其行为(唯一例外:容器化
   适配段,见 daily.sh 头注释);采集腿增删仍走 registry.py + patient 同步;
 - **.env 是密钥位**:DEEPSEEK_API_KEY 由用户填写,代码与文档中不得出现真实 key;
+  `patient/.env` 的 FAS_API_KEY(api.data.gov 免费注册)同理——gitignore 不随仓
+  分发,**换新机器必须手动搬运或重新申请**(DEMO_KEY 兜底仅约 30 次/时,从零
+  回填必烧穿 429,判例 2026-11-20);
 - scratch/ 是运行时产物(快照库/报告/检查点/pending),gitignore,可随时清空。
 
 ## 会话收尾规则

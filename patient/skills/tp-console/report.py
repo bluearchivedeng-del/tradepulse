@@ -2,13 +2,16 @@
 
 本模块原有约 900 行周报 md 引擎(render/七章模板/17 个表格助手)已随
 周报产物退役删除(git 历史可考);现仅保留本技能内 reality_console.py
-直接引用的两个部件:
+直接引用的部件:
   _tanker_proxy_pct —— 一节油轮失真判定的运价腿(FRO 船东股价代理;
                        2026-11-10 用户裁决:失真判定=各海峡油轮序列×油运价,
                        干散腿 BDRY/_dry_proxy_pct 与主导船型映射 _CP_METRIC
                        均随之退役;2026-11-12 用户裁决:撤销冻结 BDTI 回退,
                        _freight_pct_map 删除+freight_daily 清库,git 可考)
   _ukr_bonds_table  —— 八节乌主权债全景表(md 表格,控制台渲染)
+  (_parity_snapshot 平价快照 2026-11-20 接入、同日三轮后随「出口平价
+   判定」面板撤下而删除(用户裁决"中期看不到农业出海";采集腿与原始
+   序列保留待裁决);复活=git 历史或 PROGRESS 2026-11-20 记档)
 """
 from datetime import date as _date, timedelta as _td
 

@@ -1016,7 +1016,7 @@
         "series_id": "FRO",
         "yahoo": "FRO",
         "unit": "usd",
-        "name": "原油轮运价代理 FRO(Frontline 股价,各海峡油轮失真判定腿;BDRY 干散腿 2026-11-10 退役、2026-11-12 序列清库)"
+        "name": "原油轮运价代理 FRO(Frontline 股价,各海峡油轮失真判定腿;BDRY 干散腿 2026-11-10 退役、2026-11-12 序列清库;2026-11-20 平价腿 5 符号随面板撤下停采清库,复活=data/backup/retire-pricelegs-*.tar.gz)"
       }
     ]
   },

@@ -8,11 +8,11 @@
 |---|---|---|---|
 | src-portwatch(portwatch) | IMF PortWatch(services9.arcgis.com,ArcGIS REST) | chokepoints_daily, ports_daily, ports_meta | 免 key;增量/回填分道(合并单查+升序遇错即停+8 次指数重试 / 小块防深分页 offset>1 万 400);12 天重叠窗自愈;层隔离;**探测上游必须用 config 真实 portid** |
 | src-tradenow(tradenow) | IMF TradeNow(复用 portwatch 的 ArcGIS 工具) | wto_monthly(TN_ 前缀) | 月度,全量覆盖式;跨技能 import tp.portwatch |
-| src-usda(usda) | USDA PSD(apps.fas.usda.gov) | psd_annual, psd_vintage | 月更;**vintage 双触发快照勿断**;接新品种必回读 commodity 名实值(橄榄油判例) |
+| src-usda(usda) | USDA PSD(apps.fas.usda.gov) | psd_annual, psd_vintage, circular_issue | 月更;**vintage 双触发快照勿断**;接新品种必回读 commodity 名实值(橄榄油判例);circular=HEAD 判新外链制(2026-11-19) |
 | src-fgis(context) | FGIS 出口检验(fgisonline.ams.usda.gov CY{年}.csv) | fgis_weekly | 周一覆盖更新、滞后约 4 天;双守卫(表头列位 0/8/14 + 完整周数);云机房时通时断先重跑 |
 | src-esr(exportsales) | USDA FAS ESR(api.fas.usda.gov,key .env→config→DEMO_KEY)+ newsroom 日度大单 | esr_weekly, esr_daily | 周四发布当日可得;429 递增退避+断点续跑仅限 backfill;负净签约=洗船;未知目的地 9990 |
 | src-ukrbonds(ukrbonds) | MI 图表端点(businessinsider.com Chart_GetChartData,**需代理**) | bond_daily | 现役独腿=run_mi 交易日收盘(D 后缀序列,全量覆盖幂等,2030B 待查);端点判例=docs 附录 C MI 条目;EAVEX 周频腿 2026-11-11 停采删除(git 可考,复活=恢复 run 一族+接线+start 键) |
-| src-bdry(market) | Yahoo v8(**仅 FRO** 油轮运价代理) | grain_daily(FRO) | **本机必须代理**(daily.sh ②b,§一 AIS 可能失真腿消费);BDRY 干散腿 2026-11-10 退役、2026-11-12 序列清出,其余 quote 已撤并清库(附录 B) |
+| src-bdry(market) | Yahoo v8(**仅 FRO** 油轮运价代理) | grain_daily(FRO) | **本机必须代理**(daily.sh ②b,§一 AIS 可能失真腿消费);BDRY 干散腿 2026-11-10 退役、2026-11-12 序列清出,其余 quote 已撤并清库(附录 B);**2026-11-20 平价腿 5 符号(SUGAR_ICE/CBOT 系/USDCNY)随§六 平价面板撤下停采清库**(快照 db-purge-20261120-115019.gz;复活=data/backup/retire-pricelegs-*.tar.gz 归档,判例=DESIGN §18) |
 | src-newswatch(newswatch) | Google News RSS + clients5 翻译(备胎 MyMemory) | news_event | **本机必须代理** https_proxy=http://127.0.0.1:7897;三道去噪;窗口 config days=5 |
 
 公共件(kernel/tp-console 技能,勿当断源排查):`skills/kernel/db.py`(连接/upsert/新鲜度)、`skills/tp-console/indicators.py`(分位/状态灯)、`skills/tp-console/charts.py`(图表件)、`skills/tp-console/report.py`(仅存控制台所需 3 函数)。
