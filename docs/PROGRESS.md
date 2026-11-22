@@ -1,5 +1,243 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-22(日) · 三轮:〇节收敛为纯章节雷达(用户裁决二轮)
+
+- **反馈**:初版〇节带行数/最新值两列数字+新闻清单+乌债明细,用户
+  裁决"只要列出章节,自己去阅读";
+- **实现**:〇节收敛为单行——"本次有更新:**章节名**、…"(有变化的
+  表→章节标签,去重保序);仅 PSD 快照有增量时附"零修订/改数 N 处"
+  短注(快照无增量则整项不出现)。行数/最新/新闻清单/乌债段全部移除;
+- **顺手修正**:初版"PSD 修订:零修订"行在快照无增量时是库自比(新
+  旧两侧 MAX 均为同一快照),恒零恒显示;现挂到"快照有增量"条件下,
+  语义归位。另:初版乌债段列名误用 symbol/value(实为 series_id/
+  price),一直被 OperationalError 静默吞掉从未渲染——随本轮整段删除
+  一并消失(不渲染=无历史影响);
+- **验证**:重生成后〇节 = "本次有更新:三·日频价格"(相对 11-20 备份
+  PSD 快照无增量,正确不列);make test 67+10/10。
+
+## 2026-11-22(日) · 二轮:控制台「〇、本次运行动态」增量节(用户裁决)
+
+- **需求**:用户不想每次通读全页——顶部红线行下新增〇节,自动记录
+  每次运行的新增/数据变动;
+- **实现**(reality_console.py 新增 `_delta_section(conn)`,build 在
+  红线 insert 后插 `idx_after_overview+1`):当前库 vs **backup/ 里
+  日期非今日的最新日备份**(daily 管线控制台生成于当日备份之前,
+  流程内基准=上次运行;当日重生成则跳过今日备份,基准仍是上次 daily)
+  解压 ATTACH 只读对比;无备份/缺表/读取失败均降级占位,不阻塞生成;
+- **验证**:重生成后基准正确锁定 db-20261120.gz(跳过当日 11-22);
+  make test 67+10/10;
+- **注**:IAB 截图能力本环境不可用(guest capture failed),视觉验收
+  以 HTML 结构+内联样式审查代替;docstring 阅读路径已同步(红线→〇→三)。
+
+## 2026-11-22(日) · 一轮:控制台悬停提示全量删除(用户裁决,纯展示层)
+
+- **背景**:当日上午 make daily 采集(09:16–09:31,备份 db-20261122.gz)
+  后,用户裁决删除控制台一切"鼠标悬停展示文字";
+- **实现**(reality_console.py 落盘处,原 2777 行):统一后处理而非逐处
+  删源码——re.sub 剥离 `title="…"` / `title='…'` 属性(浏览器原生
+  tooltip)+ replace `cursor:help`(光标暗示)。源码 28 处 tip 文案构造
+  保留(阈值/口径知识,便于将来恢复悬停),仅不再进页面;
+  `<title>` 页面标题(标签页名)非属性,不受 `\s+title=` 模式影响;
+- **重新生成**:collector 容器覆盖命令单跑
+  `python3 skills/tp-console/reality_console.py`(无需全量 daily);
+- **验证**:产物 `title=` 属性 26→0、cursor:help 2→0、页面标题保留;
+  新闻链接(t_orig 英文撇号场景)/表头结构抽查完整,残片扫描零命中;
+  index.html 151,380→147,851 字节;make test 67+10/10 全绿;
+- **同日数据记**:psd_vintage 新增 11-19 快照(7,242 行)但逐格对比
+  11-18 快照数值零变动(USDA 期未修数,纯例行存档);乌债 11-19/20
+  两日全线回落 1.6~2.3 点;esr_weekly 补 11-12 周(大豆对华净销
+  58.1 万吨/周装船 69.2 万吨);news_event 30→34 行(Trump-Xi 关税
+  博弈+黑海走廊主线)。
+
+## 2026-11-20(五) · 五轮:「中国出口流量」块撤下(用户裁决,纯展示层)
+
+四轮退役平价采集腿后,用户裁决「中国出口流量(量的证据)」块一并删除
+(§六 回到:库存时钟→修订考古→官方报告;图 145→144)。**本次无采集
+退役、无清库**——该块消费的 PSD 与 TradeNow 各有其他消费方(§六 主
+矩阵/§三 物量序列,TN_EXP_DRY_CHN 等本就在 §三 34 序列渲染清单内),
+仅删生成器渲染块与 par_china_dry.svg。稻米出口量级结论(115→206→220
+万吨,唯一真出口)与月度数据源调研(Comtrade 需 key/海关 412)已记档
+本轮与三轮条目,需要时可随时复原块或走月度源接入。验证:accept.sh 全
+PASS(144 图零孤儿零缺失)、make test 67+10/10。
+
+## 2026-11-20(五) · 四轮:价格平价采集腿整体退役(用户裁决"不留僵尸采集")
+
+三轮撤下面板后,用户裁决不留无消费方采集。执行(tp-retire 惯例):
+- **清库**:grain_daily 15 条价格序列(SUGAR_ICE/CORN_CBOT/SOYBEAN_CBOT/
+  WHEAT_CBOT/USDCNY/SPOT_*/​*_WB)共 13,833 行清出,表回 FRO 独腿 2,520 行;
+- **复活保险(关键:该批代码当日未及入 git,归档即唯一存本)**:清库前
+  快照 db-purge-20261120-115019.gz + 采集器代码与 config 片段归档
+  data/backup/retire-pricelegs-20261120-115019.tar.gz(内含复活公式 README:
+  归位→_SOURCES→main.py→registry→config→重回填);
+- **卸线**:src-spot/src-pink 文件夹删除;tp/_SOURCES、main.py
+  collect/backfill、registry.py 2 spec、控制台§八 3 行、config spot/pink/
+  parity 三键与 market 5 quotes 全部回滚;
+- **文档回滚**:collectors.md(10→8)、skills/README、接口复现手册
+  (撤 §6c 与 2 行)、patient README(源数/模块六接口段/条目 7 退役注);
+  DESIGN §18 四轮段;
+- **保留**:「中国出口流量(量的证据)」块(PSD+TradeNow,数据另有
+  消费方)、grain_daily.csv 里 FRO。
+- 验证:accept.sh 全 PASS(145 图零孤儿零缺失、CSV 哈希稳定)、make test
+  unit 67 + 回放 10/10。
+
+## 2026-11-20(五) · 上 GitHub + Codespace 双层验收(采集层/agent 层)+ 日志落盘收口 + exportsales 429 当天闭环
+
+> **并行会话注记**:本日另有一场会话(进口平价判定腿,见下条,13 文件
+> 改动+src-spot/src-pink 两新目录)未提交在工作区;commit 时两场会话
+> 成果同批,拆分与否待用户裁决。下方"回归"双保险:两场改动叠加后
+> make test 仍全绿(下条自验 67+10/10,本条复验同)。
+
+**目标(用户裁决)**:push GitHub 后用 Codespace 运行;分两层——第一层采集
+(免代理/零 AI 依赖),第二层 agent 诊断验收。
+
+**push**:本地 5 提交(含 patient 子树首次入库)上推 `115feb5..5c9d86e`;
+git 全历史密钥扫描干净;repo 3.9MB(data/reality_console 已 gitignore)。
+
+**Codespace 形态落地**(DEVELOPMENT §3.6 形态二首次实跑):`.env` 复制自
+example 并 `TPA_PROXY=` 置空;proxy-relay 空转无害(上游 7897 无人在听);
+collector 服务本就无 env_file——采集层零 AI 依赖是结构性的。
+
+**第一层验收 ✅**:`make daily` 从零建库 22 分钟全量回填(海峡 23008/港口
+206928 行),增量轮 10 分钟;9 腿 7 绿 1 黄 1 红——黄=newswatch 2 话题遭
+Google News 429(数据中心 IP 信誉苗头,**观察项**:若扩散需议 newswatch 腿
+形态);红=exportsales 429(见下)。代理补跑 16 行失败全为预期噪音
+(直连步已采到数据)。
+
+**接缝修复(用户在 Codespace 提交 a1d95fa)**:Makefile `daily` 目标改
+`mkdir -p patient/data/logs` + `tee -a patient/data/logs/daily.log`——
+复刻宿主 crontab `>>` 外壳重定向语义,零 patient 改动,`=====` 标记行
+read_log 原生可扫;watchdog 链标记当轮验证转绿。已知取舍:tee 后
+代理补跑失败行也入日志,read_log 的"代理腿断源信号"识别在直连形态下
+属误报素材(根修属 TPA_NEED_PROXY 环境化待办,未动)。
+
+**第二层验收 ✅(全零 API key)**:watchdog 双绿 / unit 67 / 回放 10/10
+(journal 9+mock 1,全新机器复验"零挂载依赖") / `batch --from-scan` 对真
+断源 exportsales 全链(mock 判 A_endpoint needs_human;复现 exit=-9 超时
+300s) / `apply --replay-fixture portwatch-deep-paging` code agent 全链
+(journal 决策→受限编辑→veto→沙箱验证 5.9s→patch 落盘,主线零接触) /
+`incident` 手工复验。
+
+**exportsales 429 当天闭环(本会话核心判例)**:batch 报告判例线索
+"DEMO_KEY 标称 30 次/时"→开发机核实:`patient/.env` 有 `FAS_API_KEY`
+(gitignore,**clone 不含**),ESR `_resolve_key()` 兜底 DEMO_KEY(~30 次/时,
+docstring 明示"深度回填必须用个人 key")→首轮回填烧穿配额→后续 429 退避
+`sleep(60×n)` 拖到复现 300s 超时。修复=手动传 `patient/.env` 进 Codespace
+(gh 未认证,走剪贴板 echo);复验 `incident` 复现成功(37.8s)→T_transient
+自愈结案。**教训:gitignore 的密钥/配置文件是换机部署的隐形依赖,部署
+清单须含"patient/.env 单独搬运";判例库 docstring 直接定位根因是判例
+价值的实证**。mock 叙事把修复判成"瞬时自愈"——结论对、故事不准,
+mock vs 真模型的差距样本(留作 compare 素材)。
+
+**回归**:开发机同步 a1d95fa 后(叠加并行会话改动)make test 全绿
+(unit 67+回放 10/10);Codespace 侧同套全绿。
+
+**会话末追加(用户裁决):密钥分发文档收口**——今日 429 判例沉淀为接手
+文档,零代码改动:新增 `patient/.env.example`(申请路径/key 优先级/回填
+必配注记);接口复现手册 §4 补注册指引、§10 "可选"改"必配"(api.data.gov
+免费注册+gitignore 不随仓须搬运+判例引用);src-esr SKILL 源与端点补注;
+README 快速开始加"新机器部署三件事";AGENTS 密钥位条目扩 patient/.env;
+DEVELOPMENT §3.6 形态二补第 5 步。收尾 make test 复跑全绿(67+10/10)。
+
+**待办(新增+既有)**
+- [ ] **明日 daily 观察**:exportsales 个人 key 下应绿;newswatch 429 面
+      是否扩散(≥3 话题则议:代理回填该腿/降频/接受缺腿);
+- [ ] FAS_API_KEY 的 Codespace 分发机制:现手动 echo(collector 读文件
+      不读环境变量,codespaces secrets 直注不生效)——保持手动或小改造;
+- [ ] DeepSeek key 到位后:真模型 vs GLM 金标准对照(既有;今日 mock
+      叙事偏差样本追加);
+- [ ] need_proxy 环境化(TPA_NEED_PROXY,既有;今日代理噪音误报素材加一);
+- [ ] v1.5 人审门(既有)。
+
+## 2026-11-20(五) · 三轮:出口平价面板撤下(用户裁决)+ 中国出口流量块接入
+
+用户基于数据得出结论"中期看不到中国农业大规模出海"(库存×价格双证:
+中国 FOB 高于国际的制度性结构 + 巨量库存在墙内不可贸易),裁决删除
+「世界报警→买中国的货吗(出口平价判定)」面板。撤下:§六 面板渲染块 +
+report._parity_snapshot/_CONV/_series(零消费删,墓碑注记)+ 8 张
+par_*_export 图(图 153→145)。**保留**:src-spot/src-pink/market 新增
+quotes 采集腿与 grain_daily 序列(数据继续入库、CSV 导出、§八 源表行
+如实反映)、config parity 键、**「中国出口流量(量的证据)」块**(同日
+早些时候用户要求接入:PSD 六商品年度出口表+TradeNow 中国干散月度双线图;
+稻米 115→206→220 万吨放量=唯一真出口)。**待用户裁决**:价格采集腿
+(spot/pink/market 5 符号)现无页面消费方——留流(数据入库)/停采留数/
+彻底退役(清库)三选一。验证:accept.sh 全 PASS(145 图零孤儿零缺失),
+make test 67+10/10。
+
+## 2026-11-20(五) · 二轮:平价面板"判定优先"重构(出口方向,用户裁决)
+
+用户评审首轮面板:信息冗余过多,且本意是**出口方向**——世界库存报警时立即
+回答"国际是否会买中国的货(利好?)"。方法论(DESIGN §18 二轮):
+**出口平价=国际基准 FOB−中国 FOB** 的 FOB 对 FOB 比较;目的国同质关税在
+"买谁的"比较中自动抵消,破抵消的只有特惠安排/目的国配额/品质升贴水
+(判定文案定性标注)。进口方向压缩为"进口窗口"一格。
+
+- 面板:8 列矩阵+12 图 → 每商品一行(国际价/出口平价/进口窗口/一句话
+  判定)+ 出口价差时序图 4 张(图 156→152);结构性事实入文案(糖/玉米/
+  大豆/棕榈油=净进口→替代通道;稻米=唯一真出口品种但国内价盲区;小麦双盲区);
+- 代码:config parity 每商品 +export_log_rmb/intl_fob_adj_usd 两常数;
+  report._parity_snapshot +intl_fob/china_fob/exp_gap/exp_series,
+  par_series(进口序列)退役;§六块整段重写(判定文案模板 _VERDICT);
+- 采集/registry/测试零改动(纯计算与渲染层);
+- 验证:accept.sh 全 PASS(152 图零孤儿零缺失、CSV 哈希稳定,REVIEW 1 块
+  =意图改动);make test unit 67+回放 10/10;出口价差手算对值 4/4
+  (糖 −1981/玉米 −557/大豆 −1740/棕榈油 −756);
+- 文档:DESIGN §18 二轮段、patient README 模块六条目 7 重写+图数 152、
+  接口复现手册 §6c 口径句、本条。
+
+## 2026-11-20(五) · 进口平价判定腿接入(§六,用户裁决)+ 三份 circular PDF 实读 + make daily 实跑
+
+**背景**:用户读 USDA circular(三份 PDF 已真实下载实读,scratch/circulars/)
+后提出:世界库存报警的商品(如白糖)需补价格腿——国内库存增减只是需求
+故事,真实买盘=国内价跌近"算上关税的国际到岸成本"。用户先令做**全商品
+可行性调研**(六商品能否都拿到国内价+国际价),据调研结论批准实施。
+
+**调研结论(决定覆盖面)**:白糖/玉米/大豆双侧齐备;棕榈油国际侧降级
+WB 月度(BMD 期货无免费可编程源);小麦/稻米国内价源未接入=**声明盲区**
+(郑商所 412 反爬墙+麦稻期货零成交;生意社全体系无麦/稻现价;候选
+pfsc.agri.cn 留待单独裁决)。
+
+**落地(裁决与定位=DESIGN §18)**:
+- **定位=判定腿**(价差=贸易流触发条件读数,价差转正=配额外进口窗口
+  打开;呼应 2026-11-06"价格不作预测"边界,FRO 姊妹框架;新序列名与
+  旧清库 CORN/WHEAT/SOYBEAN 序列显式区分);
+- **三数据腿**:`src-spot`(生意社现期表 /sf/,国内侧日度;华为云 WAF
+  HW_CHECK 明文握手判 B 类修复;历史日期页静态 URL 回填 120 天)+ 
+  `market.quotes` +5 符号(SB=F/ZC=F/ZS=F/ZW=F/CNY=X,Yahoo 白名单内
+  config 级零代码)+ `src-pink`(WB Pink Sheet 月度 xlsx,页面现挖直链、
+  zipfile+ElementTree 纯标准库解析、转置布局、Sugar $/kg ×1000);
+- **计算在生成期** `report._parity_snapshot`(as-of 对齐:现货日取 ≤当日
+  最近国际价/汇率,月度前向填充;交集对齐会因中美交易日历丢天数判例),
+  常数在 config `parity`(关税/VAT=公开税则,运费/加工=常数近似+面板
+  行注披露);**控制台§六尾部新块**:六商品速览矩阵(配额内外到岸/现货/
+  价差/行注)+ 每商品双线图与价差图(`par_*` 12 张,144→156 图)+ §八
+  src_rows +3 行(100ppi/Yahoo 商品行情/WB);
+- **接线**:tp/_SOURCES +2、main.py collect/backfill、registry +2
+  CollectorSpec(tables={} 置空——grain_daily 表级哨兵已归 market,
+  CADENCE 表→模块一对一防冲突;test_registry 硬编码断言零改动);
+- **文档**:接口复现手册 §6c + 速查表、collectors.md(8→10 源)、
+  skills/README 技能地图、patient/docs/README(计数/模块六条目 7/数据源/
+  图规范)、DESIGN §18、本条。
+
+**首跑读数(2026-11-20)**:白糖 ICE 17.12¢/lb→配额外到岸 5328 vs 现货
+5167,价差 −161 元(−3.0%)——与 circular 叙事(配额外倒挂)方向一致;
+玉米 −416(仅配额内 1598 有利润=TRQ 满额逻辑);大豆 +1498(豆一国产豆
+溢价,行注已声明口径);棕榈油对 MFN 线 −1198(FTA 线 8828 为实际进口
+基准,两条都展示)。
+
+**验证**:三腿容器内实跑全落库(spot 当日 4 行+回填 320 行;market 6
+符号 ×10y;pink 6 系列 ×142 月至 2026M10);**对值 12/12**(100ppi 现期表
+↔SunSirs 英文站双源互证、Yahoo 探针值、WB xlsx 直读);accept.sh 全 PASS
+(156 图零孤儿零缺失、CSV 哈希稳定;REVIEW 块=意图改动逐段归因);
+make test **unit 67 + 回放 10/10 全绿**。
+
+**同会话前段**:`make daily` 实跑(07:29–07:44,九腿全落库,代理补跑
+腿兜住 newswatch/ukrbonds/FRO 直连失败,db-20261120.gz 备份);控制台
+http.server 8899 起服;三份 circular PDF 下载实读(scratch/circulars/,
+Last-Modified 与 circular_issue 登记逐份吻合)。
+
+**留待裁决**:小麦/稻米国内价源(pfsc.agri.cn 公开 JSON 接口攻坚);
+circular_issue CADENCE 登记(沿 11-19 待办,表现已建数可登记)。
+
 ## 2026-11-19(四) · patient §六 大改同步(trade-pulse → 本仓拷贝,非软链)
 
 **用户裁决**:上游 trade-pulse 对§六(库存时钟)内容做了大改,同步到

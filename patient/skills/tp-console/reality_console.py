@@ -14,8 +14,10 @@
 (WTO 美元口径 2026-10-26 用户裁决不进本台:汇总数据集发布滞后约 5-6 个月,
  过于延迟;勿重加。)
 生成 reality_console/(已 gitignore):
-  index.html          浏览器打开;阅读路径:顶部红线→三(TradeNow,贸易量
-                      裁判)→四(异常聚焦)(§〇 总览接口表已迁 docs/接口复现
+  index.html          浏览器打开;阅读路径:顶部红线→〇(本次运行动态,
+                      当前库 vs 上份日备份的增量摘要,2026-11-22 用户裁决
+                      增设)→三(TradeNow,贸易量
+                      裁判)→四(异常聚焦)(原§〇 总览接口表已迁 docs/接口复现
                       手册.md,2026-11-12)
                       (二=中国港口地域观察,2026-11-04 用户裁决港口层转向:
                        仅采中国港,按五沿海区域聚合——回答"哪个区域的量在变",
@@ -30,6 +32,8 @@
                       §一海峡 cp_*(8 海峡×3 船型×全史+近窗)48 / §二中国
                       区域 cn_* 20 / §三物量 tn_*(34 序列×全史+近窗)68 /
                       §五 esr_* 4+fgis_* 2 / §七乌债 ukr_bond_{full,6m}
+                      (§六平价 par_* 与出口流量图 2026-11-20 当日接入又
+                      随面板撤下移除,沿革见 docs PROGRESS/DESIGN §18)
                       (2026-11-12 产物归一:乌债图随控制台自有图同目录,
                       reports/ 周报时代目录退役;-d 日频后缀随周频腿去除)
 时钟(2026-11-03 用户裁决,修正 v0.3.21 统一时钟):验证层(一/二/四,
@@ -228,6 +232,111 @@ def _wasde_window(cfg, snap_dates):
             "v1": r_cur[:7] if r_cur else None, "pending": pending}
 
 
+def _delta_section(conn):
+    """〇、本次运行动态:当前库 vs 上一份日备份(=上次 daily 后的库快照)。
+
+    基准选择(用户裁决 2026-11-22:增量摘要置顶,免通读全页):backup/
+    db-YYYYMMDD.gz 中日期非今日的最新一份——daily 管线里控制台生成于
+    当日备份之前,流程内基准即上次运行;当日单独重生成控制台时跳过今日
+    备份,基准仍是上次 daily。无备份/读取失败降级为占位说明,不阻塞生成。
+    """
+    import sqlite3 as _sq
+    cur = conn.cursor()
+    today = _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y%m%d")
+    cands = sorted(p for p in (db.REPO_ROOT / "data" / "backup").glob(
+        "db-????????.gz") if p.stem[3:] != today)
+    head = ("<section style='margin:14px 0;padding:10px 12px;"
+            "background:#f0fdf4;border-left:4px solid #16a34a'>"
+            "<h3 style='margin:0 0 6px'>〇、本次运行动态(相对上次备份 {})"
+            "</h3><p class='note' style='margin:4px 0'>只列有变化的章节,"
+            "请至对应节阅读。</p>")
+    if not cands:
+        return head.format("—") + \
+            "<p class='note'>backup/ 无历史日备份,无对比基准。</p></section>"
+    base = cands[-1]
+    base_day = f"{base.stem[3:7]}-{base.stem[7:9]}-{base.stem[9:11]}"
+
+    def _snap(table, dcol):
+        return cur.execute(
+            f"SELECT COUNT(*), IFNULL(MAX({dcol}),'') FROM {table}").fetchone()
+
+    # (表, 日期列, 页面名)——与尾部库状态打印同一张表清单
+    TABLES = [
+        ("chokepoints_daily", "date", "一·海峡 AIS"),
+        ("ports_daily", "date", "二·中国港口"),
+        ("wto_monthly", "date", "三·WTO 月度"),
+        ("grain_daily", "date", "三·日频价格"),
+        ("news_event", "published", "新闻事件"),
+        ("psd_annual", "marketing_year", "六·PSD 年度"),
+        ("psd_vintage", "snapshot_date", "六·PSD 快照"),
+        ("circular_issue", "published", "六·官方报告期"),
+        ("fgis_weekly", "week_end", "五·FGIS 周检"),
+        ("esr_weekly", "week_end", "五·ESR 周度"),
+        ("esr_daily", "published", "五·ESR 日度"),
+        ("bond_daily", "date", "七·乌主权债"),
+    ]
+
+    import gzip as _gz
+    import shutil as _sh
+    import tempfile as _tf
+    tmp = _tf.NamedTemporaryFile(suffix=".db", delete=False)
+    tmp.close()
+    attached = False
+    try:
+        with _gz.open(base, "rb") as f, open(tmp.name, "wb") as o:
+            _sh.copyfileobj(f, o)
+        conn.execute(f"ATTACH DATABASE '{tmp.name}' AS oldv")
+        attached = True
+
+        # 2026-11-22 用户裁决二轮:只列有变化的章节名,行数/最新等数字
+        # 一律不进〇节,细节留给对应章节正文。
+        changed = []
+        for t, dcol, label in TABLES:
+            new = _snap(t, dcol)
+            try:
+                old = _snap(f"oldv.{t}", dcol)
+            except _sq.OperationalError:      # 老备份尚无该表
+                old = (0, "")
+            if new != old:
+                changed.append(label)
+        out = [head.format(base_day)]
+        if "六·PSD 快照" in changed:
+            try:
+                n_upd = cur.execute(
+                    "SELECT COUNT(*) FROM psd_vintage a "
+                    "JOIN oldv.psd_vintage b ON"
+                    "  a.commodity=b.commodity AND a.attribute=b.attribute"
+                    " AND a.country=b.country"
+                    " AND a.marketing_year=b.marketing_year"
+                    " WHERE a.snapshot_date="
+                    "  (SELECT MAX(snapshot_date) FROM psd_vintage)"
+                    "   AND b.snapshot_date="
+                    "  (SELECT MAX(snapshot_date) FROM oldv.psd_vintage)"
+                    "   AND a.value IS NOT b.value").fetchone()[0]
+                changed[changed.index("六·PSD 快照")] = (
+                    "六·PSD 快照(零修订)" if n_upd == 0 else
+                    f"六·PSD 快照(改数 {n_upd} 处)")
+            except _sq.OperationalError:
+                pass
+        if changed:
+            out.append("<p style='margin:4px 0'>本次有更新:"
+                       + "、".join(f"<b>{c}</b>" for c in changed)
+                       + "</p>")
+        else:
+            out.append("<p style='margin:4px 0'>各节均无数据变化。</p>")
+
+        out.append("</section>")
+        return "".join(out)
+    except Exception as e:
+        return head.format(base_day) + \
+            f"<p class='note'>对比失败:{e}</p></section>"
+    finally:
+        if attached:
+            conn.execute("DETACH DATABASE oldv")
+        import os as _os
+        _os.unlink(tmp.name)
+
+
 def build(conn, cfg):
     today = _dtm.date.today()
     tn_max = conn.execute("SELECT MAX(date) FROM wto_monthly "
@@ -332,6 +441,8 @@ def build(conn, cfg):
             ".note{color:#555;font-size:.85em}"
             "table{border-collapse:collapse;font-size:.9em;margin:8px 0}"
             "td,th{border:1px solid #ccc;padding:3px 8px}"
+            ".num{text-align:right;font-variant-numeric:tabular-nums;"
+            "white-space:nowrap}"
             ".RED{color:#dc2626;font-weight:bold}.ORANGE{color:#ea580c}"
             ".GREEN{color:#16a34a}.zoom{margin-left:28px;border-left:3px solid #dbeafe;padding-left:10px}.zoom img{border-color:#dbeafe}.warnline{background:#fef2f2;border-left:4px solid #dc2626;padding:8px 12px}h3{margin-bottom:4px}"
             ".grp{font-size:1.18em;margin:30px 0 10px;padding:6px 10px;"
@@ -2769,8 +2880,18 @@ def build(conn, cfg):
                 f"国家贸易量极端 {len(tn_anoms)} 项"
                 + f" ｜ 海峡极端 {len(cp_anoms)} 项 ——"
                 f"<a href='#anomaly'>直达文末「四、异常聚焦」</a></p>")
+    # 〇、运行动态插在红线行之后(2026-11-22 用户裁决:增量置顶免通读)
+    html.insert(idx_after_overview + 1, _delta_section(conn))
 
-    (ROOT / "index.html").write_text("\n".join(html), encoding="utf-8")
+    # 用户裁决(2026-11-22):控制台删除一切鼠标悬停提示——落盘前统一剥离
+    # title 属性(浏览器原生 tooltip)与 cursor:help 光标暗示;源码各处的
+    # tip 文案构造保留(阈值/口径知识,便于将来恢复悬停),仅不再进页面。
+    # <title> 页面标题(标签页名)非属性,不受 \s+title= 模式影响。
+    page = "\n".join(html)
+    page = re.sub(r'\s+title="[^"]*"', "", page)
+    page = re.sub(r"\s+title='[^']*'", "", page)
+    page = page.replace("cursor:help;", "").replace("cursor:help", "")
+    (ROOT / "index.html").write_text(page, encoding="utf-8")
     n_svg = len(list(CHARTS.glob("*.svg")))
     print(f"[reality-console] index.html + {n_svg} 张图 + "
           f"{len(list(DATA.glob('*.csv')))} 个 CSV → {ROOT}")
