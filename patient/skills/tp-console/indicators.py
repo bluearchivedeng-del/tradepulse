@@ -78,7 +78,7 @@ def stats(rows, window=WINDOW, seasonal=False, lookback_days=None):
         for d, v in obs:
             if len(d) == 7 and v:
                 key = int(d[:4]) * 12 + int(d[5:7])
-                if abs(key - target_key) <= 1 and v:
+                if abs(key - target_key) <= 1:
                     yoy = 100.0 * (latest_value - v) / v
                     break
     else:

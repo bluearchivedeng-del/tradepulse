@@ -39,7 +39,6 @@ TR_FALLBACK = "https://api.mymemory.translated.net/get?langpair=en|zh-CN&q={q}"
 
 
 def _translate(text):
-    import urllib.parse
     for url, parse in (
             (TR_PRIMARY, lambda d: d[0] if isinstance(d, list) and d else None),
             (TR_FALLBACK, lambda d: (d.get("responseData") or {}).get(
@@ -96,8 +95,8 @@ def run(conn, cfg):
         conn.execute("ALTER TABLE news_event ADD COLUMN title_cn TEXT")
     except Exception:  # noqa: BLE001 列已存在
         pass
-    _done = {r[0] for r in conn.execute(
-        "SELECT eventid FROM news_event WHERE title_cn IS NOT NULL")}
+    _done_cn = dict(conn.execute(
+        "SELECT eventid, title_cn FROM news_event WHERE title_cn IS NOT NULL"))
     results = {}
     for e in nw.get("queries", []):
         try:
@@ -125,17 +124,17 @@ def run(conn, cfg):
                 skipped += 1
                 continue
             eid = hashlib.sha1(it["link"].encode()).hexdigest()[:20]
-            if eid in _done:
-                cn = conn.execute(
-                    "SELECT title_cn FROM news_event WHERE eventid=?",
-                    (eid,)).fetchone()[0]
+            if eid in _done_cn:
+                cn = _done_cn[eid]
             else:
                 cn = _translate(it["title"])
+                if cn is not None:
+                    _done_cn[eid] = cn
                 time.sleep(0.8)
             rows.append((eid, it["published"], it["title"], cn, it["publisher"],
                          it["domain"], it["link"], e["id"], e.get("label", e["id"]),
                          _date.today().isoformat()))
-        n = db.upsert_many(
+        db.upsert_many(
             conn, "news_event",
             ["eventid", "published", "title", "title_cn", "publisher",
              "domain", "link", "group_id", "group_label", "fetched_on"],

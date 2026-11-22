@@ -33,12 +33,6 @@ def _client():
 
 
 class _NoSpan:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
     def update(self, *a, **k):
         pass
 
@@ -141,7 +135,7 @@ def _trunc(x, n=2400) -> str:
 def digest_state(state: dict) -> str:
     """节点的输入/输出摘要:状态大字段截断,只留进度可读的关键面。"""
     keys = ("incident", "hypothesis", "verdict", "steps", "fix_proposal", "usage")
-    d = {k: state[k] for k in keys if k in state and k != "evidence"}
+    d = {k: state[k] for k in keys if k in state}
     if "evidence" in state:
         d["evidence_tail"] = state["evidence"][-2:]
     return _trunc(d)

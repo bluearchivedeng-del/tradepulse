@@ -50,9 +50,10 @@ finally:
 
 def _prune_snapshots(keep: int = 10, min_age_s: float = 120.0) -> None:
     """快照保留策略:只留最近 keep 份(每份 ~108MB,无界增长会吃满磁盘)。
+    按 mtime 排序(文件名含模块名,字典序会跨模块误删新快照);
     并发保护:跳过刚创建不足 min_age_s 秒的快照,避免并行 worker 误删正在运行的快照。"""
     now = time.time()
-    snaps = sorted(config.SCRATCH.glob("snap-*.db"))
+    snaps = sorted(config.SCRATCH.glob("snap-*.db"), key=config.mtime_of)
     for old in snaps[:-keep]:
         try:
             if now - old.stat().st_mtime < min_age_s:
@@ -79,7 +80,7 @@ def run_collector(module: str, replay_stdout: str | None = None,
         return {"ok": ok, "replayed": True, "exit_code": 0 if ok else 2,
                 "tail": replay_stdout[-3000:], "snapshot": None}
 
-    src_db = config.TP_ROOT / "data" / "trade_pulse.db"   # 数据永远取生产快照
+    src_db = config.live_db()   # 数据永远取生产快照
     if not src_db.exists():
         return {"ok": False, "replayed": False, "exit_code": -1,
                 "tail": f"生产库不存在: {src_db}(检查 TPA_TP_ROOT 挂载)", "snapshot": None}

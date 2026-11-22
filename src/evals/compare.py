@@ -16,6 +16,12 @@ from ..llm.mock_llm import MockLLM
 from .runner import load_fixtures, run_fixture
 
 
+def _err_row(e: Exception, **extra) -> dict:
+    """单例失败隔离:异常降级为占位结果行(不炸整场对比)。"""
+    return {"hypothesis": f"ERR:{type(e).__name__}", "verdict": "-",
+            "ok": False, "tokens": 0, "calls": 0, "attempts": 0, **extra}
+
+
 def main(ids: list[str] | None = None) -> int:
     if config.mode() != "deepseek":
         print("需要 .env 配置 DEEPSEEK_API_KEY 后运行(不静默降级)")
@@ -32,14 +38,11 @@ def main(ids: list[str] | None = None) -> int:
         try:
             base = run_fixture(fx, llm_override=base_llm)
         except Exception as e:  # noqa: BLE001
-            base = {"hypothesis": f"ERR:{type(e).__name__}", "verdict": "-",
-                    "ok": False, "tokens": 0, "calls": 0, "attempts": 0}
+            base = _err_row(e)
         try:
             ds = run_fixture(fx, llm_override=DeepSeekLLM())
         except Exception as e:  # noqa: BLE001
-            ds = {"hypothesis": f"ERR:{type(e).__name__}", "verdict": "-",
-                  "ok": False, "tokens": 0, "calls": 0, "attempts": 0,
-                  "llm": "deepseek"}
+            ds = _err_row(e, llm="deepseek")
         rows.append({"id": fx["id"], "base_name": base_name,
                      "base": base, "ds": ds})
 
@@ -71,7 +74,7 @@ def main(ids: list[str] | None = None) -> int:
     text = "\n".join(lines)
     print(text)
     config.ensure_dirs()
-    path = config.REPORTS / f"model-compare-{time.strftime('%Y%m%d-%H%M%S')}.md"
+    path = config.reports_dir() / f"model-compare-{time.strftime('%Y%m%d-%H%M%S')}.md"
     path.write_text(text, encoding="utf-8")
     print(f"\n报告已存 {path}")
     return 0 if ds_pass == len(rows) else 1

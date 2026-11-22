@@ -43,9 +43,7 @@ def is_replay_incident(incident: dict) -> bool:
     """防污染守卫单一事实源:凡离线回放(fixture / batch-replay / apply-replay,
     特征=source 以 fixture 开头或携带 replay_stdout)一律不进运维史、不落报告文件。"""
     src = incident.get("source") or ""
-    return src.startswith("fixture") or (
-        "replay_stdout" in incident and incident.get("replay_stdout") is not None
-    )
+    return src.startswith("fixture") or incident.get("replay_stdout") is not None
 
 
 def _conn() -> sqlite3.Connection:
@@ -73,7 +71,8 @@ def record(incident: dict, final: dict, report_path: str) -> int | None:
     u = final.get("usage") or {}
     try:
         with _LOCK:
-            cur = _conn().execute(
+            conn = _conn()
+            cur = conn.execute(
                 "INSERT INTO incidents(ts,module,kind,source,error,hypothesis,"
                 "verdict,llm,prompt_tokens,completion_tokens,total_tokens,"
                 "api_calls,evidence_count,report_path) "
@@ -86,7 +85,7 @@ def record(incident: dict, final: dict, report_path: str) -> int | None:
                  u.get("prompt_tokens", 0), u.get("completion_tokens", 0),
                  u.get("total_tokens", 0), u.get("calls", 0),
                  len(final.get("evidence", [])), report_path))
-            _conn().commit()
+            conn.commit()
             return cur.lastrowid
     except sqlite3.Error:
         return None
@@ -131,7 +130,7 @@ def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
         rows = _conn().execute(
             "SELECT i.module, COUNT(*) AS n, MAX(i.ts) AS last, "
             "  COALESCE(("
-            "    SELECT NULLIF(i2.hypothesis, '-') FROM incidents i2 "
+            "    SELECT i2.hypothesis FROM incidents i2 "
             "    WHERE i2.module = i.module "
             "      AND i2.ts >= datetime('now', 'localtime', ?) "
             "      AND i2.hypothesis IS NOT NULL AND i2.hypothesis != '-' "
@@ -163,12 +162,13 @@ def recent(limit: int = 20) -> list[dict]:
 
 def stats() -> dict:
     with _LOCK:
-        by_verdict = _conn().execute(
+        conn = _conn()
+        by_verdict = conn.execute(
             "SELECT verdict, COUNT(*) FROM incidents GROUP BY verdict").fetchall()
-        by_module = _conn().execute(
+        by_module = conn.execute(
             "SELECT module, COUNT(*) FROM incidents GROUP BY module "
             "ORDER BY COUNT(*) DESC LIMIT 10").fetchall()
-        tokens = _conn().execute(
+        tokens = conn.execute(
             "SELECT COUNT(*), SUM(total_tokens), SUM(api_calls) "
             "FROM incidents").fetchone()
     return {"total": tokens[0] or 0, "tokens": tokens[1] or 0,

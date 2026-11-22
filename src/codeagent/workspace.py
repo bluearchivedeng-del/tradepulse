@@ -14,13 +14,10 @@ from ..registry import SKILL_FILE
 
 
 def _prune_workspaces(keep: int = 10) -> None:
-    """工作区保留策略:只留最近 keep 份(与 run_one._prune_snapshots 对齐)。"""
-    workspaces = sorted(config.SCRATCH.glob("ws-*"))
+    """工作区保留策略:只留最近 keep 份(按 mtime 排序,与 run_one._prune_snapshots 对齐)。"""
+    workspaces = sorted(config.SCRATCH.glob("ws-*"), key=config.mtime_of)
     for old in workspaces[:-keep]:
-        try:
-            shutil.rmtree(old, ignore_errors=True)
-        except OSError:
-            pass
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def materialize(tag: str) -> Path:

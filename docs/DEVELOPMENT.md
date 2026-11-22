@@ -106,9 +106,10 @@ tp-agent/
 #### `src/registry.py`(88 行)——采集器注册表(单一事实源)
 8 个现役采集器的五项元数据集中在 `COLLECTORS` 元组:entries(单跑入口)/
 leg_aliases(daily.log 腿名别名)/endpoint(源主机)/need_proxy(须代理)/
-tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIES`/
-`LEG_ALIASES`/`CADENCE` 被 config/run_one/read_log/http_probe/freshness
-五处 import(re-export 保持原导出名兼容)。**新采集腿上线/退役只改这里**
+tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`HOSTS`/`NEED_PROXY`/`ENTRIES`/
+`LEG_ALIASES`/`CADENCE` 被 config/run_one/read_log/http_probe/freshness/supervisor
+六处 import(re-export 保持原导出名兼容;`HOSTS`=装载名→主机名,http_probe
+白名单与 supervisor 同上游关联共用)。**新采集腿上线/退役只改这里**
 (容忍天数等源侧裁决直接写在行内注释)。tests/test_registry.py 守一致性。
 
 #### `src/config.py`(102 行)——配置中枢,全项目第一个被 import 的文件
@@ -116,12 +117,15 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
 - **职责**:.env 装载与路径解析。容器内外行为一致的前提。
 - **关键符号**:
   - `_clean_env(key, default)`——读 env 并剥行内 `#` 注释与空白(防 .env
-    手工编辑带注释导致解析崩溃);`_env_int/_env_float` 带默认值兜底。
+    手工编辑带注释导致解析崩溃);`_env_int/_env_float`(共用 `_env_num`)带默认值兜底。
   - `TP_ROOT`——被诊目标根:`TPA_TP_ROOT` env(容器 `/srv/trade-pulse`),
     不存在时回退仓内 `patient/`(继任落地,宿主机直跑默认)。
     一切主线数据的寻址起点。
+  - `live_db()` / `daily_log()` / `collectors_md()`——被诊目标三处常用路径的
+    单一构造点(**函数而非常量**:单测 monkeypatch TP_ROOT 时随之生效)。
   - `SCRATCH` / `REPORTS`——运行时产物根(`TPA_SCRATCH`,容器 `/work/scratch`);
-    `reports_dir()` 动态解析报告目录(单测 monkeypatch SCRATCH 时报告跟走)。
+    `reports_dir()` 动态解析报告目录(REPORTS 未被显式改写则跟 SCRATCH 走,
+    单测 monkeypatch SCRATCH 时报告跟走;全部报告写盘方统一经它)。
   - `API_KEY/BASE_URL/MODEL`——DeepSeek 三件套;`mode()` 有 key→deepseek 无→mock,
     这是"模型工厂"选择的唯一依据。
   - `PROXY` + `NEED_PROXY`——代理地址与需代理模块集 `{newswatch, market, ukrbonds}`
@@ -130,6 +134,7 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`NEED_PROXY`/`ENTRIE
     `PROBE_EXTRA_HOSTS`(探针白名单扩展,E 级找镜像用)。
   - `CODE_AGENT/CODE_API_KEY/…`——code agent 配置位(journal|api|off)。
   - `sandboxed()`——`TPA_SANDBOX==1`?code agent 沙箱门的判据。
+  - `mtime_of(path)`——安全取文件 mtime(run_one/query_db/workspace 跨模块按时间排序/清理共用)。
   - `ensure_dirs()`——建 SCRATCH/REPORTS,所有写盘方先调它。
 - **依赖**:被所有层 import;只依赖标准库 + python-dotenv。
 
@@ -288,6 +293,7 @@ agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
 `query(sql, db="live"|"snapshot", limit)`:仅 SELECT/WITH、禁多语句、
 `mode=ro` URI 双保险、fetchmany 封顶。"snapshot" 取最近一次复现的快照
 (比对"修复前"状态)。返回 `{ok, columns, rows}` 或 `{ok:False, error}`。
+`ro_connect(path)`——只读连接单一构造点(freshness.collect / cli check 共用)。
 
 #### `src/tools/read_runbook.py`(65 行)——运维知识按需读取(上下文工程落点)
 - `known_modules()`/`retired_modules()`/`collector_path()`——现役清单/停采
@@ -345,7 +351,8 @@ SQLite `scratch/incidents.db`,线程锁保护(supervisor worker 并行写);
   (标记行带 `===== 日期` 时同时校验日期==今日,防昨日标记+mtime 假阳性;
   尾部读取走 read_log.read_tail_lines 64KB 窗口)→ 采集链活;
   断链直进 ATTENTION 最高优先级。
-- `watchdog_incidents()`——发现转 data_quality 事件(与内洞判例同通道)。
+- `watchdog_incidents()`——发现转 data_quality 事件(与内洞判例同通道);
+  `age_text(f)`——距今天数文案(与 cli watchdog 共用)。
 
 #### `src/tools/proxy_relay.py`(62 行)——容器代理转发基础设施
 纯标准库 TCP 直通 `0.0.0.0:7898 → 127.0.0.1:7897`,由 compose 以

@@ -24,20 +24,21 @@ def _clean_env(key: str, default: str = "") -> str:
     return raw.split("#", 1)[0].strip()
 
 
-def _env_int(key: str, default: int) -> int:
+def _env_num(key: str, default, cast):
+    """数值型环境变量:空串/非法值回退默认(cast=int|float)。"""
     val = _clean_env(key)
     try:
-        return int(val) if val else default
+        return cast(val) if val else default
     except ValueError:
         return default
+
+
+def _env_int(key: str, default: int) -> int:
+    return _env_num(key, default, int)
 
 
 def _env_float(key: str, default: float) -> float:
-    val = _clean_env(key)
-    try:
-        return float(val) if val else default
-    except ValueError:
-        return default
+    return _env_num(key, default, float)
 
 
 def _resolve_tp_root() -> Path:
@@ -53,6 +54,7 @@ def _resolve_tp_root() -> Path:
 TP_ROOT = _resolve_tp_root()
 SCRATCH = Path(_clean_env("TPA_SCRATCH", str(PROJECT_ROOT / "scratch")))
 REPORTS = SCRATCH / "reports"
+_DEFAULT_REPORTS = REPORTS   # 导入期快照:reports_dir() 据此判断 REPORTS 是否被显式改写
 
 API_KEY = _clean_env("DEEPSEEK_API_KEY", "")
 BASE_URL = _clean_env("TPA_BASE_URL", "https://api.deepseek.com")
@@ -79,10 +81,25 @@ CODE_MODEL = _clean_env("TPA_CODE_MODEL", "")
 
 
 def reports_dir() -> Path:
-    """动态解析报告目录:单测 monkeypatch SCRATCH 时无需同步 patch REPORTS 亦不串目录。"""
-    if REPORTS.parent != SCRATCH and REPORTS == Path(_clean_env("TPA_SCRATCH", str(PROJECT_ROOT / "scratch"))) / "reports":
-        return SCRATCH / "reports"
-    return REPORTS
+    """动态解析报告目录:单测 monkeypatch SCRATCH 时无需同步 patch REPORTS 亦不串目录;
+    REPORTS 被显式改写时以其为准。"""
+    return SCRATCH / "reports" if REPORTS == _DEFAULT_REPORTS else REPORTS
+
+
+# —— 被诊目标路径(函数而非常量:单测 monkeypatch TP_ROOT 时随之生效)——
+def live_db() -> Path:
+    """生产库(容器内只读挂载)。"""
+    return TP_ROOT / "data" / "trade_pulse.db"
+
+
+def daily_log() -> Path:
+    """采集日志(不轮转)。"""
+    return TP_ROOT / "data" / "logs" / "daily.log"
+
+
+def collectors_md() -> Path:
+    """采集器速查表 + 停采档案。"""
+    return TP_ROOT / "skills" / "tp-collect" / "collectors.md"
 
 
 def sandboxed() -> bool:
@@ -96,6 +113,14 @@ def sandboxed() -> bool:
 def mode() -> str:
     """deepseek(真实模型) | mock(规则剧本,开发/评测基线)。"""
     return "deepseek" if API_KEY else "mock"
+
+
+def mtime_of(path: Path) -> float:
+    """安全取文件 mtime(并行清理时文件可能已被另一 worker 删除,回退 0.0)。"""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def ensure_dirs() -> None:

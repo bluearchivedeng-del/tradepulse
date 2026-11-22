@@ -70,7 +70,7 @@ services:
     profiles: ["tracing"]
     restart: unless-stopped
     ports: ["3000:3000"]
-    environment: &langfuse-env
+    environment:
       DATABASE_URL: postgresql://postgres:postgres@langfuse-db:5432/langfuse
       SALT: ${LANGFUSE_SALT:-dev-salt-change-me}
       NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-dev-nextauth-secret}

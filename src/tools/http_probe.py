@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .. import config
-from ..registry import ENDPOINTS  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import ENDPOINTS, HOSTS  # noqa: F401  单一事实源在 registry.py,保持导出兼容
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -30,14 +30,14 @@ PROBE_HEADERS = {
 
 def _allowed(url: str) -> bool:
     host = urlparse(url).hostname or ""
-    allowed_hosts = {urlparse(u).hostname for u in ENDPOINTS.values()} | set(config.PROBE_EXTRA_HOSTS)
+    allowed_hosts = set(HOSTS.values()) | set(config.PROBE_EXTRA_HOSTS)
     return bool(host) and host in allowed_hosts
 
 
 def _proxy_hosts() -> set[str]:
     """需代理模块的源主机(NEED_PROXY × ENDPOINTS)——探针与采集同环境,
     直连探它们拿到的只会是同意墙/超时,是误导性证据。"""
-    return {urlparse(ENDPOINTS[m]).hostname for m in config.NEED_PROXY if m in ENDPOINTS}
+    return {HOSTS[m] for m in config.NEED_PROXY if m in HOSTS}
 
 
 def probe(url: str, timeout: float = 15.0, replay: dict | None = None) -> dict:

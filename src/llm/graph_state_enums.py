@@ -5,21 +5,9 @@
 由 graph/state.py 引用(单一事实源反转为:本文件是源,state.py re-export)。
 同时提供 Literal 类型别名,供 IDE 自动补全与静态类型检查使用。
 """
-from typing import Literal
+from typing import Literal, get_args
 
 Hypothesis = Literal[
-    "T_transient",
-    "A_endpoint",
-    "B_config",
-    "C_parser",
-    "D_spa",
-    "E_dead",
-    "unknown",
-]
-
-Verdict = Literal["diagnosed", "needs_human", "blind_spot"]
-
-HYPOTHESES: tuple[str, ...] = (
     "T_transient",   # 瞬时故障:单跑恢复
     "A_endpoint",    # 端点/请求参数级(404/301/400/超时迁移)
     "B_config",      # 配置级(源侧 id/行号/列名变更)
@@ -27,6 +15,9 @@ HYPOTHESES: tuple[str, ...] = (
     "D_spa",         # SPA/JS 渲染端点
     "E_dead",        # 源死亡/站点边界(403/签名墙/付费墙)
     "unknown",
-)
+]
 
-VERDICTS: tuple[str, ...] = ("diagnosed", "needs_human", "blind_spot")
+Verdict = Literal["diagnosed", "needs_human", "blind_spot"]
+
+HYPOTHESES: tuple[str, ...] = get_args(Hypothesis)
+VERDICTS: tuple[str, ...] = get_args(Verdict)

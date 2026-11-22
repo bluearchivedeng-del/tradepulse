@@ -65,3 +65,11 @@ def test_chain_alive_marker_and_mtime(tmp_path, monkeypatch):
     log.touch()                        # mtime 仍=今日,但无标记
     alive, evidence = fw.chain_alive()
     assert not alive and "无开始标记" in evidence
+
+
+def test_parse_date_timestamps_and_non_calendar():
+    assert fw._parse_date("2026-11-08T14:30") == dt.date(2026, 11, 8)
+    assert fw._parse_date("2026-11-08 14:30:59") == dt.date(2026, 11, 8)
+    assert fw._parse_date("2026-11-08 14:30") == dt.date(2026, 11, 8)
+    assert fw._parse_date("2026-11") == dt.date(2026, 11, 1)
+    assert fw._parse_date("2026/27") is None

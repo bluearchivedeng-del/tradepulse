@@ -68,10 +68,10 @@ class JournalLLM:
         p, journal = self._load_journal()
         tag = f"{self._case_prefix}{self.case_id}"
         if node not in journal:
-            self._dump_pending(node, payload)
+            pending = self._dump_pending(node, payload)
             raise PendingDecision(
                 f"[{tag}] journal 缺决策点 {node}:payload 已写入 "
-                f"{config.SCRATCH}/{self._pending_subdir}/{self.case_id}-{node}.json;"
+                f"{pending};"
                 f"把决策填入 {p} 的 \"{node}\" 键后重跑"
             )
         entry = journal[node]
@@ -82,13 +82,12 @@ class JournalLLM:
             if not q:
                 raise ValueError(f"[{tag}] journal 决策队列已空({node})")
             entry = q.pop(0)
-        out = entry
-        err = self._validator(node, out)
+        err = self._validator(node, entry)
         if err:
             raise ValueError(f"[{tag}] journal 决策不合法({node}):{err}")
-        return out
+        return entry
 
-    def _dump_pending(self, node: str, payload: dict) -> None:
+    def _dump_pending(self, node: str, payload: dict) -> Path:
         d = config.SCRATCH / self._pending_subdir
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"{self.case_id}-{node}.json"
@@ -97,3 +96,4 @@ class JournalLLM:
                        ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        return f

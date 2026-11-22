@@ -70,8 +70,8 @@ FGIS_CN = {"SOYBEANS": "大豆", "CORN": "玉米", "WHEAT": "小麦",
            "MIXED": "混合谷"}
 
 
-def _stats_note(rows, window=7, seasonal=False, unit=""):
-    s = indicators.stats(rows, window=window, seasonal=seasonal)
+def _stats_note(rows=None, window=7, seasonal=False, unit="", st=None):
+    s = st if st is not None else indicators.stats(rows, window=window, seasonal=seasonal)
     if not s.get("latest_date"):
         return "无数据"
     parts = [f"最新 {s['latest_date']} = {indicators.fmt(s['latest_value'], 1)}{unit}"]
@@ -125,19 +125,7 @@ def _fig(rows, title, fname, note, zoom_cutoff=None, zoom_label=None,
     return "".join(blocks)
 
 
-# PSD 品种营销年度起止月(美国口径,跨年):如"2026/27 玉米"=2026年9月-2027年8月
-# 食糖为 PSD 默认口径(各国例外:巴西4-3月/印墨10-9月,详见 USDA 糖类通报)
-# 2026-11-05 用户裁决:品种面=§九 CFTC 交集 6 品种,大麦/油菜籽/葵花籽/
-# 花生/棉籽删出 config(停采品种行已于 2026-11-06 清出 psd_annual,采集与展示均止)
-_MY_MONTHS = {"wheat": ("6", "5"),
-              "rice": ("8", "7"), "corn": ("9", "8"), "soybean": ("9", "8"),
-              "sugar": ("5", "4"),
-              "palmoil": ("10", "9")}
-_MY_SPAN = {"wheat": "6月→次年5月",
-            "rice": "8月→次年7月", "corn": "9月→次年8月",
-            "soybean": "9月→次年8月",
-            "sugar": "5月→次年4月(PSD 默认口径,各国例外见 USDA)",
-            "palmoil": "10月→次年9月(PSD 默认口径)"}
+# PSD 品种营销年度起止月(真源=docs 模块六;_MY_MONTHS/_MY_SPAN 已随旧趋势图退役)
 
 
 def _psd_cons(d, my):
@@ -154,26 +142,10 @@ def _psd_cons(d, my):
         return None
 
 
-def _psd_stu_series(cur, commodity, snap=None):
-    """PSD 品种的库销比年度序列(全球 / 除中国两条):期末库存 ÷ 国内消费
-    (总供给-出口-期末库存)。除中国口径=全球减中国——中国持主要粮种约半数
-    库存且基本不出口,全球总量会掩盖真实可贸易余量(与周报 _psd_snapshot
-    同口径)。marketing_year 形如 '2026/27';返回 [(my, 库销比%), ...]。
-    snap=None 读 psd_annual 现值;给快照日则读 psd_vintage 定稿视图
-    (2026-11-18 双视图重构:§六 主矩阵锚 WASDE 定稿)。"""
-    if snap:
-        rows = cur.execute(
-            "SELECT attribute, country, marketing_year, value FROM psd_vintage "
-            "WHERE commodity=? AND snapshot_date=?",
-            (commodity, snap))
-    else:
-        rows = cur.execute(
-            "SELECT attribute, country, marketing_year, value FROM psd_annual "
-            "WHERE commodity=?", (commodity,))
-    by_country = {}
-    for attr, country, my, v in rows:
-        by_country.setdefault(country, {}).setdefault(attr, {})[my] = v
-    world, china = by_country.get("World", {}), by_country.get("China", {})
+def _psd_stu_series(by_country):
+    """PSD 品种的全球库销比年度序列:期末库存 ÷ 国内消费(总供给-出口-期末库存)。
+    marketing_year 形如 '2026/27';返回 [(my, 库销比%), ...]。"""
+    world = by_country.get("World", {})
 
     def _stu(d, my):
         try:
@@ -188,17 +160,7 @@ def _psd_stu_series(cur, commodity, snap=None):
                  & set(world.get("total_supply", {}))
                  & set(world.get("exports", {})))
     w_out = [(my, _stu(world, my)) for my in mys]
-    w_out = [(my, v) for my, v in w_out if v is not None]
-    x_out = []
-    for my in mys:
-        ex = {a: {my: world[a][my] - china.get(a, {}).get(my, 0)}
-              for a in ("ending_stocks", "total_supply", "exports",
-                        "domestic_consumption")
-              if a in world and my in world[a]}
-        v = _stu(ex, my)
-        if v is not None:
-            x_out.append((my, v))
-    return w_out, x_out
+    return [(my, v) for my, v in w_out if v is not None]
 
 
 def _wasde_rel_avail(rel_date):
@@ -349,16 +311,14 @@ def build(conn, cfg):
                            "WHERE series_id LIKE 'TN_%'").fetchone()[0]
               or "2019-01")
     # 验证层自然边缘(2026-11-03 裁决):海峡/港口展示到源顶,不再截到物量月末
-    cp_edge = (conn.execute("SELECT MAX(date) FROM chokepoints_daily"
-                            ).fetchone()[0] or today.isoformat())
-    pt_edge = (conn.execute("SELECT MAX(date) FROM ports_daily"
-                            ).fetchone()[0] or today.isoformat())
-    # §一/§二 文字块末行的数据窗口声明(2026-11-10 用户裁决:h2 只报"数据至",
-    # 起止全窗单独一行;空表回退源文档起点)
-    cp_min = (conn.execute("SELECT MIN(date) FROM chokepoints_daily"
-                           ).fetchone()[0] or _report._IMF_START)
-    pt_min = (conn.execute("SELECT MIN(date) FROM ports_daily"
-                           ).fetchone()[0] or _report._IMF_START)
+    _cp_max, cp_min = conn.execute(
+        "SELECT MAX(date), MIN(date) FROM chokepoints_daily").fetchone()
+    _pt_max, pt_min = conn.execute(
+        "SELECT MAX(date), MIN(date) FROM ports_daily").fetchone()
+    cp_edge = _cp_max or today.isoformat()
+    pt_edge = _pt_max or today.isoformat()
+    cp_min = cp_min or _report._IMF_START
+    pt_min = pt_min or _report._IMF_START
     zoom6 = (today - _dtm.timedelta(days=183)).isoformat()      # 日度序列放大窗
     m6 = today.replace(day=1)
     for _ in range(6):
@@ -445,8 +405,7 @@ def build(conn, cfg):
             "td,th{border:1px solid #ccc;padding:3px 8px}"
             ".num{text-align:right;font-variant-numeric:tabular-nums;"
             "white-space:nowrap}"
-            ".RED{color:#dc2626;font-weight:bold}.ORANGE{color:#ea580c}"
-            ".GREEN{color:#16a34a}.zoom{margin-left:28px;border-left:3px solid #dbeafe;padding-left:10px}.zoom img{border-color:#dbeafe}.warnline{background:#fef2f2;border-left:4px solid #dc2626;padding:8px 12px}h3{margin-bottom:4px}"
+            ".zoom{margin-left:28px;border-left:3px solid #dbeafe;padding-left:10px}.zoom img{border-color:#dbeafe}.warnline{background:#fef2f2;border-left:4px solid #dc2626;padding:8px 12px}h3{margin-bottom:4px}"
             ".grp{font-size:1.18em;margin:30px 0 10px;padding:6px 10px;"
             "background:#eff6ff;border-left:5px solid #2563eb}"
             "details{border:1px solid #e5e7eb;border-radius:6px;"
@@ -560,14 +519,9 @@ def build(conn, cfg):
             "border:1.5px dashed #dc2626}"
             ".s7-chip-pend-org{background:#fffbeb;color:#92400e;"
             "border:1.5px dashed #d97706}"
-            "table.s7-delta{border-collapse:collapse;width:100%;"
-            "font-size:.86em;margin:8px 0}"
-            "table.s7-delta th,table.s7-delta td{border:1px solid #cbd5e1;"
-            "padding:5px 8px;text-align:left}"
-            "table.s7-delta th{background:#f1f5f9;font-weight:700}"
             "</style></head><body>"
             "<h1>贸易现实控制台</h1>",
-            f"<p>生成时间(UTC):{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d %H:%M}</p>"]
+            f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>"]
 
     # ============ §〇 总览接口表已随 2026-11-12 用户裁决撤出页面 ============
 # 接口一览与逐接口手工复现用法(curl 直连/curl+代理/浏览器/urllib/POST)
@@ -631,11 +585,14 @@ def build(conn, cfg):
         _distort_note = ("⚠️ 油轮失真判定的运价腿不可用(FRO 未就绪),失真判定"
                     "暂停——FRO 采集恢复后自动重启。</p>")
     distort = {}
+    tanker_cache = {}
     for cp in cfg["chokepoints"]:
         rows0 = c.execute("SELECT date, n_tanker FROM chokepoints_daily "
                           "WHERE portname=? AND n_tanker IS NOT NULL",
                           (cp["name"],)).fetchall()
-        pct = indicators.stats(rows0).get("pct")
+        st0 = indicators.stats(rows0)
+        tanker_cache[cp["name"]] = (rows0, st0)
+        pct = st0.get("pct")
         # 失真判定=各海峡油轮序列 × 油运价代理(2026-11-10 用户裁决:
         # 只看油轮、且对所有海峡);干散货/集装箱不做
         fp, leg = ((tnk_pct, "FRO") if (tnk_fresh and tnk_pct is not None)
@@ -668,14 +625,17 @@ def build(conn, cfg):
         chips, figs = [], []
         for metric, cn in [("n_tanker", "油轮"), ("n_dry_bulk", "干散货"),
                            ("n_container", "集装箱")]:
-            rows = c.execute(f"SELECT date, {metric} FROM chokepoints_daily "
-                             f"WHERE portname=? AND {metric} IS NOT NULL",
-                             (cp["name"],)).fetchall()
-            st = indicators.stats(rows)
+            if metric == "n_tanker":
+                rows, st = tanker_cache[cp["name"]]
+            else:
+                rows = c.execute(f"SELECT date, {metric} FROM chokepoints_daily "
+                                 f"WHERE portname=? AND {metric} IS NOT NULL",
+                                 (cp["name"],)).fetchall()
+                st = indicators.stats(rows)
             chips.append(f"{cn} {st.get('status', '')}")
             # 失真旗只标注油轮序列(2026-11-10 用户裁决:挂海峡名会让读者
             # 以为整海峡失真;判定本就只算油轮,旗与警示文案跟船型走)
-            note = _stats_note(rows, unit=" 艘/日")
+            note = _stats_note(unit=" 艘/日", st=st)
             t = f"{cp['label']} · {cn}通行"
             if metric == "n_tanker" and fired:
                 t += " ⚠️AIS可能失真"
@@ -727,19 +687,22 @@ def build(conn, cfg):
     for region, plist in by_region.items():
         ids = [p["id"] for p in plist]
         fm = ",".join("?" * len(ids))
-        rows_d = c.execute(
-            f"SELECT date, SUM(exports_dry_bulk + imports_dry_bulk) "
-            f"FROM ports_daily WHERE portid IN ({fm}) "
-            f"AND exports_dry_bulk IS NOT NULL GROUP BY date",
-            (*ids,)).fetchall()
-        rows_b = c.execute(
-            f"SELECT date, SUM(portcalls_container) FROM ports_daily "
-            f"WHERE portid IN ({fm}) AND portcalls_container IS NOT NULL "
-            f"GROUP BY date", (*ids,)).fetchall()
-        rows_c = c.execute(
-            f"SELECT date, SUM(portcalls) FROM ports_daily "
-            f"WHERE portid IN ({fm}) AND portcalls IS NOT NULL "
-            f"GROUP BY date", (*ids,)).fetchall()
+        rows_d, rows_b, rows_c = [], [], []
+        for d, vd, vb, vc in c.execute(
+                "SELECT date, "
+                "SUM(CASE WHEN exports_dry_bulk IS NOT NULL "
+                "    THEN exports_dry_bulk + imports_dry_bulk END), "
+                "SUM(CASE WHEN portcalls_container IS NOT NULL "
+                "    THEN portcalls_container END), "
+                "SUM(CASE WHEN portcalls IS NOT NULL THEN portcalls END) "
+                f"FROM ports_daily WHERE portid IN ({fm}) GROUP BY date",
+                (*ids,)):
+            if vd is not None:
+                rows_d.append((d, vd))
+            if vb is not None:
+                rows_b.append((d, vb))
+            if vc is not None:
+                rows_c.append((d, vc))
         reg_list.append((region, plist, rows_d, rows_b, rows_c,
                          indicators.stats(rows_d, seasonal=True),
                          indicators.stats(rows_b, seasonal=True),
@@ -778,27 +741,30 @@ def build(conn, cfg):
         fig_d = _fig(rows_d, f"中国{region} · 干散货吞吐({len(plist)} 港合计)",
                      f"cn_{key}_dry.svg",
                      "国内沿海转运 + 跨境贸易 ｜ "
-                     + _stats_note(rows_d, seasonal=True, unit=" 吨/日"),
+                     + _stats_note(unit=" 吨/日", st=st_d),
                      zoom_cutoff=zoom6, zoom_label="6月")
         fig_b = _fig(rows_b, f"中国{region} · 集装箱挂靠({len(plist)} 港合计)",
                      f"cn_{key}_box.svg",
                      "区域监控港集装箱船挂靠合计(船次,非箱量) ｜ "
-                     + _stats_note(rows_b, seasonal=True, unit=" 艘/日"),
+                     + _stats_note(unit=" 艘/日", st=st_b),
                      zoom_cutoff=zoom6, zoom_label="6月")
-        port_q = {
-            "portcalls": "SELECT date, portcalls FROM ports_daily "
-                         "WHERE portid=? AND portcalls IS NOT NULL",
-            "dry": "SELECT date, exports_dry_bulk + imports_dry_bulk "
-                   "FROM ports_daily WHERE portid=? "
-                   "AND exports_dry_bulk IS NOT NULL",
-            "box": "SELECT date, portcalls_container FROM ports_daily "
-                   "WHERE portid=? AND portcalls_container IS NOT NULL"}
+        by_port = {p["id"]: ([], [], []) for p in plist}
+        for pid, d, pc, ed, idr, pcb in c.execute(
+                "SELECT portid, date, portcalls, exports_dry_bulk, "
+                "imports_dry_bulk, portcalls_container FROM ports_daily "
+                f"WHERE portid IN ({fm})", (*ids,)):
+            bp = by_port[pid]
+            if pc is not None:
+                bp[0].append((d, pc))
+            if ed is not None and idr is not None:
+                bp[1].append((d, ed + idr))
+            if pcb is not None:
+                bp[2].append((d, pcb))
         tbl = ["<table><tr><th>港口</th><th>角色</th><th>挂靠分位</th>"
                "<th>干散货分位</th><th>集装箱分位</th></tr>"]
         for p in sorted(plist, key=lambda q: (not q.get("grain"), q["label"])):
             cells = []
-            for col in ("portcalls", "dry", "box"):
-                rr = c.execute(port_q[col], (p["id"],)).fetchall()
+            for rr in by_port[p["id"]]:
                 s = indicators.stats(rr, seasonal=True)
                 cells.append(f"{indicators.fmt(s.get('pct'), 0, '%')} "
                              f"{s.get('status', '')}"
@@ -831,7 +797,7 @@ def build(conn, cfg):
         rows = c.execute("SELECT date, value FROM wto_monthly WHERE series_id=?",
                          (e["id"],)).fetchall()
         s = indicators.stats(rows, window=3, seasonal=True)
-        note = _stats_note(rows, window=3, seasonal=True, unit=" 吨/月")
+        note = _stats_note(unit=" 吨/月", st=s)
         t = f"TradeNow · {e['label']}"
         fig = _fig(rows, t, f"tn_{e['id']}.svg", note,
                    zoom_cutoff=zoom6m, zoom_label="6月", ma_window=3)
@@ -934,38 +900,8 @@ def build(conn, cfg):
             "ORDER BY week_end"):
         fgis_by_grain.setdefault(g, []).append((w, t))
     fgis_max = max((s[-1][0] for s in fgis_by_grain.values()), default=None)
-    fgis_first = min((s[0][0] for s in fgis_by_grain.values()), default=None)
-    n_wk_all = c.execute(
-        "SELECT COUNT(DISTINCT week_end) FROM fgis_weekly").fetchone()[0]
-    # 全期基线动态计算(2026-10-27 回填至 2019 后,历史长度随采集扩展,
-    # 硬编码基线会失真——49%/82% 与两年样本时代的 33%/69% 差异即例证)
-    base_parts = []
-    for g in ("SOYBEANS", "SORGHUM", "CORN", "WHEAT"):
-        if g not in fgis_by_grain:
-            continue
-        r = c.execute(
-            "SELECT SUM(CASE WHEN destination LIKE 'CHINA%' THEN tons ELSE 0 END)"
-            "*100.0 / SUM(tons) FROM fgis_weekly WHERE grain=?", (g,)).fetchone()
-        if r and r[0] is not None:
-            base_parts.append(f"{FGIS_CN.get(g, g)} {r[0]:.0f}%")
-    base_txt = " / ".join(base_parts) or "—"
-    # PSD 品种映射与产量查询(FGIS 品种名 → psd_annual 商品 id);大麦
-    # 已删出 psd config(2026-11-05,行已清),不再出同比读数
+    # PSD 品种映射(FGIS 品种名 → psd_annual 商品 id);大麦已删出 psd config
     _PSD_GRAIN = {"SOYBEANS": "soybean", "CORN": "corn", "WHEAT": "wheat"}
-
-    def _prod_yoy(psd_id):
-        """美国当季(最新营销年)产量同比;返回 (pct, 营销年, 当季, 上年)百万吨。"""
-        if not psd_id:
-            return None
-        rows = c.execute(
-            "SELECT marketing_year, value FROM psd_annual WHERE commodity=? "
-            "AND country='United States' AND attribute='production' "
-            "ORDER BY marketing_year DESC LIMIT 2", (psd_id,)).fetchall()
-        if len(rows) < 2 or not rows[1][1]:
-            return None
-        cur, prev = rows[0][1], rows[1][1]
-        return (100.0 * (cur - prev) / prev, rows[0][0],
-                cur / 1000.0, prev / 1000.0)
     # 文字块 2026-11-10 用户裁决整段撤下,仅留数据来源+数据窗口两行
     # (三条数据腿窗口不同,分腿列出;签约领先/转购南美等判读知识真源=
     # docs 模块五读法段);h2 副题与括号同批撤下(裸标题,§一~§四 同款)
@@ -1178,22 +1114,8 @@ def build(conn, cfg):
             f"AND week_end IN ({marks4})", (g, *w4)).fetchone()[0]
         chn4 = sum(t for _, t in rows[-4:])
         share = 100.0 * chn4 / tot4 if tot4 else None
-        # 美国当季产量同比(PSD):供给侧背景——产量增而对华分位低=中国侧原因
-        # (关系/替代);产量减而分位低=供给侧可解释。高粱无 PSD 分项(代码
-        # 多路探测未收录),显示"—"以占比列代判
-        py = _prod_yoy(_PSD_GRAIN.get(g))
-        if py:
-            prod_cell = (f"<span title='USDA PSD {py[1]}:美国产量 "
-                         f"{py[2]:.1f} 百万吨(上年 {py[3]:.1f})'>"
-                         f"{py[0]:+.0f}%</span>")
-        elif g == "SORGHUM":
-            prod_cell = ("<span title='PSD 无高粱分项,以中国占比列代判:"
-                         "总量与占比同崩=大客户离场;总量稳而占比跌=中国转向'>—</span>")
-        else:
-            prod_cell = "—"
         pace_cell = _pace_cell(_PSD_GRAIN.get(g))
-        fgis_figs.append((g, cn, s, yoy, yoy_tag, share, pace_cell,
-                          prod_cell, fig))
+        fgis_figs.append((g, cn, s, yoy, yoy_tag, share, pace_cell, fig))
     # 活跃流/停流注记 2026-11-10 用户裁决删除(与品种面收缩同轮:
     # 停流日期知识归 docs 附录 E 记档;_edge_o/_active/stopped 随撤)
 
@@ -1554,18 +1476,14 @@ def build(conn, cfg):
 
     # 日度大单数据(esr_daily,2026-11-05 本体接入:单日 ≥10 万吨须 24h
     # 申报次日公告;取消/洗船不走此通道,看周净签约负值)
-    _ed_max = c.execute("SELECT MAX(published) FROM esr_daily").fetchone()[0]
-    _ed_rows = c.execute(
-        "SELECT published, commodity, tons, dest, market_year FROM esr_daily "
-        "WHERE published >= date(?, '-21 day') ORDER BY published DESC, "
-        "tons DESC", (_ed_max or "1970-01-01",)).fetchall()
+    _ed_max = _ed_hi
 
     # ---- L0:横幅(一句话判定 + 近7天日度大单胶囊条)----
     _ed7 = c.execute(
         "SELECT published, commodity, tons, dest FROM esr_daily WHERE "
         "published >= date(?, '-6 day') AND (dest LIKE 'China%' OR "
         "dest LIKE 'unknown%') ORDER BY tons DESC",
-        (_ed_max or "1970-01-01",)).fetchall() if _ed_rows else []
+        (_ed_max,)).fetchall() if _ed_max else []
     _cn7 = [r for r in _ed7 if "china" in (r[3] or "").lower()]
 
     def _ed_burst(com=None):
@@ -1690,8 +1608,6 @@ def build(conn, cfg):
         d = radar_diag.get(cn, {})
         f = _fg_by_g.get(g)
         lite = radar_light.get(cn, "—").split("<")[0]
-        note = (re.sub(r"<[^>]+>", " ", radar_light.get(cn, ""))
-                .replace(lite, "", 1).strip(" ·"))
         _pillc = ("cancel" if "摩擦" in lite else
                   "struct" if "停买" in lite else
                   "warn" if "单腿" in lite or (e["ns"] or 0) < 0 else "ok")
@@ -1716,14 +1632,12 @@ def build(conn, cfg):
         _ps = int(_se.group(1)) if _se else None
         # col5 检验
         if f:
-            st, share, yoy, prod_cell, pace = (f[2], f[5], f[3], f[7],
-                                               f[6])
+            st, share, yoy, pace = (f[2], f[5], f[3], f[6])
             fp = st.get("pct")
             last_fg = st.get("latest_value") or 0
             fg8 = [t for _, t in (fgis_by_grain.get(g) or [])[-8:]]
         else:
-            fp, last_fg, fg8, share, yoy, prod_cell, pace = \
-                None, 0, [], None, None, "—", "—"
+            fp, last_fg, fg8, share, yoy, pace = None, 0, [], None, None, "—"
         _tip5 = (f"FGIS 检验:当周 {last_fg:,.0f} 吨,4周分位 "
                  f"{fp:.0f}%\n中国占比 {share:.0f}%(全期基线见节首)"
                  if fp is not None else "FGIS 无对华流")
@@ -1865,11 +1779,11 @@ def build(conn, cfg):
         _fig_order.append(g)
     _all_figs = []
     for g in _fig_order:
-        _all_figs.append(next(fig for fg, *_, fig in
+        _all_figs.append(next(fig for *_, fig in
                               (f for f in fgis_figs if f[0] == g)))
-        for fg_name, fig in (f for f in esr_figs if f[0] == g):
+        for _, fig in (f for f in esr_figs if f[0] == g):
             _all_figs.append(fig)
-    for fg, *rest, fig in (f for f in fgis_figs if f[0] not in esr_data):
+    for *_, fig in (f for f in fgis_figs if f[0] not in esr_data):
         _all_figs.append(fig)
     if _all_figs:
         _tagline = " · ".join(
@@ -1899,86 +1813,58 @@ def build(conn, cfg):
     # 13.2%,窗口最薄)、小麦 2012/13(26.3%);富足参照=2014-2020 收储期
     # (仅玉米/小麦/大豆成立——稻米峰值 2025/26、大麦高点 2010/11);
     # 再长则读不动(API 可回溯 1960/61,改 config 即扩)。
-    # PSD 数据源闸门(2026-11-18 双视图重构):None=psd_annual 现值;
-    # 置快照日=psd_vintage 定稿视图——§六 主矩阵锚 WASDE 定稿、滚动修订节
-    # 用现值,同一套计算体跑两遍(_psd_view),进出函数时保存/恢复。
-    _psd_snap = [None]
+    # PSD 内存视图缓存(单次 SQL 整表载入,替代数百次逐品种/国别/属性往返查询)
+    _psd_cache: list[dict] = [{}]
 
-    def _psd_series(commodity, attr, country="World"):
-        if _psd_snap[0]:
-            return c.execute(
-                "SELECT marketing_year, value FROM psd_vintage WHERE "
-                "commodity=? AND attribute=? AND country=? AND snapshot_date=? "
-                "ORDER BY marketing_year",
-                (commodity, attr, country, _psd_snap[0])).fetchall()
-        return c.execute(
-            "SELECT marketing_year, value FROM psd_annual WHERE commodity=? "
-            "AND attribute=? AND country=? ORDER BY marketing_year",
-            (commodity, attr, country)).fetchall()
+    def _load_psd_cache(snap):
+        cache = {}
+        if snap:
+            q = c.execute(
+                "SELECT commodity, country, attribute, marketing_year, value "
+                "FROM psd_vintage WHERE snapshot_date=?", (snap,))
+        else:
+            q = c.execute(
+                "SELECT commodity, country, attribute, marketing_year, value "
+                "FROM psd_annual")
+        for com, ct, attr, my, val in q:
+            cache.setdefault(com, {}).setdefault(ct, {}).setdefault(attr, {})[my] = val
+        return cache
 
-    def _cons_series(commodity, country="World"):
-        """国内消费序列(2026-11-19 起官方直取 PSD domestic_consumption;
+    def _psd_dict(commodity, attr, country="World"):
+        return _psd_cache[0].get(commodity, {}).get(country, {}).get(attr, {})
+
+    def _cons_dict(commodity, country="World"):
+        """国内消费字典(2026-11-19 起官方直取 PSD domestic_consumption;
         旧快照/食糖无官方值回退自算:总供给-出口-期末库存,与库销比分母
         同口径,恒等等价)。"""
-        off = dict(_psd_series(commodity, "domestic_consumption", country))
+        off = _psd_dict(commodity, "domestic_consumption", country)
         if off:
-            return sorted((my, v) for my, v in off.items() if v > 0)
-        d = {a: dict(_psd_series(commodity, a, country))
-             for a in ("total_supply", "exports", "ending_stocks")}
-        return [(my, d["total_supply"][my] - d["exports"][my]
-                 - d["ending_stocks"][my])
-                for my in sorted(set(d["total_supply"]) & set(d["exports"])
-                                 & set(d["ending_stocks"]))
-                if d["total_supply"][my] - d["exports"][my]
-                - d["ending_stocks"][my] > 0]
+            return {my: v for my, v in off.items() if v > 0}
+        ts = _psd_dict(commodity, "total_supply", country)
+        ex = _psd_dict(commodity, "exports", country)
+        st = _psd_dict(commodity, "ending_stocks", country)
+        out = {}
+        for my in set(ts) & set(ex) & set(st):
+            val = ts[my] - ex[my] - st[my]
+            if val > 0:
+                out[my] = val
+        return out
 
-    def _grp_months(commodity, countries, my_):
-        """国家组可撑月数:Σ期末库存 ÷ 月均Σ总消失。2026-11-05 外部评审
-        修正:出口大国(乌/阿/澳)国内消费极小,只除消费会严重高估缓冲、
-        掩盖断供风险——分母改 Stocks-to-Disappearance(恒等式:
-        总供给−期末库存=国内消费+出口)。"""
-        s_sum = d_sum = 0.0
-        for ct in countries:
-            st = dict(_psd_series(commodity, "ending_stocks", ct)).get(my_)
-            ts = dict(_psd_series(commodity, "total_supply", ct)).get(my_)
-            if st is None or ts is None or ts - st <= 0:
-                return None
-            s_sum += st
-            d_sum += ts - st
-        return 12.0 * s_sum / d_sum if d_sum else None
-
-    # 全球(除中国)与主出口国缓冲(2026-11-03 外部审计建议):中国静态国储
-    # 约占全球玉米六成/稻米一半,且只进不出、不参与国际缓冲——世界总库存
-    # 常年因此显得"安全",剔除后才是贸易商可得的缓冲。纯 psd_annual 计算,
-    # 零新数据源。主出口国=美巴阿俄乌澳欧(稻米另计印度)。
-    _EXPT_BASE = ["United States", "Brazil", "Argentina", "Russia",
-                  "Ukraine", "Australia", "European Union"]
-
-    # 2026-11-05 四轮评审采纳:两列点灯阈值改「自身历史分位」——玉米/大豆
-    # 南北美半年一熟接力上市,贸易商 Just-in-Time 采购,主出口国结转天然
-    # 薄(固定 <3 月红灯会常年误亮);小麦单半球集中收获天然厚、几乎不亮。
-    # 改按"对自身历史的意外程度"点灯(与全台同月分位同一哲学:惊喜才有
-    # 信息):分位≤15% 红 / ≤35% 橙,历史=2010/11 起全窗。
-    def _bloc_series(commodity, kind):
-        """主出口国('exp')/全球除中国('excn')可撑月数的全窗历史序列。"""
-        ts_d = dict(_psd_series(commodity, "total_supply"))
-        st_d = dict(_psd_series(commodity, "ending_stocks"))
-        ts_cn = dict(_psd_series(commodity, "total_supply", "China"))
-        st_cn = dict(_psd_series(commodity, "ending_stocks", "China"))
+    # 全球(除中国)可撑月数(2026-11-03 外部审计建议):中国静态国储约占全球玉米六成/
+    # 稻米一半且不参与国际缓冲,剔除后才是贸易商可得缓冲。主出口国合计行(_EXPT_BASE/
+    # _grp_months)已于 2026-11-06 用户裁决撤下(复活可自 git 历史恢复)。
+    def _excn_series(commodity):
+        """全球(除中国)可撑月数的全窗历史序列。"""
+        ts_d = _psd_dict(commodity, "total_supply")
+        st_d = _psd_dict(commodity, "ending_stocks")
+        ts_cn = _psd_dict(commodity, "total_supply", "China")
+        st_cn = _psd_dict(commodity, "ending_stocks", "China")
         out = []
         for my_ in sorted(set(st_d) & set(ts_d)):
-            v = None
             try:
-                if kind == "excn":
-                    den = ((ts_d[my_] - ts_cn.get(my_, 0))
-                           - (st_d[my_] - st_cn.get(my_, 0)))
-                    if den > 0:
-                        v = 12.0 * (st_d[my_] - st_cn.get(my_, 0)) / den
-                else:
-                    v = _grp_months(commodity,
-                                    _EXPT_BASE + (["India"]
-                                                  if commodity == "rice"
-                                                  else []), my_)
+                den = ((ts_d[my_] - ts_cn.get(my_, 0))
+                       - (st_d[my_] - st_cn.get(my_, 0)))
+                v = (12.0 * (st_d[my_] - st_cn.get(my_, 0)) / den) if den > 0 else None
             except (TypeError, KeyError):
                 v = None
             if v:
@@ -2025,61 +1911,33 @@ def build(conn, cfg):
     def _psd_view(snap):
         """§六 L0+L1 计算体(2026-11-18 双视图重构):snap=None=
         psd_annual 现值,快照日=psd_vintage 定稿视图——同一套计算跑两遍
-        (主矩阵锚 WASDE 定稿/滚动修订节用现值),进出保存/恢复数据闸门。
+        (主矩阵锚 WASDE 定稿/滚动修订节用现值),进出保存/恢复内存缓存。
         返回 (items, my, first, 矩阵html, 雷达胶囊html, 胶囊池list)。"""
-        _old = _psd_snap[0]
-        _psd_snap[0] = snap
+        _old = _psd_cache[0]
+        _psd_cache[0] = _load_psd_cache(snap)
         try:
             psd_items = []
             for e in cfg.get("psd", []):
-                wser, _ = _psd_stu_series(c, e["id"], snap)
+                wser = _psd_stu_series(_psd_cache[0].get(e["id"], {}))
                 if not wser:
                     continue
-                vals = [v for _, v in wser]
-                my, cur_v = wser[-1]
-                # 全属性对齐到库销比序列的营销年(三属性交集),防属性年份有缺口时
-                # 静默跨年拼数(交叉审计 BUG-3);真 0 与缺失严格区分(is not None)
-                my_prev = wser[-2][0] if len(wser) > 1 else None
-                prod_d = dict(_psd_series(e["id"], "production"))
-                st_d = dict(_psd_series(e["id"], "ending_stocks"))
-                cons_d = dict(_cons_series(e["id"]))
-                # 全球(除中国)与主出口国可撑月数(口径见 _EXPT_BASE 注释);
-                # 2026-11-05 外部评审修正:两列分母均=总消失——除中国=
-                # (世界−中国)总供给−期末库存(域内消费+对华出口流),主出口国
-                # 见 _grp_months;世界行本表仍用消费(全球出口是内部流)
+                my, _ = wser[-1]
+                st_d = _psd_dict(e["id"], "ending_stocks")
+                ts_d = _psd_dict(e["id"], "total_supply")
+                ts_cn = _psd_dict(e["id"], "total_supply", "China").get(my)
+                s_cn = _psd_dict(e["id"], "ending_stocks", "China").get(my)
                 excn_m = None
-                ts_d = dict(_psd_series(e["id"], "total_supply"))
-                ts_cn = dict(_psd_series(e["id"], "total_supply", "China")).get(my)
-                s_cn = dict(_psd_series(e["id"], "ending_stocks", "China")).get(my)
                 if (None not in (st_d.get(my), ts_d.get(my), s_cn, ts_cn)
                         and (ts_d.get(my) - ts_cn) - (st_d.get(my) - s_cn) > 0):
                     excn_m = 12.0 * (st_d.get(my) - s_cn) / (
                         (ts_d.get(my) - ts_cn) - (st_d.get(my) - s_cn))
-                exp_m = _grp_months(e["id"],
-                                    _EXPT_BASE + (["India"] if e["id"] == "rice"
-                                                  else []), my)
-                _excn_hist = _bloc_series(e["id"], "excn")
-                _exp_hist = _bloc_series(e["id"], "exp")
+                _excn_hist = _excn_series(e["id"])
                 psd_items.append({
                     "id": e["id"], "name": e["name"], "my": my,
-                    "stu": cur_v, "pct": indicators.percentile_of(cur_v, vals),
-                    "prev_stu": vals[-2] if len(vals) > 1 else None,
-                    "trend": vals[-3:], "wser": wser,
-                    "span": _MY_SPAN.get(e["id"], ""),
-                    "prod": sorted(prod_d.items()), "stocks": sorted(st_d.items()),
-                    "cons": sorted(cons_d.items()),
-                    "p_cur": prod_d.get(my), "p_prev": prod_d.get(my_prev),
-                    "s_cur": st_d.get(my), "s_prev": st_d.get(my_prev),
-                    "cons_cur": cons_d.get(my), "cons_prev": cons_d.get(my_prev),
-                    "months": (12.0 * st_d.get(my) / cons_d.get(my)
-                               if st_d.get(my) is not None and cons_d.get(my)
-                               else None),
-                    "excn": excn_m, "exp_m": exp_m,
-                    "excn_hist": _excn_hist, "exp_hist": _exp_hist,
+                    "wser": wser, "excn": excn_m, "excn_hist": _excn_hist,
                     "excn_pct": (indicators.percentile_of(excn_m, _excn_hist)
                                  if excn_m and len(_excn_hist) >= 6 else None),
-                    "exp_pct": (indicators.percentile_of(exp_m, _exp_hist)
-                                if exp_m and len(_exp_hist) >= 6 else None)})
+                })
             psd_my = max((it["my"] for it in psd_items), default=None)
             psd_first = min((it["wser"][0][0] for it in psd_items), default="—")
 
@@ -2100,13 +1958,13 @@ def build(conn, cfg):
                 """(品种,国家)可撑月全窗序列 [(营销年, 月数)];世界=÷国内消费
                 (全球出口是内部流),其余=÷总消失(Stocks-to-Disappearance,
                 2026-11-05 评审口径)。"""
-                st_d = dict(_psd_series(commodity, "ending_stocks", country))
+                st_d = _psd_dict(commodity, "ending_stocks", country)
                 if not st_d:
                     return []
                 if country == "World":
-                    den_d = dict(_cons_series(commodity, country))
+                    den_d = _cons_dict(commodity, country)
                 else:
-                    ts_d = dict(_psd_series(commodity, "total_supply", country))
+                    ts_d = _psd_dict(commodity, "total_supply", country)
                     den_d = {my: ts_d[my] - v for my, v in st_d.items()
                              if my in ts_d and ts_d[my] - v > 0}
                 return [(my, 12.0 * st_d[my] / den_d[my])
@@ -2195,16 +2053,13 @@ def build(conn, cfg):
                 return _s7_cell(m, d, pct, True,
                                 _s7_spark(pairs, lit, pct), f"世界·{_cn_of[x]}")
 
-            def _s7_agg_cell(x, kind):
+            def _s7_excn_cell(x):
                 it = by_id[x]
-                m = it["excn"] if kind == "excn" else it["exp_m"]
-                hist = it["excn_hist"] if kind == "excn" else it["exp_hist"]
-                pct = it["excn_pct"] if kind == "excn" else it["exp_pct"]
+                m, hist, pct = it["excn"], it["excn_hist"], it["excn_pct"]
                 if m is None or not hist:
                     return _s7_cell(None, None, None, True)
                 d = hist[-1] - hist[-2] if len(hist) > 1 else None
-                cn = "除中国" if kind == "excn" else "主出口国"
-                return _s7_cell(m, d, pct, True, "", f"{cn}·{_cn_of[x]}")
+                return _s7_cell(m, d, pct, True, "", f"除中国·{_cn_of[x]}")
 
             def _s7_cty_cell(x, country, cn):
                 pairs = _mo_series(x, country)
@@ -2246,7 +2101,7 @@ def build(conn, cfg):
                         "<td class='s7-cty s7-cty-agg'>全球(除中国)"
                         "<span class='s7-badge'>可贸易</span></td>")
             for x in _cols:
-                _mtx.append(_s7_agg_cell(x, "excn"))
+                _mtx.append(_s7_excn_cell(x))
             # 主出口国合计行已撤(2026-11-06 用户裁决):固定成员清单覆盖率不足
             # (小麦 69.5% 缺加拿大、稻米 46.8% 缺泰越巴,详见附录 E 会话七审计),
             # 而 B 组 7 国明细行俱在,组合信号可逐国读;数据列(exc/exp)保留计算
@@ -2313,7 +2168,7 @@ def build(conn, cfg):
             return (psd_items, psd_my, psd_first, "".join(_mtx), _chip_html,
                     list(_s7chips))
         finally:
-            _psd_snap[0] = _old
+            _psd_cache[0] = _old
 
     # 主视图锚=WASDE 定稿快照(2026-11-18 用户裁决:「这部分依据确定的
     # WASDE」);sync 缺席(归档早期/发布未同步)自动回退现值。
@@ -2326,7 +2181,7 @@ def build(conn, cfg):
     _pend_n = (c.execute(
         "SELECT COUNT(*) FROM psd_vintage a JOIN psd_vintage b "
         "ON b.snapshot_date=? AND b.commodity=a.commodity "
-        "AND b.attribute=a.attribute AND b.country=b.country "
+        "AND b.attribute=a.attribute AND b.country=a.country "
         "AND b.marketing_year=a.marketing_year "
         "WHERE a.snapshot_date=? AND a.marketing_year=? "
         "AND a.value <> b.value AND ABS(a.value - b.value) >= ABS(b.value) * 0.001",
@@ -2394,7 +2249,7 @@ def build(conn, cfg):
     if win and win["base"]:
         d0, d1 = win["base"], sync  # 发布前基线 → 发布同步快照(间期批次
         # 归前瞻表,2026-11-18 用户反馈闭环)
-        v0, v1 = win["v0"], win["v1"]
+        v1 = win["v1"]
         if d1 is None:
             # 已发布但数据未到:出说明不出全 0 表(零差异≠无修订——发布
             # 已过,只欠 PSD 接口把新数放出来;或该版确无修订)
@@ -2675,7 +2530,7 @@ def build(conn, cfg):
         _nw_days = 30
     _nw_since = (today - _td(days=_nw_days)).isoformat()
     _nw_rows = c.execute(
-        "SELECT published, title, title_cn, publisher, link, group_label "
+        "SELECT published, title, title_cn, publisher, link "
         "FROM news_event WHERE published >= ? ORDER BY published DESC",
         (_nw_since + "T00:00",)).fetchall()
     if _nw_rows:
@@ -2683,7 +2538,7 @@ def build(conn, cfg):
             "<h2>七、事件守望与乌主权债</h2>"
             "<table><tr><th>时间</th><th>事件(点击标题读原文)</th>"
             "<th>来源</th></tr>")
-        for pub, title, title_cn, publisher, link, glabel in _nw_rows:
+        for pub, title, title_cn, publisher, link in _nw_rows:
             t_cn = (title_cn or "").split(" - ")[0]
             t_orig = title.split(" - ")[0]   # 悬停提示=英文原文
             t_show = t_cn or t_orig          # 中文优先,翻译失败回退英文
@@ -2821,13 +2676,11 @@ def build(conn, cfg):
             return "⏳ 待周一覆盖更新"
         return "⚠️ 滞后(查采集)"
 
-    _cp_max = _mx2("SELECT MAX(date) FROM chokepoints_daily")
-    _pt_max = _mx2("SELECT MAX(date) FROM ports_daily")
-    _tn_max = _mx2("SELECT MAX(date) FROM wto_monthly WHERE series_id LIKE 'TN%'")
-    _fg_max = _mx2("SELECT MAX(week_end) FROM fgis_weekly")
-    _esr_max = _mx2("SELECT MAX(week_end) FROM esr_weekly")
-    _psd_max = _mx2("SELECT MAX(snapshot_date) FROM psd_vintage")
-    _cir_max = _mx2("SELECT MAX(published) FROM circular_issue")
+    _tn_max = tn_max
+    _fg_max = _fg_hi
+    _esr_max = _esr_hi
+    _psd_max = snap_dates[-1] if snap_dates else None
+    _cir_max = _cir_all[0][1] if _cir_all else None
     _nw_max = _mx2("SELECT MAX(published) FROM news_event")
     # 乌债周频 EAVEX 行已随 2026-11-11「仅保留日频」裁决撤下(页面零消费,
     # 采集保留为档案);_bd_max 查询随之退役

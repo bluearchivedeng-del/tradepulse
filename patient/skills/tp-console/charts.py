@@ -49,6 +49,77 @@ def _ma(values, window):
     return out
 
 
+def _svg_head(title):
+    return [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
+        f'viewBox="0 0 {W} {H}" font-family="Helvetica,Arial,sans-serif">',
+        f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
+        f'<text x="{PAD["l"]}" y="17" font-size="13" font-weight="bold" '
+        f'fill="#111">{html.escape(title)}</text>',
+    ]
+
+
+def _y_grid(ylo, yhi, Y):
+    out = []
+    for i in range(4):
+        yv = ylo + (yhi - ylo) * i / 3
+        gy = Y(yv)
+        out.append(f'<line x1="{PAD["l"]}" y1="{gy:.1f}" '
+                   f'x2="{W - PAD["r"]}" y2="{gy:.1f}" '
+                   f'stroke="#e5e7eb" stroke-width="1"/>')
+        out.append(f'<text x="{W - PAD["r"] + 6}" y="{gy + 4:.1f}" '
+                   f'font-size="10" fill="#6b7280">{_fmt(yv)}</text>')
+    return out
+
+
+def _x_endpoints(x0, x1, first_date, last_date, X):
+    out = []
+    for xv, lab in [(x0, first_date[:10]), (x1, _short_date(last_date))]:
+        anchor = "start" if xv == x0 else "end"
+        out.append(f'<text x="{X(xv):.1f}" y="{H - 6}" font-size="10" '
+                   f'fill="#6b7280" text-anchor="{anchor}">{lab}</text>')
+    return out
+
+
+def _x_ticks(x0, x1, top_y, X, allow_years=True):
+    lo_px, hi_px = PAD["l"] + 40, W - PAD["r"] - 40
+    ticks = []
+    if allow_years and (x1 - x0) >= 450:
+        y0, y1 = _date.fromordinal(x0).year, _date.fromordinal(x1).year
+        for yr in range(y0, y1 + 1):
+            xo = _date(yr, 1, 1).toordinal()
+            if x0 < xo < x1:
+                ticks.append((xo, str(yr)))
+    else:
+        cur = _date.fromordinal(x0).replace(day=1)
+        while cur.toordinal() < x1:
+            xo = cur.toordinal()
+            if xo > x0:
+                lab = (f"{cur.year}-%02d" % cur.month if cur.month == 1
+                       else f"{cur.month:02d}")
+                ticks.append((xo, lab))
+            cur = _date(cur.year + (cur.month == 12),
+                        1 if cur.month == 12 else cur.month + 1, 1)
+    out = []
+    for xo, lab in ticks:
+        px = X(xo)
+        if not lo_px < px < hi_px:
+            continue
+        out.append(f'<line x1="{px:.1f}" y1="{top_y}" '
+                   f'x2="{px:.1f}" y2="{H - PAD["b"]}" '
+                   f'stroke="#f3f4f6" stroke-width="1"/>')
+        out.append(f'<text x="{px:.1f}" y="{H - 6}" font-size="10" '
+                   f'fill="#9ca3af" text-anchor="middle">{lab}</text>')
+    return out
+
+
+def _write_svg(parts, out_path):
+    parts.append("</svg>")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(parts), encoding="utf-8")
+    return out_path
+
+
 def line_chart(series, title, out_path, ma_window=7, unit=""):
     """series: [(date_str, value)] 任意顺序;生成折线+均线 SVG。"""
     pts = sorted((d, v) for d, v in series if v is not None)
@@ -75,59 +146,12 @@ def line_chart(series, title, out_path, ma_window=7, unit=""):
     path = " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in zip(xs, ys))
     ma_path = " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in zip(xs, ma))
 
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
-        f'viewBox="0 0 {W} {H}" font-family="Helvetica,Arial,sans-serif">',
-        f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
-        f'<text x="{PAD["l"]}" y="17" font-size="13" font-weight="bold" '
-        f'fill="#111">{html.escape(title)}</text>',
-    ]
-    # 网格与 y 轴刻度
-    for i in range(4):
-        yv = ylo + (yhi - ylo) * i / 3
-        gy = Y(yv)
-        parts.append(f'<line x1="{PAD["l"]}" y1="{gy:.1f}" '
-                     f'x2="{W - PAD["r"]}" y2="{gy:.1f}" '
-                     f'stroke="#e5e7eb" stroke-width="1"/>')
-        parts.append(f'<text x="{W - PAD["r"] + 6}" y="{gy + 4:.1f}" '
-                     f'font-size="10" fill="#6b7280">{_fmt(yv)}</text>')
-    # x 轴首末日期
-    # 左端带完整日期(年份锚点),右端去年份
-    for xv, lab in [(x0, pts[0][0][:10]), (x1, _short_date(pts[-1][0]))]:
-        anchor = "start" if xv == x0 else "end"
-        parts.append(f'<text x="{X(xv):.1f}" y="{H - 6}" font-size="10" '
-                     f'fill="#6b7280" '
-                     f'text-anchor="{anchor}">{lab}</text>')
-    # 中间时间刻度:长区间标年份(竖网格+年),短区间(<450 天,如近月放大图)
-    # 标月份;太靠近首末日期标签的刻度自动避让
-    span_days = x1 - x0
-    lo_px, hi_px = PAD["l"] + 40, W - PAD["r"] - 40
-    ticks = []
-    if span_days >= 450:
-        y0, y1 = _date.fromordinal(x0).year, _date.fromordinal(x1).year
-        for yr in range(y0, y1 + 1):
-            xo = _date(yr, 1, 1).toordinal()
-            if x0 < xo < x1:
-                ticks.append((xo, str(yr)))
-    else:
-        cur = _date.fromordinal(x0).replace(day=1)
-        while cur.toordinal() < x1:
-            xo = cur.toordinal()
-            if xo > x0:
-                lab = f"{cur.year}-%02d" % cur.month if cur.month == 1 \
-                    else f"{cur.month:02d}"
-                ticks.append((xo, lab))
-            cur = _date(cur.year + (cur.month == 12),
-                        1 if cur.month == 12 else cur.month + 1, 1)
-    for xo, lab in ticks:
-        px = X(xo)
-        if not lo_px < px < hi_px:
-            continue
-        parts.append(f'<line x1="{px:.1f}" y1="{PAD["t"]}" '
-                     f'x2="{px:.1f}" y2="{H - PAD["b"]}" '
-                     f'stroke="#f3f4f6" stroke-width="1"/>')
-        parts.append(f'<text x="{px:.1f}" y="{H - 6}" font-size="10" '
-                     f'fill="#9ca3af" text-anchor="middle">{lab}</text>')
+    parts = _svg_head(title)
+    parts.extend(_y_grid(ylo, yhi, Y))
+    # x 轴首末日期:左端带完整日期(年份锚点),右端去年份
+    parts.extend(_x_endpoints(x0, x1, pts[0][0], pts[-1][0], X))
+    # 中间时间刻度:长区间标年份,短区间(<450 天)标月份
+    parts.extend(_x_ticks(x0, x1, PAD["t"], X, allow_years=True))
     # 主线 + 均线
     parts.append(f'<polyline points="{path}" fill="none" stroke="#93c5fd" '
                  f'stroke-width="1"/>')
@@ -140,10 +164,7 @@ def line_chart(series, title, out_path, ma_window=7, unit=""):
                  f'fill="#dc2626" font-weight="bold">'
                  f'{_fmt(ys[-1])}{html.escape(unit)} ({_short_date(pts[-1][0])})'
                  f'</text>')
-    parts.append("</svg>")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("\n".join(parts), encoding="utf-8")
-    return out_path
+    return _write_svg(parts, out_path)
 
 
 def _text_w(s, fs):
@@ -159,14 +180,17 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
     日频源(~550 点)传 dots=False,圆点密度成噪声带改为纯折线。
     头部两行:主标题 + 源注/图例行(单行会与长标题重叠,2026-11-02 判例)。
     """
-    pa = sorted((d, v) for d, v in sa if v is not None)
-    pb = sorted((d, v) for d, v in sb if v is not None)
+    pa = [(d, _date.fromisoformat(d[:10]).toordinal(), v)
+          for d, v in sorted((d, v) for d, v in sa if v is not None)]
+    pb = [(d, _date.fromisoformat(d[:10]).toordinal(), v)
+          for d, v in sorted((d, v) for d, v in sb if v is not None)]
     if len(pa) < 2 or len(pb) < 2:
         return None
-    xs = [_date.fromisoformat(d[:10]).toordinal() for d, _ in pa + pb]
-    ys = [v for _, v in pa + pb]
-    x0, x1 = min(xs), max(xs)
-    ylo, yhi = min(ys), max(ys)
+    all_pts = pa + pb
+    x0 = min(x for _, x, _ in all_pts)
+    x1 = max(x for _, x, _ in all_pts)
+    ylo = min(v for _, _, v in all_pts)
+    yhi = max(v for _, _, v in all_pts)
     if yhi == ylo:
         yhi = ylo + 1
     pad = (yhi - ylo) * 0.06
@@ -180,15 +204,9 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
         return t0 + (yhi - y) / (yhi - ylo) * (H - t0 - PAD["b"])
 
     cols = ("#2563eb", "#7c3aed")
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
-        f'viewBox="0 0 {W} {H}" font-family="Helvetica,Arial,sans-serif">',
-        f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
-        f'<text x="{PAD["l"]}" y="17" font-size="13" font-weight="bold" '
-        f'fill="#111">{html.escape(title)}</text>',
-        f'<text x="{PAD["l"]}" y="32" font-size="10" fill="#6b7280">'
-        f'{html.escape(note)}</text>',
-    ]
+    parts = _svg_head(title)
+    parts.append(f'<text x="{PAD["l"]}" y="32" font-size="10" fill="#6b7280">'
+                 f'{html.escape(note)}</text>')
     # 图例:源注同一行、其右侧依次排开(与主标题分行,避免重叠)
     xcur = PAD["l"] + _text_w(note, 10) + 22
     for lab, col in zip(labels, cols):
@@ -196,56 +214,27 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
                      f'<text x="{xcur + 8:.0f}" y="32" font-size="11" '
                      f'fill="#374151">{html.escape(lab)}</text>')
         xcur += 8 + _text_w(lab, 11) + 24
-    # 网格与 y 轴刻度
-    for i in range(4):
-        yv = ylo + (yhi - ylo) * i / 3
-        gy = Y(yv)
-        parts.append(f'<line x1="{PAD["l"]}" y1="{gy:.1f}" '
-                     f'x2="{W - PAD["r"]}" y2="{gy:.1f}" '
-                     f'stroke="#e5e7eb" stroke-width="1"/>')
-        parts.append(f'<text x="{W - PAD["r"] + 6}" y="{gy + 4:.1f}" '
-                     f'font-size="10" fill="#6b7280">{_fmt(yv)}</text>')
+    parts.extend(_y_grid(ylo, yhi, Y))
     # x 轴首末日期(左端带年份锚点)
-    all_pts = sorted(pa + pb)
-    for xv, lab in [(x0, all_pts[0][0][:10]),
-                    (x1, _short_date(all_pts[-1][0]))]:
-        anchor = "start" if xv == x0 else "end"
-        parts.append(f'<text x="{X(xv):.1f}" y="{H - 6}" font-size="10" '
-                     f'fill="#6b7280" '
-                     f'text-anchor="{anchor}">{lab}</text>')
-    # 月刻度(近月窗口 span<450 天)
-    lo_px, hi_px = PAD["l"] + 40, W - PAD["r"] - 40
-    cur = _date.fromordinal(x0).replace(day=1)
-    while cur.toordinal() < x1:
-        xo = cur.toordinal()
-        if xo > x0:
-            lab = (f"{cur.year}-%02d" % cur.month if cur.month == 1
-                   else f"{cur.month:02d}")
-            px = X(xo)
-            if lo_px < px < hi_px:
-                parts.append(f'<line x1="{px:.1f}" y1="{t0}" '
-                             f'x2="{px:.1f}" y2="{H - PAD["b"]}" '
-                             f'stroke="#f3f4f6" stroke-width="1"/>')
-                parts.append(f'<text x="{px:.1f}" y="{H - 6}" font-size="10" '
-                             f'fill="#9ca3af" '
-                             f'text-anchor="middle">{lab}</text>')
-        cur = _date(cur.year + (cur.month == 12),
-                    1 if cur.month == 12 else cur.month + 1, 1)
+    first_d = min(pa[0][0], pb[0][0])
+    last_d = max(pa[-1][0], pb[-1][0])
+    parts.extend(_x_endpoints(x0, x1, first_d, last_d, X))
+    # 月刻度
+    parts.extend(_x_ticks(x0, x1, t0, X, allow_years=False))
     # 双线 + 逐点圆点(周频节奏可见;日频 dots=False)
     for pts, col in ((pa, cols[0]), (pb, cols[1])):
-        path = " ".join(f"{X(_date.fromisoformat(d[:10]).toordinal()):.1f},"
-                        f"{Y(v):.1f}" for d, v in pts)
+        path = " ".join(f"{X(xo):.1f},{Y(v):.1f}" for _, xo, v in pts)
         parts.append(f'<polyline points="{path}" fill="none" stroke="{col}" '
                      f'stroke-width="1.6"/>')
         if dots:
-            for d, v in pts:
-                parts.append(f'<circle cx="{X(_date.fromisoformat(d[:10]).toordinal()):.1f}" '
+            for _, xo, v in pts:
+                parts.append(f'<circle cx="{X(xo):.1f}" '
                              f'cy="{Y(v):.1f}" r="2.2" fill="{col}"/>')
     # 最新点标注(两标签过近时下移避让)
     marks = []
     for pts, col in ((pa, cols[0]), (pb, cols[1])):
-        d, v = pts[-1]
-        marks.append([X(_date.fromisoformat(d[:10]).toordinal()), Y(v), col,
+        d, xo, v = pts[-1]
+        marks.append([X(xo), Y(v), col,
                       f"{v:.1f}{html.escape(unit)} ({_short_date(d)})"])
     if abs(marks[0][1] - marks[1][1]) < 13:
         marks[1 if marks[0][1] < marks[1][1] else 0][1] += 15
@@ -253,10 +242,7 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
         parts.append(f'<circle cx="{mx_:.1f}" cy="{my_:.1f}" r="3" fill="{col}"/>')
         parts.append(f'<text x="{mx_ + 6:.1f}" y="{my_ - 6:.1f}" font-size="11" '
                      f'fill="{col}" font-weight="bold">{txt}</text>')
-    parts.append("</svg>")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text("\n".join(parts), encoding="utf-8")
-    return out_path
+    return _write_svg(parts, out_path)
 
 
 def _query(conn, sql, params=()):

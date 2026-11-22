@@ -22,22 +22,18 @@ import uuid
 
 from . import config
 from .evals import runner
-from .tools import TOOLS, incident_store, read_log
+from .registry import RETIRED
+from .tools import TOOLS, incident_store, query_db, read_log
 
 
 def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict]:
     """扫描结果统一过滤(供 scan --run / batch --from-scan / agent-day 共用):
     1. 过滤停采模块的历史错误行(避免反复落无效误报记录);
     2. 24h 内已记录过的同模块同错误自动去重(防止手动跑批把单次故障刷成『7日惯犯』)。"""
-    try:
-        from .tools.read_runbook import retired_modules
-        retired = set(retired_modules())
-    except Exception:  # noqa: BLE001
-        retired = set()
     incidents = [
         {"module": h["module"], "error": h["error"], "source": "scan"}
         for h in hits
-        if h["module"] not in retired
+        if h["module"] not in RETIRED
     ]
     if dedup:
         incidents = [
@@ -54,13 +50,15 @@ def cmd_check(_args):
 
     # 1. 被诊目标(patient 子树,容器内 ro 挂载为 /srv/trade-pulse)与生产库
     tp_exists = config.TP_ROOT.exists()
-    db_path = config.TP_ROOT / "data" / "trade_pulse.db"
+    db_path = config.live_db()
     db_ok = False
     if tp_exists and db_path.exists():
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-            conn.close()
+            conn = query_db.ro_connect(db_path)
+            try:
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            finally:
+                conn.close()
             db_ok = True
         except sqlite3.Error:
             db_ok = False
@@ -107,7 +105,7 @@ def cmd_scan(args):
     for h in hits:
         print(f"  {h['module']:<12} {h['error'][:80]}")
     if args.run:
-        incidents = _filter_scan_incidents(hits, dedup=not getattr(args, "no_dedup", False))
+        incidents = _filter_scan_incidents(hits, dedup=not args.no_dedup)
         return _run_batch(incidents)
     return 0
 
@@ -127,7 +125,7 @@ def _run_batch(incidents: list[dict]) -> int:
         print("无待诊断事件(或今日同错误已诊断去重)")
         return 0
     print(f"—— supervisor 并行诊断 {len(incidents)} 事件(模式 {config.mode()})——")
-    aggregate, _results = _run_supervisor(incidents)
+    aggregate, _ = _run_supervisor(incidents)
     print(aggregate)
     return 0
 
@@ -155,13 +153,12 @@ def cmd_agent_day(_args):
 
     部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
     from .tools import freshness as fw
-    from .tools.read_runbook import retired_modules
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-agent 日常档开始")
     today_str = time.strftime("%Y-%m-%d")
+    stamp = today_str.replace("-", "")   # 报告文件名日期戳(与 today_str 同源,跨零点不分裂)
 
     # 1. 扫描当日错误行 + 过滤停采模块 + 24h 去重
     hits = read_log.scan(limit=10, today_only=True)
-    retired = set(retired_modules())
     incidents = _filter_scan_incidents(hits, dedup=True)
 
     # 2. 哨兵补盲:无声停滞生成 data_quality 事件;同模块已有日志错误则跳过,同样吃 24h 去重
@@ -195,7 +192,7 @@ def cmd_agent_day(_args):
     today_active_mods = {h["module"] for h in hits} | {w["module"] for w in wd}
     rec = [
         r for r in incident_store.recurrence()
-        if r["module"] not in retired
+        if r["module"] not in RETIRED
         and (r["module"] in today_active_mods or (r.get("last") or "").startswith(today_str))
     ]
     for r in rec:
@@ -228,10 +225,10 @@ def cmd_agent_day(_args):
     ]
     config.ensure_dirs()
     reports_dir = config.reports_dir()
-    daily = reports_dir / f"daily-{time.strftime('%Y%m%d')}.md"
+    daily = reports_dir / f"daily-{stamp}.md"
     daily.write_text("\n".join(lines), encoding="utf-8")
     if attention:
-        att = reports_dir / f"ATTENTION-{time.strftime('%Y%m%d')}.md"
+        att = reports_dir / f"ATTENTION-{stamp}.md"
         att.write_text(
             f"# 需要人关注 · {today_str}\n\n"
             + "\n".join(
@@ -252,9 +249,8 @@ def cmd_watchdog(_args):
     if findings:
         print(f"超龄发现 {len(findings)} 项:")
         for f in findings:
-            age = f"{f['age']} 天" if f["age"] is not None else "无数据"
             print(f"  {f['table']:<20} {f['module']:<12} 最新 {f['latest']}"
-                  f" 距今 {age}(容忍 ≤{f['max_age']} 天)")
+                  f" 距今 {fw.age_text(f)}(容忍 ≤{f['max_age']} 天)")
     else:
         print("全部现役表新鲜度在容忍窗内")
     alive, evidence = fw.chain_alive()
@@ -288,11 +284,13 @@ def _invoke_single_graph(incident: dict, *, session_id: str, thread_prefix: str,
     tr = Tracer(f"{thread_prefix}:{incident.get('module')}", session_id=session_id, **meta)
     graph, llm_name = build_graph(tracer=tr)
     tid = f"{thread_prefix}-{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    final = graph.invoke(
-        {"incident": incident, "evidence": []},
-        config={"recursion_limit": 20, "configurable": {"thread_id": tid}},
-    )
-    tr.flush()
+    try:
+        final = graph.invoke(
+            {"incident": incident, "evidence": []},
+            config={"recursion_limit": 20, "configurable": {"thread_id": tid}},
+        )
+    finally:
+        tr.flush()
     return final, llm_name, tr
 
 
@@ -435,7 +433,6 @@ def main():
     s.set_defaults(fn=cmd_apply)
 
     args = ap.parse_args()
-    config.ensure_dirs()
     sys.exit(args.fn(args))
 
 

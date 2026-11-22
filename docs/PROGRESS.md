@@ -1,5 +1,43 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-22(日) · 五轮:全仓深度去冗与性能优化 + 3 处隐蔽缺陷修复
+
+- **范围**:`src/` 12 件 + `compose.yaml` + `tests/` 4 件 + `patient/` 9 件(控制台/图表/采集器/脚本);
+- **`src/` 与配置**:
+  - 死码/冗余清理:`freshness._parse_date` 删后三项不可达格式分支(`%Y-%m-%d` 已覆盖全部前缀)并合并 `chain_alive` 两次 `today()` 调用;`read_log` 删 `scan()` 冗余 `exists()` 与 `max(0, ...)` 防御;`tracing._NoSpan` 删未用的上下文管理协议;`graph_state_enums` 改 `get_args()` 自 `Literal` 单源派生 `HYPOTHESES`/`VERDICTS`;`journal_llm._dump_pending` 返回落盘路径消重复拼装;`guardrails.veto` 加载期预编译匹配表;`incident_store` 同锁内复用 `_conn()`;`provider.call_openai_json` 重试循环复用 `httpx.Client`;`nodes.report` 报告头与文件名同源 `localtime()`;`evals/runner` 与 `cli._invoke_single_graph` 的 `tr.flush()` 入 `finally`;`cli._run_batch` 消未用变量、`cmd_check` 补 `conn.close()` `finally`;`build.py` docstring 对齐三条条件边;`compose.yaml` 删未引用锚点 `&langfuse-env`;`test_incident_store` 删多余 `REPORTS` patch;
+  - **2 处隐蔽缺陷修复**:①`cli.main()` 去掉前置 `config.ensure_dirs()`(各写盘方自带),使 `cli check` 在 `scratch` 不可写时能正常报 `✗ 不可写` 退出码 1 而非提前未捕获崩溃,只读子命令亦无建目录副作用;②`config.mtime_of()` 收口 `run_one._prune_snapshots` / `query_db._latest_snapshot` / `codeagent.workspace._prune_workspaces` 改按 `st_mtime` 排序(原字典序会按模块名跨模块误删新快照/误选旧快照);
+- **`patient/`(被诊目标,经 `accept.sh` 与基准 md5 校验零功能变更)**:
+  - `reality_console.py`:删零消费死代码/死 SQL/死 CSS(`_MY_MONTHS`/`_MY_SPAN`/`x_out`/`fgis_first`/`n_wk_all`/`base_parts`/`_prod_yoy`/`prod_cell`/`_ed_rows`/`note`/15 个未用 `psd_items` 键/未用主出口国 `_bloc_series("exp")` 死算/死 CSS `.RED/.ORANGE/.GREEN` 与 `table.s7-delta`/未用拆包变量与 `__import__('datetime')`);消除 SQL N+1 与重复计算(`_stats_note` 复用已算 `st`、§一 `n_tanker` 缓存、§二区域 3 查询合一与 72 港 ×3 合并为单查分组、§六 `_psd_view` 单次整表载入内存字典替代数千次往返、§八复用已查 `MAX`);**附带修复 L2327 `b.country=b.country` 自连拼写 Bug → `b.country=a.country`**(防多快照时 `_pend_n` 跨国笛卡尔积恒正);
+  - 其余 `patient/` 件:`charts.py` 抽取公共 SVG 绘帧/网格/坐标轴/刻度与预计算 ordinal(144 张 SVG 逐字节一致);`purge.py` 删未用 `tempfile` 并补 `s.close()`;`src-newswatch` 消重复 `urllib.parse` 与 `title_cn` N+1 回查;`src-esr` 清理 `html_lib` 别名、未用返回值与冗余 `endswith("=")` 检查;`src-portwatch` 抽取 `_collect_merged` 公共增量路径(保留 `for chunk in _chunks(names, 3):` 原行兼容 code journal)并提顶 `import datetime`;`report.py`/`indicators.py` 去冗余分支;`daily.sh` 抽取 `_proxy_leg` 函数(保持 `[daily] ...` 失败日志原样供 `read_log` 解析);
+- **验证**(`/tmp/tpa-venv` + 系统 python3):
+  - `pytest tests -q`:70 passed(新增 3 例回归单测:时间戳解析 + 跨模块快照/工作区 mtime 排序);
+  - `replay` auto 10/10 + mock 10/10 + `cli check/watchdog/scan/tools/incidents` 全部与改动前基线**逐字一致**;`batch --replay` 通过;code journal 4 份 `find` 串全部 1× 精确命中;`cli check` 不可写 `TPA_SCRATCH` 正常报 `✗ 不可写` 退出 1;
+  - `reality_console.py` 耗时 **10.020s → 4.441s**(提速 2.25×):11 份 CSV 与 144 张 SVG **全部 md5 逐字节一致**,HTML 正文零 diff(仅 `<style>` 少两条死 CSS),`accept.sh` 全 PASS。
+
+## 2026-11-22(日) · 四轮:src/ 等价精简(代码评审,零行为变更)
+
+- **范围**:仅 src/(patient/ 按 AGENTS 约定不动);17 文件 ±100 行;
+- **去重/一致性**:runner `_incident_from_fx` 统一 fixture→事件构造
+  (run_fixture 原手抄一份);config 新增 `live_db()/daily_log()/
+  collectors_md()` 路径函数(4+2+2 处手拼收口,函数形态保 monkeypatch
+  TP_ROOT 生效);`query_db.ro_connect()` 只读连接单一构造点(freshness/
+  cli check 复用);registry 新增派生视图 `HOSTS`(http_probe 白名单与
+  supervisor 同上游关联共用,替代 urlparse/split 两套写法,现役端点
+  结果逐一相等);compare 报告改走 `reports_dir()`(此前唯一直用
+  REPORTS 处);`reports_dir()` 条件改写为与导入期快照比较(三种
+  monkeypatch 情形逐一等价);`freshness.age_text()` 双处文案收口;
+  agent-day 直用 registry.RETIRED(删重复计算与死 try)+ 报告文件名
+  日期戳与 today_str 同源(跨零点不分裂);
+- **死码/冗余**:is_replay_incident 冗余 `in` 判断、recurrence 子查询
+  冗余 NULLIF、digest_state 恒真条件、`_tp()` 无效 hasattr 分支、
+  JSONDecodeError⊂ValueError 重复捕获、usage 三行累加、supervisor
+  四遍 sum→Counter、rmtree(ignore_errors) 外层 try、journal 冗余别名、
+  cli `getattr(args,"no_dedup")`、`_env_int/_env_float` 合并 `_env_num`;
+- **验证**(本机无 Docker:/tmp venv 装 requirements 同版依赖跑):unit
+  67 passed;replay auto 10/10、mock 10/10,且与 HEAD 基线输出**逐字
+  相同**;cli check/watchdog/scan/tools/incidents 输出新旧逐字相同;
+- **文档**:DEVELOPMENT §registry/config/query_db/freshness 同步。
+
 ## 2026-11-22(日) · 三轮:〇节收敛为纯章节雷达(用户裁决二轮)
 
 - **反馈**:初版〇节带行数/最新值两列数字+新闻清单+乌债明细,用户

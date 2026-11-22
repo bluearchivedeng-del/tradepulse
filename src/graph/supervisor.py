@@ -15,9 +15,10 @@ aggregate 刻意用确定性代码而非 LLM:关联规则本身可引用判例
 """
 import operator
 import time
+from collections import Counter
 from typing import Annotated, TypedDict
 
-from ..tools import http_probe
+from ..registry import HOSTS
 
 
 class SupervisorState(TypedDict, total=False):
@@ -34,14 +35,14 @@ async def _diagnose_one(state):
     session_id = state.get("session_id") or f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
     tr = Tracer(f"incident:{inc.get('module')}", session_id=session_id,
                 batch=True, error=inc.get("error", "")[:120])
+    base = {"module": inc.get("module", "?"), "kind": inc.get("kind", "error")}
     try:
         graph, llm_name = build_graph(checkpointer=False, tracer=tr)
         final = await graph.ainvoke({"incident": inc, "evidence": []},
                                     config={"recursion_limit": 20})
         u = final.get("usage") or {}
         return {"results": [{
-            "module": inc.get("module", "?"),
-            "kind": inc.get("kind", "error"),
+            **base,
             "error": (inc.get("error") or "")[:120],
             "hypothesis": final.get("hypothesis") or "-",
             "verdict": final.get("verdict", "?"),
@@ -52,8 +53,7 @@ async def _diagnose_one(state):
         }]}
     except Exception as e:  # noqa: BLE001——单 worker 崩溃不炸整批,降级为 error 结果
         return {"results": [{
-            "module": inc.get("module", "?"),
-            "kind": inc.get("kind", "error"),
+            **base,
             "error": f"worker 异常: {type(e).__name__}: {str(e)[:160]}",
             "hypothesis": "-", "verdict": "error", "llm": "-",
             "tokens": 0, "calls": 0, "report": [],
@@ -75,14 +75,12 @@ def _fan_out(state):
 def _correlate(results: list[dict]) -> list[str]:
     """跨事件关联(判例驱动的确定性规则)。"""
     corr: list[str] = []
-    host_of = {m: (u.split("//", 1)[1] if "//" in u else u)
-               for m, u in http_probe.ENDPOINTS.items()}
 
     # ① 同上游并发失败:多模块共享一个源主机(如 portwatch/tradenow 同为
     # ArcGIS),同批失败优先查上游而非逐例修(限流/坏节点判例)
     by_host: dict[str, list[dict]] = {}
     for r in results:
-        h = host_of.get(r["module"])
+        h = HOSTS.get(r["module"])
         if h and r["verdict"] != "diagnosed":
             by_host.setdefault(h, []).append(r)
     for h, rs in sorted(by_host.items()):
@@ -121,10 +119,9 @@ def _correlate(results: list[dict]) -> list[str]:
 def _aggregate(state):
     results = state.get("results", [])
     corr = _correlate(results)
-    n_human = sum(1 for r in results if r["verdict"] == "needs_human")
-    n_diag = sum(1 for r in results if r["verdict"] == "diagnosed")
-    n_blind = sum(1 for r in results if r["verdict"] == "blind_spot")
-    n_err = sum(1 for r in results if r["verdict"] == "error")
+    n = Counter(r["verdict"] for r in results)
+    n_human, n_diag = n["needs_human"], n["diagnosed"]
+    n_blind, n_err = n["blind_spot"], n["error"]
     tokens = sum(r.get("tokens", 0) for r in results)
     calls = sum(r.get("calls", 0) for r in results)
     lines = [

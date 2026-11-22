@@ -29,12 +29,8 @@ def load_fixtures(ids: list[str] | None = None) -> list[dict]:
     return out
 
 
-def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | None:
-    """将评测 fixture 的 given 字段转换为标准 IncidentInput 字典(供 cli 与 runner 共用,消除 4 处样板重复)。"""
-    fxs = load_fixtures([fid])
-    if not fxs:
-        return None
-    fx = fxs[0]
+def _incident_from_fx(fx: dict, source_prefix: str = "fixture") -> dict:
+    """fixture 的 given 字段 → 标准 IncidentInput 字典(单一构造点)。"""
     given = fx["given"]
     return {
         "module": given["module"],
@@ -44,6 +40,12 @@ def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | No
         "replay_stdout": given.get("replay_stdout"),
         "replay_probes": given.get("replay_probes", {}),
     }
+
+
+def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | None:
+    """按 fixture id 取标准 IncidentInput 字典(供 cli 与 runner 共用,消除 4 处样板重复)。"""
+    fxs = load_fixtures([fid])
+    return _incident_from_fx(fxs[0], source_prefix) if fxs else None
 
 
 def _llm_for(fx: dict, provider: str):
@@ -64,18 +66,11 @@ def _llm_for(fx: dict, provider: str):
 def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
     from ..graph.build import build_graph
     given = fx["given"]
-    incident = {
-        "module": given["module"],
-        "error": given.get("error", ""),
-        "kind": given.get("kind", "error"),
-        "source": f"fixture:{fx['id']}",
-        "replay_stdout": given.get("replay_stdout"),
-        "replay_probes": given.get("replay_probes", {}),
-    }
+    incident = _incident_from_fx(fx)
+    from ..tracing import Tracer
+    tr = Tracer(f"eval:{fx['id']}", session_id=f"replay:{provider}",
+                provider=provider, module=given["module"])
     try:
-        from ..tracing import Tracer
-        tr = Tracer(f"eval:{fx['id']}", session_id=f"replay:{provider}",
-                    provider=provider, module=given["module"])
         graph, llm_name = build_graph(llm_override or _llm_for(fx, provider),
                                       tracer=tr, checkpointer=False)  # 一次性回放不需持久化
         # thread_id 必须每次唯一:invoke 命中已完成线程会直接返回旧终态、
@@ -85,11 +80,12 @@ def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
             config={"recursion_limit": 20,
                     "configurable": {"thread_id": f"eval-{fx['id']}-{uuid.uuid4().hex[:8]}"}},
         )
-        tr.flush()
     except PendingDecision as e:
         return {"id": fx["id"], "llm": "glm5.3-journal", "ok": False,
                 "checks": [(str(e), False)],
                 "hypothesis": "-", "verdict": "-", "tokens": 0, "calls": 0}
+    finally:
+        tr.flush()
 
     exp = fx["expect"]
     checks = []

@@ -15,29 +15,28 @@ echo "===== $(date '+%F %T') 本地日常采集开始 ====="
 # ① 全量采集(直连;Google News 直连会失败,由 ② 代理补齐;单源故障 _safe 自动隔离)
 python3 main.py collect
 
-# ② 哨兵补跑(Google News 需本机 Clash 代理;幂等 upsert,重复跑无副作用)
-https_proxy="$PROXY" python3 - <<'EOF' || echo "[daily] newswatch 代理补跑失败(Clash 未开?),跳过"
+_proxy_leg() {
+  local mod="$1" entry="$2" fail_msg="$3"
+  https_proxy="$PROXY" python3 - "$mod" "$entry" <<'EOF' || echo "$fail_msg"
 import json, sys; sys.path.insert(0, ".")
-from tp import db, newswatch
+import tp
 cfg = json.load(open("config.json"))
-conn = db.connect(); newswatch.run(conn, cfg); conn.close()
+conn = tp.db.connect()
+try:
+    getattr(getattr(tp, sys.argv[1]), sys.argv[2])(conn, cfg)
+finally:
+    conn.close()
 EOF
+}
+
+# ② 哨兵补跑(Google News 需本机 Clash 代理;幂等 upsert,重复跑无副作用)
+_proxy_leg newswatch run "[daily] newswatch 代理补跑失败(Clash 未开?),跳过"
 
 # ②b FRO 运价代理补跑(Yahoo 腿,§一 AIS 可能失真判定消费;幂等重跑)
-https_proxy="$PROXY" python3 - <<'EOF' || echo "[daily] market 代理补跑失败(Clash 未开?),跳过"
-import json, sys; sys.path.insert(0, ".")
-from tp import db, market
-cfg = json.load(open("config.json"))
-conn = db.connect(); market.run(conn, cfg); conn.close()
-EOF
+_proxy_leg market run "[daily] market 代理补跑失败(Clash 未开?),跳过"
 
 # ②c 乌债日频补跑(Markets Insider 腿,§七 乌债表+图;直连慢超时,必须代理;幂等重跑)
-https_proxy="$PROXY" python3 - <<'EOF' || echo "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过"
-import json, sys; sys.path.insert(0, ".")
-from tp import db, ukrbonds
-cfg = json.load(open("config.json"))
-conn = db.connect(); ukrbonds.run_mi(conn, cfg); conn.close()
-EOF
+_proxy_leg ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过"
 
 # ③ 重生成唯一产物(控制台;内部自带乌债图刷新;代码在 skills/tp-console/)
 python3 skills/tp-console/reality_console.py

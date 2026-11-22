@@ -9,7 +9,8 @@ import sqlite3
 from .. import config
 
 
-def _ro(path: Path) -> sqlite3.Connection:
+def ro_connect(path: Path) -> sqlite3.Connection:
+    """只读连接单一构造点(URI mode=ro;freshness / cli check 共用)。"""
     return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
 
@@ -17,7 +18,7 @@ def _latest_snapshot(module: str | None = None) -> Path | None:
     if not config.SCRATCH.exists():
         return None
     pattern = f"snap-{module}-*.db" if module else "snap-*.db"
-    snaps = sorted(config.SCRATCH.glob(pattern))
+    snaps = sorted(config.SCRATCH.glob(pattern), key=config.mtime_of)
     return snaps[-1] if snaps else None
 
 
@@ -43,12 +44,12 @@ def query(sql: str, db: str = "live", limit: int = 100,
         snap = _latest_snapshot(module=module)
         if snap is None:
             return {"ok": False, "error": "无可用快照(先跑一次复现)"}
-        conn = _ro(snap)
+        conn = ro_connect(snap)
     else:
-        live = config.TP_ROOT / "data" / "trade_pulse.db"
+        live = config.live_db()
         if not live.exists():
             return {"ok": False, "error": f"生产库不存在: {live}"}
-        conn = _ro(live)
+        conn = ro_connect(live)
 
     try:
         cur = conn.execute(s)

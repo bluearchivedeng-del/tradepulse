@@ -8,7 +8,6 @@ from src.tools import incident_store
 @pytest.fixture(autouse=True)
 def isolated_store(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(config, "REPORTS", tmp_path / "reports")
     monkeypatch.setattr(incident_store, "_CONN", None)
     yield
 

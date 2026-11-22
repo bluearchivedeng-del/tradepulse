@@ -27,24 +27,26 @@ REDLINES: list[tuple[str, str]] = [
     ("rm -rf", "破坏性命令不在 agent 权限内"),
 ]
 
-# 短大写英文缩写词用正则词边界匹配,其余英文词大小写不敏感匹配
+# 短大写英文缩写词用正则词边界匹配,其余英文词大小写不敏感匹配(加载期预编译)
 _WORD_BOUNDARY_KEYS = {"BDI"}
-
-
-def _matches(kw: str, text: str, text_lower: str) -> bool:
-    if kw in _WORD_BOUNDARY_KEYS:
-        return bool(re.search(rf"\b{re.escape(kw)}\b", text, re.IGNORECASE))
-    if kw.isascii():
-        return kw.lower() in text_lower
-    return kw in text
+_COMPILED_REDLINES: tuple[tuple[str, object, str], ...] = tuple(
+    ("re", re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE), f"『{kw}』{why}")
+    if kw in _WORD_BOUNDARY_KEYS else
+    ("lower", kw.lower(), f"『{kw}』{why}")
+    if kw.isascii() else
+    ("exact", kw, f"『{kw}』{why}")
+    for kw, why in REDLINES
+)
 
 
 def veto(proposal: str) -> tuple[bool, list[str]]:
     """返回 (是否否决, 命中说明列表)。命中即否决——宁可多拦,不放过。"""
     text_lower = proposal.lower()
     hits = [
-        f"『{kw}』{why}"
-        for kw, why in REDLINES
-        if _matches(kw, proposal, text_lower)
+        msg
+        for kind, pat, msg in _COMPILED_REDLINES
+        if (pat.search(proposal) if kind == "re"
+            else pat in text_lower if kind == "lower"
+            else pat in proposal)
     ]
     return bool(hits), hits

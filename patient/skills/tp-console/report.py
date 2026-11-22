@@ -76,7 +76,7 @@ def _ukr_bonds_table(conn):
         d, price = hist[-1]
         tgt = (_date.fromisoformat(d) - _td(days=28)).isoformat()
         cands = [r for r in hist if r[0] <= tgt]
-        base = (cands[-1] or hist[0])[1] if cands else hist[0][1]
+        base = cands[-1][1] if cands else hist[0][1]
         chg4w = (100.0 * (price - base) / base) if base else None
         rows.append(
             f"<tr><td>乌债 {label}</td><td>{d}</td><td>{price:.1f}</td>"

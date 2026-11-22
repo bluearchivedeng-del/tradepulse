@@ -19,6 +19,7 @@
 - 增量重试 8 次指数退避(≈4.2 分钟窗,跨坏节点窗口——2026-11-05 滚动故障
   实测同 URL 4 连败后成功,旧 5×线性 ~55s 窗不够跨);回填维持 5×线性。
 """
+import datetime
 import json
 import time
 import urllib.parse
@@ -105,7 +106,6 @@ def _pull(service, where, cols, retries=5, waits=None):
 def _slices(since, max_days=SLICE_DAYS):
     """[since, 今日] 升序切 ≤max_days 片;末片不设上界(吃上游最新发布
     与回溯修订)。窗口 ≤45 天时退化为单开区间片(= 单查询语义)。"""
-    import datetime
     s = datetime.date.fromisoformat(since)
     today = datetime.date.today()
     if s >= today:
@@ -128,6 +128,24 @@ def _chunks(xs, size):
         yield xs[i:i + size]
 
 
+def _collect_merged(conn, service, table, id_col, ids, read_keys, db_cols,
+                    since, label):
+    """增量合并公共路径:全目标一个 IN + 长窗口升序切片,遇错即停保尾形缺口。"""
+    pieces = _slices(since)
+    if len(pieces) > 1:
+        print(f"[portwatch] {label}窗口 {since} 超 {SLICE_DAYS} 天,升序切 {len(pieces)} 片")
+    n = 0
+    quoted = _quote(ids)
+    for lo, hi in pieces:
+        where = (f"{id_col} IN ({quoted}) AND date >= '{lo}'"
+                 + ("" if hi is None else f" AND date <= '{hi}'"))
+        n += db.upsert_many(conn, table, db_cols,
+                            _pull(service, where, read_keys,
+                                  retries=8, waits=INCREMENT_WAITS))
+        conn.commit()
+    return n
+
+
 def collect_chokepoints(conn, names, since, merged=False):
     """海峡层。merged=True 增量合并路径(全海峡一个 IN,长窗口升序切片,
     遇错即停保尾形缺口);默认 False 为回填路径(3 海峡/块,深分页保险)。"""
@@ -135,28 +153,19 @@ def collect_chokepoints(conn, names, since, merged=False):
             "n_dry_bulk", "n_roro", "n_general_cargo", "n_cargo", "capacity",
             "capacity_container", "capacity_tanker", "capacity_dry_bulk",
             "capacity_roro"]
-    n = 0
     if not merged:
         # 分块查询控制分页深度:深 offset(>1 万)时服务端开始 504/400
         # (2026-10-21 实测,11 港 3.1 万行单查询在 offset≈11k 必挂);
         # 分块后单查询 ≤3 千行,且单块失败不拖垮已提交块
+        n = 0
         for chunk in _chunks(names, 3):
             where = f"portname IN ({_quote(chunk)}) AND date >= '{since}'"
             n += db.upsert_many(conn, "chokepoints_daily", cols,
                                 _pull("Daily_Chokepoints_Data", where, cols))
             conn.commit()
         return n
-    pieces = _slices(since)
-    if len(pieces) > 1:
-        print(f"[portwatch] 海峡窗口 {since} 超 {SLICE_DAYS} 天,升序切 {len(pieces)} 片")
-    for lo, hi in pieces:
-        where = (f"portname IN ({_quote(names)}) AND date >= '{lo}'"
-                 + ("" if hi is None else f" AND date <= '{hi}'"))
-        n += db.upsert_many(conn, "chokepoints_daily", cols,
-                            _pull("Daily_Chokepoints_Data", where, cols,
-                                  retries=8, waits=INCREMENT_WAITS))
-        conn.commit()
-    return n
+    return _collect_merged(conn, "Daily_Chokepoints_Data", "chokepoints_daily",
+                           "portname", names, cols, cols, since, "海峡")
 
 
 def collect_ports(conn, port_ids, since, merged=False):
@@ -179,25 +188,16 @@ def collect_ports(conn, port_ids, since, merged=False):
     ]
     read_keys = [k for k, _ in field_map]
     db_cols = [c for _, c in field_map]
-    n = 0
     if not merged:
+        n = 0
         for chunk in _chunks(port_ids, 2):
             where = f"portid IN ({_quote(chunk)}) AND date >= '{since}'"
             n += db.upsert_many(conn, "ports_daily", db_cols,
                                 _pull("Daily_Ports_Data", where, read_keys))
             conn.commit()
         return n
-    pieces = _slices(since)
-    if len(pieces) > 1:
-        print(f"[portwatch] 港口窗口 {since} 超 {SLICE_DAYS} 天,升序切 {len(pieces)} 片")
-    for lo, hi in pieces:
-        where = (f"portid IN ({_quote(port_ids)}) AND date >= '{lo}'"
-                 + ("" if hi is None else f" AND date <= '{hi}'"))
-        n += db.upsert_many(conn, "ports_daily", db_cols,
-                            _pull("Daily_Ports_Data", where, read_keys,
-                                  retries=8, waits=INCREMENT_WAITS))
-        conn.commit()
-    return n
+    return _collect_merged(conn, "Daily_Ports_Data", "ports_daily",
+                           "portid", port_ids, read_keys, db_cols, since, "港口")
 
 
 def collect_ports_meta(conn):
@@ -293,7 +293,6 @@ def run(conn, cfg, backfill=False):
 # (2026-11-03 实案:189/193 港缺一周,手动补采 2702 行);幂等 upsert 下重叠
 # 窗无副作用,还能顺带吸收上游对近两周的回溯修订。代价:每日多拉 ~13 天。
 def _overlap_since(date_str, days=12):
-    import datetime
     d = datetime.date.fromisoformat(date_str)
     return max(HISTORY_START,
                (d - datetime.timedelta(days=days)).isoformat())

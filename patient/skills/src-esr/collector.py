@@ -23,15 +23,13 @@ nextMYNetSales/nextMYOutstandingSales(新季预售——春夏淡季观察中国
 是否提前买新季美豆的窗口)。countryCode:5700=中国,9990=未知目的地。
 营销年边界周(9 月初)常见旧作年收官净负值=洗单/结转新作,非异常。
 """
-import html as html_lib
+import html
 import json
 import re
 import time
 import urllib.error
 import urllib.request
 from datetime import date
-
-html = html_lib
 
 from . import db
 
@@ -50,7 +48,7 @@ def _resolve_key(cfg_key):
     env = db.REPO_ROOT / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
-            if line.startswith("FAS_API_KEY=") and line.strip().endswith("=") is False:
+            if line.startswith("FAS_API_KEY="):
                 k = line.split("=", 1)[1].strip()
                 if k:
                     return k, ".env 个人 key"
@@ -186,18 +184,18 @@ def _http(url, retries=3):
 
 def _listing_page(page):
     url = _NEWSROOM + (f"&page={page}" if page > 0 else "")
-    html = _http(url)
+    page_html = _http(url)
     out = []
     for m in re.finditer(
             r'<a href="/newsroom/(export-sales-[a-z0-9-]+)"[^>]*>\s*'
-            r'<h3[^>]*>\s*(.*?)\s*</h3>', html, re.S):
+            r'<h3[^>]*>\s*(.*?)\s*</h3>', page_html, re.S):
         slug, title = m.group(1), re.sub(r"\s+", " ", m.group(2))
         out.append((slug, title))
     # 时间在链接之前:time datetime 与其后最近链接配对
     d = {m.group(2): m.group(1) for m in re.finditer(
         r'<time[^>]*datetime="(\d{4}-\d{2}-\d{2})[^"]*"[^>]*>.{0,400}?'
-        r'<a href="/newsroom/(export-sales-[a-z0-9-]+)"', html, re.S)}
-    return [(slug, d.get(slug), title) for slug, title in out], len(out)
+        r'<a href="/newsroom/(export-sales-[a-z0-9-]+)"', page_html, re.S)}
+    return [(slug, d.get(slug), title) for slug, title in out]
 
 
 def run_daily(conn, cfg, backfill=False):
@@ -207,7 +205,7 @@ def run_daily(conn, cfg, backfill=False):
     known = {r[0] for r in conn.execute("SELECT DISTINCT slug FROM esr_daily")}
     total_new = 0
     for page in range(max_pages):
-        cards, n = _listing_page(page)
+        cards = _listing_page(page)
         if not cards:
             break
         if not backfill and known.issuperset(

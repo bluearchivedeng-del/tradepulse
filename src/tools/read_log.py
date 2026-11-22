@@ -41,7 +41,7 @@ def read_tail_lines(path: Path, max_bytes: int = _TAIL_BYTES) -> list[str]:
     if size <= max_bytes:
         return path.read_text(encoding="utf-8", errors="replace").splitlines()
     with path.open("rb") as f:
-        f.seek(max(0, size - max_bytes), os.SEEK_SET)
+        f.seek(size - max_bytes, os.SEEK_SET)
         chunk = f.read().decode("utf-8", errors="replace")
     lines = chunk.splitlines()
     # 截断处首行可能残缺,丢弃首行保证正则解析完整
@@ -50,13 +50,12 @@ def read_tail_lines(path: Path, max_bytes: int = _TAIL_BYTES) -> list[str]:
 
 def scan(limit: int = 20, path: Path | None = None,
          today_only: bool = False) -> list[dict]:
-    p = path or (config.TP_ROOT / "data" / "logs" / "daily.log")
-    if not p.exists():
+    lines = read_tail_lines(path or config.daily_log())
+    if not lines:
         return []
     today = time.strftime("%Y-%m-%d")
     last: dict[str, dict] = {}
     cur_date: str | None = None
-    lines = read_tail_lines(p)
     for line in lines:
         m = _MARK_RE.search(line)
         if m:

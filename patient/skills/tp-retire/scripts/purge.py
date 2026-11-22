@@ -34,7 +34,6 @@ import re
 import shutil
 import sqlite3
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -55,8 +54,11 @@ def snapshot(db_path):
     tmp = bak / "db-purge-tmp"
     s = sqlite3.connect(db_path)
     d = sqlite3.connect(tmp)
-    s.backup(d)
-    d.close()
+    try:
+        s.backup(d)
+    finally:
+        d.close()
+        s.close()
     with open(tmp, "rb") as fi, gzip.open(dst, "wb") as fo:
         shutil.copyfileobj(fi, fo)
     tmp.unlink()

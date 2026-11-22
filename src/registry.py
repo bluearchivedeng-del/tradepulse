@@ -13,6 +13,7 @@
 (tests/test_registry.py 的 sync 用例)。
 """
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
 
 # —— 派生视图(供 config / run_one / read_log / http_probe / freshness / read_runbook 直接引用)——
 ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
+HOSTS: dict[str, str] = {m: urlparse(u).hostname or "" for m, u in ENDPOINTS.items()}
 NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
 ENTRIES: dict[str, tuple[str, ...]] = {
     c.module: c.entries for c in COLLECTORS if c.entries != ("run",)

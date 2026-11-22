@@ -25,9 +25,8 @@ def _tp():
     tp_root_str = str(config.TP_ROOT)
     if tp_root_str not in sys.path:
         sys.path.insert(0, tp_root_str)
-    if "tp" not in sys.modules or not hasattr(sys.modules.get("tp"), "_SOURCES"):
-        import tp  # noqa: F401
-    return sys.modules["tp"]
+    import tp
+    return tp
 
 
 def known_modules() -> list[str]:
@@ -61,9 +60,8 @@ def docstring(module: str, max_chars: int = 2500) -> str:
 
 def collectors_row(module: str) -> str:
     """速查表(8 行存活采集器)中该模块的一行,格式 `src-xxx(装载名) | ...`。"""
-    p = config.TP_ROOT / "skills" / "tp-collect" / "collectors.md"
     try:
-        text = p.read_text(encoding="utf-8")
+        text = config.collectors_md().read_text(encoding="utf-8")
     except OSError:   # 挂载缺失:优雅降级
         return ""
     for line in text.splitlines():
@@ -94,8 +92,7 @@ def _retired_from_runbook() -> list[str]:
 
     档案首段按『·』分隔,每节取起始拉丁词;context 特判(仅 ONI 腿停,
     模块现役=fgis)。"""
-    p = config.TP_ROOT / "skills" / "tp-collect" / "collectors.md"
-    txt = p.read_text(encoding="utf-8")
+    txt = config.collectors_md().read_text(encoding="utf-8")
     if "## 停采档案" not in txt:
         return []
     seg = txt.split("## 停采档案", 1)[1]

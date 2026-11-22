@@ -24,11 +24,9 @@ _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 def collect() -> dict[str, str]:
     """现役表最新值(kernel.table_freshness,只读连接)。"""
-    import sqlite3
-
+    from .query_db import ro_connect
     from .read_runbook import _tp
-    db = config.TP_ROOT / "data" / "trade_pulse.db"
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = ro_connect(config.live_db())
     try:
         tp = _tp()
         return {t: info["latest"] for t, info in tp.db.table_freshness(conn).items()}
@@ -38,12 +36,10 @@ def collect() -> dict[str, str]:
 
 def _parse_date(latest: str) -> _dt.date | None:
     s = latest.strip()
-    for fmt, ln in (("%Y-%m-%d", 10), ("%Y-%m-%dT%H:%M", 16),
-                    ("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16)):
-        try:
-            return _dt.datetime.strptime(s[:ln], fmt).date()
-        except ValueError:
-            continue
+    try:
+        return _dt.datetime.strptime(s[:10], "%Y-%m-%d").date()
+    except ValueError:
+        pass
     m = _MONTH_RE.match(s)
     if m:   # 月度键:按月首日起算(容忍窗覆盖整月节奏)
         return _dt.date(int(m.group(1)), int(m.group(2)), 1)
@@ -77,11 +73,12 @@ def chain_alive() -> tuple[bool, str]:
     判例原文:当日 daily.log 无该行 = crontab/@reboot 都没跑(断链)。
     加固:若标记行自带 ===== YYYY-MM-DD 日期戳,则同时校验日期==今日,
     防止昨日标记残留+今日文件被 touch 产生假阳性;无日期戳的简写行仍以 mtime 锚定。"""
-    p = config.TP_ROOT / "data" / "logs" / "daily.log"
+    p = config.daily_log()
     if not p.exists():
         return False, "daily.log 不存在"
-    today_str = _dt.date.today().isoformat()
-    mtime_today = _dt.date.fromtimestamp(p.stat().st_mtime) == _dt.date.today()
+    today = _dt.date.today()
+    today_str = today.isoformat()
+    mtime_today = _dt.date.fromtimestamp(p.stat().st_mtime) == today
     tail = read_tail_lines(p, max_bytes=65536)[-100:]
     marked = False
     for line in tail:
@@ -96,13 +93,17 @@ def chain_alive() -> tuple[bool, str]:
                    f"尾部{'含' if marked else '无'}开始标记")
 
 
+def age_text(finding: dict) -> str:
+    """超龄发现的距今天数文案(哨兵事件与 cli watchdog 共用)。"""
+    return f"{finding['age']} 天" if finding["age"] is not None else "无数据"
+
+
 def watchdog_incidents(today: _dt.date | None = None) -> list[dict]:
     """哨兵发现 → 诊断图事件(data_quality 型,与内洞判例同通道)。"""
     incidents = []
     for f in evaluate(collect(), today):
-        age = f"{f['age']} 天" if f["age"] is not None else "无数据"
         incidents.append({
             "module": f["module"], "kind": "data_quality", "source": "watchdog",
             "error": f"新鲜度哨兵:{f['table']} 最新 {f['latest']}"
-                     f"(距今 {age},容忍 ≤{f['max_age']} 天)"})
+                     f"(距今 {age_text(f)},容忍 ≤{f['max_age']} 天)"})
     return incidents

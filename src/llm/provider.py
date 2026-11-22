@@ -69,51 +69,52 @@ def call_openai_json(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": render_sections(payload)},
     ]
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}"}
     last_err = ""
-    for attempt in range(max_retries):
-        try:
-            resp = httpx.post(
-                f"{base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "response_format": {"type": "json_object"},
-                    "messages": messages,
-                },
-                timeout=timeout,
-            )
-            resp.raise_for_status()
-        except httpx.HTTPError as e:
-            last_err = f"{type(e).__name__}: {e}"
-            if attempt + 1 < max_retries:
-                time.sleep(1.5 * (attempt + 1))
-            continue
+    with httpx.Client(timeout=timeout) as client:
+        for attempt in range(max_retries):
+            try:
+                resp = client.post(
+                    endpoint,
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "response_format": {"type": "json_object"},
+                        "messages": messages,
+                    },
+                )
+                resp.raise_for_status()
+            except httpx.HTTPError as e:
+                last_err = f"{type(e).__name__}: {e}"
+                if attempt + 1 < max_retries:
+                    time.sleep(1.5 * (attempt + 1))
+                continue
 
-        body = resp.json()
-        u = body.get("usage") or {}
-        usage["prompt_tokens"] += u.get("prompt_tokens", 0)
-        usage["completion_tokens"] += u.get("completion_tokens", 0)
-        usage["total_tokens"] += u.get("total_tokens", 0)
-        usage["calls"] += 1
+            body = resp.json()
+            u = body.get("usage") or {}
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                usage[k] += u.get(k, 0)
+            usage["calls"] += 1
 
-        raw_content = ""
-        try:
-            raw_content = body["choices"][0]["message"]["content"]
-            out = json.loads(raw_content)
-            err = validator(out)
-            if not err:
-                return out
-            last_err = err
-        except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as e:
-            last_err = f"{type(e).__name__}: {e}"
+            raw_content = ""
+            try:
+                raw_content = body["choices"][0]["message"]["content"]
+                out = json.loads(raw_content)
+                err = validator(out)
+                if not err:
+                    return out
+                last_err = err
+            except (KeyError, IndexError, TypeError, ValueError) as e:   # ValueError 含 JSONDecodeError
+                last_err = f"{type(e).__name__}: {e}"
 
-        # 自愈重试:把上一轮非法输出和具体校验错误反馈给模型,引导下一轮修正
-        if raw_content:
-            messages.append({"role": "assistant", "content": raw_content})
-            messages.append({
-                "role": "user",
-                "content": f"上一轮输出未通过格式校验({last_err}),请严格按 JSON 契约修正后重新输出。",
-            })
+            # 自愈重试:把上一轮非法输出和具体校验错误反馈给模型,引导下一轮修正
+            if raw_content:
+                messages.append({"role": "assistant", "content": raw_content})
+                messages.append({
+                    "role": "user",
+                    "content": f"上一轮输出未通过格式校验({last_err}),请严格按 JSON 契约修正后重新输出。",
+                })
 
     raise RuntimeError(f"{label} 连续 {max_retries} 次输出不合法({last_err})")
 

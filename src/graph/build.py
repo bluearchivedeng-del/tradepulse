@@ -1,10 +1,10 @@
-"""建图:线性主干 + 两个条件边(入口合法性、取证预算闸)+ SQLite checkpointer。
+"""建图:线性主干 + 三个条件边(入口合法性、取证预算闸、护栏打回重写)+ SQLite checkpointer。
 
 图形状:
-  START → ingest →(合法?)reproduce → classify → investigate
-                       ↓不合法                    ↓(unknown 且有预算 → 循环)
-                     report ←——————— propose ←———┘
-                                        ↑ 护栏否决只影响 verdict,不改变拓扑
+  START → ingest →(合法?)step_reproduce → classify → investigate
+                       ↓不合法                         ↓(unknown 且有预算 → 循环)
+                  step_report ←——————— propose ←———————┘
+                                          ↕(命中红线且预算未尽 → 打回重写)
 
 checkpointer:LangGraph 状态持久化到 scratch/checkpoints.sqlite,thread_id
 = 事件 id——同一线程可断点续跑(v1.5 人审门 interrupt 的前提)。

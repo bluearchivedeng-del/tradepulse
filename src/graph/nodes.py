@@ -162,7 +162,8 @@ def make_nodes(llm=None):
 
     def report(state):
         inc = state["incident"]
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = time.localtime()
+        ts = time.strftime("%Y-%m-%d %H:%M:%S", now)
         rep_state = state.get("reproduce")
         if rep_state is None:
             rep_line = "未执行(规则短路:ingest 阶段已定论)"
@@ -202,7 +203,7 @@ def make_nodes(llm=None):
         if not incident_store.is_replay_incident(inc):
             try:
                 config.ensure_dirs()
-                path = config.reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}-{inc.get('module')}.md"
+                path = config.reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S', now)}-{inc.get('module')}.md"
                 path.write_text(text, encoding="utf-8")
                 report_path = path
             except OSError:
