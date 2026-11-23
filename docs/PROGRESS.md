@@ -61,14 +61,39 @@
   核对存在;devcontainer 基础镜像 tag 的 manifest 存在;
 - **`make test`**:unit 70 + 回放 10/10;
 - **文档**:README 新增「在 GitHub 上运行」并更正手动档一句、DESIGN §17
-  记档、AGENTS 运行段与密钥位、DEVELOPMENT 目录树/§1.8/§3.6。
+  记档、AGENTS 运行段与密钥位、DEVELOPMENT 目录树/§1.8/§3.6;
+- **定时触发暂缓(同日晚二次裁决,用户原话"先不做定时任务,我明天还会在
+  测试,过几天再配 secret 和定时")**:此前推上 main 的 daily.yml 带着
+  `schedule`,次日北京 10:33 即会自动首跑——与用户"定时过几天再配"的预期
+  不符。处理=`on:` 段的 `schedule` 两行注释保留,仅留 workflow_dispatch
+  (网页上禁用整个 workflow 会连手动测试一并挡掉,故不取);恢复 = 取消注释
+  并推送 main。文档同步:README / AGENTS(明示"未经用户不要取消注释")/
+  DEVELOPMENT / DESIGN §17 / 运行手册(现状表、"每次运行会发生什么"、§1
+  状态注、§2 巡检自恢复起适用、§8 起算点)/ TODO 清单重写。随本次修订
+  一并提交推送,**须在次日 10:33 前到达 GitHub**;
+- **收尾(用户令"剩下的内容写一个文档,明天再做")**:新增
+  `docs/GITHUB-DAILY-TODO.md`——一次性清单:现状表、明天唯一一件事(手动
+  触发 → 交助手核对 → 四项待验证)、过几天两件事(配 secret / 恢复定时)、
+  不要做的事、待用户定的三件事,以及**给下一会话的交接说明**(已验证 /
+  未验证清单、未经用户明示不恢复定时、不自行触发运行、本机 gh 须带代理、
+  命令)。运行手册头部加了指向它的入口;
 
 **待办(本节新增)**
 - [x] **播种**(2026-11-23 17:49 已完成,见上);
-- [ ] **用户操作(剩余三件)**:仓库 Actions secret `FAS_API_KEY`(可选
-      `DEEPSEEK_API_KEY`),Codespaces secrets 同名一份;提交并推送(先看
-      `git status`,FRO 退役改动会一并入库);Actions 页手动 Run workflow
-      跑首轮——**至今仍未在 GitHub 上运行过**;
+- [x] **提交并推送(2026-11-23 18:07,用户令)**:拆成两个提交——`81ebd4b`
+      (用户的 FRO 退役/新浪运价源工作)、`fa5d471`(本次 GitHub 改动)。两个
+      文档里双方改动交叠(PROGRESS 顶部相邻插入,是同一个 diff 块),第一个
+      提交用"工作区文件剥去本节内容"的版本直接写入暂存区,工作区不动,事后
+      核对暂存版本零本节关键词。推送前密钥扫描三项:本机 .env 真实值在待
+      提交内容里原样搜索 0 命中、令牌格式 0、KEY= 后跟具体值 0。推送触发的
+      ci 在 GitHub runner 上通过(fa5d471)——顺带证明 runner 从官方源
+      `pip install -r docker/requirements.txt` 可行(每日档构建步的前提);
+- [ ] **测试期(用户发话再做)**:Actions 页手动 Run workflow 跑首轮并核对
+      ——**每日档至今仍未在 GitHub 上运行过**;
+- [ ] **过几天(用户发话再做)**:配 Actions secret `FAS_API_KEY`(可选
+      `DEEPSEEK_API_KEY`),Codespaces secrets 同名一份;恢复定时触发
+      (取消 daily.yml `schedule` 两行注释并推送 main)——**定时触发现为
+      暂缓状态,不得擅自恢复**;
 - [ ] **Actions 首轮待验**(本机无法验证):各采集腿从美国机房的可达性
       (新浪 freight、Google News 对数据中心 IP 是否 429);runner 上 chown
       后容器可写;buildx + Actions cache 命中;Artifact 下载后 index.html

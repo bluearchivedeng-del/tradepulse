@@ -133,7 +133,7 @@ code journal 现役 3 例:portwatch 参数收紧、**FAS UA 指纹刷新**(看�
 ## 自动化闭环:采集档 daily + 诊断档 agent-day
 
 **开发机为手动档**(2026-11-16 用户裁决:每日开关机,cron 不可靠,四行
-crontab 注释挂起;**定时自 2026-11-23 起由 GitHub Actions 接管**,见下节):
+crontab 注释挂起;**定时权定于移交 GitHub Actions,目前手动测试中**,见下节):
 手动流程
 `make daily`(采集档,collector 容器内跑 patient/tools/daily.sh:九腿采集+
 代理补跑+控制台重生成+备份)→ `make agent-day`(诊断档,扫描采集产出
@@ -164,17 +164,20 @@ crontab 注释挂起;**定时自 2026-11-23 起由 GitHub Actions 接管**,见�
 
 2026-11-23 用户裁决:**定时权移交 GitHub Actions**(本地 crontab 四行继续
 挂起,作回退)。同一套 compose 栈原样跑在两个 GitHub 环境里,分工如下。
-当前为**私有试点期**(用户裁决"先跑通再开源"),控制台经 Artifact 下载。
+当前为**私有试点期**(用户裁决"先跑通再开源"),控制台经 Artifact 下载;
+**定时触发暂缓**(同日晚裁决:先手动测试几天,再配 secret 与定时)——
+`daily.yml` 的 `schedule` 段注释着,目前只有手动触发。
 
 | | GitHub Actions | Codespace |
 |---|---|---|
-| 用途 | 每天自动跑采集档 + 诊断档 | 交互开发/调试,`make` 命令与本机等价 |
+| 用途 | 跑采集档 + 诊断档(现为手动触发,定时暂缓) | 交互开发/调试,`make` 命令与本机等价 |
 | 生命周期 | 每个 job 一台全新 VM,跑完即焚 | 磁盘保留,闲置 30 分钟自动停机 |
 | 状态 | 生产库/诊断史/控制台归档存 Release 资产 | 首次启动自动拉最新快照 |
 | Docker | runner 自带 | devcontainer 加 docker-in-docker |
 
-**每日档**([.github/workflows/daily.yml](.github/workflows/daily.yml),
-cron `33 2 * * *` UTC = 北京 10:33,亦可手动触发)在一个 job 里顺序跑:
+**每日档**([.github/workflows/daily.yml](.github/workflows/daily.yml))在
+一个 job 里顺序跑,每次运行的流程相同(计划时刻 cron `33 2 * * *` UTC =
+北京 10:33;恢复定时 = 取消 `schedule` 段的注释并推送 main):
 构建镜像(缓存走 Actions cache,不推 GHCR)→ 写入配置(直连形态)→
 `scripts/snapshot.sh restore`(拉最新快照)→ 修正属主 → `make daily` →
 `make agent-day` → `scripts/snapshot.sh publish`(当日快照回传)→ 上传
@@ -210,9 +213,9 @@ secrets(`DEEPSEEK_API_KEY`/`TPA_CODE_API_KEY`/`FAS_API_KEY`)存在则同步进
 (配了诊断档即用真模型;不配=mock 规则剧本,与本机不填 key 时一致);
 Codespaces 侧同名另配,可再加 `TPA_CODE_API_KEY`。
 
-**首次启用三步**:① 本机 `gh auth login` 后 `make publish-db` 播种首个快照;
-② 提交并推送(`schedule` 只在默认分支生效);③ Actions 页手动 Run workflow
-跑首轮,逐项核对日志。
+**启用步骤**:① 播种首个快照(已完成);② 提交并推送(已完成);
+③ Actions 页手动 Run workflow 测试,逐项核对日志;④ 配好 secret 后恢复
+`daily.yml` 的 `schedule` 段并推送 main,定时生效(`schedule` 只在默认分支生效)。
 
 **云端与开发机的三点差异**:① Actions runner 用户 uid 是 1001,而 compose
 容器用户固定 `1000:1000`——workflow 在跑之前把容器要写的目录 chown 给 1000

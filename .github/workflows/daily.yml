@@ -1,6 +1,7 @@
 # 每日档:采集 + 诊断在一次性 runner 上顺序跑(2026-11-23 用户裁决:定时权移交
 # GitHub Actions,本地 crontab 继续挂起作回退;私有试点期控制台走 Artifact 下载,
-# Pages 部署留到开源当天再加)。设计要点:
+# Pages 部署留到开源当天再加)。**当前只有手动触发**,定时触发暂缓,见下方 on: 段。
+# 设计要点:
 #   - runner 用完即焚:生产库/诊断史/控制台归档经 Release「snapshots」存取
 #     (scripts/snapshot.sh);首次播种 = 本机 make publish-db
 #   - agent-day 读当日 daily.log 与生产库 → 必须紧跟 make daily,同一 job
@@ -10,9 +11,11 @@
 #     make daily 只引用 tp-agent:latest 不触发构建,故先 build
 name: daily
 on:
-  schedule:
-    - cron: "33 2 * * *"     # UTC 02:33 = 北京 10:33(沿用本地 10:30 档,避开整点高峰)
-  workflow_dispatch:          # 手动触发:首跑验证 / 补跑
+  # ⚠ 定时触发暂缓(2026-11-23 晚用户裁决:先手动测试几天,过几天再配 secret 与定时)。
+  #   恢复每日自动运行 = 取消下面两行注释并推送到 main(schedule 只在默认分支生效):
+  # schedule:
+  #   - cron: "33 2 * * *"   # UTC 02:33 = 北京 10:33(沿用本地 10:30 档,避开整点高峰)
+  workflow_dispatch:          # 手动触发:测试 / 首跑验证 / 补跑
 
 permissions:
   contents: write             # 仅发布 Release 资产需要

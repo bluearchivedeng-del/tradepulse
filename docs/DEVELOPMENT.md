@@ -81,7 +81,7 @@ tp-agent/
 ├── docker/{Dockerfile,requirements.txt}               # 镜像与依赖(刻意无 langchain)
 ├── .github/workflows/{ci.yml,daily.yml}                # CI:单测层 / Actions 每日档(采集+诊断,DESIGN §17)
 ├── scripts/snapshot.sh  .devcontainer/                 # 快照存取(Release 持久层)/ Codespace 开发环境
-├── docs/            6 件                               # DESIGN/PROGRESS/STRUCTURE/MCP 手册/GitHub 运行手册/本文
+├── docs/            7 件                               # DESIGN/PROGRESS/STRUCTURE/MCP 手册/GitHub 运行手册/本文 + 临时待办清单
 ├── src/            36 件 .py
 │   ├── config.py registry.py cli.py tracing.py __init__.py  # 配置/采集器注册表(单一事实源)/CLI/Langfuse 埋点
 │   ├── llm/        7 件  ~430 行                      # 模型接入层(工厂+公共重试引擎/mock/journal/deepseek/校验/枚举)
@@ -552,7 +552,9 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   (需真实数据),分工写在注释里。
 - **`.github/workflows/daily.yml`**——Actions 每日档(2026-11-23,DESIGN §17
   「定时权移交」):单 job 顺序跑采集档→诊断档,状态经 Release「snapshots」
-  存取;cron `33 2 * * *` UTC + workflow_dispatch。四个坑都写在文件头注释:
+  存取;触发器现为仅 workflow_dispatch——`schedule` 段按用户裁决注释暂缓
+  (2026-11-23 晚:先手动测试几天,再配 secret 与定时;计划时刻 cron
+  `33 2 * * *` UTC)。四个坑都写在文件头注释:
   先 build(collector 只引用 `tp-agent:latest`)、`.env` 置直连形态、runner
   uid 1001 → chown 1000(恢复出的 incidents.db 也要,诊断档要读写它)、
   发布步 `if: always()`(诊断档失败也保住当天的库)。secret:`FAS_API_KEY`

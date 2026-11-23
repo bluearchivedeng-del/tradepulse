@@ -35,11 +35,14 @@ make restore-db     # 从 Release「snapshots」拉最新数据库快照(新机/
 make publish-db     # 本机当日快照上传到 Release(首次播种/以本机血缘对齐 CI;需 gh)
 ```
 
-**定时已由 GitHub Actions 接管**(2026-11-23):`.github/workflows/daily.yml`
-每日 10:33(北京)在 GitHub 上顺序跑 `make daily` → `make agent-day`,状态存
-Release「snapshots」;本地 crontab 四行继续挂起作回退。Codespace 开发环境
-见 `.devcontainer/`。本地 `make daily` 仍可手动跑——与 CI 是两条独立血缘,
-以本机为准时 `make publish-db` 覆盖当日快照。详见 README「在 GitHub 上运行」。
+**每日档已上 GitHub Actions,定时触发暂缓**(2026-11-23):
+`.github/workflows/daily.yml` 在 GitHub 上顺序跑 `make daily` →
+`make agent-day`,状态存 Release「snapshots」。用户裁决先手动测试几天,再配
+secret 与定时——`schedule` 段目前注释着,**未经用户明示不要取消注释**
+(恢复方式见该文件 `on:` 段)。本地 crontab 四行继续挂起作回退。Codespace
+开发环境见 `.devcontainer/`。本地 `make daily` 仍可手动跑——与 CI 是两条
+独立血缘,以本机为准时 `make publish-db` 覆盖当日快照。详见 README「在
+GitHub 上运行」与 `docs/GITHUB-DAILY-TODO.md`。
 
 ## 不可违反的约定
 
