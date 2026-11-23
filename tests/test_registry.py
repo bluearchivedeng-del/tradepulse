@@ -8,7 +8,7 @@ from src.tools import freshness, http_probe, read_log, read_runbook, run_one
 
 
 def test_registry_views_match_consumer_exports():
-    assert config.NEED_PROXY == registry.NEED_PROXY == {"newswatch", "market", "ukrbonds"}
+    assert config.NEED_PROXY == registry.NEED_PROXY == {"newswatch", "ukrbonds"}
     assert http_probe.ENDPOINTS == registry.ENDPOINTS
     assert run_one.ENTRIES == registry.ENTRIES
     assert read_log._LEG_ALIAS == registry.LEG_ALIASES
@@ -28,7 +28,7 @@ def test_known_modules_and_skill_view_mount_free():
     # 不规则目录显式声明,其余按 src-{module} 约定派生
     assert registry.SKILL_FILE["context"] == "src-fgis/collector.py"
     assert registry.SKILL_FILE["exportsales"] == "src-esr/collector.py"
-    assert registry.SKILL_FILE["market"] == "src-bdry/collector.py"
+    assert registry.SKILL_FILE["freight"] == "src-freight/collector.py"
     assert registry.SKILL_FILE["portwatch"] == "src-portwatch/collector.py"
 
 

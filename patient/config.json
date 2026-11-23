@@ -1009,14 +1009,32 @@
       "2036": 138005071
     }
   },
-  "market": {
-    "quotes": [
+  "freight": {
+    "indices": [
       {
-        "table": "grain_daily",
-        "series_id": "FRO",
-        "yahoo": "FRO",
-        "unit": "usd",
-        "name": "原油轮运价代理 FRO(Frontline 股价,各海峡油轮失真判定腿;BDRY 干散腿 2026-11-10 退役、2026-11-12 序列清库;2026-11-20 平价腿 5 符号随面板撤下停采清库,复活=data/backup/retire-pricelegs-*.tar.gz)"
+        "index_id": "BDTI",
+        "col": "油轮运价指数原油运价指数BDTI",
+        "name": "原油轮运价指数 BDTI(波罗的海原油即期运价加权;§一 与海峡油轮 AIS 并读的运价对照)"
+      },
+      {
+        "index_id": "BCTI",
+        "col": "油轮运价指数成品油运价指数BCTI",
+        "name": "成品油轮运价指数 BCTI(汽油/柴油等白油即期运价)"
+      },
+      {
+        "index_id": "BCI",
+        "col": "波罗的海好望角型船运价指数BCI",
+        "name": "好望角型干散船运价指数 BCI(铁矿煤炭为主,兼粮食)"
+      },
+      {
+        "index_id": "BSI",
+        "col": "波罗的海超级大灵便型船BSI指数",
+        "name": "超灵便型干散船运价指数 BSI(粮食海运主力船型之一)"
+      },
+      {
+        "index_id": "BDI",
+        "col": "波罗的海综合运价指数BDI",
+        "name": "干散货综合运价指数 BDI(全船型加权;粮价运价研判优先 BSI/BCI,BDI 含铁矿权重大)"
       }
     ]
   },

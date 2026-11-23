@@ -23,7 +23,7 @@ _SOURCES = {
     "context":     "src-fgis/collector.py",
     "exportsales": "src-esr/collector.py",
     "ukrbonds":    "src-ukrbonds/collector.py",
-    "market":      "src-bdry/collector.py",
+    "freight":     "src-freight/collector.py",
     "newswatch":   "src-newswatch/collector.py",
     "indicators":  "tp-console/indicators.py",
     "charts":      "tp-console/charts.py",

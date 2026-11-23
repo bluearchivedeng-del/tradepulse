@@ -28,12 +28,17 @@
                       及以后置尾=正式排列
                       (2026-10-29 用户裁决:专题置尾优于层分组插入中段,勿再归位)
   data/*.csv          原始数据完整导出(不截时钟,保持原始)
-  charts/*.svg        每序列一张图,共 144 张,命名={节区码}_{主体}[_变体]:
-                      §一海峡 cp_*(8 海峡×3 船型×全史+近窗)48 / §二中国
+  charts/*.svg        每序列一张图,共 154 张,命名={节区码}_{主体}[_变体]:
+                      §一海峡 cp_*(8 海峡×3 船型×全史+近窗)48 + 航贸运价
+                      fr_*(5 指数×2019 起+近窗,2026-11-22 接入即日二轮
+                      裁决图窗 2019 对齐海峡 AIS 基期:油轮 BDTI/
+                      BCTI 与海峡 AIS 并读做真伪鉴别,干散 BSI/BCI/BDI 补
+                      粮食船型运价维度;CSV 导出仍全史)10 / §二中国
                       区域 cn_* 20 / §三物量 tn_*(34 序列×全史+近窗)68 /
                       §五 esr_* 4+fgis_* 2 / §七乌债 ukr_bond_{full,6m}
                       (§六平价 par_* 与出口流量图 2026-11-20 当日接入又
-                      随面板撤下移除,沿革见 docs PROGRESS/DESIGN §18)
+                      随面板撤下移除,沿革见 docs PROGRESS/DESIGN §18;
+                      FRO 股价代理 2026-11-22 退役,失真判定层撤销)
                       (2026-11-12 产物归一:乌债图随控制台自有图同目录,
                       reports/ 周报时代目录退役;-d 日频后缀随周频腿去除)
 时钟(2026-11-03 用户裁决,修正 v0.3.21 统一时钟):验证层(一/二/四,
@@ -210,7 +215,7 @@ def _delta_section(conn):
     head = ("<section style='margin:14px 0;padding:10px 12px;"
             "background:#f0fdf4;border-left:4px solid #16a34a'>"
             "<h3 style='margin:0 0 6px'>〇、本次运行动态(相对上次备份 {})"
-            "</h3><p class='note' style='margin:4px 0'>只列有变化的章节,"
+            "</h3><p class='note' style='margin:4px 0'>只列变动的节与数据,"
             "请至对应节阅读。</p>")
     if not cands:
         return head.format("—") + \
@@ -222,22 +227,26 @@ def _delta_section(conn):
         return cur.execute(
             f"SELECT COUNT(*), IFNULL(MAX({dcol}),'') FROM {table}").fetchone()
 
-    # (表, 日期列, 页面名)——章节归属以§八生成时钟的"消费节区"为准
-    # (FRO 虽落 grain_daily 表,消费方=§一 油轮失真判定;wto_monthly
-    #  表名带 WTO 但内容是 TradeNow 国别物量)
+    # (表, 日期列, 节数, 节全名, 数据名)——章节归属以§八生成时钟的
+    # "消费节区"为准(wto_monthly 表名带 WTO 但内容是 TradeNow 国别物量);
+    # 渲染为"第{节}节({节全名})的{数据名}"(2026-11-22 用户裁决:直述式
+    # 标签;grain_daily.FRO 行已随 FRO 退役撤出,运价=freight_daily)
     TABLES = [
-        ("chokepoints_daily", "date", "一·海峡 AIS"),
-        ("ports_daily", "date", "二·中国港口"),
-        ("wto_monthly", "date", "三·国别物量"),
-        ("grain_daily", "date", "一·油轮运价 FRO"),
-        ("news_event", "published", "七·事件守望"),
-        ("psd_annual", "marketing_year", "六·PSD 年度"),
-        ("psd_vintage", "snapshot_date", "六·PSD 快照"),
-        ("circular_issue", "published", "六·官方报告期"),
-        ("fgis_weekly", "week_end", "五·FGIS 周检"),
-        ("esr_weekly", "week_end", "五·ESR 周度"),
-        ("esr_daily", "published", "五·ESR 日度"),
-        ("bond_daily", "date", "七·乌主权债"),
+        ("chokepoints_daily", "date", "一", "海峡日度通行", "海峡 AIS 通行"),
+        ("ports_daily", "date", "二", "中国港口地域观察", "港口挂靠吞吐"),
+        ("wto_monthly", "date", "三", "国别月度物量", "TradeNow 国别物量"),
+        ("freight_daily", "date", "一", "海峡日度通行", "航贸运价指数"),
+        ("news_event", "published", "七", "事件守望与乌主权债", "新闻事件"),
+        ("psd_annual", "marketing_year", "六", "全球粮食供需与库存时钟",
+         "PSD 年度数据"),
+        ("psd_vintage", "snapshot_date", "六", "全球粮食供需与库存时钟",
+         "PSD 快照"),
+        ("circular_issue", "published", "六", "全球粮食供需与库存时钟",
+         "官方报告 circular"),
+        ("fgis_weekly", "week_end", "五", "对华粮食装船", "FGIS 出口检验"),
+        ("esr_weekly", "week_end", "五", "对华粮食装船", "ESR 周度签约"),
+        ("esr_daily", "published", "五", "对华粮食装船", "ESR 日度大单"),
+        ("bond_daily", "date", "七", "事件守望与乌主权债", "乌主权债收盘价"),
     ]
 
     import gzip as _gz
@@ -252,19 +261,20 @@ def _delta_section(conn):
         conn.execute(f"ATTACH DATABASE '{tmp.name}' AS oldv")
         attached = True
 
-        # 2026-11-22 用户裁决二轮:只列有变化的章节名,行数/最新等数字
-        # 一律不进〇节,细节留给对应章节正文。
+        # 2026-11-22 用户裁决二轮:只列有变化的章节,行数/最新等数字
+        # 一律不进〇节,细节留给对应章节正文;三轮改直述式标签
+        # ("第X节(节全名)的XX数据")方便直接定位阅读。
         changed = []
-        for t, dcol, label in TABLES:
+        for t, dcol, sec, sec_name, data in TABLES:
             new = _snap(t, dcol)
             try:
                 old = _snap(f"oldv.{t}", dcol)
             except _sq.OperationalError:      # 老备份尚无该表
                 old = (0, "")
             if new != old:
-                changed.append(label)
+                changed.append((sec, sec_name, data))
         out = [head.format(base_day)]
-        if "六·PSD 快照" in changed:
+        if any(d == "PSD 快照" for _, _, d in changed):
             try:
                 n_upd = cur.execute(
                     "SELECT COUNT(*) FROM psd_vintage a "
@@ -277,14 +287,15 @@ def _delta_section(conn):
                     "   AND b.snapshot_date="
                     "  (SELECT MAX(snapshot_date) FROM oldv.psd_vintage)"
                     "   AND a.value IS NOT b.value").fetchone()[0]
-                changed[changed.index("六·PSD 快照")] = (
-                    "六·PSD 快照(零修订)" if n_upd == 0 else
-                    f"六·PSD 快照(改数 {n_upd} 处)")
+                note = ("零修订" if n_upd == 0 else f"改数 {n_upd} 处")
+                changed = [(s, n, d + f"({note})" if d == "PSD 快照" else d)
+                           for s, n, d in changed]
             except _sq.OperationalError:
                 pass
         if changed:
-            out.append("<p style='margin:4px 0'>本次有更新:"
-                       + "、".join(f"<b>{c}</b>" for c in changed)
+            out.append("<p style='margin:4px 0'>本次变动:"
+                       + "、".join(f"<b>第{sec}节({name})的{data}</b>"
+                                   for sec, name, data in changed)
                        + "</p>")
         else:
             out.append("<p style='margin:4px 0'>各节均无数据变化。</p>")
@@ -446,21 +457,9 @@ def build(conn, cfg):
             ".s6-pbar i.low{background:#ef4444}.s6-pbar i.high{background:#16a34a}"
             ".s6-flex{display:flex;align-items:center;"
             "justify-content:space-between;gap:8px}"
-            # §六 组件(2026-11-05 Claude 评审重构:L0 横幅/L1 矩阵/Δ微柱/
-            # 火花线;正常格静默,仅红/橙点亮)
-            ".s7-banner{display:flex;justify-content:space-between;"
-            "align-items:center;flex-wrap:wrap;gap:8px;background:#f8fafc;"
-            "border-left:4px solid #dc2626;border-radius:6px;"
-            "padding:8px 12px;margin:10px 0}"
-            ".s7-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}"
-            ".s7-chip{display:inline-flex;align-items:center;gap:4px;"
-            "padding:2px 8px;border-radius:4px;font-size:.85em;font-weight:600;"
-            "line-height:1.3}"
-            ".s7-chip-red{background:#fef2f2;color:#991b1b;"
-            "border:1px solid #fecaca}"
-            ".s7-chip-org{background:#fffbeb;color:#92400e;"
-            "border:1px solid #fde68a}"
-            ".s7-cmeta{font-weight:400;opacity:.85}"
+            # §六 组件(2026-11-05 Claude 评审重构:L1 矩阵/Δ微柱/火花线;
+            # 正常格静默,仅红/橙点亮。L0 缓冲异常雷达横幅 2026-11-22 用户
+            # 裁决删除——红/橙告警矩阵格已点亮可见,git 可考)
             ".s7-wrap{overflow-x:auto}"
             "table.s7{border-collapse:separate;border-spacing:3px;"
             "font-size:.88em;min-width:800px;table-layout:fixed;margin:8px 0}"
@@ -515,10 +514,6 @@ def build(conn, cfg):
             # 雷达待决新增胶囊(格内待决胶囊同日按用户裁决移除,样式随之清除)
             "table.s7 th:first-child,table.s7 td.s7-cty{position:sticky;"
             "left:0;z-index:2}"
-            ".s7-chip-pend{background:#fff5f5;color:#991b1b;"
-            "border:1.5px dashed #dc2626}"
-            ".s7-chip-pend-org{background:#fffbeb;color:#92400e;"
-            "border:1.5px dashed #d97706}"
             "</style></head><body>"
             "<h1>贸易现实控制台</h1>",
             f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>"]
@@ -554,8 +549,8 @@ def build(conn, cfg):
             ("circular_issue", "*", "circular_issue.csv", "",
              " ORDER BY series, published"),
             ("news_event", "*", "news_events.csv", "", " ORDER BY eventid"),
-            ("grain_daily", "*", "grain_daily.csv", "",
-             " ORDER BY series_id, date")]:
+            ("freight_daily", "*", "freight_daily.csv", "",
+             " ORDER BY index_id, date")]:
         rows = c.execute(f"SELECT {cols} FROM {table}{wcond}{order}").fetchall()
         colnames = [d[0] for d in c.description]
         with open(DATA / fname, "w", newline="", encoding="utf-8") as f:
@@ -565,26 +560,10 @@ def build(conn, cfg):
         html.append(f"<!-- {fname}: {len(rows)} 行 -->")
 
     # ============ 一、海峡 ============
-    # AIS 失真判定(2026-11-10 用户裁决三连收束):只看各海峡的油轮序列——
-    # 通行分位 <10 × 运价代理 FRO 分位 >90 挂旗,旗文案直给猜测(主=货仍以
-    # 高费用流动+读数失真,次=真断航抢运力),不引交叉验证;干散货/集装箱
-    # 不做失真判定(用户不感兴趣),BDRY 干散腿随之退役(序列已清库 2026-11-12,复活=
-    # config 加回 quote+report 恢复 _dry_proxy_pct)。FRO 缺位/距令 >7 天
-    # 直接展示运价腿不可用、失真判定暂停(2026-11-12 用户裁决:撤销冻结
-    # BDTI 回退并清库 freight_daily——东财禁源数据不再保留,复活公式=
-    # 附录 B);BWET 弃用判例见 report._tanker_proxy_pct docstring。
-    tnk_pct, tnk_date = _report._tanker_proxy_pct(conn)
-    tnk_fresh = (tnk_date is not None
-                 and (today - _dtm.date.fromisoformat(tnk_date)).days <= 7)
-    if tnk_fresh:
-        _distort_note = ("<b>AIS 可能失真判定仅对油轮</b>:油轮通行分位 <10"
-                    f"(窗口 {_report._IMF_START} 至 {cp_edge})× 运价代理"
-                    f"分位 >90(FRO 原油轮船东股价,窗口 {_report._IMF_START}"
-                    f" 至 {tnk_date})即挂旗。</p>")
-    else:
-        _distort_note = ("⚠️ 油轮失真判定的运价腿不可用(FRO 未就绪),失真判定"
-                    "暂停——FRO 采集恢复后自动重启。</p>")
-    distort = {}
+    # AIS 失真自动判定已于 2026-11-22 用户裁决撤销(通行分位×运价代理分位
+    # 挂旗的规则层退役,FRO 股价代理随之退役、grain_daily 清库):海峡 AIS
+    # 图与下方「航贸运价参考」子区并读,真伪鉴别交给读者——通行塌而运价
+    # 平≈遥测失真,通行塌而运价极端≈真实断流(方法论沿革 git 可考)。
     tanker_cache = {}
     for cp in cfg["chokepoints"]:
         rows0 = c.execute("SELECT date, n_tanker FROM chokepoints_daily "
@@ -592,36 +571,13 @@ def build(conn, cfg):
                           (cp["name"],)).fetchall()
         st0 = indicators.stats(rows0)
         tanker_cache[cp["name"]] = (rows0, st0)
-        pct = st0.get("pct")
-        # 失真判定=各海峡油轮序列 × 油运价代理(2026-11-10 用户裁决:
-        # 只看油轮、且对所有海峡);干散货/集装箱不做
-        fp, leg = ((tnk_pct, "FRO") if (tnk_fresh and tnk_pct is not None)
-                   else (None, None))
-        fr_fired = (pct is not None and pct < 10
-                    and fp is not None and fp > 90)
-        distort[cp["name"]] = (fr_fired, pct, fp, leg)
-    # 开场白 + 失真旗分行清单(2026-11-10 用户裁决:旗从海峡灯行撤下,
-    # 移到开场文字下方逐行列"XX海峡 油轮 AIS可能失真"——点名海峡+船型,
-    # 不挂组头防整海峡失真误读)
     # 数据集名(图层名)只在 docs/接口复现手册.md 展示(§〇 撤出页面,2026-11-12)
-    html.append("<h2>一、海峡日度通行</h2>" + _distort_note)
-    _fired = [cp["label"] for cp in cfg["chokepoints"]
-              if distort[cp["name"]][0]]
-    if _fired:
-        html.append("<p class='warnline'>"
-                    + "<br>".join(f"⚠️ {lb} 油轮 AIS可能失真" for lb in _fired)
-                    + "</p>")
+    html.append("<h2>一、海峡日度通行</h2>"
+                "<p class='note'>通行读数与下方航贸运价并读:通行塌而运价"
+                "平稳≈AIS 遥测失真;通行塌而运价极端高≈真实断流/绕行。</p>")
     html.append("<p class='note'>数据来源:IMF PortWatch。</p>"
                 f"<p class='note'>数据窗口:{cp_min} 至 {cp_edge}。</p>")
     for cp in cfg["chokepoints"]:
-        fired, pct, fp, leg = distort[cp["name"]]
-        warn = ""
-        if fired:
-            warn = (f"<b style='color:#dc2626'>⚠️ AIS 可能失真:</b>通行分位仅 "
-                    f"{pct:.0f}% 而运价代理({leg})分位 {fp:.0f}%——运价高企"
-                    "说明市场仍在高价成交,<b>货大概率仍在流动(费用高),"
-                    "通行读数自身失真</b>(船舶关应答器/暗船队,或上游漏计);"
-                    "次要可能:真断航初期抢运力。该读数不可作贸易量依据 ｜ ")
         chips, figs = [], []
         for metric, cn in [("n_tanker", "油轮"), ("n_dry_bulk", "干散货"),
                            ("n_container", "集装箱")]:
@@ -633,18 +589,11 @@ def build(conn, cfg):
                                  (cp["name"],)).fetchall()
                 st = indicators.stats(rows)
             chips.append(f"{cn} {st.get('status', '')}")
-            # 失真旗只标注油轮序列(2026-11-10 用户裁决:挂海峡名会让读者
-            # 以为整海峡失真;判定本就只算油轮,旗与警示文案跟船型走)
             note = _stats_note(unit=" 艘/日", st=st)
             t = f"{cp['label']} · {cn}通行"
-            if metric == "n_tanker" and fired:
-                t += " ⚠️AIS可能失真"
-                note = warn + note
             fig = _fig(rows, t, f"cp_{cp['name'].split()[0].lower()}_{metric}.svg",
                        note, zoom_cutoff=zoom6, zoom_label="6月")
             figs.append(fig)
-            # §四 行标题=IMF 前缀+不带失真旗(2026-11-10 用户裁决);
-            # §一 图内旗与警示文案保留(⑩ 裁决不变)
             _reg(anomalies, "海峡通行",
                  f"IMF {cp['label']} · {cn}通行", st, fig)
         html.append(f"<h3 class='grp'>{cp['label']} "
@@ -652,6 +601,48 @@ def build(conn, cfg):
         html.append(f"<details><summary>📊 {cp['label']}图表"
                     "(干散货/油轮/集装箱 × 全史+近6月)</summary>"
                     + "".join(figs) + "</details>")
+
+    # —— 航贸运价参考(2026-11-22 用户裁决:运价直接成图并读,判定层撤销;
+    #   同日二轮裁决图窗 2019 起,与海峡 AIS 同基期并读,状态灯分位同窗)——
+    # 数据=src-freight 新浪腿(freight_daily,五指数 2006 起日度,CSV 导出
+    # 仍全史);与海峡 AIS 并读做真伪鉴别(见节首文案)。油轮双指数=海峡
+    # 油轮流的运价对照;干散三兄弟=粮食海运主力船型运价(接替 11-10 退役
+    # 的 BDRY 维度)。每序列 2019 起+近6月两张(_fig 惯例)。
+    _FREIGHT = [
+        ("BDTI", "原油轮运价指数 BDTI",
+         "波罗的海原油轮即期运价加权(点);与海峡油轮通行并读的运价"
+         "对照——通行塌而本值极端高≈真实断流/绕行"),
+        ("BCTI", "成品油轮运价指数 BCTI",
+         "成品油(汽油/柴油等白油)轮即期运价加权(点)"),
+        ("BSI", "超灵便型干散船运价指数 BSI",
+         "粮食海运主力船型之一(点);粮运研判优先本列与 BCI"),
+        ("BCI", "好望角型干散船运价指数 BCI",
+         "大宗干散(铁矿/煤炭为主兼粮食,点);读数多由矿煤驱动"),
+        ("BDI", "干散货综合运价指数 BDI",
+         "全船型加权(点);含铁矿权重大,粮价运价研判勿单独依赖"),
+    ]
+    fr_chips, fr_figs = [], []
+    for fid, ftile, fnote in _FREIGHT:
+        frows = c.execute("SELECT date, value FROM freight_daily "
+                          "WHERE index_id=? AND value IS NOT NULL "
+                          "AND date>=? ORDER BY date",
+                          (fid, _report._IMF_START)).fetchall()
+        fst = indicators.stats(frows)
+        fr_chips.append(f"{fid} {fst.get('status', '')}")
+        if frows:
+            fnote = (f"{_report._IMF_START} 起(与海峡 AIS 同窗);最新 "
+                     f"{frows[-1][1]:.0f}({frows[-1][0]})。" + fnote)
+        fr_figs.append(_fig(frows, f"航贸运价 · {ftile}",
+                            f"fr_{fid.lower()}.svg", fnote,
+                            zoom_cutoff=zoom6, zoom_label="6月"))
+    html.append("<h3 class='grp'>航贸运价参考 "
+                f"<span class='note'>{' ｜ '.join(fr_chips)}</span></h3>")
+    html.append("<p class='note'>数据来源:新浪财经宏观库(波罗的海指数"
+                "族转载);指数点口径,7 日均线;图窗 2019 起(与海峡 AIS "
+                "同基期),全史数据见 data/freight_daily.csv。</p>"
+                "<details><summary>📊 航贸运价图表"
+                "(油轮双指数+干散三兄弟 × 2019起+近6月)</summary>"
+                + "".join(fr_figs) + "</details>")
 
     # ============ 二、中国港口地域观察(2026-11-04 用户裁决:港口层转向) ============
     # 港口数据使命变更:全球验证 → 中国国内地域级贸易观察("哪个区域的量在变")。
@@ -1952,7 +1943,6 @@ def build(conn, cfg):
             by_id = {it["id"]: it for it in psd_items}
             _cols = [e["id"] for e in cfg.get("psd", []) if e["id"] in by_id]
             _cn_of = {x: by_id[x]["name"] for x in _cols}
-            _s7chips = []  # L0 胶囊池 (lit, pct, d, m, label)
 
             def _mo_series(commodity, country):
                 """(品种,国家)可撑月全窗序列 [(营销年, 月数)];世界=÷国内消费
@@ -1987,14 +1977,12 @@ def build(conn, cfg):
                 (悬停提示 2026-11-10 用户裁决整批撤销,tip 参数与 title 属性随之拆除;
                 格内「待决」胶囊 2026-11-19 试装当日按用户裁决移除——双矩阵分工
                 (定稿主表+滚动修订现值表)后单格叠加冗余,git 可考。)
-                2026-11-19 评审采纳(仍在役):胶囊池 tier(世界/除中国=0 优先于
-                单国=1,防系统性告警被挤出);微柱量程 ±2.0 月(×24)。"""
+                2026-11-19 评审采纳(仍在役):微柱量程 ±2.0 月(×24)。
+                (胶囊池/L0 横幅 2026-11-22 用户裁决整体删除——红/橙告警
+                矩阵格已点亮可见,无需单独提炼,git 可考。)"""
                 if d is not None and abs(d) < 0.05:
                     d = 0.0
                 lit = _s7_lit(pct, d, pct_only)
-                if label and lit:
-                    _tier = 0 if label.startswith(("世界·", "除中国·")) else 1
-                    _s7chips.append((lit, _tier, pct, d, m, label))
                 if m is None:
                     return "<td class='s7-na'>—</td>"
                 cls = f" s7-cell-{lit}" if lit else ""
@@ -2150,23 +2138,7 @@ def build(conn, cfg):
                 _mtx.append("</tr>")
             _mtx.append("</table></div>")
 
-            # L0 横幅:红在前;tier0(世界/除中国·系统性)优先于单国,组内按
-            # 分位升序,上限 8 枚(2026-11-19 评审采纳分层排序)
-            _s7chips.sort(key=lambda t: (t[0] != "red", t[1], t[2],
-                                         -abs(t[3] or 0.0)))
-            _chip_html = "".join(
-                f"<span class='s7-chip s7-chip-{lit}'>"
-                f"{'🔴' if lit == 'red' else '🟠'} {label} 可撑{m:.1f}月"
-                f"<span class='s7-cmeta'>(历史分位{pct:.0f}%"
-                + (f",较上年{d:+.1f}月" if d is not None else "")
-                + ")</span></span>"
-                for lit, _tier, pct, d, m, label in _s7chips[:8])
-            if not _chip_html:
-                _chip_html = ("<span class='s7-chip' style='background:#f0fdf4;"
-                              "color:#166534;border:1px solid #bbf7d0'>"
-                              "✅ 全矩阵无红/橙告警(结构性的薄不点亮)</span>")
-            return (psd_items, psd_my, psd_first, "".join(_mtx), _chip_html,
-                    list(_s7chips))
+            return (psd_items, psd_my, psd_first, "".join(_mtx))
         finally:
             _psd_cache[0] = _old
 
@@ -2176,8 +2148,7 @@ def build(conn, cfg):
     # _pend_n=当季(psd_my)且 |Δ|≥0.1% 的实质待决行数(2026-11-19 评审修复:
     # 旧制全营销年无幅度门槛,历史 ±1 千吨尾差也触发滚动修订节渲染)
     _psd_live = _psd_view(None) if sync else None
-    psd_items, psd_my, psd_first, _mtx_html, _chip_html, _chips = (
-        _psd_view(sync))
+    psd_items, psd_my, psd_first, _mtx_html = _psd_view(sync)
     _pend_n = (c.execute(
         "SELECT COUNT(*) FROM psd_vintage a JOIN psd_vintage b "
         "ON b.snapshot_date=? AND b.commodity=a.commodity "
@@ -2187,19 +2158,6 @@ def build(conn, cfg):
         "AND a.value <> b.value AND ABS(a.value - b.value) >= ABS(b.value) * 0.001",
         (win["last"], sync, psd_my)).fetchone()[0]
         if (sync and win and psd_my) else 0)
-    # 雷达「待决新增」胶囊(2026-11-19 评审采纳):现值锚下新触发的红/橙告警
-    # (定稿锚没有的)以虚线胶囊尾缀于 L0 横幅——下月 WASDE 的预警,不另立横幅
-    _pend_chip_html = ""
-    if _psd_live:
-        _seen = {t[5] for t in _chips}
-        _news = sorted((t for t in _psd_live[5] if t[5] not in _seen),
-                       key=lambda t: (t[0] != "red", t[1], t[2],
-                                      -abs(t[3] or 0.0)))
-        _pend_chip_html = "".join(
-            f"<span class='s7-chip s7-chip-pend{'' if lit == 'red' else '-org'}'>"
-            f"{'🔴' if lit == 'red' else '🟠'} [待决] {label} 可撑{m:.1f}月"
-            f"<span class='s7-cmeta'>(历史分位{pct:.0f}%)</span></span>"
-            for lit, _tier, pct, d, m, label in _news[:4])
 
     # 画图:营销年度映射为起始年月份("2026/27"→"2026-01")复用日期轴;
     # 年度序列无需放大图,均线用 3 年(年度序列惯例);千吨→百万吨
@@ -2209,12 +2167,10 @@ def build(conn, cfg):
                 "<p class='note'>数据来源:USDA PSD。</p>"
                 f"<p class='note'>数据窗口:{psd_first} 至 {psd_my} 营销年"
                 "(WASDE 月度修订)。</p>")
-    # 横幅右侧修订摘要 2026-11-11 用户裁决删除(与下方修订考古表重复,
-    # _b_side 计算与 .s7-side 样式随之退役,git 可考;窗口逻辑保留在 L2)
-    html.append(
-        "<div class='s7-banner'><div class='s7-chips'>"
-        "<b style='font-size:.85em'>⚡ 缓冲异常雷达:</b>" + _chip_html
-        + _pend_chip_html + "</div></div>")
+    # L0「⚡ 缓冲异常雷达」横幅 2026-11-22 用户裁决删除——红/橙告警在
+    # 矩阵格已点亮可见,无需单独提炼(_chip_html/_pend_chip_html 构造与
+    # .s7-banner/.s7-chip* 样式随之退役,git 可考;此前 2026-11-11 已删
+    # 横幅右侧修订摘要,同理)
     html.append(_mtx_html)
     # 矩阵尾注 2026-11-10 压缩为纯格内图例(节首开场白随两行制撤下,主数/分位
     # 角标/微柱的解码说明合并于此);行序判读与「1-2 月→出口禁令」锚=docs 模块六
@@ -2229,7 +2185,7 @@ def build(conn, cfg):
         "「全球(除中国)」=剔国储后的可贸易缓冲。</p>")
     if sync and win:
         html.append(
-            f"<p class='note'>本矩阵与雷达锚={win['v1']} 月 WASDE "
+            f"<p class='note'>本矩阵锚={win['v1']} 月 WASDE "
             f"定稿快照({sync});其后的 PSD 滚动修订见下方对应节。</p>")
 
     # WASDE 修订考古(2026-11-05 Claude 评审收进抽屉;2026-11-11 用户裁决
@@ -2686,7 +2642,7 @@ def build(conn, cfg):
     # 采集保留为档案);_bd_max 查询随之退役
     _bd_d_max = _mx2("SELECT MAX(date) FROM bond_daily "
                      "WHERE series_id LIKE '%D'")
-    _fro_max = _mx2("SELECT MAX(date) FROM grain_daily WHERE series_id='FRO'")
+    _fr_max = _mx2("SELECT MAX(date) FROM freight_daily")
     src_rows = [
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天",
          _cp_max, _lag_stat(_cp_max, 11, 15), "§一"),
@@ -2710,8 +2666,8 @@ def build(conn, cfg):
          _nw_max, _lag_stat(_nw_max, 1, 2), "§七"),
         ("Markets Insider · 乌债日频收盘", "日度:交易日收盘(周末/美债假日跳空属正常;本机代理)",
          _bd_d_max, _lag_stat(_bd_d_max, 1, 4, "周末/假日窗"), "§七"),
-        ("Yahoo · FRO 油轮运价代理", "日度:至当日收盘(本机代理)",
-         _fro_max, _lag_stat(_fro_max, 4, 7), "§一"),
+        ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 key;§八 消费)",
+         _fr_max, _lag_stat(_fr_max, 1, 4, "周末/假日窗"), "§一"),
     ]
     html.append(
         "<h2>八、生成时钟与数据源发布状态</h2>"

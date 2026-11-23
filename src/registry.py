@@ -68,11 +68,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         tables={"bond_daily": 10},
     ),
     CollectorSpec(
-        module="market",
-        endpoint="https://query1.finance.yahoo.com",
-        skill="src-bdry/collector.py",
-        need_proxy=True,
-        tables={"grain_daily": 7},
+        module="freight",                          # 2026-11-22 新浪源复活(旧东财版 11-12 禁源清库)
+        endpoint="http://quotes.sina.cn",
+        tables={"freight_daily": 4},
     ),
     CollectorSpec(
         module="newswatch",
@@ -101,10 +99,11 @@ SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
 }
 
-# 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役)。
+# 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役;
+# freight 2026-11-22 新浪源复活出册、market/FRO 股价代理同日退役入册)。
 # read_runbook.retired_modules() 由此派生;挂载在场时 sync 单测保证与档案同步。
 RETIRED: tuple[str, ...] = (
     "comexstat", "comtrade", "cot", "dbnomics", "disruptions", "eucereals",
-    "fao", "freight", "fx", "giews", "grainprices", "intlprices", "sovrates",
+    "fao", "fx", "giews", "grainprices", "intlprices", "market", "sovrates",
     "weather",
 )

@@ -7,8 +7,9 @@ bilateral_monthly[comexstat/SECEX]/cot_weekly[CFTC]/fx_daily)的 SCHEMA
 data/backup/db-20261106b.gz 可回滚;grain_daily/wto_monthly/psd_annual
 内的停采序列同批清出;BDRY 序列亦于 2026-11-12 二次大扫除清出,TN_/现役 PSD 品种保留)。
 freight_daily(东财 BDI 族 6 指数+HARPEX 遗留)已于 2026-11-12 用户裁决
-整体清库删除:§一 失真判定的冻结 BDTI 回退撤销,FRO 失败直接展示不可用
-(复活公式=docs/README.md 附录 B;清前快照 db-purge-*.gz);
+整体清库删除——2026-11-22 同名表新浪源复活(BCI/BSI/BDI/BCTI/BDTI 五指数
+日度,§一 运价参考子区;FRO 股价代理同日退役清出 grain_daily,
+§一 AIS 失真自动判定撤销改直接成图并读,git 可考);
 bond_daily 内 EAVEX 周频序列(无 D 后缀)2026-11-11 停采、2026-11-12 清库
 (清前快照 db-purge-20261112-152841.gz;现役=MI 日频 D 后缀序列)。
 """
@@ -43,6 +44,13 @@ CREATE TABLE IF NOT EXISTS wto_monthly(
 CREATE TABLE IF NOT EXISTS grain_daily(
   series_id TEXT NOT NULL, date TEXT NOT NULL, value REAL,
   PRIMARY KEY(series_id, date));
+
+-- 航贸运价指数(2026-11-22 新浪源复活:BCI/BSI/BDI/BCTI/BDTI 五指数日度,
+-- §一 运价参考子区消费;旧东财版同表 11-12 禁源清库,沿革见 src-freight
+-- SKILL.md;grain_daily.FRO 股价代理同日退役清出)
+CREATE TABLE IF NOT EXISTS freight_daily(
+  index_id TEXT NOT NULL, date TEXT NOT NULL, value REAL,
+  PRIMARY KEY(index_id, date));
 
 -- 事件哨兵(⑮ 2026-10-30):Google News RSS 白名单过滤后的政策/贸易事件,
 -- 滚动窗口(采集时清理),不是长期档案;published 为 ISO 时分。
@@ -136,7 +144,7 @@ def table_freshness(conn):
     for table, date_col in [("chokepoints_daily", "date"),
                             ("ports_daily", "date"),
                             ("wto_monthly", "date"),
-                            ("grain_daily", "date"),
+                            ("freight_daily", "date"),
                             ("news_event", "published"),
                             ("psd_annual", "marketing_year"),
                             ("psd_vintage", "snapshot_date"),

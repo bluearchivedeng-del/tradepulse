@@ -298,3 +298,27 @@ FRO 独腿、tp/_SOURCES 与 main.py 卸线、registry 撤 2 spec、§八 撤 3
 消费方(§六 主矩阵/§三 物量序列)故无采集退役;稻米出口结论与月度源
 调研已记档 PROGRESS 当日条,复原=渲染块从记档重写。
 
+
+## §19 运价数据源正名:新浪航贸指数接任,FRO 股价代理与失真判定层退役(2026-11-22,用户裁决)
+
+**决策链**:用户先质疑 FRO("不希望使用股价")→ 全源调研(Baltic/Platts/Clarksons 付费;
+investing/Barchart 反爬或免费层不足;DHT 船东披露停周报;FRED 无此序列)→ 用户线索命中
+新浪手机版宏观库 Excel 导出端点(真实拼写 `vMacExcle.php`,新浪少拼一个 e;`cate=industry`
+正确拼写)→ 实测免 key 直连零防盗链,五指数 2006 起日度全量。
+
+**边界(用户问答确认)**:BDTI/BCTI 为点数指数非 TCE 钱数(分位判定等价);CTFI 弃
+(官方历史要订购,分位基线缺)——新浪端点 20 年历史恰好补齐唯一硬伤。AKShare 的
+`macro_china_bdti_index` 走东财 datacenter(**禁源**,勿参考);新浪同门 jsonp 接口
+getMacDATA 有 Referer 防盗链(勿用)。
+
+**§一 形态转向(同日裁决)**:AIS 失真自动判定层撤销(通行分位×运价分位挂旗的规则层,
+假阳性/假阴性/分位饱和三噪声源记档于会话)——真伪鉴别交读者:通行塌而运价平≈遥测
+失真,通行塌而运价极端高≈真实断流(§一 节首一句文案)。运价从判定零件变为直接展示:
+「航贸运价参考」子区=五指数 ×(全史+近6月)10 图;油轮双指数与海峡 AIS 并读,干散
+三兄弟(BCI/BSI/BDI)接替 11-10 退役的 BDRY 补粮食船型维度。
+
+**fleet 变更**:src-freight 上线(freight_daily 表新浪源复活,旧东财版 11-12 禁源清库
+记档 collectors.md 停采档案);market/FRO 退役(src-bdry 文件夹删除,归档
+backup/retire-fro-*.tar.gz 含复活公式;grain_daily.FRO 2,521 行清出,清前快照
+db-purge-20261122-*.gz;grain_daily 现空表留壳);判例 bdry-429/bdry-403 转
+retired-noise 形态(同 comexstat 先例,journal 随删)。

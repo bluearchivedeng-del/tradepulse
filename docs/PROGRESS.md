@@ -1,5 +1,54 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-22(日) · 八轮:运价源正名——src-freight 新浪腿接任,FRO/失真判定层退役(用户裁决)
+
+- **调研→裁决**:用户否决股价代理(FRO)→ 全源调研付费/反爬全景 → 用户线索
+  命中新浪宏观库 Excel 端点(`vMacExcle.php` 少 e 拼写勘误;AKShare 同名
+  BDTI 接口走东财=禁源勿参考)→ 实测免 key 直连、五指数 2006 起日度;
+- **src-freight 上线**:SKILL+collector+config freight 键+_SOURCES/main.py
+  接线(db.py SCHEMA 14 表,table_freshness/CSV 导出/〇节 TABLES/§八 时钟
+  行同步);首采 22,380 行(BCI 4925/BSI 4902/BDI 4995/BDTI 3980/BCTI 3578,
+  至 2026-11-20;BCTI 缺段如实保留);
+- **FRO 退役**:src-bdry 文件夹删除归档(backup/retire-fro-20261122-
+  freight接任.tar.gz 含复活公式)、grain_daily.FRO 2,521 行清出(清前快照
+  db-purge-20261122-*.gz;grain_daily 空表留壳)、config market 键/daily.sh
+  ②b/report._tanker_proxy_pct 撤除、registry market→freight 换册
+  (RETIRED 移 freight 入 market);
+- **§一 形态转向**:失真自动判定层撤销(节首改一句鉴别方法论文案),
+  新增「航贸运价参考」子区=5 指数 ×(全史+近6月)10 图(fr_*,144→154);
+  当日读数记:BDTI 5081 全史分位 99.1%(与乌债暴跌/CTFI 中东→宁波 TCE
+  107 万美元/天互证——战争溢价物理面兑现);
+- **判例改造**:bdry-429/bdry-403 转 retired-noise 形态(comexstat 先例,
+  journal 与 code journal 随模块退役删除);test_registry 快照同步
+  (NEED_PROXY 两腿、SKILL_FILE 断言);
+- **文档**:collectors.md 两侧同步、接口复现手册 §2 换源(须代理三腿→
+  两腿)、README 模块一段重写+结构树+14 表、DESIGN §19 记档;
+- **验证**:replay auto+mock 双模式 10/10、单测 70、控制台重生成 154 图
+  11 CSV(失真旗零残留、〇节正确显示"航贸运价指数");
+- **九轮(同日)**:运价图窗 2019 起(用户裁决,与海峡 AIS 同基期并读、
+  状态灯分位同窗;CSV 导出仍全史)。
+
+## 2026-11-22(日) · 七轮:〇节标签改直述式(用户裁决三轮)
+
+- "一·油轮运价 FRO"式速记 → **"第X节(节全名)的XX数据"**直述
+  ("第一节(海峡日度通行)的油轮运价 FRO"),方便不熟章节号的读者
+  直接定位;TABLES 结构扩为 (表, 日期列, 节数, 节全名, 数据名),
+  PSD 快照零修订/改数注保留;make test 全绿。
+
+## 2026-11-22(日) · 六轮:§六 L0「缓冲异常雷达」横幅删除(用户裁决)
+
+- **理由**:红/橙告警在 L1 矩阵格已点亮可见,横幅单独提炼属冗余;
+- **删除面**(reality_console.py,git 可考):横幅渲染 append、
+  `_pend_chip_html` 待决胶囊计算、`_psd_view` 内横幅构造与胶囊池
+  收集(返回元组 6→4,`_psd_live[3]` 矩阵索引不受影响)、
+  .s7-banner/.s7-chips/.s7-chip*/.s7-cmeta/.s7-chip-pend* 共 8 条死
+  CSS;矩阵格点灯/分位角标/微柱/火花线全部保留;
+- **文案同步**:矩阵锚定注「本矩阵与雷达锚」→「本矩阵锚」;
+  patient/docs/README.md 三处(L0 条目改判例存档式、锚定注引文、
+  滚动修订读法锚表述);
+- **验证**:重生成后 index.html 雷达/chip 零残留、§六 矩阵红橙格与
+  分位角标在、make test 全绿(单测+回放 10/10)。
+
 ## 2026-11-22(日) · 五轮:全仓深度去冗与性能优化 + 3 处隐蔽缺陷修复
 
 - **范围**:`src/` 12 件 + `compose.yaml` + `tests/` 4 件 + `patient/` 9 件(控制台/图表/采集器/脚本);

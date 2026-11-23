@@ -16,8 +16,10 @@ comexstat 于 2026-11-04 复活(SECEX 官方巴西对华出口,吨口径)、2026
 推出替代)。
 2026-11-03 用户裁决新增「市场坐标」章节,market 采集器复活(新写,旧代码
 未入 git);2026-11-06 用户裁决整节撤销(价格类信息不适于预测,判断基准=
-§七 PSD)——采集链现役仅余 FRO 油轮运价代理(Yahoo 腿,§一 AIS 可能失真判定
-消费;期货/汇率/持仓 quote 已下线并清库)。
+§七 PSD)——采集链现役仅余 FRO 油轮运价代理;2026-11-22 用户裁决:AIS 失真
+自动判定撤销、运价直接成图并读——FRO(Yahoo 腿)退役(src-bdry 文件夹删除,
+归档 data/backup/retire-fro-*.tar.gz),freight 新浪航贸指数腿接任
+(BCI/BSI/BDI/BCTI/BDTI,src-freight)。
 """
 import argparse
 import json
@@ -26,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from tp import (context, db, exportsales, market, newswatch,
+from tp import (context, db, exportsales, freight, newswatch,
                 portwatch, tradenow, ukrbonds, usda)  # noqa: E402
 
 
@@ -56,8 +58,8 @@ def cmd_backfill(args):
     _safe("tradenow", tradenow.run, conn, cfg)
     print("== 乌克兰主权债(MI 日频全史;EAVEX 周频 2026-11-11 停采)==")
     _safe("ukrbonds-mi", ukrbonds.run_mi, conn, cfg)
-    print("== FRO 油轮运价代理(Yahoo 腿,§一 消费;本机需代理,由 daily.sh ②b 补跑)==")
-    _safe("market", market.run, conn, cfg)
+    print("== 航贸运价指数(新浪宏观库,直连免 key;全量幂等,首跑即回填全史)==")
+    _safe("freight", freight.run, conn, cfg)
     print("== 事件哨兵(本机需代理:newswatch)==")
     _safe("newswatch", newswatch.run, conn, cfg)
     print("== 美国周度出口销售(FAS ESR,api.fas.usda.gov 直连)==")
@@ -74,7 +76,7 @@ def cmd_collect(args):
     _safe("context", context.run, conn, cfg)
     _safe("tradenow", tradenow.run, conn, cfg)
     _safe("ukrbonds-mi", ukrbonds.run_mi, conn, cfg)
-    _safe("market", market.run, conn, cfg)
+    _safe("freight", freight.run, conn, cfg)
     _safe("newswatch", newswatch.run, conn, cfg)
     _safe("exportsales", exportsales.run, conn, cfg)
     _safe("esrdaily", exportsales.run_daily, conn, cfg)

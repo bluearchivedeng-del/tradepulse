@@ -32,8 +32,8 @@ EOF
 # ② 哨兵补跑(Google News 需本机 Clash 代理;幂等 upsert,重复跑无副作用)
 _proxy_leg newswatch run "[daily] newswatch 代理补跑失败(Clash 未开?),跳过"
 
-# ②b FRO 运价代理补跑(Yahoo 腿,§一 AIS 可能失真判定消费;幂等重跑)
-_proxy_leg market run "[daily] market 代理补跑失败(Clash 未开?),跳过"
+# (②b FRO/Yahoo 代理补跑 2026-11-22 随 FRO 退役撤销;运价腿=① 内 freight
+#  新浪航贸指数,直连免代理,git 可考)
 
 # ②c 乌债日频补跑(Markets Insider 腿,§七 乌债表+图;直连慢超时,必须代理;幂等重跑)
 _proxy_leg ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过"

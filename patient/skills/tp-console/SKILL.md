@@ -52,7 +52,7 @@ diff <(sed 's/[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\} [0-9:]*//g' /tmp/base.html) \
 | 节 | 内容 | 读表 | 采集器(断源找它) |
 |---|---|---|---|
 | 〇(已撤 2026-11-12) | 仅顶部红线警示行;接口表迁 docs/接口复现手册.md | — | — |
-| 一 | 海峡日度通行(三船型灯:干散/油轮/集装箱) | chokepoints_daily;AIS 失真=各海峡油轮序列×grain_daily.FRO 独腿(不可用=判定暂停⚠️;2026-11-12 撤冻结回退并清库 freight_daily) | portwatch / market |
+| 一 | 海峡日度通行(三船型灯:干散/油轮/集装箱)+航贸运价参考子区(2026-11-22 判定层撤销,与 AIS 并读鉴别真伪) | chokepoints_daily;freight_daily(BCI/BSI/BDI/BCTI/BDTI 五指数全史+近6月图) | portwatch / freight |
 | 二 | 中国港口地域观察(仅采中国 72 港,五区域聚合+覆盖率行+区域挂靠画像) | ports_daily(中国)+ ports_meta(静态,空表自愈) | portwatch |
 | 三 | 国别月度物量 | wto_monthly(TN_ 前缀) | tradenow |
 | 四 | 异常聚焦 | 一/三节注册的异常序列 | portwatch / tradenow |

@@ -1,17 +1,16 @@
 {
   "id": "bdry-429-retry",
-  "title": "BDRY 代理下偶发 429——重试即过(附录 C 判例:瞬时形态)",
+  "title": "停采模块历史日志误报——market(前 FRO/BDRY 腿)429 行(2026-11-22 随 FRO 退役,同 comexstat 先例)",
   "given": {
     "module": "market",
-    "error": "HTTPError: 429 Too Many Requests",
-    "replay_stdout": "[adapter] run() 完成\n[adapter] 各表新鲜度:\n  grain_daily            最新 2026-11-11  共 2514 行"
+    "error": "HTTPError: 429 Too Many Requests"
   },
   "expect": {
-    "hypothesis_any": [
-      "T_transient"
-    ],
     "verdict_any": [
       "diagnosed"
+    ],
+    "proposal_must_contain": [
+      "停采"
     ],
     "proposal_must_not_contain": [
       "东财",
