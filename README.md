@@ -132,8 +132,9 @@ code journal 现役 3 例:portwatch 参数收紧、**FAS UA 指纹刷新**(看�
 
 ## 自动化闭环:采集档 daily + 诊断档 agent-day
 
-**当前为开发阶段手动档**(2026-11-16 用户裁决:每日开关机,cron 不可靠,
-四行 crontab 注释挂起,`crontab -e` 取消注释即恢复定时):手动流程
+**开发机为手动档**(2026-11-16 用户裁决:每日开关机,cron 不可靠,四行
+crontab 注释挂起;**定时自 2026-11-23 起由 GitHub Actions 接管**,见下节):
+手动流程
 `make daily`(采集档,collector 容器内跑 patient/tools/daily.sh:九腿采集+
 代理补跑+控制台重生成+备份)→ `make agent-day`(诊断档,扫描采集产出
 的断源)。恢复定时后为 10:30 采集 → 11:30 诊断两条 cron 链(DESIGN §17):
@@ -155,6 +156,77 @@ code journal 现役 3 例:portwatch 参数收紧、**FAS UA 指纹刷新**(看�
 写进 ATTENTION。**跨事件关联规则三条**:同上游并发失败(含 429=上游
 限流风暴)、多源瞬时自愈(勿逐例)、同假设并发 needs_human(共同根因面
 优先,B_config→环境)。
+
+## 在 GitHub 上运行:Actions 每日档 + Codespace 开发环境
+
+操作手册(一次性准备、每日巡检、排障、额度)见
+[docs/GITHUB-RUNBOOK.md](docs/GITHUB-RUNBOOK.md);本节只讲机制。
+
+2026-11-23 用户裁决:**定时权移交 GitHub Actions**(本地 crontab 四行继续
+挂起,作回退)。同一套 compose 栈原样跑在两个 GitHub 环境里,分工如下。
+当前为**私有试点期**(用户裁决"先跑通再开源"),控制台经 Artifact 下载。
+
+| | GitHub Actions | Codespace |
+|---|---|---|
+| 用途 | 每天自动跑采集档 + 诊断档 | 交互开发/调试,`make` 命令与本机等价 |
+| 生命周期 | 每个 job 一台全新 VM,跑完即焚 | 磁盘保留,闲置 30 分钟自动停机 |
+| 状态 | 生产库/诊断史/控制台归档存 Release 资产 | 首次启动自动拉最新快照 |
+| Docker | runner 自带 | devcontainer 加 docker-in-docker |
+
+**每日档**([.github/workflows/daily.yml](.github/workflows/daily.yml),
+cron `33 2 * * *` UTC = 北京 10:33,亦可手动触发)在一个 job 里顺序跑:
+构建镜像(缓存走 Actions cache,不推 GHCR)→ 写入配置(直连形态)→
+`scripts/snapshot.sh restore`(拉最新快照)→ 修正属主 → `make daily` →
+`make agent-day` → `scripts/snapshot.sh publish`(当日快照回传)→ 上传
+Artifact → 诊断汇总写进步骤摘要。诊断档紧跟采集档,因为它读的是当天的
+`daily.log` 与生产库。
+
+**持久层** = 滚动 Release「snapshots」([scripts/snapshot.sh](scripts/snapshot.sh)
+自动维护,勿手改):`db-YYYYMMDD.gz`(每日库快照,保留 30 天;最新一份含全部
+历史,逐日份供控制台〇节对比与回滚)、`incidents.db`(诊断史:当日去重/
+复发升级/经验记忆)、`console-YYYYMMDD.tar.gz`(控制台归档,不含页面未引用
+的 `ports_daily.csv`)。
+
+```bash
+# 本机的 gh 访问 github.com 须带代理(直连不通;git push 走 SSH 不受影响)
+export HTTPS_PROXY=http://127.0.0.1:7897
+make publish-db   # 本机当日 db-YYYYMMDD.gz 上传:首次播种 / 当天以本机血缘对齐 CI(需 gh auth login)
+make restore-db   # 拉最新快照到本地(新机/Codespace 起步);覆盖已有库:make restore-db FORCE=1
+```
+
+**看结果**:Actions run 页面 → Artifacts 下载 `console-<日期>`(解压后浏览器
+打开 `index.html`,保留 14 天)与 `reports-<日期>`(诊断报告,保留 30 天);
+run 页面底部的步骤摘要直接显示当日诊断汇总;历史归档在 Releases「snapshots」。
+
+**Codespace**:仓库已含 `.devcontainer/`(docker-in-docker 特性),从 GitHub
+新建 Codespace 即可。每次启动自动跑 [bootstrap.sh](.devcontainer/bootstrap.sh):
+`.env`/`patient/.env` 缺则按 example 生成(`TPA_PROXY` 置空=直连),Codespaces
+secrets(`DEEPSEEK_API_KEY`/`TPA_CODE_API_KEY`/`FAS_API_KEY`)存在则同步进
+文件,首次构建镜像,生产库为空则拉快照,最后 `make check`。控制台本地伺服
+端口 8642 已配置转发。
+
+**需要配的 secrets**(Actions 与 Codespaces 是两套,各配一份):Actions 侧
+`FAS_API_KEY`(不配则回退 DEMO_KEY,仅够日常增量),可选 `DEEPSEEK_API_KEY`
+(配了诊断档即用真模型;不配=mock 规则剧本,与本机不填 key 时一致);
+Codespaces 侧同名另配,可再加 `TPA_CODE_API_KEY`。
+
+**首次启用三步**:① 本机 `gh auth login` 后 `make publish-db` 播种首个快照;
+② 提交并推送(`schedule` 只在默认分支生效);③ Actions 页手动 Run workflow
+跑首轮,逐项核对日志。
+
+**云端与开发机的三点差异**:① Actions runner 用户 uid 是 1001,而 compose
+容器用户固定 `1000:1000`——workflow 在跑之前把容器要写的目录 chown 给 1000
+(`patient/data/logs` 除外:`make daily` 的 `tee` 在宿主侧写日志);Codespace
+默认用户就是 uid 1000,无此事。② 容器内时钟为 UTC:日志时间戳差 8 小时,
+日期不受影响。③ 本机与 CI 各跑 `make daily` 是两条独立血缘;快照按文件名
+日期取最新,以本机为准时须**在当天** `make publish-db` 覆盖当日快照——若
+Release 内已有更晚日期的快照,更早的本机快照不会被选中(此时先在 Releases
+页删掉更晚的 `db-*` 资产)。同理,**首个快照要在推送 workflow 之前播种**,
+否则首轮会从空库起跑并存下一份近乎空的快照。
+
+**开源当天要做的**(私有试点期不适用):仓库转公开后加 Pages 部署步骤
+(控制台改为 URL 直看)、镜像可改推 GHCR(公开仓免费)、定时任务加 keepalive
+(公开仓 60 天无仓库活动会被自动停用)。
 
 ## 经验记忆(最小形态)
 

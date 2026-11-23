@@ -79,8 +79,9 @@ tp-agent/
 ├── README.md AGENTS.md Makefile compose.yaml          # 主文档/会话入口/命令封装/编排
 ├── .env(.example) .gitignore .dockerignore            # 密钥位/忽略规则
 ├── docker/{Dockerfile,requirements.txt}               # 镜像与依赖(刻意无 langchain)
-├── .github/workflows/ci.yml                           # CI:只跑单测层
-├── docs/            5 件                               # DESIGN/PROGRESS/STRUCTURE/MCP 手册/本文
+├── .github/workflows/{ci.yml,daily.yml}                # CI:单测层 / Actions 每日档(采集+诊断,DESIGN §17)
+├── scripts/snapshot.sh  .devcontainer/                 # 快照存取(Release 持久层)/ Codespace 开发环境
+├── docs/            6 件                               # DESIGN/PROGRESS/STRUCTURE/MCP 手册/GitHub 运行手册/本文
 ├── src/            36 件 .py
 │   ├── config.py registry.py cli.py tracing.py __init__.py  # 配置/采集器注册表(单一事实源)/CLI/Langfuse 埋点
 │   ├── llm/        7 件  ~430 行                      # 模型接入层(工厂+公共重试引擎/mock/journal/deepseek/校验/枚举)
@@ -527,12 +528,14 @@ fas-akamai=UA 指纹刷新、bdry-403=环境类**拒绝**、portwatch-inner-hole
 docker/requirements.txt)。**判例回放不在此层**——它要真实 patient 数据,
 `make eval` 本地跑(CI 分工见 ci.yml 注释)。
 
-### 1.8 顶层与 docker/CI(8 件)
+### 1.8 顶层与 docker/CI(8 件 + GitHub 自动化 4 件)
 
-- **`Makefile`(38 行)**——13 个目标:`build/check/test(=unit+eval)/unit/
-  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/agent-day/daily`,
+- **`Makefile`(46 行)**——15 个目标:`build/check/test(=unit+eval)/unit/
+  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/agent-day/daily/
+  restore-db/publish-db`,
   几乎全部转发 `docker compose run --rm agent python3 -m src.cli …`
-  (`daily` 转发 collector 服务;一切经 Docker)。
+  (`daily` 转发 collector 服务;一切经 Docker)。`restore-db`/`publish-db`
+  转发 `scripts/snapshot.sh`(宿主侧跑,需 gh,不进容器)。
 - **`compose.yaml`(约 125 行)**——五组服务:proxy-relay(host 网络 sidecar;
   **部署形态演进——Codespace 免代理/容器化代理见 §3.6**)、
   agent(诊断沙箱:patient+src 双 ro 挂载 + scratch + uid 1000 +
@@ -547,6 +550,25 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   python-dotenv/langfuse 2.x/pytest。**刻意无 langchain 模型层**(DESIGN §2)。
 - **`.github/workflows/ci.yml`(18 行)**——push/PR 跑单测层;eval 留本地
   (需真实数据),分工写在注释里。
+- **`.github/workflows/daily.yml`**——Actions 每日档(2026-11-23,DESIGN §17
+  「定时权移交」):单 job 顺序跑采集档→诊断档,状态经 Release「snapshots」
+  存取;cron `33 2 * * *` UTC + workflow_dispatch。四个坑都写在文件头注释:
+  先 build(collector 只引用 `tp-agent:latest`)、`.env` 置直连形态、runner
+  uid 1001 → chown 1000(恢复出的 incidents.db 也要,诊断档要读写它)、
+  发布步 `if: always()`(诊断档失败也保住当天的库)。secret:`FAS_API_KEY`
+  与可选的 `DEEPSEEK_API_KEY`(配了即写进 `.env`,诊断档转真模型;不配=mock)。
+  操作手册见 [GITHUB-RUNBOOK.md](GITHUB-RUNBOOK.md)。
+- **`scripts/snapshot.sh`**——快照存取,四个子命令:`restore [--force]`
+  (最新 db-*.gz → backup/ 并解压为生产库,incidents.db → scratch/;已有库
+  拒绝覆盖)/`publish`(当日 db + incidents.db + 控制台归档 → Release,清理
+  超龄资产)/`publish-db`(只传库:本机播种,或以本机血缘对齐 CI)/
+  `stage-console <目录>`(归档包与 Artifact 共用同一份文件清单,排除页面
+  未引用的 ports_daily.csv)。依赖 gh + GNU date;鉴权 GH_TOKEN 或 gh 登录态。
+- **`.devcontainer/devcontainer.json` + `bootstrap.sh`**——Codespace 开发
+  环境(2026-11-23):python 3.12 镜像 + docker-in-docker 特性,默认用户
+  uid 1000 与 compose 一致(故无需 chown);postStart 自举 = 密钥落盘
+  (Codespaces secrets → `.env`/`patient/.env`,逐行重写、值不经 shell 展开)
+  / 首建镜像 / 库为空则拉快照 / `make check`。
 - **`.env`(gitignore,密钥位)/`.env.example`(同步模板)**——DEEPSEEK_*、
   TPA_PROXY(经 proxy-relay 7898)、TPA_CODE_*、LANGFUSE_*。**真实 key 不进
   代码与文档**(AGENTS 红线)。
@@ -690,6 +712,12 @@ commit(代理不主动提交)。回放三模式必须全绿;journal 变更后同
 > ①host 网络占用机器端口;②本机代理被暴露到 0.0.0.0(局域网可达,非零
 > 暴露);③强绑"Clash 装在宿主机"的前提。未来部署两形态:GitHub
 > Codespace(出海网络,可能免代理)或自托管(代理也进 Docker)。
+>
+> **2026-11-23 起两种云端形态都已落地**(Actions 每日档
+> `.github/workflows/daily.yml`、Codespace `.devcontainer/`),且都是**免代理
+> 形态**(`TPA_PROXY` 置空)。下面形态二里的手工步骤,在 Codespace 由
+> `.devcontainer/bootstrap.sh` 自动完成,在 Actions 由 daily.yml 完成;本节
+> 保留作原理说明与手动排障参考。
 
 **先认全代理的三个消费点**(部署换形态时缺一漏配,探针就会拿到误导性证据):
 

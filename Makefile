@@ -1,4 +1,4 @@
-.PHONY: build check test unit eval eval-mock batch watchdog compare trace-up trace-down agent-day daily
+.PHONY: build check test unit eval eval-mock batch watchdog compare trace-up trace-down agent-day daily restore-db publish-db
 
 build:            ## 构建镜像(改依赖/代码入镜像时)
 	docker compose build
@@ -38,3 +38,9 @@ agent-day:       ## 日常档手动触发(=cron 行为)
 daily:           ## 采集档手动触发(=10:30 cron 行为:九腿采集+代理补跑+控制台+备份)
 	mkdir -p patient/data/logs
 	docker compose run --rm collector 2>&1 | tee -a patient/data/logs/daily.log
+
+restore-db:       ## 从 Release「snapshots」拉最新数据库快照到本地(新机/Codespace 起步;需 gh;覆盖已有库 FORCE=1)
+	bash scripts/snapshot.sh restore $(if $(FORCE),--force)
+
+publish-db:       ## 本机当日数据库快照上传到 Release「snapshots」(首次播种/以本机血缘对齐 CI;需 gh)
+	bash scripts/snapshot.sh publish-db

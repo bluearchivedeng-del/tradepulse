@@ -227,6 +227,39 @@ patient 新数据——仅当 patient 数据损坏需回滚时才考虑。
 3. 恢复后次日验证:patient/data/logs/daily.log 有新「本地日常采集开始」行;
    scratch/logs/agent-cron.log 有「日常档开始」行(部署≠跑了判例)。
 
+**定时权移交 GitHub Actions(2026-11-23 用户裁决)**:开发阶段手动档结束,
+但定时不走本地 crontab(四行继续挂起,作回退),改由 Actions 每日档接管。
+**理由**:①"用户每日开关机、cron 不可靠"这个问题在云端 runner 上不存在;
+②用户计划开源,开源后的终态本就是"Actions 定时 + Pages 发布",先行试点让
+开源当天只剩切换。**方案取舍**:定时、即抛、对外发布三件事只有 Actions
+能全占;Codespace 是交互机(无调度器、闲置 30 分钟休眠),定位为随身开发
+环境——同一套 compose 栈原样跑在两处。**形态**:`.github/workflows/daily.yml`
+单 job 顺序跑采集档→诊断档(诊断档读当日 daily.log 与生产库,拆成两个
+workflow 反而要再恢复一遍状态);状态外置到滚动 Release「snapshots」
+(`scripts/snapshot.sh`:库快照保留 30 天、诊断史、控制台归档)——runner 用完
+即焚,这是持久层唯一的免费去处(不 commit 进 git:27MB×365 的压缩二进制
+blob 永不收缩)。**云端与开发机的三点差异**:①runner 用户 uid 1001 ≠
+容器用户 1000:1000 → workflow 先 chown(与上文清单第 0 条"目录须以 clone
+用户属主存在"是同一判例的云端形态),且须覆盖 restore 出来的 incidents.db
+(诊断档要读写它);`patient/data/logs` 除外,`make daily` 的 tee 在宿主侧
+写日志。②免代理形态:CI 的 `.env` 置 `TPA_PROXY=` 空(空值代理变量 urllib
+视同未设,复现与探针均直连,见 DEVELOPMENT §3.6),proxy-relay 照常起但上游
+无 Clash,两段代理补跑预期连接被拒即跳过。③容器内时钟 UTC:cron 定在 UTC
+02:33(北京 10:33),两地同一天,仅日志时间戳差 8 小时。**Codespace**:
+`.devcontainer/` 加 docker-in-docker 特性,compose 栈不变;默认用户 uid
+1000 天生匹配,无需 chown;Codespaces secrets 由 bootstrap.sh 落成文件
+(采集器读 patient/.env 不读环境变量——2026-11-21 判例就此收口)。
+**私有试点期边界**(用户裁决"先跑通再开源"):免费档 Pages 只给公开仓 →
+控制台经 Artifact 下载(Pages 部署留到开源当天);镜像不推 GHCR(私有镜像
+与 Actions 产物共用 500MB 存储额度)→ 构建缓存走 Actions cache(每仓
+10GB);诊断档无 DeepSeek key 即 mock 模式,与开发机一致。额度:私有仓
+2,000 分钟/月,两档每日约 20–30 分钟(诊断档时长待首轮实测)。**数据血缘**:
+本机与 CI 各跑 `make daily` 是两条独立血缘;以本机为准时 `make publish-db`
+覆盖当日快照把 CI 拉回。**开源当天切换项**:Pages 部署步骤 / 镜像改推
+GHCR(公开仓免费)/ 定时任务加 keepalive(60 天无仓库活动自动停用的规则
+仅针对公开仓)。**首轮待验**:各采集腿从美国机房的可达性(新浪 freight、
+Google News 对数据中心 IP 是否 429)——单腿失败由 `_safe` 隔离,不炸整体。
+
 ## §18 进口平价判定腿:价格数据的第二种合法形态(2026-11-20,用户裁决)
 
 **决策**:为 §六 六个 PSD 商品接入「进口平价判定腿」——价差=国内现货

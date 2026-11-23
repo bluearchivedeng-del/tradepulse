@@ -31,7 +31,15 @@ make daily          # 采集档(九腿采集+代理补跑+控制台+备份;定�
 make batch          # live 并行批(daily.log 断源)
 make agent-day     # 诊断档(扫描断源+批诊断+汇总;定时恢复后=cron 11:30)
 make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
+make restore-db     # 从 Release「snapshots」拉最新数据库快照(新机/Codespace 起步;需 gh)
+make publish-db     # 本机当日快照上传到 Release(首次播种/以本机血缘对齐 CI;需 gh)
 ```
+
+**定时已由 GitHub Actions 接管**(2026-11-23):`.github/workflows/daily.yml`
+每日 10:33(北京)在 GitHub 上顺序跑 `make daily` → `make agent-day`,状态存
+Release「snapshots」;本地 crontab 四行继续挂起作回退。Codespace 开发环境
+见 `.devcontainer/`。本地 `make daily` 仍可手动跑——与 CI 是两条独立血缘,
+以本机为准时 `make publish-db` 覆盖当日快照。详见 README「在 GitHub 上运行」。
 
 ## 不可违反的约定
 
@@ -54,7 +62,8 @@ make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 - **.env 是密钥位**:DEEPSEEK_API_KEY 由用户填写,代码与文档中不得出现真实 key;
   `patient/.env` 的 FAS_API_KEY(api.data.gov 免费注册)同理——gitignore 不随仓
   分发,**换新机器必须手动搬运或重新申请**(DEMO_KEY 兜底仅约 30 次/时,从零
-  回填必烧穿 429,判例 2026-11-20);
+  回填必烧穿 429,判例 2026-11-20;Codespace 例外:经 Codespaces secret 由
+  `.devcontainer/bootstrap.sh` 落盘,Actions 经 repo secret 由 daily.yml 写入);
 - scratch/ 是运行时产物(快照库/报告/检查点/pending),gitignore,可随时清空。
 
 ## 会话收尾规则

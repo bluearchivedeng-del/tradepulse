@@ -1,5 +1,89 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-23(一) · 定时权移交 GitHub Actions(Actions 每日档 + Codespace devcontainer,私有试点期)
+
+- **起因**:手动 `make daily` 实跑一轮(16 分钟,九腿走完;newswatch 与乌债
+  MI 直连失败、代理补跑兜住,控制台重生成 154 图 11 CSV);随后用户提出
+  计划开源,要求"每日自动跑采集层与诊断层、历史数据与控制台存 GitHub、
+  经 URL 看控制台",并比较 Actions 与 Codespaces 两方案;
+- **裁决链**:①定时、即抛、对外发布只有 Actions 能全占,Codespace 定位为
+  交互开发机;②用户裁决**先在私有仓跑通再开源**;③免费档 Pages 只给公开
+  仓 → 用户选"试点期控制台走 Artifact 下载",Pages 留到开源当天;
+- **新增四件**:`scripts/snapshot.sh`(restore/publish/publish-db/
+  stage-console,持久层 = 滚动 Release「snapshots」)、`Makefile`
+  restore-db/publish-db、`.github/workflows/daily.yml`(单 job:构建→配置→
+  恢复→chown→daily→agent-day→发布→Artifact→步骤摘要,cron UTC 02:33)、
+  `.devcontainer/`(docker-in-docker + bootstrap.sh);
+- **同日追加(用户令:写一份私有试点期的使用手册,接下来一周让 GitHub
+  自动跑)**:新增 `docs/GITHUB-RUNBOOK.md`(现状/每日流程/「修复」到什么
+  程度/一次性准备/每日巡检/结果位置/Codespace/额度/排障/本机与 CI 血缘/
+  第七天清单,未实跑项一律标「待首轮验证」);daily.yml 密钥步接入可选
+  secret `DEEPSEEK_API_KEY`——此前只读 FAS_API_KEY,我曾对用户说"加一个
+  secret 即真模型",在当时的代码下并不成立,已补齐并实测(空值与含
+  `# & \ $`、引号的 key 均逐字节一致);核实 `run_code_agent` 仅
+  `cli apply` 调用,**agent-day 不产 patch,CI 每日档只产诊断报告**;
+- **设计判例**:①诊断档读当日 daily.log 与生产库 → 必须紧跟采集档同一 job;
+  ②runner uid 1001 ≠ 容器用户 1000:1000 → 先 chown,且须覆盖 restore 出来
+  的 incidents.db(诊断档要读写),`patient/data/logs` 除外(tee 在宿主侧写);
+  ③私有镜像不推 GHCR(与 Actions 产物共用 500MB 额度)→ 构建缓存走
+  Actions cache;④Dockerfile 的清华源默认值在 runner 上经 build-arg 覆盖;
+  ⑤`incidents.db` 随快照走:当日去重/复发升级/经验记忆三条链都读它;
+- **桩测试抓到并修掉的三个脚本缺陷**:①EXIT trap 引用函数局部变量,
+  `set -u` 下 publish 上传成功却必以 1 退出;②prune 的 console 模式少敲
+  一位 `[0-9]`,永不匹配(改 `grep -E '{8}'`,与 restore 同款);③"暂存
+  控制台"的 `|| echo` 会吞掉真失败并谎报"未生成"(改为仅确实缺文件才跳过)。
+  判例:要在无人值守环境跑的脚本,上 CI 前先用桩把每条分支实跑一遍;
+- **第四个缺陷——桩没测出,播种前对着真实目录才踩中**:`latest_db_gz` 按
+  `db-*.gz` 通配取最新,而本机 backup/ 里另有清库前手工留的
+  `db-purge-*.gz`(4 份,字母序排在数字后)→ `make publish-db` 选中
+  `db-purge-20261123-060611.gz` 而非当日 `db-20261123.gz`;且 restore 只认
+  `db-YYYYMMDD.gz`,存与取规则不一致 = 传错文件、CI 还取不到。改为与
+  restore 同一条正则;按真实文件名(purge 快照+归档包+CSV)做了三例回归。
+  判例补充:桩的输入要照着真实目录的形状造,只造干净名字测不出这类问题;
+- **播种完成(2026-11-23 17:49)**:本机 `gh` 设备码登录(经代理发起、用户
+  浏览器授权;账号 bluearchivedeng-del,令牌在系统密钥环,scope
+  repo/read:org/gist)→ `make publish-db` 上传 `db-20261123.gz`(27.6MB),
+  Release「snapshots」已建(标签指向 main 6ff07e2)。**存与取两条路径首次
+  对着真实 GitHub 验证**:临时目录里按 daily.yml 的调用方式 `restore`
+  (GH_REPO 指定仓库)→ 取回的压缩包与本地原件 sha256 一致、解压库
+  integrity ok、14 表行数与生产库逐一相同;
+- **判例:本机 `gh` 必须带代理**——首次登录未带代理,`github.com` 直连
+  i/o timeout 而失败;实测直连 0/6、经 Clash 127.0.0.1:7897 六次即时响应。
+  `git push` 走 SSH 不受影响,两者别混(runbook §1.1/§6/§7、README、
+  snapshot.sh 头注释已记)。账单用量接口需令牌 `user` scope(未申请,
+  不为此扩权)→ 额度核对在浏览器里看;
+- **本机验证(全部以桩隔离,未触真实 GitHub)**:snapshot.sh 七场景(无
+  Release 不阻断/空目录拒传且不建 Release/归档排除 ports_daily.csv/取最新
+  快照/覆盖守卫/滚动清理只动带日期资产/临时目录无泄漏);workflow 的 run
+  步骤原样抽出顺序执行两轮(首轮无种子、次轮同日重跑=覆盖)十项断言;
+  bootstrap 三状态(全新/有镜像有库/幂等)八项断言,含带 `# & $ \ !` 与引号
+  的密钥逐字节一致、权限 600、日志零泄露;真实 gh 2.104 的 9 个参数逐一
+  核对存在;devcontainer 基础镜像 tag 的 manifest 存在;
+- **`make test`**:unit 70 + 回放 10/10;
+- **文档**:README 新增「在 GitHub 上运行」并更正手动档一句、DESIGN §17
+  记档、AGENTS 运行段与密钥位、DEVELOPMENT 目录树/§1.8/§3.6。
+
+**待办(本节新增)**
+- [x] **播种**(2026-11-23 17:49 已完成,见上);
+- [ ] **用户操作(剩余三件)**:仓库 Actions secret `FAS_API_KEY`(可选
+      `DEEPSEEK_API_KEY`),Codespaces secrets 同名一份;提交并推送(先看
+      `git status`,FRO 退役改动会一并入库);Actions 页手动 Run workflow
+      跑首轮——**至今仍未在 GitHub 上运行过**;
+- [ ] **Actions 首轮待验**(本机无法验证):各采集腿从美国机房的可达性
+      (新浪 freight、Google News 对数据中心 IP 是否 429);runner 上 chown
+      后容器可写;buildx + Actions cache 命中;Artifact 下载后 index.html
+      图全显示;步骤摘要渲染;
+- [ ] **第二轮起**:restore 命中、控制台〇节有对比基线、记录两档实际耗时
+      (私有仓 2,000 分钟/月的预算依据);
+- [ ] **Codespace 实跑**:Docker-in-Docker 下 compose 栈(host 网络、挂载)
+      是否顺利;Codespace 自带 GITHUB_TOKEN 能否读私有仓 Release;
+- [ ] **一周后**:Settings → Billing 核对分钟数与存储;Release 资产是否
+      计入额度(文档未明示,现按 30 天滚动控风险);
+- [ ] **开源当天**:加 Pages 部署步骤并实测 / 镜像改推 GHCR / keepalive;
+- [ ] 咨询项:当日去重窗口 24h 与"每日一跑"节奏同宽——某天采集比前一天
+      快几分钟时,持续存在的同一条错误会被判"已见过"而跳过当日诊断,
+      复发升级相应推迟(本地与 CI 同此行为,设计如此,先记档不动)。
+
 ## 2026-11-22(日) · 八轮:运价源正名——src-freight 新浪腿接任,FRO/失真判定层退役(用户裁决)
 
 - **调研→裁决**:用户否决股价代理(FRO)→ 全源调研付费/反爬全景 → 用户线索
@@ -232,8 +316,9 @@ DEVELOPMENT §3.6 形态二补第 5 步。收尾 make test 复跑全绿(67+10/10
 **待办(新增+既有)**
 - [ ] **明日 daily 观察**:exportsales 个人 key 下应绿;newswatch 429 面
       是否扩散(≥3 话题则议:代理回填该腿/降频/接受缺腿);
-- [ ] FAS_API_KEY 的 Codespace 分发机制:现手动 echo(collector 读文件
-      不读环境变量,codespaces secrets 直注不生效)——保持手动或小改造;
+- [x] FAS_API_KEY 的 Codespace 分发机制:2026-11-23 由 `.devcontainer/
+      bootstrap.sh` 落盘解决(collector 读文件不读环境变量 → postStart 把
+      Codespaces secret 写进 patient/.env,每次启动同步);
 - [ ] DeepSeek key 到位后:真模型 vs GLM 金标准对照(既有;今日 mock
       叙事偏差样本追加);
 - [ ] need_proxy 环境化(TPA_NEED_PROXY,既有;今日代理噪音误报素材加一);
