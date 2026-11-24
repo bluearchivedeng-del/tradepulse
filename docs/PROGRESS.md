@@ -1,5 +1,373 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-24(二) · 九轮:GLM 真模型启用 + 401 排障大戏(根因=助手抄错 key)+ 成本控制
+
+- **启用**:用户充值后填入 DEEPSEEK_API_KEY(诊断层)+ TPA_CODE_* 三件套
+  (修复层,api 模式)——GLM-5.3 与 journal 金标准同版本;
+- **401「身份验证失败」排障全程(下午 ~2.5h,教训重大)**:容器内引擎调用
+  全天 401、宿主探针大多 200,先后证伪:网络模式(host 网络容器也 401)/
+  TLS 版本(3.12/3.14 基座均中招)/请求形状(httpx/urllib/大小体/
+  response_format/红线关键词全通过)/compose 与裸 run/env/user。期间
+  叠加平台侧真实抖动(同 key 同栈间歇全 401 数分钟)加重迷雾。**最终根因:
+  助手把 key 抄进 .env 时漏了 4 个字符(46 位 vs 原文 49 位)——引擎一直
+  在用真·无效 key,401 是货真价实的鉴权失败;探针用 shell 里的原文所以
+  恒通**。机械逐字节比对后修正,引擎同款调用立即 200;
+  - **判例**:①"探针通、被测系统死"且完美复现时,先 diff 两者的**配置
+    装载值**而不是网络/TLS/平台——配置值要用 repr+len 逐字节核,肉眼看
+    长随机串必看岔;②平台抖动(间歇 401)与本地配置错误可以叠加共存,
+    "窗口开合"叙事会掩护真根因;③ pkill -f 的模式若包含在自家命令行里
+    会自杀;④后台任务的 grep 管道有缓冲,输出空 ≠ 没在跑;
+- **留存的改进(排障副产物)**:镜像基座 python 3.12→3.14(与宿主对齐,
+  daocloud 拉 tag 本地化;Dockerfile 注释记判例);引擎 401/429 长退避
+  45s(分钟级平台抖动跨窗重试,provider.py);code_edit 超时 120→300s
+  (glm-5.3 推理模型对源码+剧本大载荷思考超 120s,ReadTimeout×3 重试
+  =三倍计费,provider.py);
+- **验证进展**:诊断层真模型全链 ✓(apply 对 portwatch 深分页判
+  needs_human/A_endpoint,与金标准一致);make test 87 例+回放 auto 10/10、
+  eval-mock 10/10 全绿;**code_edit 与 compare 的端到端验证被中止**
+  (用户看到 ~$1 消费提出成本疑问,助手停掉两个后台验证)——待成本
+  方案裁决后续跑;
+- **成本账(~$1 的构成,助手核算)**:大头=apply#1 的 code_edit 120s 超时
+  ×3 重试(客户端断开但服务端完整生成并计费,同一次编辑付三遍)+ apply#2
+  一轮 + compare 真跑部分;探针合计可忽略(<¥0.1,max_tokens 封顶);
+  错误 key 时期全部 401 不计费。**常态成本**:日常链路(CI/journal/mock)
+  零 API;一次干净的单事件修复=诊断 2 小决策+1 次 code_edit,估几毛钱
+  量级。降费选项待用户裁决:全换 glm-5.3-flash(约 1/10 价)/分层(诊断
+  flash+修复 5.3,两个 env 本就独立)/维持 5.3。
+
+## 2026-11-24(二) · 八轮:GLM API 接入(用户裁决弃 DeepSeek 改智谱,已申请 key)
+
+- **裁决(用户)**:修复层 API 选 GLM(智谱);key 已申请并交付(只入
+  `.env`,gitignore;git grep 核查跟踪文件零泄漏);
+- **选型落地**:模型 **glm-5.3**——与全部 journal 金标准(诊断 9 + 改码 4)
+  同版本,真模型行为与金标准同源;备选 glm-5.4(最新)/glm-5.3-flash(便宜),
+  改 `TPA_MODEL`/`TPA_CODE_MODEL` 一行即换。端点
+  `https://open.bigmodel.cn/api/paas/v4`(OpenAI 兼容,Bearer 裸 key,
+  `call_openai_json` 的 URL 拼接/Bearer/json_object 请求形状实测匹配);
+- **探测发现(接线前实测)**:key 有效(models 列表 13 个模型 ID 全量返回),
+  但 **chat 全被 `429 code 1113 余额不足` 挡住——新账户无赠送额度,须充值
+  后才能真跑**;
+- **配置分工(防测试门变红的关键取舍)**:修复层 `TPA_CODE_AGENT=api`
+  三件套已配齐(余额到账前 `cli apply` 的 decide 段会如实报错,不炸);
+  诊断层 `DEEPSEEK_API_KEY` **刻意留空**——填了则 `make test` 的 auto 回放
+  会把无 journal 的 3 例(006/007/008)导向真模型,余额缺位时全红。充值后
+  填 key 即全链启用(届时建议先为 3 例补录 journal,把 auto 回放收回到
+  金标准轨道,再做 `make compare` 与 `apply --replay-fixture
+  portwatch-deep-paging` 两步验证);
+- `.env.example` 模板同步(GLM 为现役写法,DeepSeek 留既往注释;不含真实 key);
+- **验证**:容器内配置装载核验(诊断 mock+GLM base/model、修复 api 三件套);
+  `make test` unit **82** + 回放 10/10 全绿——**82 例为本日并行会话新增 12 例**
+  (70→82,非本轮改动,如实记档);
+- **安全注记**:key 已出现在会话记录中;若该记录会转交他人,先在平台上
+  旋转 key。CI 不受影响(daily.yml 无 secret 时自动 mock,与本地一致)。
+
+## 2026-11-24(二) · 七轮(小):`make agent-day` 控制台输出留档(用户问「日志有没有单独文件夹方便人工看」)
+
+- **盘点回答**:采集日志已有专位 `patient/data/logs/daily.log`(`make daily`
+  的 tee 追加,77KB/38 个日期段,`===== 日期 =====` 分段,人工直读;
+  **刻意单文件不轮转**——read_log 日期段扫描/freshness 尾部链标记都依赖
+  此结构);诊断侧报告本有固定去处(scratch/reports/ 的 daily-*.md 与
+  ATTENTION-*.md,即"人只需要瞄这个"的设计),**缺口=手动跑
+  `make agent-day` 的控制台输出不留本地档**(CI 侧在 Actions 步骤摘要);
+- **补缺**:Makefile agent-day 目标加 tee 追加 `scratch/logs/agent-day.log`
+  (与 daily 目标同款模式,cli 自带「日常档开始」标记分段);DEVELOPMENT
+  §3.4 logs/ 行同步;`make -n` 干跑验证(不实跑 agent-day——今日
+  portwatch 429 是真实待诊事件,留待正式诊断档,不拿它试日志);
+- **两个化石文件盘点未动**:patient/data/logs/http8642.log(321KB,
+  2026-11-19 自旧机"补档" deliberate 保留的 http.server 访问日志)、
+  scratch/logs/doctor-cron.log(2.7KB,改名前遗迹)——均有"特意保留"的
+  历史,去留待用户裁决;
+- CI 形态注:每日档在 Actions 上的日志 = run 页控制台 + 步骤摘要 +
+  reports Artifact(runner 内的 daily.log/agent-day.log 随机器即焚,不回传)。
+
+## 2026-11-24(二) · 六轮:collect 并行化(用户裁决「可并行的采集并行,日志必须串行」)
+
+- **裁决(用户)**:完全串行不好——互不影响的腿应并行;但日志记录必须
+  保持串行(数据可并行,log 不可并行);
+- **实现(仅改 patient/main.py,~80 行;backfill 保持串行——新机一次性
+  路径,对上游最温和)**:
+  - **分组原则:同一源主机 = 同一限流面 → 同组串行,不同主机并行**,
+    7 组:`portwatch+tradenow`(同 services9.arcgis.com,ArcGIS 按分钟共享
+    配额判例)/`usda`/`context`/`exportsales+esrdaily`(同
+    api.fas.usda.gov,api.data.gov 配额)/`ukrbonds-mi`/`freight`/`newswatch`
+    ——**对同一网站的请求永不并发**(直接回应"IP 请求过多"之忧);
+  - **日志串行化**:`_LaneStdout` 线程分流 stdout——工作线程 print 进
+    线程私有缓冲,整组完成后主线程一次性写出(块间互斥、块内行序与串行
+    一致);`_safe` 未动,`[ERROR]` 行格式不变;组标题 `== 名 ==` 两个
+    等号,不撞 read_log 的 `=====` 五等号日期标记与三种行正则;
+  - **SQLite**:每组线程独立 `db.connect()`(连接不可跨线程)+
+    `PRAGMA busy_timeout=30000` 兜底并行写锁;`db.py` 零改动;
+  - daily.sh **未动**:②②c 两段代理补跑本就走代理、秒级完成,慢的是
+    ①内直连注定失败的超时等待——已被并行吸收;
+- **验证(三层)**:①桩测试(伪造采集器 300 行高频输出×9 腿):零交错
+  行、复合组组内串行、[ERROR] 行 read_log 正则全命中、0.41s vs 串行
+  1.6s;②容器内真跑 `collect`(代理形态,5m11s,瓶颈=ArcGIS 组的 429
+  失败路径):七组块按完成序落盘、数据落库(乌债 2242 行至 11-24/FGIS
+  47 周/esr 353 行)、零 database is locked;③`read_log.scan` 对新格式
+  日志实测解析,portwatch/tradenow 断源正确提取;`make test` unit 70 +
+  回放 auto 10/10、eval-mock 10/10;
+- **顺带实证(回应 IP 请求过多之忧)**:本轮 ArcGIS 三次 429 读数
+  12004/12811/13331 units(上限 6000/min)——计数在请求前已被其他使用者
+  占满,与并行化无关(组内串行、全组十来个请求);验证日志存
+  scratch/collect-para-test.log(未碰 daily.log,防污染 agent-day 当日扫描);
+- **注意**:生产直连形态下 newswatch/ukrbonds 的直连超时从"串行阻塞
+  全链"变为"各自 lane 内消化",①collect 墙钟≈最长 lane 而非各腿之和。
+
+## 2026-11-24(二) · 五轮:定型清仓——全仓逐文件复核,MCP 手册删除 + 路线图冻结(用户令「逐文件看,不再需要的都删」)
+
+- **裁决(用户)**:项目定型,短期不再变动,开发阶段的文字/代码如不再
+  需要即删——对全部 128 个在册文件按「运行链/运维档案/开发期遗留」
+  三类过了一遍;
+- **删除 `docs/MCP-SKILLS-GUIDE.md`**(203 行,MCP/Skill 生态调研学习手册):
+  讲的是"如何为 agent 获取新能力",零运行时耦合,属最纯粹的后续开发类
+  文档;**2026-11-16「保留」裁决由本次定型裁决覆盖**(该手册 §5 的
+  playwright-mcp/D 级触发条件已随二轮关单作废)。引用收口:README 配套
+  文档段、DEVELOPMENT §0.6 目录树(7→6 件)与 §1.9、STRUCTURE docs 表;
+  顺手去掉两处早会漂移的文件计数("83 个在册文件"/"docs/(5 件)"——
+  11-13 判例:写数字就要接受它过期撒谎);
+- **README 路线图改为定型注**:v1.5(人审门+自动 apply)与 v2(可审计
+  RSI)不再规划(原设计记录留 DESIGN §9);DEVELOPMENT §3.3 速查表删
+  「新采集腿上线」「停采/复活模块」两行(冻结工作流;表内其余修复类
+  落点保留);README/DESIGN 正文里零星 v1.5 提法属设计立场表述,未逐处
+  清洗(定型注已给出总口径);
+- **顺手修正**:patient skills/README 代理行漂移(三腿含 Yahoo FRO →
+  两腿,FRO 11-22 已退役、新浪运价腿直连免 key,与接口复现手册 §2 对齐);
+- **复核后保留(及理由)**:
+  - 运行链:src 全部(诊断图/工具层/codeagent/评测——mock 模式每日在
+    Actions 实跑)、tests(修复回归门)、patient 11 技能、docker/compose/
+    Makefile/scripts/.devcontainer/.github(Action 与 Codespace 依赖);
+  - 运维档案:PROGRESS(审计链+判例库,AGENTS 收尾规则要求)、DESIGN
+    (决策记录)、GITHUB-RUNBOOK(Actions 操作手册)、GITHUB-DAILY-TODO
+    (**仍含待用户动作**:手动首跑验证/配 secret/恢复定时——测试期清单
+    未过完,且可能有并行会话在写,不动)、patient 两份判例档案(修复
+    的知识库)、catchup.sh(挂起的 crontab 回退路径的组成部分);
+  - 求职物料:README「面试叙事」节保留(workspace 名即 betterJob);
+- **两个更大的删减候选,未动待裁**:`src/codeagent/`(受审写子系统,
+  仅本地 `cli apply` 可触发,CI 每日档不产 patch——定型后大概率不再跑,
+  但它是修复执行机制与项目核心卖点,删则牵动 tests/journal/DESIGN §15/
+  README 章节)与 `src/evals/compare.py`(金标准对照,仅配 DeepSeek key
+  后有用)。均建议保留:体积小、自洽、不碍运行;
+- **验证**:`make test` unit 70 + 回放 auto 10/10;`make eval-mock` 10/10。
+
+## 2026-11-24(二) · 四轮:tp-retire 技能删除(用户裁决「采集内容已定型,尽可能精简」)
+
+- **裁决(用户)**:采集内容定型,后续仅采集与修复,希望尽可能精简——
+  三轮时助手曾建议保留 tp-retire(修复失败后的停采出口),用户复核后
+  裁定不必要;
+- **删除**:`patient/skills/tp-retire/` 整目录(SKILL.md 56 行 +
+  scripts/purge.py 152 行,本轮唯一实质代码删减)。purge.py 曾是唯一带
+  防护的生产库清库工具(11-06 误删判例的三重防护),采集内容定型后
+  该路径不再需要,git 历史与附录 B/E 记档可考;
+- **引用收口**:guardrails「purge」红线**保留**、理由文案去掉技能指针
+  ("清库属人审流程,agent 永不执行",改前核实测试/journal/fixture 零断言);
+  tp 装载器 docstring、tp-collect 复活公式句尾、kernel SKILL 两处
+  (停采摘 SCHEMA=数据留库;生产库数据不删——不再有受审清库通道,与
+  "内容定型"一致)、skills/README 技能地图行、patient docs/README 两处;
+  DEVELOPMENT/STRUCTURE 技能目录数→11。**不动**:agent 侧 `registry.RETIRED`
+  停采档案与 ingest 短路(治 daily.log 历史误报,与退役剧本无关);
+  `cli tools`/工具白名单 docstring 的"purge 刻意不存在"能力边界描述;
+- **保留的 11 个技能即全部存量**:8 采集器 + kernel + tp-console(程序本体,
+  装载器/daily.sh 直接调用)+ tp-collect(修复流程本身:速查表进 agent
+  分级上下文、run_one.py 被各源剧本引用)——按"仅采集与修复"标准
+  已无可再删项;
+- **代价(显式)**:若未来某源彻底死亡须停采,步骤需从 git 历史
+  (本轮删除的 SKILL.md)与附录 B 复活公式倒推;生产库数据从此不删;
+- **未动**:档案历史条目原样保留;
+- **验证**:`make test` unit 70 + 回放 auto 10/10;`make eval-mock` 10/10。
+
+## 2026-11-24(二) · 三轮:tp-add-source 技能删除(用户裁决「仅采集与修复现有接口,不再新增数据源」)
+
+- **裁决(用户)**:后续不再新增数据源、不再有新开发,项目只做采集与修复
+  现有接口——据此逐个复核剩余 13 个技能的用途与引用;
+- **结论:可删的只有 `tp-add-source`**(新数据源接入剧本,59 行纯文档,零
+  代码/测试引用)。已删目录并收口五个文件里的 6 处活引用:
+  `tp/__init__.py` docstring、tp-collect(复活公式一句)、tp-retire(反向
+  摘除的指针)、skills/README 技能地图行、patient docs/README(结构树+
+  技能清单);DEVELOPMENT/STRUCTURE 技能目录数→12;
+- **搬了一行**:tp-add-source 第 2 步「采集器硬约束」是跨源的不变式清单,
+  修复改采集器时仍适用,压缩成一行并入 tp-collect 修复阶梯表下方(幂等
+  写入/重试退避/增量重叠窗/三类守卫/异常上抛);其中"异常保持上抛"一条,
+  按关键词在各源剧本与 docstring 里没搜到对应表述;
+- **其余 12 个保留,理由**:
+  - 10 个是程序本体(8 个 src-* 采集器 + kernel + tp-console),装载器或
+    `daily.sh` 直接调用;
+  - `tp-collect` 即"修复"流程本身:collectors.md 被 agent 读进分级上下文,
+    run_one.py 被各源剧本引用;
+  - `tp-retire` 是修复失败后的出口——源彻底死亡须停采,否则每天都报错并
+    进诊断报告;purge.py 是唯一带防护的清库工具,护栏红线理由也写着"清库
+    走 tp-retire 人审流程"。去留待用户另裁;
+- **未动**:patient docs/README 档案里四处历史条目原样保留;
+- **验证**:`make test` unit 70 + 回放 auto 10/10;`make eval-mock` 10/10。
+
+## 2026-11-24(二) · 二轮:browser-to-curl 技能删除(用户裁决「功能已经不再需要」)
+
+- **裁决与理由(用户)**:部署通过 GitHub Actions 跑,修复也在 Actions 上;
+  后续不再新增数据源——链路里没有浏览器,"攻新端点"的工作负载不再存在,
+  故整包删除、**不搬判据**(助手上一轮建议把 A/B/C/D 分级表并入 tp-collect,
+  用户未取);
+- **删除**:`patient/skills/browser-to-curl/` 整目录(SKILL.md 100 行 +
+  scripts/discover_xhr.py 81 行)。删前核实:①脚本是全仓唯一依赖浏览器库的
+  文件,宿主机未装 playwright、镜像依赖无、patient/ 不进镜像——三个环境
+  都跑不了,零代码/测试引用;②agent 从未读过该 SKILL.md(read_runbook 只读
+  collectors.md/采集器 docstring/src-* 剧本),它在 agent 里只是两个字符串
+  标签;mock 的 D_spa 模板不可达(分级器无判成 D 级的分支),journals/
+  fixtures 零引用、无 D 级判例;③判例档案里 11-04~11-10 四个条目记过按它
+  攻坚,之后两次接新源(11-20 平价腿、11-22 新浪运价)的记录里都没有它;
+- **引用收口**:agent 侧 `mock_llm` D_spa 模板、`deepseek` 分级提示 D_spa 行
+  改为自含表述(不再提名已删技能);patient 侧 tp-collect(description+阶梯
+  D 行)、tp-add-source(description/硬门槛/第 1 步:改为"只接 curl 可直接
+  复放的端点")、skills/README(技能地图行+playwright 注)、接口复现手册
+  (§8 出处注标"已删除,git 历史可考";删「日后新增端点的攻坚路径」附节)、
+  patient docs/README 结构树两处;DEVELOPMENT/STRUCTURE 技能目录数→13
+  (原写 15,11-22 删 src-bdry 后已漂移为 14)。**保留不动**:附录 C 历史
+  条目、src-esr collector.py 与 src-ukrbonds SKILL.md 的"攻坚记档"出处注
+  (史实);
+- **待办关单**:「浏览器工具 D 级」两处(11-08 夜 II/夜 III)随本次裁决关闭;
+  MCP 手册 §5 的 MCP 化触发条件①(挂 playwright-mcp 做 D 级)随之作废(手册
+  正文未动);
+- **保留项(待用户另裁)**:agent 分级枚举 `D_spa` 未删——它只是分类标签
+  (现役源改版为 JS 渲染时转人审),不是浏览器功能,删除属分级体系变更;
+  `tp-add-source` 未动(不再新增源后基本闲置,但退役源复活流程与采集器
+  规范仍引用它);
+- **顺手修正**:skills/README 技能地图漂移(`src-bdry` 行→`src-freight`,
+  11-22 退役后未同步);该文件其余既有漂移(代理仍写三腿含 Yahoo FRO、
+  crontab 口径)未动;
+- **验证**:`make test` unit 70 + 回放 auto 10/10;`make eval-mock` 10/10;
+  8 个 mock 方案模板(含新 D_spa 文案)逐一过 veto 零命中。
+
+## 2026-11-24(二) · 手动采集档实跑 + 控制台伺服(用户令"跑数据采集层,给控制台链接")
+
+- **采集档**:`make check` 5/5 → `make daily` 16:41:35–17:00:28(约 19 分钟,
+  退出码 0);九腿 8 绿 1 部分:usda 六商品/FGIS(47 周,较昨日 +1 周,最新
+  2026-11-19)/tradenow/freight(数据至 11-23)/exportsales(个人 key)/esr_daily
+  正常;newswatch 与乌债 MI 直连失败(14 话题全部 timed out / URLError)、代理
+  补跑两段兜住(新闻命中 10 条,news_event 35→40 行;乌债 2242 行至 11-24);
+- **唯一断源**:portwatch 海峡层 `499 Token Required`(GWM_0003),港口层 936
+  行+静态属性 2071 行照常写入;11-22、11-23 两日海峡层均写入 104 行,属上游
+  瞬时形态(附录 C portwatch 499 判例,11-19 当日自愈先例);
+  chokepoints_daily 最新 11-15 与昨日相同(容忍 14 天,watchdog 在窗内)。
+  **诊断档 `make agent-day` 本次未跑**(用户只要采集层)。注意 agent-day 的
+  `today_only` 按容器 UTC 日期取行:这条 [ERROR] 行须在次日北京时间 08:00
+  (UTC 零点)前跑诊断档才会被诊断,过期即被跳过;
+- **同节追加(用户追问:海峡层怎么设计、要不要 AI 修、再试一次、采集用时)**:
+  - **重试**(`skills/tp-collect/scripts/run_one.py portwatch`,17:11:55–
+    17:16:41,286s):海峡层仍失败,错误由 499 变为 `429 … API calls quota
+    exceeded (8080 request units)! maximum allowed request units (6000) per
+    Minute`;港口层/静态层成功(幂等重写,行数不变,无数据变化,控制台无需
+    重生成)。请求面:未带 --backfill,窗口=海峡 since=2026-11-03/港口
+    since=2026-11-01,与采集档同一条增量查询;脚本连带重拉港口层 936 行与
+    静态表 2071 行,共约 14 个请求,其中 8 个是采集器内置重试;
+  - **429 归因实测(用户质疑"是否请求了历史数据导致请求过多")**:与本机
+    请求量及出口 IP 均无关——17:25:14 静默 6.5 分钟后仅发 2 个请求(元数据
+    +查询)仍 429(7983 单位);17:26:24 经代理仅发 1 个请求仍 429(9133),
+    两条路径出口已核不同(直连 CN 120.229.x.x / 代理 KR 168.110.x.x)。读数
+    逐次不同(8080/7983/9133)=上游该图层的配额计数在被他人占满。先例:
+    11-07 采集档同一 429 文案(6328–6539),海峡/港口/静态/tradenow 四样
+    全中,无人为重试。**更正**:采集器只上抛末次错误,重试前 7 次的错误码
+    不可知(此前写"8 次皆 429"系推断)。17:18 直连元数据探测两图层均
+    HTTP 200(海峡层 maxRecordCount 现为 10000,docstring 记 2000——上游该层
+    配置有变)。此后仅按用户问询各探 1 次:17:33:24 仍 429(9072 单位);
+  - **诊断层实测(MockLLM 纯函数调用,不触网不落库;时点 17:0x,树=HEAD
+    b7d72b7;其后并行会话对 mock_llm 仅改 D_spa 模板文案,分级规则未动)**:
+    499 持续时判 unknown/needs_human(进 ATTENTION=误报),上游恢复后才
+    T_transient;collectors.md 速查行对 499 零提及,真模型同样拿不到该判例
+    (判例只在 src-portwatch/SKILL.md,classify 不读 SKILL.md);
+  - **设计结论(用户直觉"不用 AI 修",同意;以下为建议,待用户裁决)**:
+    ①采集器按错误类别定重试——坏节点类(间歇 400/504/超时)保留 8 次指数
+    退避,网关硬错类(499/429 配额)最多 2 次并遵守服务端 Retry-After,仍败
+    即停(尾形缺口+12 天重叠窗保证次日自愈;每次省约 4 分钟,且不给限流中
+    的上游加压);②诊断层加确定性短路——已知瞬时形态(499/429 配额/DNS/
+    超时)且该模块各表在容忍窗内 → T_transient+diagnosed,零模型调用,
+    仍入 incident_store 供复发统计,不进 ATTENTION(同 §7b 停采模块短路);
+    ③升级沿用两条已有确定性路径:7 日 ≥3 次复发(第 3 天进 ATTENTION)、
+    表超容忍窗(本轮若持续,11-30 起哨兵报)。AI 只留给首次出现的新形态
+    (499 在 11-17 即是,当时人+助手排查后写成了判例);
+  - **观察(n=2,未定论)**:两次 499 都在周二 UTC 06:17(11-17)/08:41
+    (11-24);SKILL 记的维护窗"每周二 6-9 AM ET"=UTC 11–14,与两次观测
+    对不上;计划中的 Actions 时刻 02:33 UTC 在两候选窗之外;
+  - **计时分解(今日 18 分 53 秒)**:newswatch 14 话题直连各超时(单次
+    探针实测 40.1s)=9 分 22 秒,本机网络特有(Codespace 实测美区直连可达);
+    海峡层 499 重试 8 次约 4 分 20 秒(等待序列合计 255s;portwatch+usda
+    今日 6 分 47 秒 vs 昨日约 3 分钟),故障日特有;其余约 5 分钟。阶段:
+    控制台 12s、备份+status 13s。逐腿用时本机日志不可得(stdout 成块缓冲
+    且行无时间戳);compose collector 加 `PYTHONUNBUFFERED=1` 可让 Actions
+    步骤日志逐行带时间戳(建议,未改)。
+  - **落地(用户裁决「改」,patient/ 例外改动)**:①建议①网关硬错重试
+    收缩已实施——`src-portwatch/collector.py` 新增 `GATEWAY_CODES=(429,499)`
+    /`GATEWAY_RETRIES=2`/`GATEWAY_WAIT=60`,`_fetch_page` 重构为 while 循环:
+    payload 错误码命中硬错族 → 预算收缩为总尝试 ≤2、间隔取服务端
+    Retry-After(60s);瞬时形态(超时/400/5xx)预算不变(增量 8 次指数/
+    回填 5 次线性);tradenow 复用 `_iter_rows` 自动受益;docstring 记裁决
+    来由。②同步 `src-portwatch/SKILL.md` 判例速查两处(增量分道行加例外、
+    新增 429 条目)与 `tp-collect/collectors.md` portwatch 行。建议②
+    (诊断层确定性短路)未做,留待用户发话;
+  - **过程判例(首版重构自纠)**:等待值若在循环顶提前计算,场景"瞬时
+    错误耗尽 8 次预算"在末次尝试 `waits[7]` 越界且位于 try 外——IndexError
+    顶掉真实错误上抛。假响应+假时钟五场景回归抓出(A 持续 429:2 次/60s;
+    B 499 后恢复;C 纯瞬时:8 次 7 等待与旧行为逐项一致;D 瞬时转 429 即停;
+    E 回填线性不变),改回"睡眠时才取等待值"原语义后全绿;
+  - **实跑验证**:17:44:40–17:47:45(185s)三层全 429——配额压力已扩散至
+    港口/静态层(11-07 形态重演;当日 16:41 港口/静态已成功落库,数据无损);
+    改动前同场景(海峡/港口各 8 次退避 255s+静态 5 次线性)≈9 分钟。报错
+    文案/层隔离/尾形缺口语义不变;三层全败未写库,run_one 不进 daily.log;
+    `make test` unit 70 + 回放 10/10。
+  - **建议②落地(用户裁决"按照你的思路来"):已知瞬时形态规则结案**
+    (agent 侧,DESIGN §7b 扩展)——`src/graph/nodes.py` 新增
+    `_TRANSIENT_SIGNATURES` 签名表(499 Token Required / ArcGIS
+    request-units 配额 / DNS name resolution,各带判例出处)+ 纯函数
+    `transient_close`(签名命中且 fresh_ok=True 且 kind=error →
+    T_transient/diagnosed)+ `_module_fresh_enough`(live 只读实查,
+    三态:超窗/不可知/无在册表一律放行——失败方向倒向多诊断);ingest
+    接线在停采与未知模块判定之后,先匹配签名再查新鲜度(常规事件零额外
+    开销),**replay 事件跳过**(与防污染守卫同判据,金标准/journal 零波及);
+    结案照常入 incident_store → 复发升级与哨兵超窗两条安全网原样。配套:
+    collectors.md portwatch 行补 499/429 判例(速查行喂 classify payload,
+    短路未触发时模型有据可依——当日实测缺口)、DEVELOPMENT 两处 ingest
+    描述。**验证**:新增 tests/test_transient_rule.py 12 例(签名/门槛
+    False+None/data_quality/普通 400/ESR 纯 429 不误伤/接线含 replay 跳过
+    与停采优先),unit 70→82;真实 499 事件端到端 1s 结案(模型=rule、
+    未触模型、复现未执行,live 新鲜度门槛实查两表均在窗内放行);三模式
+    回放 auto+mock 10/10 与改动前逐字一致。已知边界记 DESIGN:签名取自
+    日志行,错误形态次日改变即自然回完整链(错关窗口 ≤1 天)。
+  - **三轮(用户裁决"取一个报错即可"):瞬时形态剧集去重**——修复档节奏
+    不固定(隔数天到一周乃至更长,用户澄清"2-3 天只是举例")、部分源容忍
+    窗以旬/月计,同一爬虫连续多日同错误属设计内等待,不应逐日报到
+    (去重窗锚定容忍窗而非运行节奏,与诊断频率解耦)。落地:
+    `incident_store.latest_for`(窗口内同错误
+    上一条结论)+ `nodes.transient_episode_reported`(三条件全真才跳过:
+    签名命中+表在窗内+上一条=规则瞬时结案;任何一环不成立放行)+ 
+    `cli._filter_scan_incidents` 第三道过滤(整例不进图,不再产报告/记录)。
+    窗长=该模块最大表容忍天数×24(portwatch 336h/tradenow 2160h);升级
+    边界完全落在容忍窗(表超窗→哨兵→完整诊断),**复发计数不再介入**
+    (transient_close 文案同步改为"哨兵另行报警",旧断言"复发"随改);
+    错误文本改变即新剧集;手工 incident 不经此滤。DESIGN §7b 剧集去重段
+    + DEVELOPMENT 过滤器描述同步。**验证**:单测 82→87(剧集四态+过滤器
+    接线,incidents.db 沿 test_incident_store 隔离手法);make test 87 +
+    auto 10/10 + mock 10/10;
+  - **环境观察(用户已配真模型)**:`.env` 现有 DEEPSEEK_API_KEY(46 字符)
+    + TPA_BASE_URL=open.bigmodel.cn/api/paas/v4 + TPA_MODEL=glm-5.3——
+    GLM 经 OpenAI 兼容端点接入,mode() 转 deepseek 模式。auto 回放中 3 个
+    无金标准判例(comexstat/bdry-429/bdry-403)标签随之 mock→deepseek,
+    但三者均为规则短路,**真模型模式当轮 token 实耗 0**;当前累计 API
+    花费=0(此前全 mock/journal)。真实诊断的单事件成本待首轮实跑看
+    报告头 token 行。
+- **控制台**:重生成 index.html + 154 图 + 11 CSV;伺服
+  `python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console`
+  (nohup setsid,日志 /dev/null)→ http://127.0.0.1:8642/ 。从
+  `reality_console/` 而非 `patient/` 根起服:页面资源全为相对路径
+  (`charts/…`/`data/…`),子目录起服即可,不必把含 `patient/.env`(FAS key)
+  与生产库的整棵 `patient/` 挂上 HTTP(哪怕仅回环);URL 路径因此与文档
+  惯用的 `/reality_console/index.html` 不同。该进程不在 compose/systemd
+  管辖,重启即消失;
+- **判例:proxy-relay 显示 "Up Less than a second" ≠ 崩溃循环**:本次开机
+  内核按 RTC 把时钟置为 14:59:51 UTC(快 8 小时),19 秒后 chronyd 步回
+  −28800 秒(journal:"System clock was stepped by -28800.594560 seconds");
+  dockerd 与 relay 恰在校正前 5 秒启动,StartedAt 记成 15:00:05Z(真实
+  07:00:05Z),运行时长算成负数。判据看 RestartCount=0、7898 在听、
+  check [4/5] 可达;
+- **验证**:watchdog 全部现役表在容忍窗内、采集链正常;`make test` unit 70 +
+  回放 10/10;备份 db-20261124.gz(26982 KB),目录保留 14 份。
+
 ## 2026-11-23(一) · 定时权移交 GitHub Actions(Actions 每日档 + Codespace devcontainer,私有试点期)
 
 - **起因**:手动 `make daily` 实跑一轮(16 分钟,九腿走完;newswatch 与乌债
@@ -864,7 +1232,7 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
       tradenow 成功行/失败行;若源滞后则放宽 CADENCE 至 60 天)
 - [ ] v1.5 人审门(门的基建不依赖裁决,可先建;apply 边界等裁决)
 - [ ] LLM 工具自主选择(6~10h 专场)
-- [ ] 浏览器工具 D 级(排工具自主选择之后)
+- [x] ~~浏览器工具 D 级(排工具自主选择之后)~~ → **2026-11-24 用户裁决关单:功能不再需要**(部署与修复都在 Actions,链路无浏览器;后续不新增源),见 2026-11-24 二轮
 - [ ] DeepSeek key → `make compare` 出对赛报告
 
 ## 2026-11-08(夜 II) · 快赢三连:C_parser 判例/复发升级/关联规则③
@@ -883,7 +1251,7 @@ docker prune 无悬空层。回归:43 单测 + 10/10×2 + **回放零残留验�
 - [ ] v1.5 人审门:interrupt 审批流(门的基建不依赖裁决,可先建;
       "批准后做什么"等用户裁决:自动应用 vs 永远人工)
 - [ ] LLM 工具自主选择(第 6 项,6~10h,独立设计专场)
-- [ ] 浏览器工具 D 级(playwright 入 doctor 镜像+导航域名白名单+反爬行为闸)
+- [x] ~~浏览器工具 D 级(playwright 入 doctor 镜像+导航域名白名单+反爬行为闸)~~ → **2026-11-24 用户裁决关单**(功能不再需要,browser-to-curl 技能同日删除),见 2026-11-24 二轮
 - [ ] DeepSeek key 到位后:金标准对照评测(10 例 + code journal 3 例)
 
 ## 2026-11-08(研究支线) · MCP/Skills 学习手册(docs/MCP-SKILLS-GUIDE.md)

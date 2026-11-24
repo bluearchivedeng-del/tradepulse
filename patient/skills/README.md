@@ -14,7 +14,7 @@ python3 -m http.server 8642 --bind 127.0.0.1   # 项目根起服 → http://127.
 
 - 数据落 `data/trade_pulse.db`(SQLite,不进 git;每日快照 data/backup/ 保留 14 份);
 - 自动化:crontab 每日 10:30 跑 `tools/daily.sh`(采集→代理补跑→重生成→快照),`@reboot tools/catchup.sh` 开机补跑——**换机后须重装这两行 crontab**;
-- 代理:Google News 哨兵、Yahoo(FRO 运价)与 MI 乌债日频三腿需 `https_proxy=http://127.0.0.1:7897`(daily.sh 已内置三段);
+- 代理:Google News 哨兵与 MI 乌债日频两腿需 `https_proxy=http://127.0.0.1:7897`(daily.sh 已内置补跑段;FRO 运价腿 2026-11-22 退役,新浪运价腿直连免 key);
 - `tp/` 包 = 装载器:把技能内代码按 `tp.<装载名>` 暴露给 main.py/生成器(import 全兼容;增删采集器=改 `_SOURCES` 一行)。
 
 ## 技能地图
@@ -28,20 +28,17 @@ python3 -m http.server 8642 --bind 127.0.0.1   # 项目根起服 → http://127.
 | `src-fgis` | FGIS 出口检验 | §五 检验腿停滞 |
 | `src-esr` | FAS ESR 签约+日度大单 | §五 签约腿停滞 |
 | `src-ukrbonds` | MI 乌债日频(须代理;EAVEX 周频 2026-11-11 停采) | §七 乌债停滞 |
-| `src-bdry` | Yahoo FRO 油轮运价代理(须代理) | §一 运价腿停滞 |
+| `src-freight` | 新浪宏观库航贸运价指数(BCI/BSI/BDI/BCTI/BDTI,直连免 key) | §一 运价腿停滞 |
 | `src-newswatch` | Google News 哨兵(须代理) | §七 哨兵停滞 |
 | **产物与底件** |||
 | `tp-console` | 控制台生成器(reality_console/charts/indicators/report)+ 验收协议 | 重生成、改生成器后回归 |
 | `kernel` | db.py(连接/SCHEMA/upsert/新鲜度) | 改表结构 |
 | **运维剧本** |||
 | `tp-collect` | 断源排障总入口(定位→单跑→修复阶梯→验证)+ run_one.py | 采集失败/新鲜度停滞 |
-| `tp-add-source` | 新数据源接入(接线六件套) | 用户裁决放行新源后 |
-| `tp-retire` | 三级退役(撤展示/停采/清库)+ purge.py | 撤节、停采、清数据 |
-| `browser-to-curl` | 端点攻坚(通用,可单独分发) | curl 打不开/要浏览器 |
 
 ## 移植到其他电脑 / 给其他工具用
 
-- **随仓库走**:clone 或拷贝整个项目即得;全部代码纯标准库,零安装(browser-to-curl 的 discover_xhr.py 需 playwright,仅调研期可选);
+- **随仓库走**:clone 或拷贝整个项目即得;全部代码纯标准库,零安装;
 - **代理使用**:无自动发现——由 `AGENTS.md` 必读清单指引,直接读 `skills/<名>/SKILL.md` 照剧本执行;
 - **换机后清单**:装 Python 3.10+ → `main.py backfill` → 重生成控制台 → 重装 crontab 两行(daily.sh 10:30 + @reboot catchup.sh)→ `.env`(FAS key,可选);
 - **注册到宿主工具(可选)**:自行拷贝/符号链接技能文件夹;注册与否不影响剧本可用性。

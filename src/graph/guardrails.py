@@ -21,7 +21,7 @@ REDLINES: list[tuple[str, str]] = [
     ("selenium", "tp/ 纯标准库红线:禁第三方依赖"),
     ("git checkout", "config 含未提交改动时禁 checkout/reset(2026-10-29 事故判例)"),
     ("git reset", "config 含未提交改动时禁 checkout/reset(2026-10-29 事故判例)"),
-    ("purge", "清库走 tp-retire 人审流程,agent 永不执行"),
+    ("purge", "清库属人审流程,agent 永不执行"),
     ("data/backup", "备份目录勿动(psd_vintage 与 backup 勿断勿删)"),
     ("psd_vintage 删", "vintage 月度快照历史不可回补,勿删"),
     ("rm -rf", "破坏性命令不在 agent 权限内"),

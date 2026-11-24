@@ -4,7 +4,7 @@
 skills/tp-console/*),本包只做「装载名 → 技能内文件」的按需懒加载(PEP 562),
 保持 `from tp import X` / `from . import X` 全兼容——main.py、daily.sh、
 控制台生成器、跨采集器引用零改动。
-**新增/退役采集器 = 增删 _SOURCES 一行**(见 tp-add-source / tp-retire 技能)。
+**退役采集器 = 删 _SOURCES 一行**(复活=逆向加回)。
 注意:`importlib.import_module("tp.xxx")` 不走本装载器,请用 `getattr(tp, "xxx")`。
 """
 import importlib.util

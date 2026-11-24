@@ -24,7 +24,7 @@ skills/
                    (src-bdry/market FRO 股价代理 2026-11-22 退役,归档=data/backup/retire-fro-*.tar.gz;src-spot/src-pink 平价腿 2026-11-20 当日接入又随面板撤下退役,归档=data/backup/retire-pricelegs-*.tar.gz)
   kernel/          db.py(连接/SCHEMA 14 表/upsert/新鲜度)
   tp-console/      reality_console.py 生成器 + charts/indicators/report 公共件 + accept.sh 验收
-  tp-collect(排障+run_one)/ tp-add-source / tp-retire(purge)/ browser-to-curl  运维剧本
+  tp-collect(排障+run_one)  运维剧本
 tools/             daily.sh(cron 每日 10:30)+ catchup.sh(@reboot 开机补跑)
 data/              trade_pulse.db + backup/(每日快照×14 勿删)+ logs/
 docs/(README+接口复现手册) config.json .env
@@ -47,7 +47,7 @@ python3 skills/tp-console/reality_console.py  # 生成唯一产物(内部自带�
 - **自动化**:crontab 每日 10:30 调 `tools/daily.sh`(①collect 直连 → ②哨兵代理补跑 → ③控制台重生成 → ④数据库快照 `data/backup/db-YYYYMMDD.gz` 保留 14 份);日志 `data/logs/daily.log`。**开机补跑**(2026-11-05):crontab 另有 `@reboot sleep 90 && tools/catchup.sh`——当日标记(daily.log 的「本地日常采集开始」行)不存在且已过 10:45 则自动补跑(判例:11-03/04/05 三次 10:30 关机断采);**部署后次日须验证 daily.log 真有记录**(自动化断链判例)。
 - **代理**:Google News(哨兵)、market 的 Yahoo 腿(FRO 运价代理)与 ukrbonds 日频腿(Markets Insider)需 `https_proxy=http://127.0.0.1:7897`(Clash;daily.sh 已内置三段补跑 ②②b②c);其余直连。
 - **月度例行**:每月 WASDE(10-12 日)发布后当天的 crontab 自动把新预估覆盖进 `psd_annual`;月度修订幅度表的节奏见模块六。
-- **运维技能包 `skills/`**(2026-11-06 按功能包化;2026-11-07 撤销 `.agents/skills/` 链接,技能仅存于 `skills/`、不经工具自动发现,按路径直读 SKILL.md 执行,移植其他电脑=随仓库走):tp-collect 采集修复(run_one.py 单跑)/ tp-console 生成验收(accept.sh 一键验收)/ tp-add-source 新源接入 / tp-retire 停采清库(purge.py 安全清库)/ browser-to-curl 端点攻坚(通用可单独分发);索引见 `skills/README.md`。
+- **运维技能包 `skills/`**(2026-11-06 按功能包化;2026-11-07 撤销 `.agents/skills/` 链接,技能仅存于 `skills/`、不经工具自动发现,按路径直读 SKILL.md 执行,移植其他电脑=随仓库走):tp-collect 采集修复(run_one.py 单跑)/ tp-console 生成验收(accept.sh 一键验收);索引见 `skills/README.md`。
 - 监控什么、增删海峡/港口/品种:**只改 `config.json`,不改代码**。
 
 ### 2. 三层架构(裁决规则)

@@ -93,10 +93,9 @@ daily.log [ERROR] portwatch ...
 
 **配套文档**:[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)(**开发文档:逐文件
 代码导览——关键符号/依赖关系/坑,新人入门首选**)、[docs/STRUCTURE.md](docs/STRUCTURE.md)
-(结构手册:83 个在册文件一行速查 + 运行时布局 + 阅读路径)、
+(结构手册:在册文件一行速查 + 运行时布局 + 阅读路径)、
 [docs/DESIGN.md](docs/DESIGN.md)(16 节设计决策)、[docs/PROGRESS.md](docs/PROGRESS.md)
-(会话档案+项目判例库)、[docs/MCP-SKILLS-GUIDE.md](docs/MCP-SKILLS-GUIDE.md)
-(MCP/Skill 生态学习手册)。
+(会话档案+项目判例库)。
 
 ## 双层编排:单事件图 与 supervisor 批
 
@@ -319,11 +318,10 @@ comexstat 停采误报(ingest 规则短路)、market 429(重试即过)、market 
 
 ## 路线图
 
-- **v1(当前)**:诊断-only,Mock 全绿 3/3;待 DeepSeek key 后跑真模型评测;
-- **v1.5**:`interrupt()` 人审门 + 批准后自动 apply(A 级端点修复先行)+
-  LLM 自主选择取证工具(现在取证动作由分级参数化);
-- **v2**:可审计 RSI——结案后 agent 提议把新判例写入 SKILL.md/docstring,
-  **必须先过全部判例回放回归**再人审合并(自我进化带回归门禁)。
+**项目已定型(2026-11-24 用户裁决)**:采集内容不再变动,仅采集与修复现有
+8 源——v1.5(interrupt 人审门 + 批准后自动 apply)与 v2(可审计 RSI)**不再
+规划**(原设计记录见 DESIGN §9);修复的回归门 = 判例回放三模式全绿。
+运维剧本已随定型精简(新源接入/退役/端点攻坚三技能删除,git 历史可考)。
 
 ## 面试叙事(为什么这个项目不是玩具)
 

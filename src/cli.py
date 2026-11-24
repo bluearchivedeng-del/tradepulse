@@ -22,6 +22,7 @@ import uuid
 
 from . import config
 from .evals import runner
+from .graph.nodes import transient_episode_reported
 from .registry import RETIRED
 from .tools import TOOLS, incident_store, query_db, read_log
 
@@ -29,7 +30,9 @@ from .tools import TOOLS, incident_store, query_db, read_log
 def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict]:
     """扫描结果统一过滤(供 scan --run / batch --from-scan / agent-day 共用):
     1. 过滤停采模块的历史错误行(避免反复落无效误报记录);
-    2. 24h 内已记录过的同模块同错误自动去重(防止手动跑批把单次故障刷成『7日惯犯』)。"""
+    2. 24h 内已记录过的同模块同错误自动去重(防止手动跑批把单次故障刷成『7日惯犯』);
+    3. 已报过的已知瞬时形态剧集整例跳过——同一错误在容忍窗内只报一次
+       (2026-11-24 用户裁决;升级边界=表超容忍窗,由哨兵负责)。"""
     incidents = [
         {"module": h["module"], "error": h["error"], "source": "scan"}
         for h in hits
@@ -39,6 +42,7 @@ def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict
         incidents = [
             i for i in incidents
             if not incident_store.seen_recent(i["module"], i["error"])
+            and not transient_episode_reported(i)
         ]
     return incidents
 

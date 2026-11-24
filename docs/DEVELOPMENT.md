@@ -24,7 +24,7 @@ config 修复都以提案或 patch 形式产出,由人审执行——agent 对�
 ```
 daily.log [ERROR] / 哨兵 / 手工事件
   │ incident = {module, error, kind, source, replay_stdout?, replay_probes?}
-  ▼ ingest        定位断源:停采档案规则短路 / 未知模块直接 needs_human
+  ▼ ingest        定位断源:停采档案/已知瞬时形态规则短路 / 未知模块 needs_human
   ▼ step_reproduce 快照库单跑复现(replay 注入则不触网)
   ▼ classify      修复阶梯分级 T/A/B/C/D/E/unknown —— ★LLM 决策点①
   ▼ investigate   分级定向取证(探针/SQL/规则文案;unknown 可循环,步数预算封顶)
@@ -81,7 +81,7 @@ tp-agent/
 ├── docker/{Dockerfile,requirements.txt}               # 镜像与依赖(刻意无 langchain)
 ├── .github/workflows/{ci.yml,daily.yml}                # CI:单测层 / Actions 每日档(采集+诊断,DESIGN §17)
 ├── scripts/snapshot.sh  .devcontainer/                 # 快照存取(Release 持久层)/ Codespace 开发环境
-├── docs/            7 件                               # DESIGN/PROGRESS/STRUCTURE/MCP 手册/GitHub 运行手册/本文 + 临时待办清单
+├── docs/            6 件                               # DESIGN/PROGRESS/STRUCTURE/GitHub 运行手册与待办/本文
 ├── src/            36 件 .py
 │   ├── config.py registry.py cli.py tracing.py __init__.py  # 配置/采集器注册表(单一事实源)/CLI/Langfuse 埋点
 │   ├── llm/        7 件  ~430 行                      # 模型接入层(工厂+公共重试引擎/mock/journal/deepseek/校验/枚举)
@@ -91,7 +91,7 @@ tp-agent/
 │   └── evals/      3 件 py + fixtures 10 + journals 13 # 评测层(判例回放/对照 harness)
 ├── patient/         被诊目标(trade-pulse 随迁,2026-11-16 继任落地,DESIGN §17)
 │   ├── main.py tp/__init__.py config.json tools/{daily.sh,catchup.sh}
-│   ├── skills/     15 技能目录(8 采集器+kernel+剧本+控制台;~1150 行采集器)
+│   ├── skills/     11 技能目录(8 采集器+kernel+剧本+控制台;~1150 行采集器)
 │   ├── docs/       判例档案(附录 C 运维判例/接口复现手册)
 │   └── data/ reality_console/ .env                    # gitignore 运行时态(库 112MB/备份/日志/控制台产物)
 ├── tests/          11 件 549 行 59 例                  # 单测层(纯逻辑,CI 可跑)
@@ -169,7 +169,8 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`HOSTS`/`NEED_PROXY`
   单事件入图公共执行器(incident/apply 共用);thread_id 带 `时间戳-uuid`
   ——langgraph 命中已完成线程会直接返回旧终态(DESIGN §8 判例,所有一次性
   运行必须唯一 thread_id)。`_filter_scan_incidents()` 统一 scan --run /
-  batch --from-scan / agent-day 三处的停采过滤+当日去重。
+  batch --from-scan / agent-day 三处的停采过滤+当日去重+瞬时剧集去重
+  (2026-11-24:同一错误容忍窗内只报一次,nodes.transient_episode_reported)。
 - **依赖**:graph.build/supervisor、tools(read_log/incident_store/freshness)、
   evals.runner、codeagent、tracing。
 
@@ -376,7 +377,10 @@ re-export HYPOTHESES/VERDICTS。
 剧本对应表。逐节点:
 - `ingest`——停采档案规则短路(verdict=diagnosed,不触模型不跑复现,
   "能用确定性规则关闭的事件不应消耗模型决策",DESIGN §7b);未知模块
-  needs_human;正常路径初始化 steps/max_steps/llm。
+  needs_human;已知瞬时形态短路(2026-11-24 §7b 扩展:`transient_close`
+  纯函数——签名表 499/429 配额/DNS 命中且该模块各表在容忍窗内 →
+  T_transient/diagnosed;先匹配签名再查新鲜度,replay 事件跳过保确定性,
+  新鲜度不可知一律放行);正常路径初始化 steps/max_steps/llm。
 - `step_reproduce`——调 run_one(replay 可注入);失败时输出尾 800 字进证据。
 - `classify`——组装 payload(kind/module/error/reproduce_ok/reproduce_tail
   600 字/runbook_row/docstring 1200 字/past_incidents 经验记忆)→ llm.decide;
@@ -579,7 +583,7 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   scratch/docs/patient/.git/.env 挡在构建上下文外(patient 经 bind mount
   进容器,不进镜像)。
 
-### 1.9 docs/(5 件)与两份根文档
+### 1.9 docs/ 与两份根文档
 
 - **`README.md`(237 行)**——主文档:快速开始/流程图/目录导览/双模型模式/
   各子系统/评测/路线图/面试叙事。新人的第一篇。
@@ -590,8 +594,6 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   langgraph 坑清单。**改设计先改这里**。
 - **`docs/PROGRESS.md`(381 行)**——会话档案 + 项目判例库,每会话结束前更新。
 - **`docs/STRUCTURE.md`(131 行)**——每文件一行速查 + 运行时布局 + 阅读路径。
-- **`docs/MCP-SKILLS-GUIDE.md`(203 行)**——MCP/Skill 生态学习手册(研究支线,
-  零运行时耦合)。
 - **`docs/DEVELOPMENT.md`**——本文。
 
 ---
@@ -679,8 +681,6 @@ docker compose run --rm agent python3 -m src.cli <子命令>  # 任意原始入�
 |---|---|
 | 加/改红线词 | `src/graph/guardrails.py` REDLINES(+test_guardrails 用例) |
 | 调 investigate 预算 | `.env` TPA_MAX_STEPS(代码 config.MAX_STEPS) |
-| 新采集腿上线 | `registry.py`(五项元数据一处改齐,5 个消费方自动跟上)+ fixture 探针 key;采集器本体放 `patient/skills/src-*/` 并同步 `patient/tp/__init__.py` _SOURCES |
-| 停采/复活模块 | `patient/skills/tp-collect/collectors.md` 停采档案 + registry.RETIRED 同步(retired_modules 自动跟上)+ freshness.CADENCE 增删表 |
 | 改采集器代码 | `patient/skills/src-*/collector.py`(被诊目标本体;agent 侧改动走 code agent patch 流程或人审直改) |
 | 改采集编排 | `patient/tools/daily.sh`(代理段读 TPA_DAILY_PROXY,容器/宿主机双栖) |
 | 改分级/方案文案 | `mock_llm.py`(**先看 fixture 的 must_contain 断言**)+ 对应 journal 是否需重录 |
@@ -697,7 +697,7 @@ docker compose run --rm agent python3 -m src.cli <子命令>  # 任意原始入�
 | incidents.db | 运维史(记忆/复发/审计底座) | **长期保留** |
 | reports/ | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION + model-compare | 长期(审计链) |
 | patches/ | code agent patch | 至人审应用 |
-| logs/ | agent-cron.log | 长期(验"部署≠跑了") |
+| logs/ | agent-day.log(`make agent-day` 控制台留档,2026-11-24 起);agent-cron.log(挂起的 crontab 路径) | 长期(验"部署≠跑了") |
 | snap-*.db / ws-* | 快照库/工作区(各自动留最近 10 份;adapter 已内存直传,不再落脚本文件) | 可再生 |
 | checkpoints.sqlite | 单事件检查点(人审门续跑用) | 按需重建 |
 | journal-pending/ codejournal-pending/ | 录制模式落的 payload | 录完即弃 |

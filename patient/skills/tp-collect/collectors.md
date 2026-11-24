@@ -6,7 +6,7 @@
 
 | 源技能(装载名) | 源·端点(主机) | 落表 | 特殊注意 |
 |---|---|---|---|
-| src-portwatch(portwatch) | IMF PortWatch(services9.arcgis.com,ArcGIS REST) | chokepoints_daily, ports_daily, ports_meta | 免 key;增量/回填分道(合并单查+升序遇错即停+8 次指数重试 / 小块防深分页 offset>1 万 400);12 天重叠窗自愈;层隔离;**探测上游必须用 config 真实 portid** |
+| src-portwatch(portwatch) | IMF PortWatch(services9.arcgis.com,ArcGIS REST) | chokepoints_daily, ports_daily, ports_meta | 免 key;增量/回填分道(合并单查+升序遇错即停+8 次指数重试,429/499 网关硬错按 Retry-After 再试 1 次即停 / 小块防深分页 offset>1 万 400);**499 Token Required/429 配额(request units)=上游网关硬错,配额可被他人占满,本侧无修复动作,次日重叠窗自愈**(11-07/11-17/11-24 判例);层隔离;**探测上游必须用 config 真实 portid** |
 | src-tradenow(tradenow) | IMF TradeNow(复用 portwatch 的 ArcGIS 工具) | wto_monthly(TN_ 前缀) | 月度,全量覆盖式;跨技能 import tp.portwatch |
 | src-usda(usda) | USDA PSD(apps.fas.usda.gov) | psd_annual, psd_vintage, circular_issue | 月更;**vintage 双触发快照勿断**;接新品种必回读 commodity 名实值(橄榄油判例);circular=HEAD 判新外链制(2026-11-19) |
 | src-fgis(context) | FGIS 出口检验(fgisonline.ams.usda.gov CY{年}.csv) | fgis_weekly | 周一覆盖更新、滞后约 4 天;双守卫(表头列位 0/8/14 + 完整周数);云机房时通时断先重跑 |

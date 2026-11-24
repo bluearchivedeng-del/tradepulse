@@ -18,6 +18,12 @@
   是全史场景保险;增量合并片单页 ≤~3300 行,远离危险区。
 - 增量重试 8 次指数退避(≈4.2 分钟窗,跨坏节点窗口——2026-11-05 滚动故障
   实测同 URL 4 连败后成功,旧 5×线性 ~55s 窗不够跨);回填维持 5×线性。
+- 网关硬错(429 配额/499 网关锁)不适用长退避(2026-11-24 用户裁决"改"):
+  这两类非坏节点轮询——429 配额可被他人占满(当日实测:静默 6.5 分钟仅发
+  2 个请求仍 429,直连/代理双出口同拒,读数逐次波动=他人流量),499 为网关
+  锁;长退避纯浪费等待且给限流中的上游加压。_fetch_page 收到此类错误即把
+  预算收缩为"按服务端 Retry-After(60s)再试 1 次,仍败即停";尾形缺口+
+  12 天重叠窗的次日自愈不变(11-07 四表全 429、11-17 双层 499,次日皆自愈)。
 """
 import datetime
 import json
@@ -40,6 +46,12 @@ SLICE_DAYS = 45
 # 增量合并查询的失败退避(秒,7 次等待配 8 次尝试):共 ~4.2 分钟,
 # 跨坏节点窗口;增量每轮仅 1~3 个请求,付得起长退避
 INCREMENT_WAITS = (5, 10, 20, 40, 60, 60, 60)
+
+# 网关硬错(ArcGIS 错误码 429/499)的收缩策略:配额被他人占满/网关锁,
+# 非坏节点轮询,长退避无意义且加压上游(2026-11-24 裁决,见模块 docstring)
+GATEWAY_CODES = (429, 499)
+GATEWAY_RETRIES = 2  # 网关硬错总尝试上限(即首个硬错后最多再试 1 次)
+GATEWAY_WAIT = 60   # 服务端错误文案明示 "Retry after 60 sec"
 
 
 def _page_size(service):
@@ -67,20 +79,30 @@ def _fetch_page(service, where, offset, retries=5, waits=None):
     }
     url = BASE.format(service=service) + "?" + urllib.parse.urlencode(params)
     last_err = None
-    for attempt in range(1, retries + 1):
+    attempt = 0
+    while attempt < retries:
+        attempt += 1
+        gateway = False
         try:
             req = urllib.request.Request(url, headers=_HEADERS)
             with urllib.request.urlopen(req, timeout=90) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
             if "error" in payload:
-                raise RuntimeError(f"PortWatch API 错误: {payload['error']}")
-            return payload.get("features", []), \
-                payload.get("exceededTransferLimit", False)
+                err = payload["error"]
+                if isinstance(err, dict) and err.get("code") in GATEWAY_CODES:
+                    # 网关硬错:预算收缩(总尝试 ≤2,间隔取服务端 Retry-After)
+                    retries = min(retries, GATEWAY_RETRIES)
+                    gateway = True
+                last_err = RuntimeError(f"PortWatch API 错误: {err}")
+            else:
+                return payload.get("features", []), \
+                    payload.get("exceededTransferLimit", False)
         except Exception as e:  # noqa: BLE001 服务端偶发 400/超时,退避重试
             last_err = e
-            if attempt < retries:
-                # 默认线性 3*attempt(回填);增量传指数序列跨坏节点窗
-                time.sleep(waits[attempt - 1] if waits else attempt * 3)
+        if attempt < retries:
+            # 默认线性 3*attempt(回填);增量传指数序列跨坏节点窗
+            time.sleep(GATEWAY_WAIT if gateway
+                       else waits[attempt - 1] if waits else attempt * 3)
     raise last_err
 
 

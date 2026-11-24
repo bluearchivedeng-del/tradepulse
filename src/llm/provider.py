@@ -85,6 +85,15 @@ def call_openai_json(
                     },
                 )
                 resp.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                # 401/429 按分钟级平台侧窗口处理(bigmodel 间歇拦流判例
+                # 2026-11-24:伪装 401「身份验证失败」,窗口分钟级开合,与
+                # key/请求/路径无关)——45s 长退避跨窗重试;其余 HTTP 错误短退避。
+                last_err = f"{type(e).__name__}: {e}"
+                if attempt + 1 < max_retries:
+                    time.sleep(45.0 if e.response.status_code in (401, 429)
+                               else 1.5 * (attempt + 1))
+                continue
             except httpx.HTTPError as e:
                 last_err = f"{type(e).__name__}: {e}"
                 if attempt + 1 < max_retries:

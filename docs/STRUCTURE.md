@@ -23,14 +23,13 @@
 | `docker/requirements.txt` | 依赖清单(langgraph/langfuse/httpx/pytest,刻意无 langchain 模型层) |
 | `.github/workflows/ci.yml` | CI:只跑单测层(eval 需真实 trade-pulse 数据,留本地) |
 
-## docs/(5 件)
+## docs/
 
 | 文件 | 功能 |
 |---|---|
 | `docs/DEVELOPMENT.md` | 开发文档:逐文件代码导览(关键符号/依赖/坑)+ 机制深潜 + 改码落点速查 |
 | `docs/DESIGN.md` | 16 节设计决策记录(每条=决策+理由+代价,含 §8 langgraph 坑清单) |
 | `docs/PROGRESS.md` | 会话档案 + 项目自己的判例库(每会话结束前更新) |
-| `docs/MCP-SKILLS-GUIDE.md` | MCP/Skill 生态学习手册(概念/获取地图/热门榜单 TOP50×2/学习路径) |
 | `docs/STRUCTURE.md` | 本手册 |
 
 ## src/ 顶层(4 件)
@@ -112,7 +111,7 @@
 | `patient/config.json` | 全部采集参数(海峡/港口/查询词/PSD 窗口/quotes…) |
 | `patient/tools/daily.sh` | 采集档编排:九腿采集+三段代理补跑(TPA_DAILY_PROXY,容器/宿主机双栖)+控制台重生成+备份;= `make daily` |
 | `patient/tools/catchup.sh` | @reboot 开机补跑(三窗口判定,幂等) |
-| `patient/skills/` | 15 个技能目录:8 个 src-* 采集器(判例宝库在 docstring)+ kernel(SCHEMA)+ tp-collect(collectors.md 速查表/停采档案)+ tp-console(控制台)+ 剧本类 |
+| `patient/skills/` | 11 个技能目录:8 个 src-* 采集器(判例宝库在 docstring)+ kernel(SCHEMA)+ tp-collect(collectors.md 速查表/停采档案)+ tp-console(控制台)+ 剧本类 |
 | `patient/docs/` | 判例档案:主文档(附录 C 运维判例/D 盲区/E 档案)+ 接口复现手册 |
 
 ## tests/ —— 单测层(13 件,67 例,纯逻辑不依赖挂载)

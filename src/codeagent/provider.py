@@ -62,7 +62,7 @@ class CodeAPILLM:
             validator=_validate,
             usage=self.usage,
             label="code agent",
-            timeout=120.0,
+            timeout=300.0,   # glm-5.3 系推理模型:大载荷(源码+剧本)思考期长,120s 实测超时(2026-11-24)
         )
 
 

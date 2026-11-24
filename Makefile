@@ -32,8 +32,9 @@ trace-up:         ## 启动 Langfuse 栈(profile=tracing,首次迁移约 2 分�
 trace-down:       ## 停 Langfuse 栈(数据在 named volume 不丢)
 	docker compose --profile tracing down
 
-agent-day:       ## 日常档手动触发(=cron 行为)
-	docker compose run --rm agent python3 -m src.cli agent-day
+agent-day:       ## 日常档手动触发(=cron 行为);控制台输出留档 scratch/logs/agent-day.log
+	mkdir -p scratch/logs
+	docker compose run --rm agent python3 -m src.cli agent-day 2>&1 | tee -a scratch/logs/agent-day.log
 
 daily:           ## 采集档手动触发(=10:30 cron 行为:九腿采集+代理补跑+控制台+备份)
 	mkdir -p patient/data/logs

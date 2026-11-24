@@ -1,6 +1,6 @@
 ---
 name: tp-collect
-description: trade-pulse 数据采集与断源修复。当 CI/collect 报"采集失败"、main.py status 显示某表新鲜度停滞、数据源 URL 或页面格式变更、WASDE 发布后月度采集、或需要为某个 tp/ 采集器修码时使用。流程:status/日志定位断源 → 单跑采集器复现 → 修复阶梯(端点→config→解析→browser-to-curl 端点重发现→镜像或盲区)→ 单跑验证+控制台 diff 验收。判例在各采集器 docstring(速查表见本目录 collectors.md);红线:东财全线禁用、不绕反爬、psd_vintage 勿断、config 禁 checkout 类命令。
+description: trade-pulse 数据采集与断源修复。当 CI/collect 报"采集失败"、main.py status 显示某表新鲜度停滞、数据源 URL 或页面格式变更、WASDE 发布后月度采集、或需要为某个 tp/ 采集器修码时使用。流程:status/日志定位断源 → 单跑采集器复现 → 修复阶梯(端点→config→解析→端点重发现→镜像或盲区)→ 单跑验证+控制台 diff 验收。判例在各采集器 docstring(速查表见本目录 collectors.md);红线:东财全线禁用、不绕反爬、psd_vintage 勿断、config 禁 checkout 类命令。
 ---
 
 # tp-collect:数据采集与断源修复
@@ -10,7 +10,7 @@ market(Yahoo FRO 运价腿,§一 消费)与 newswatch 本机必须代理;
 采集器是独立故障单元:单源故障由 `main.py _safe` 隔离,不拖垮整次 collect——
 所以修复永远是"定位一个源技能、修一个技能、验一个技能",不做全量重写。
 **自升级闭环**:断源 → 定位 src-* 技能 → 单跑复现 → 读该技能 collector.py 顶部 docstring(端点/解析/判例)→ **就地改 collector.py** → 复跑验证——修码即修技能。
-停采源复活 = git 恢复 src-* 技能文件夹 + `tp/__init__.py` _SOURCES 行 + main.py 接线 + config 键 + db SCHEMA(tp-add-source/tp-retire 技能)。
+停采源复活 = git 恢复 src-* 技能文件夹 + `tp/__init__.py` _SOURCES 行 + main.py 接线 + config 键 + db SCHEMA。
 
 ## 三条原则(先读)
 
@@ -59,8 +59,10 @@ EOF
 | A 端点级 | 404/301/空响应/超时——源侧 URL 迁移 | `curl -sL -A "Mozilla/5.0" -w "%{http_code}"` 验证新旧端点 → 改模块常量(`API_BASE` 等)→ 回第 1 步 |
 | B 配置级 | 源侧 id/行号/列名变了 | 改 `config.json` 对应节(**只用编辑器改,禁 checkout/reset——config 含未提交改动**) |
 | C 解析级 | 请求 200 但行数为 0 / 值错乱——页面或 PDF 格式变 | 先把原始响应 dump 到 /tmp 看真实结构,再改正则;数字散空格、表头星号、字段换位等判例见该模块 docstring |
-| D 端点重发现 | curl 打不开/SPA 空壳/JS 渲染 | **按 browser-to-curl 技能攻坚**(渲染→抓 XHR→curl 复放分级);分级为 C/D 级(会话绑定/反爬墙)则放弃该端点 |
+| D 端点重发现 | curl 打不开/SPA 空壳/JS 渲染 | 先 curl 分类(多数"要浏览器"的站点 curl 直连可用);确属 SPA 时在宿主侧用浏览器渲染定位 XHR(调研动作,不进采集链)→ curl 复放;会话绑定或站点挑战墙即放弃该端点,转 E 级 |
 | E 源死亡 | 官方下线/付费墙/持续反爬 | 找官方镜像(判例:印度 AGMARKNET 403 → FAO GIEWS 正是其镜像)或按 `docs/README.md` 附录 D 声明盲区——不硬扛、不绕墙 |
+
+**改采集器时的既有不变式**(各源细节在其 docstring):幂等写入、重试退避、增量带重叠窗(增量与回填分道)、列位/期数/量纲守卫;异常保持上抛——单源隔离是 `main.py` `_safe` 的职责,采集器内吞异常=失败信号丢失。
 
 ## 第 3 步:验证闭环
 

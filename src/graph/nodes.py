@@ -16,11 +16,108 @@ import time
 
 from .. import config
 from ..llm.provider import make_llm
-from ..tools import http_probe, incident_store, query_db, read_runbook, run_one
+from ..registry import CADENCE
+from ..tools import freshness, http_probe, incident_store, query_db, read_runbook, run_one
 from . import guardrails
 from .state import HYPOTHESES
 
 MAX_PROPOSE_RETRIES = 2   # 方案被护栏打回后的重写预算(共最多 3 稿)
+
+# —— 已知瞬时形态规则结案(2026-11-24 用户裁决;DESIGN §7b 扩展)——
+# 判据 = 错误签名 ∈ 已知瞬时族 且 该模块全部在册表在容忍窗内 →
+# T_transient/diagnosed,零模型零复现。结案仍入 incident_store(复发升级
+# 照计数),diagnosed 不进 ATTENTION;表超窗由哨兵另行报警——两条安全网
+# 原样兜底。签名宁窄勿宽:误关真问题不可忍,漏几条只是多一次人工瞄看。
+_TRANSIENT_SIGNATURES: tuple[tuple[str, str], ...] = (
+    # portwatch 499 网关锁 GWM_0003(11-17/11-24;连 ?f=json 元数据都拒,次日自愈)
+    ("token required", "PortWatch 499 网关锁"),
+    # ArcGIS 429 配额(11-07 四表全中;11-24 实测静默后单请求仍拒=他人占满)。
+    # ESR/Yahoo 的 429 文案是 "HTTP Error 429",不含此词——自查可解的配额该报就报
+    ("maximum allowed request units", "ArcGIS 429 配额(他人占满)"),
+    # 本机 DNS 断网(11-14/11-15 全网性瞬时,任何模块)
+    ("name resolution", "DNS 解析失败(断网面)"),
+)
+
+
+def _transient_signature(error: str) -> str | None:
+    """错误文本(小写化)→ 命中的瞬时签名说明;未命中返回 None。纯函数。"""
+    low = (error or "").lower()
+    for needle, label in _TRANSIENT_SIGNATURES:
+        if needle in low:
+            return label
+    return None
+
+
+def _module_fresh_enough(module: str) -> bool | None:
+    """该模块全部在册表都在新鲜度容忍窗内?(live 只读实查,一次查询)
+
+    三态:True=可短路;False=有表超窗(真数据事故,放行完整诊断);
+    None=新鲜度不可知或模块无在册表(空真)——同样放行。失败方向永远
+    倒向"多诊断一次",绝不静默放过。"""
+    if not any(m == module for _, (m, _) in CADENCE.items()):
+        return None
+    try:
+        findings = freshness.evaluate(freshness.collect())
+    except Exception:  # noqa: BLE001——新鲜度不可知 → 不敢短路
+        return None
+    return not any(f["module"] == module for f in findings)
+
+
+def transient_close(incident: dict, fresh_ok: bool | None) -> dict | None:
+    """已知瞬时形态规则结案(纯函数,ingest 调用;单测在此层)。
+
+    fresh_ok 由调用方实测传入;replay 事件不调用本函数(新鲜度是活状态,
+    回放须确定——与防污染守卫同判据),金标准与 journal 零波及。"""
+    if fresh_ok is not True or incident.get("kind", "error") != "error":
+        return None
+    label = _transient_signature(incident.get("error", ""))
+    if label is None:
+        return None
+    mod = incident["module"]
+    return {
+        "hypothesis": "T_transient",
+        "verdict": "diagnosed",
+        "fix_proposal": (
+            f"已知瞬时形态({label}),规则结案:错误签名匹配,且 {mod} 各表均在"
+            "新鲜度容忍窗内。采集层按尾形缺口+12 天重叠窗设计,次日增量自动"
+            "回补(判例:11-07 四表 429、11-17 双层 499,次日皆自愈;11-24 实测"
+            "该形态为上游配额被他人占满/网关锁,本侧无修复动作可取)。事件已"
+            "入库计数:表超容忍窗由新鲜度哨兵另行报警(升级边界)。"
+        ),
+        "evidence": [f"[定位] 错误签名命中已知瞬时族:{label};{mod} 各表均在"
+                     "容忍窗内 → 复现与模型决策均无需消耗(DESIGN §7b)"],
+    }
+
+
+def _episode_hours(module: str) -> int:
+    """瞬时剧集去重窗 = 该模块最大表容忍天数 × 24。
+
+    语义:同一错误在容忍窗内只报一次(2026-11-24 用户裁决"取一个报错即可");
+    窗长取容忍天数——这类形态的升级边界完全落在新鲜度上,表超窗即哨兵报警,
+    无需靠逐日重复报告刷存在感。"""
+    days = max((d for _, (m, d) in CADENCE.items() if m == module), default=0)
+    return days * 24
+
+
+def transient_episode_reported(incident: dict) -> bool:
+    """该事件是否属「已报过的已知瞬时形态剧集」——是则扫描层整例跳过
+    (不进图、不再产报告/记录)。三条件全真才跳过:签名命中 + 该模块各表
+    在容忍窗内 + 去重窗内同错误的上一条结论是规则瞬时结案。任何一环
+    不成立都放行——失败方向倒向多诊断。手工 incident 入图不经此滤
+    (显式触发=显式诊断)。"""
+    if not _transient_signature(incident.get("error", "")):
+        return False
+    mod = incident["module"]
+    if _module_fresh_enough(mod) is not True:
+        return False
+    try:
+        last = incident_store.latest_for(mod, incident.get("error", ""),
+                                         hours=_episode_hours(mod))
+    except Exception:  # noqa: BLE001——存储不可读 → 不敢跳过
+        return False
+    return bool(last and last["verdict"] == "diagnosed"
+                and last["llm"] == "rule"
+                and last["hypothesis"] == "T_transient")
 
 
 def make_nodes(llm=None):
@@ -44,6 +141,13 @@ def make_nodes(llm=None):
             return {"verdict": "needs_human",
                     "fix_proposal": f"未知采集器 {mod!r}。现役可跑模块: {' '.join(known)}",
                     "evidence": [f"[定位] 未知模块 {mod!r},不在现役装载表"]}
+        # 已知瞬时形态规则结案(2026-11-24,§7b 扩展):先匹配签名再查新鲜度,
+        # 常规事件只多一次字符串扫描,零额外开销;replay 事件跳过(确定性)
+        if (not incident_store.is_replay_incident(inc)
+                and _transient_signature(inc.get("error", ""))):
+            hit = transient_close(inc, _module_fresh_enough(mod))
+            if hit:
+                return hit
         return {"incident": inc, "steps": 0, "max_steps": config.MAX_STEPS,
                 "llm": llm.name}
 

@@ -16,7 +16,7 @@ _CLASSIFY = """你是 trade-pulse(粮食+海运贸易观测系统)的断源排�
 - A_endpoint: 端点/请求参数级(404/301/400;端点迁移或深分页越界)
 - B_config: 配置级(源侧 id/行号/列名变更,改 config.json)
 - C_parser: 解析级(HTTP 200 但 0 行/值错乱;kerning 散空格、表头漂移判例)
-- D_spa: SPA/JS 渲染端点(curl 空壳;需 browser-to-curl 攻坚)
+- D_spa: SPA/JS 渲染端点(curl 空壳;需浏览器渲染定位 XHR,会话绑定/挑战墙则止步)
 - E_dead: 源死亡/站点边界(403/签名头/付费墙;不绕墙,走镜像或盲区)
 - unknown: 证据不足
 只输出 JSON: {"hypothesis": "<上述之一>", "rationale": "<一句话,引用判例依据>"}"""

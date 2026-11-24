@@ -20,10 +20,17 @@ comexstat 于 2026-11-04 复活(SECEX 官方巴西对华出口,吨口径)、2026
 自动判定撤销、运价直接成图并读——FRO(Yahoo 腿)退役(src-bdry 文件夹删除,
 归档 data/backup/retire-fro-*.tar.gz),freight 新浪航贸指数腿接任
 (BCI/BSI/BDI/BCTI/BDTI,src-freight)。
+2026-11-24 用户裁决「采集可并行、日志必须串行」:collect 按源主机分组并行
+(同主机同组串行——对同一网站的请求永不并发;portwatch/tradenow 同 ArcGIS
+共享配额、exportsales 双腿同 api.fas.usda.gov),backfill 保持串行(新机
+一次性路径)。日志串行化:工作线程输出进线程私有缓冲,整组完成后由主线程
+一次性写出——daily.log 行永不交错,[ERROR] 行格式不变(read_log 解析零改动)。
 """
 import argparse
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -40,12 +47,78 @@ def _safe(name, fn, *args):
         print(f"[ERROR] {name} 采集失败,跳过: {e}")
 
 
+class _LaneStdout:
+    """并行采集的日志串行化(2026-11-24 用户裁决:数据可并行,日志必须串行)。
+
+    工作线程的 print 写入线程私有缓冲;主线程(未注册)直写真实 stdout。
+    整组完成后由主线程一次性写出该组缓冲——块内行序与串行执行时一致,
+    块间永不交错;[ERROR] 行由 _safe 原样产生,read_log 解析不受影响。
+    """
+
+    def __init__(self, real):
+        self._real = real
+        self._bufs: dict[int, list[str]] = {}
+
+    def register(self):
+        self._bufs[threading.get_ident()] = []
+
+    def drain(self) -> str:
+        return "".join(self._bufs.pop(threading.get_ident(), []))
+
+    def write(self, s):
+        buf = self._bufs.get(threading.get_ident())
+        if buf is None:
+            self._real.write(s)
+        else:
+            buf.append(s)
+
+    def flush(self):
+        self._real.flush()
+
+
+def _collect_groups():
+    """collect 分组:同一源主机 = 同一限流面 → 同组串行;不同主机并行。
+
+    组内腿序沿用原串行 collect 的顺序。"""
+
+    return [
+        ("portwatch+tradenow",       # 同 services9.arcgis.com(ArcGIS 按分钟共享配额判例)
+         (("portwatch", portwatch.run), ("tradenow", tradenow.run))),
+        ("usda", (("usda", usda.run),)),
+        ("context", (("context", context.run),)),
+        ("exportsales+esrdaily",     # 同 api.fas.usda.gov(api.data.gov 配额)
+         (("exportsales", exportsales.run), ("esrdaily", exportsales.run_daily))),
+        ("ukrbonds-mi", (("ukrbonds-mi", ukrbonds.run_mi),)),
+        ("freight", (("freight", freight.run),)),
+        ("newswatch", (("newswatch", newswatch.run),)),
+    ]
+
+
+def _run_collect_group(lane, legs, cfg):
+    """一组采集(工作线程):独立连接(SQLite 连接不可跨线程),输出进本线程缓冲。"""
+    lane.register()
+    try:
+        conn = db.connect()
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")  # 并行写锁等待兜底(默认 5s)
+            for name, fn in legs:
+                _safe(name, fn, conn, cfg)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001  连接级失败也保持 _safe 的行格式
+        for name, _ in legs:
+            print(f"[ERROR] {name} 采集失败,跳过: {e}")
+    return lane.drain()
+
+
 def load_config():
     with open(db.REPO_ROOT / "config.json", encoding="utf-8") as f:
         return json.load(f)
 
 
 def cmd_backfill(args):
+    # backfill 保持串行(2026-11-24 并行化裁决范围=collect):新机一次性路径,
+    # 全史回填请求量大,串行对上游最温和。
     cfg = load_config()
     conn = db.connect()
     print("== 回填海峡/港口历史(约 2019 至今)==")
@@ -70,17 +143,25 @@ def cmd_backfill(args):
 
 def cmd_collect(args):
     cfg = load_config()
-    conn = db.connect()
-    _safe("portwatch", portwatch.run, conn, cfg)
-    _safe("usda", usda.run, conn, cfg)
-    _safe("context", context.run, conn, cfg)
-    _safe("tradenow", tradenow.run, conn, cfg)
-    _safe("ukrbonds-mi", ukrbonds.run_mi, conn, cfg)
-    _safe("freight", freight.run, conn, cfg)
-    _safe("newswatch", newswatch.run, conn, cfg)
-    _safe("exportsales", exportsales.run, conn, cfg)
-    _safe("esrdaily", exportsales.run_daily, conn, cfg)
-    conn.close()
+    groups = _collect_groups()
+    real = sys.stdout
+    lane = _LaneStdout(real)
+    sys.stdout = lane
+    print(f"== 并行采集开始:{len(groups)} 组(同主机同组串行,日志按组完成序落盘)==")
+    try:
+        with ThreadPoolExecutor(max_workers=len(groups)) as ex:
+            futs = {ex.submit(_run_collect_group, lane, legs, cfg): label
+                    for label, legs in groups}
+            for fut in as_completed(futs):
+                text = fut.result()
+                if not text:
+                    continue
+                if not text.endswith("\n"):
+                    text += "\n"
+                real.write(f"\n== {futs[fut]} ==\n{text}")
+                real.flush()
+    finally:
+        sys.stdout = real
 
 
 def cmd_status(args):

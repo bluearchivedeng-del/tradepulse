@@ -118,6 +118,23 @@ def seen_recent(module: str, error: str, hours: int = 24) -> bool:
     return row is not None
 
 
+def latest_for(module: str, error: str, hours: int) -> dict | None:
+    """窗口内该模块同错误(前缀匹配)最近一条记录的结论;无则 None。
+    供瞬时形态剧集去重判断「上次这个错误怎么结的」(nodes.transient_episode_reported)。"""
+    prefix = (error or "")[:80]
+    with _LOCK:
+        row = _conn().execute(
+            "SELECT ts, verdict, hypothesis, llm FROM incidents "
+            "WHERE module=? AND ts >= datetime('now', 'localtime', ?) "
+            "AND substr(COALESCE(error, ''), 1, ?) = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (module, f"-{hours} hours", len(prefix), prefix),
+        ).fetchone()
+    if row is None:
+        return None
+    return dict(zip(("ts", "verdict", "hypothesis", "llm"), row))
+
+
 def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
     """复发检测(T 判例"7 日内复发 ≥3 次再升级"的代码兑现):
     返回窗口内事件数达标的模块及样本,agent-day 据此把惯犯写进 ATTENTION。

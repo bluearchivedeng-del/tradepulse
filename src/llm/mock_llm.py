@@ -47,8 +47,8 @@ _PROPOSAL_TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "D_spa": (
         "needs_human",
-        "SPA/JS 渲染端点:按 browser-to-curl 技能流程攻坚"
-        "(渲染→抓 XHR→curl 复放分级);判为会话绑定/反爬墙即放弃该端点,"
+        "SPA/JS 渲染端点:浏览器渲染只为定位 XHR(调研动作,不进采集链),"
+        "定位后 curl 复放;会话绑定或站点挑战墙即放弃该端点,"
         "走镜像或声明盲区。需人审。",
     ),
     "E_dead": (
