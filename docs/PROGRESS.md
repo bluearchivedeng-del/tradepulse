@@ -1,5 +1,36 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-24(二) · 十轮:GitHub Actions 首轮实跑(三轮达成全绿,抓掉 3 个 CI 形态缺陷)
+
+- **过程**:用户要求看 Actions 实跑效果,共触三轮——一轮 23s 死于构建步
+  (build-push-action 默认在 context 根找 Dockerfile,实际在 docker/ 下;
+  本机走 compose build 从未暴露,补 `file: docker/Dockerfile`,5dcb00e);
+  二轮 483s 死于诊断档 mkdir,但**根因更早**:恢复步 env 漏配 GH_TOKEN,
+  snapshot.sh 把鉴权失败吞成"空库开始"兜底 → 采集档在空库上拉全史
+  (7 分钟、ports_daily 0 行、备份仅 1.2MB),发布步又把这份空库后裔
+  `db-20261124.gz` 顶上"最新"位(**污染次日血缘,已手动删除该资产**);
+  修复三处(2376f98):恢复步补 GH_TOKEN、snapshot.sh restore 区分
+  "Release 不存在"(合法空库起步)与鉴权/网络失败(硬退出;桩模拟四分支
+  验证)、属主步补 scratch/logs 归 runner(agent-day 的 tee 在 runner 侧写,
+  chown -R 给容器 1000 后 runner 无法 mkdir);
+- **三轮 769s 全绿**,§1.4 清单四项未验证事项全部落定:①采集腿从美国机房
+  可达:freight/FGIS/usda/tradenow/ukrbonds/newswatch 全通,portwatch 499
+  与本机同现(证实上游网关锁),exportsales 无 secret 回退 DEMO_KEY 得 403
+  (预期降级,待配 FAS_API_KEY);②chown 后容器可写 ✓(数据落库+控制台
+  154 张图,坏库形态只有 86);③诊断档 ~5 分钟(大头=exportsales 复现
+  300s 超时);④控制台 Artifact 2.5MB 图齐全 ✓;
+- **诊断档首演即亮点**:portwatch 499 被当日上午刚提交的瞬时形态规则
+  **零模型结案**(报告标注"模型: rule | token: 未触模型",判据=签名命中+
+  各表在容忍窗内),exportsales 403 走完整 mock 链出 needs_human(A_endpoint)
+  进 ATTENTION——批汇总 token=0;诊断史 incidents.db 首次随快照发布;
+- **快照血缘**:db-20261124.gz 26.35MB(播种库 26.34MB+当日增量),控制台
+  归档同日 --clobber 覆盖;额度:13 分钟/日 ≈ 390 分钟/月,2,000 分钟
+  上限内富余;
+- **遗留观察**:newswatch ② 段代理补跑在 CI 上直连被 Google 重置 ×15
+  (① 段已拿数,无损;若嫌噪音可让 daily.sh 在 TPA_PROXY 空时跳过补跑段,
+  涉及 patient 行为改动留用户裁决);构建缓存已写入 gha,后续构建 ~1 分钟;
+  secret 与定时仍按 11-23 裁决等用户发话。
+
 ## 2026-11-24(二) · 九轮:GLM 真模型启用 + 401 排障大戏(根因=助手抄错 key)+ 成本控制
 
 - **启用**:用户充值后填入 DEEPSEEK_API_KEY(诊断层)+ TPA_CODE_* 三件套
