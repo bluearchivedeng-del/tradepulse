@@ -46,6 +46,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: docker/Dockerfile   # 默认在 context 根找 Dockerfile——本文件在 docker/ 下
           load: true
           tags: tp-agent:latest
           build-args: |              # Dockerfile 默认清华源面向国内构建机;runner 走官方源
