@@ -83,6 +83,15 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     if verify_live:
         verify = run_one.run_collector(module, tp_root=ws)
 
+    # 重叠窗对拍(四闸之二,2026-11-24 用户裁决全自动):验证快照库=生产库副本+
+    # 打补丁采集器回写,与生产库同键比对即"修复对历史日期的重新读数是否一致";
+    # verify 未过则不比(闸一已拦,避免拿半程数据误判)
+    canary = None
+    if verify and verify.get("ok") and verify.get("snapshot"):
+        from . import canary as _canary
+        canary = _canary.overlap_check(module, verify["snapshot"],
+                                        config.live_db())
+
     ok = verify["ok"] if verify else True
     config.ensure_dirs()
     patch_dir = config.SCRATCH / "patches"
@@ -96,6 +105,6 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         "stage": "done", "workspace": str(ws),
         "target": target, "edits": applied["applied"],
         "note": spec.get("note", ""), "diff": diff,
-        "patch": str(patch_path), "verify": verify,
+        "patch": str(patch_path), "verify": verify, "canary": canary,
         "llm": llm.name, "usage": dict(llm.usage),
     }

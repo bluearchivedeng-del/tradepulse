@@ -319,10 +319,11 @@ comexstat 停采误报(ingest 规则短路)、market 429(重试即过)、market 
 ## 路线图
 
 **项目已定型(2026-11-24 用户裁决)**:采集内容不再变动,仅采集与修复现有
-8 源。**修复层经 Actions 提案型上线(2026-11-24 晚修订,repair.yml)**:
-fixture 场景驱动 诊断→方案→code agent 沙箱改码→快照库验证→patch,patch
-经 Artifact 交付人审——应用主线永远是人,应用前须判例回放三模式全绿
-(回归门不变)。不规划的是 v1.5 的 interrupt 交互人审门与 v2 可审计 RSI
+8 源。**修复层经 Actions 上线(2026-11-24 晚两裁:上 CI→四闸全自动,repair.yml)**:
+fixture/latest 驱动 诊断→方案→code agent 沙箱改码→patch;四闸
+(verify+重叠窗对拍+补丁后回放+每日限额)全过 → [auto-repair] 提交自动
+应用,任一不过降级 Artifact 人审,人保留终审与回滚(回归门不变;对拍闸
+即"修复不得改变历史日期读数"的自动化抽查)。不规划的是 v1.5 的 interrupt 交互人审门与 v2 可审计 RSI
 (原设计记录见 DESIGN §9 修订)。运维剧本已随定型精简(新源接入/退役/
 端点攻坚三技能删除,git 历史可考)。
 

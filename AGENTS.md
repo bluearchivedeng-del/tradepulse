@@ -59,7 +59,9 @@ GitHub 上运行」与 `docs/GITHUB-DAILY-TODO.md`。
 - **工具白名单 additions 需谨慎**:新工具=新权限,先过 DESIGN.md §6 的分层
   (能力层最小化),写类工具必须走"受审写"设计(v1.5);
 - **code agent 仅容器内**:TPA_SANDBOX≠1 必须拒绝(沙箱门);patch 只落
-  scratch/patches/,应用主线永远是人;编辑规格只许查找-替换对;
+  scratch/patches/;应用分两路(2026-11-24 晚用户裁决四闸全自动):verify+
+  重叠窗对拍+补丁后回放+每日限一全过 → CI 经 [auto-repair] 提交自动应用,
+  任一不过降级 Artifact 人审;人保留终审与回滚(git revert);编辑规格只许查找-替换对;
 - **新增判例 fixture 优先从真实运维素材取**(patient/docs 附录 C / 采集器
   docstring / daily.log 实况),不编造;code journal 的编辑规格必须对着
   pending payload 里的真实源码写;

@@ -1,8 +1,11 @@
-# 修复档(2026-11-24 晚用户裁决:修复层上 Actions,提案型):
+# 修复档(2026-11-24 晚两裁:上 Actions + 四闸全自动):
 #   fixture=latest(默认)从诊断史挑最新 needs_human 真事件修;其他值=重演该
-#   判例场景。链路:诊断→方案→code agent 沙箱改码→快照库验证→patch。
-#   patch 经 Artifact 交付人审——应用主线永远是人(AGENTS 红线不变,
-#   runner 不改代码、不推分支、不写 Release)。
+#   判例场景。链路:诊断→方案→code agent 沙箱改码→patch。
+#   四闸(全代码无人环节):①verify 沙箱跑通 ②重叠窗对拍(修复对历史日期
+#   读数与库内一致)③补丁后 make test 三模式全绿 ④每日限 1 个自动应用。
+#   全过 → [auto-repair] 提交自动应用(GITHUB_TOKEN 推送不触发 workflow,
+#   无递归联动);任一不过 → patch 降级 Artifact 人审提案。人保留终审与
+#   回滚(git revert 一条命令)。
 # 与被裁掉的 v1.5 的差别:无 interrupt 人审门交互,人审异步发生在
 #   Artifact 下载之后(见 DESIGN §9 修订记录)。
 # 触发:手动(测试期);定时(如每周)待测试满意后另行裁决。
@@ -25,7 +28,7 @@ on:
         type: boolean
 
 permissions:
-  contents: read            # 只读检出即可:patch 走 Artifact,零写入
+  contents: write           # 四闸全自动需推送 [auto-repair] 提交(闸三闸四步)
 
 concurrency:
   group: repair
@@ -111,6 +114,31 @@ jobs:
           else
             make agent-apply FIXTURE="${{ inputs.fixture }}" VERIFY="${{ inputs.verify }}"
           fi
+
+      - name: 闸三闸四(补丁后回放全绿+每日限额)→ 自动应用
+        if: steps.apply.outcome == 'success'    # 退出码 0 = 闸一 verify+闸二对拍已过
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLABEL: ${{ inputs.fixture }}
+        run: |
+          set -eu
+          patch="$(ls scratch/patches/*.patch | grep -v FAILED-VERIFY | tail -n 1)"
+          echo "[gate3] 补丁应用到代码树: $patch"
+          git config user.name "tp-agent-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git apply -p1 --directory=patient "$patch"
+          echo "[gate3] 判例回放三模式(unit+replay auto)……"
+          make test
+          # 闸四:当日限额(repair 并发组串行化,checkout 即触发时最新 main)
+          n="$(git log HEAD --since='1 day ago' --grep='\[auto-repair\]' --oneline | wc -l)"
+          if [ "$n" -ge 1 ]; then
+            echo "[gate4] 今日已有 $n 个 [auto-repair] 提交,本轮降级为提案(留 Artifact 人审)"
+            exit 0
+          fi
+          git add -u patient     # 只收补丁改动的已跟踪文件(data/.env 均 gitignore)
+          git commit -m "[auto-repair] ${FLABEL}: 经四闸(verify+重叠窗对拍+回放+限额)自动应用;回滚=git revert 此提交"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          echo "[gate4] 已自动应用并推送: $(git rev-parse --short HEAD)(GITHUB_TOKEN 推送不触发 workflow)"
 
       - name: 修复结果写入步骤摘要
         if: always()

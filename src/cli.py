@@ -355,7 +355,17 @@ def cmd_apply(args):
         dur = f", {v['duration_s']}s" if v.get("duration_s") else ""
         print(f"\n===== 沙箱验证({'通过' if v['ok'] else '失败'}{dur})=====")
         print(v["tail"][-600:])
-    print(f"\npatch 已存: {result['patch']}(人审后应用于主线;主线至今零接触)")
+    c = result.get("canary")
+    if c:
+        print(f"\n===== 重叠窗对拍({'通过' if c['ok'] else '未过'}:{c['reason']})=====")
+        for t, note in c["tables"].items():
+            print(f"  · {t}: {note}")
+    print(f"\npatch 已存: {result['patch']}")
+    if c is not None and not c["ok"]:
+        print("[对拍未过] 值与重叠窗历史不一致——改错或刻意改值均有可能,"
+              "降级人审提案,不进入自动应用(退出码 3)")
+        return 3
+    print("闸一(verify)闸二(对拍)已过;闸三(补丁后回放)闸四(每日限额)由 CI 步骤执行")
     return 0
 
 

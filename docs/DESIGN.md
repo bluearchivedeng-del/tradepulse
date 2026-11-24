@@ -158,6 +158,18 @@ repo secrets `TPA_CODE_API_KEY`(code agent 真模型)+`DEEPSEEK_API_KEY`
 重构 incident 入图(source=apply-latest,活事件形态:瞬时形态可被规则短路、
 复现为真实单跑)——修复档由此消化当日 ATTENTION 而非只重演判例题库;
 `incident_store.latest_needs_human` 为其查询层,单测 tests/test_apply_latest.py。
+**四闸全自动(同日深夜,用户裁决)**:修复档升级为自动应用——闸①verify
+沙箱跑通;闸②重叠窗对拍(codeagent/canary.py:验证快照库=生产库副本+
+补丁采集器回写,同键值与生产库全量比对,可比行<3=证据不足、不一致率
+>20%=不过——刻意改值的正确修复同样被拦,失败方向倒向人审;用户原议
+"Google 检索抽查对值"因数值不可搜+反爬红线改由此闸承接);闸③补丁后
+make test 三模式全绿(workflow 内 git apply 到代码树实跑);闸④每日限
+1 个 [auto-repair] 提交。全过自动 commit 推送(GITHUB_TOKEN 推送不触发
+workflow,无递归),任一不过降级提案 Artifact;人保留终审与回滚。
+**注:code_edit 在 CI 300s 仍 ReadTimeout(z.ai/bigmodel 双端点同现,
+模型 5.3/flash、重试 3次/1次两变量已排除)——自动应用链路尚未端到端
+跑通,排查续 2026-11-25;本机复现判例:取消前台 Bash 杀不死 compose
+容器,漏网容器持续计费,须 docker stop 收尾**。
 
 ## §11 supervisor:多 agent = fan-out worker + 确定性汇聚(2026-11-08)
 
