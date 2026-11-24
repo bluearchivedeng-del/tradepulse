@@ -144,6 +144,16 @@ Token Required / ArcGIS 429 request-units 配额 / DNS name resolution)且
 - v2:判例回放即回归门——agent 提议修改 SKILL.md/docstring 前,
   全部 fixture 必须仍然全绿(自我进化带回归门禁,可审计 RSI)。
 
+**修订(2026-11-24 晚,用户裁决"修复层也通过 Actions 做")**:修复层以
+**提案型**上 CI——`.github/workflows/repair.yml`(手动触发,定时待测)以
+fixture 场景驱动 诊断→方案→code agent 沙箱改码→快照库验证→patch,patch
+经 Artifact(留 90 天)交付,人审后由人应用(应用前判例回放三模式全绿)。
+当日晨间"v1.5/v2 不再规划"的口径据此收窄:**v1.5 的 interrupt 交互人审门
+与 v2 RSI 仍不规划**,修复执行本身经提案型恢复——红线"应用主线是人"
+(AGENTS)全程不变,runner 不改代码、不推分支、不写 Release。密钥:
+repo secrets `TPA_CODE_API_KEY`(code agent 真模型)+`DEEPSEEK_API_KEY`
+(诊断决策;有 journal 的 fixture 走金标准零 token)。
+
 ## §11 supervisor:多 agent = fan-out worker + 确定性汇聚(2026-11-08)
 
 **决策**:批量诊断用 LangGraph Send fan-out,每事件一张完整诊断子图

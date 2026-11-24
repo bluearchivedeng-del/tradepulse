@@ -1,5 +1,30 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-24(二) · 十一轮:修复层上 Actions(提案型,用户晚裁"修复层也通过 Actions 做")
+
+- **裁决链如实记档**:上午定型裁决曾将 v1.5(自动 apply)/v2 标记"不再规划";
+  晚间用户明确要看自动修复且要求经 Actions 做——口径收窄为"v1.5 的 interrupt
+  交互人审门与 v2 RSI 不规划,修复执行经**提案型**恢复"(README 路线图与
+  DESIGN §9 修订同步;其间用户亦澄清备选形态"手动修复=直接 vibe coding,
+  不需要 API"——该逻辑成立,最终选择是保留 CI 自动提案通道);
+- **落地**:`.github/workflows/repair.yml`(手动触发,fixture/verify 两个
+  输入;定时待测再裁)+ Makefile `agent-apply` 目标(FIXTURE 默认
+  portwatch-deep-paging,VERIFY 可关)。链路:构建(走 gha 缓存)→ 写 .env
+  (TPA_CODE_* 三件套 + api 模式,密钥经 env 不进日志)→ restore 快照
+  (验证与工作区需真数据)→ chown → `cli apply --replay-fixture` → patch
+  上传 Artifact(留 90 天)+ diff 写步骤摘要;
+- **红线不动**:应用主线永远是人——runner 只读检出(contents: read)、
+  不推分支不写 Release,patch 交付后人审应用,应用前判例回放三模式全绿
+  (回归门不变);`continue-on-error` 只为"验证失败不吞 patch"(上游不可达
+  时 patch 照样交付,摘要如实标注);
+- **secrets**:repo 配 `TPA_CODE_API_KEY` + `DEEPSEEK_API_KEY`(从本机
+  .env 管道直传,不回显);有 journal 的 fixture 诊断走金标准零 token,
+  真模型花费集中在 code_edit 一次(glm-5.3,超时已放宽 300s);
+- **成本裁决连带**:flash/分层/维持 5.3 的悬案仅在修复档常态化后才有
+  月度账可算,首轮实测后 revisit。
+
+## 2026-11-24(二) · 十轮:GitHub Actions 首轮实跑(三轮达成全绿,抓掉 3 个 CI 形态缺陷)
+
 ## 2026-11-24(二) · 十轮:GitHub Actions 首轮实跑(三轮达成全绿,抓掉 3 个 CI 形态缺陷)
 
 - **过程**:用户要求看 Actions 实跑效果,共触三轮——一轮 23s 死于构建步

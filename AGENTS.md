@@ -30,6 +30,7 @@ make test           # 收尾门槛:unit 67 例 + 判例回放 10 例
 make daily          # 采集档(九腿采集+代理补跑+控制台+备份;定时恢复后=cron 10:30)
 make batch          # live 并行批(daily.log 断源)
 make agent-day     # 诊断档(扫描断源+批诊断+汇总;定时恢复后=cron 11:30)
+make agent-apply   # 修复档(code agent:诊断→沙箱改码→patch 待人审;FIXTURE=/VERIFY=false 可覆盖)
 make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 make restore-db     # 从 Release「snapshots」拉最新数据库快照(新机/Codespace 起步;需 gh)
 make publish-db     # 本机当日快照上传到 Release(首次播种/以本机血缘对齐 CI;需 gh)
@@ -37,7 +38,9 @@ make publish-db     # 本机当日快照上传到 Release(首次播种/以本机
 
 **每日档已上 GitHub Actions,定时触发暂缓**(2026-11-23):
 `.github/workflows/daily.yml` 在 GitHub 上顺序跑 `make daily` →
-`make agent-day`,状态存 Release「snapshots」。用户裁决先手动测试几天,再配
+`make agent-day`,状态存 Release「snapshots」;`.github/workflows/repair.yml`
+为修复档(2026-11-24 晚裁决:提案型,patch 经 Artifact 人审,应用主线是人,
+见 DESIGN §9 修订)。用户裁决先手动测试几天,再配
 secret 与定时——`schedule` 段目前注释着,**未经用户明示不要取消注释**
 (恢复方式见该文件 `on:` 段)。本地 crontab 四行继续挂起作回退。Codespace
 开发环境见 `.devcontainer/`。本地 `make daily` 仍可手动跑——与 CI 是两条

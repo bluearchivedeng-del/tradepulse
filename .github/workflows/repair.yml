@@ -1,0 +1,127 @@
+# 修复档(2026-11-24 晚用户裁决:修复层上 Actions,提案型):
+#   fixture 场景驱动 诊断→方案→code agent 沙箱改码→快照库验证→patch。
+#   patch 经 Artifact 交付人审——应用主线永远是人(AGENTS 红线不变,
+#   runner 不改代码、不推分支、不写 Release)。
+# 与被裁掉的 v1.5 的差别:无 interrupt 人审门交互,人审异步发生在
+#   Artifact 下载之后(见 DESIGN §9 修订记录)。
+# 触发:手动(测试期);定时(如每周)待测试满意后另行裁决。
+# 密钥:TPA_CODE_API_KEY(code agent 真模型)+ DEEPSEEK_API_KEY(诊断决策,
+#   有 journal 的 fixture 走金标准不耗 token)——两者均缺则 code agent
+#   阶段如实报错退出。
+name: repair
+on:
+  workflow_dispatch:
+    inputs:
+      fixture:
+        description: "fixture 场景(诊断→方案→改码)"
+        required: true
+        default: portwatch-deep-paging
+        type: string
+      verify:
+        description: "沙箱 live 验证(受上游可达性影响;失败不吞 patch)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read            # 只读检出即可:patch 走 Artifact,零写入
+
+concurrency:
+  group: repair
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 日期戳
+        id: stamp
+        run: echo "stamp=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 构建镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: tp-agent:latest
+          build-args: |
+            PIP_INDEX_URL=https://pypi.org/simple
+          cache-from: type=gha,scope=tp-agent
+          cache-to: type=gha,scope=tp-agent,mode=max
+
+      - name: 写入配置与密钥文件
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
+        run: |
+          # 修复层需要 TPA_CODE_* 三件套 + api 模式;值经 env 传入不进日志
+          grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_CODE_AGENT=' \
+                  -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
+                  -e '^TPA_CODE_MODEL=' .env.example \
+            | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env    # CI 直连形态
+          printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
+          printf 'TPA_CODE_AGENT=api\n' >> .env
+          printf 'TPA_CODE_BASE_URL=%s\n' 'https://open.bigmodel.cn/api/paas/v4' >> .env
+          printf 'TPA_CODE_MODEL=%s\n' 'glm-5.3' >> .env
+          printf 'TPA_CODE_API_KEY=%s\n' "$TPA_CODE_API_KEY" >> .env
+          chmod 600 .env
+
+      - name: 恢复数据库快照与诊断史
+        env:
+          GH_TOKEN: ${{ github.token }}   # 快照库验证与工作区需要真数据
+        run: bash scripts/snapshot.sh restore
+
+      - name: 修正运行时目录属主(容器用户 1000:1000)
+        run: |
+          mkdir -p patient/data/logs patient/data/backup scratch scratch/logs
+          sudo chown 1000:1000 patient/data
+          sudo chown -R 1000:1000 patient/data/backup scratch
+          sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
+          find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
+
+      - name: 修复档(诊断→方案→沙箱改码→验证→patch)
+        id: apply
+        continue-on-error: true   # 验证失败/上游不可达时 patch 已落盘:产物照样交付,结论在摘要如实标注
+        run: make agent-apply FIXTURE="${{ inputs.fixture }}" VERIFY="${{ inputs.verify }}"
+
+      - name: 修复结果写入步骤摘要
+        if: always()
+        env:
+          APPLY_OUTCOME: ${{ steps.apply.outcome }}
+        run: |
+          {
+            echo "### 修复档(${{ inputs.fixture }} · 步骤结论: ${APPLY_OUTCOME})"
+            echo
+            if ls scratch/patches/*.patch >/dev/null 2>&1; then
+              for p in scratch/patches/*.patch; do
+                echo "#### ${p##*/}"
+                echo
+                echo '```diff'
+                cat "$p"
+                echo '```'
+                echo
+              done
+              echo "patch 经 Artifact 交付(留 90 天)——**人审后应用于主线,应用前跑 make test 三模式全绿**。"
+            else
+              echo "未产出 patch。可能结局(均为合法,详见运行日志):code agent 拒绝改码(环境/配置类问题) / 守护栏拦截 / 决策或验证失败 / 密钥未配置。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传 patch Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-${{ inputs.fixture }}-${{ steps.stamp.outputs.stamp }}
+          path: scratch/patches
+          retention-days: 90
+          if-no-files-found: warn
