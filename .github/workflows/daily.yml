@@ -68,6 +68,8 @@ jobs:
           chmod 600 .env patient/.env
 
       - name: 恢复数据库快照与诊断史
+        env:
+          GH_TOKEN: ${{ github.token }}   # 恢复也要读 Release——漏配会静默空库(2026-11-24 二轮实跑判例)
         run: bash scripts/snapshot.sh restore
 
       - name: 修正运行时目录属主(容器用户 1000:1000)
@@ -76,6 +78,9 @@ jobs:
           # patient/data/logs 不动:make daily 的 tee 以 runner 身份写 daily.log
           sudo chown 1000:1000 patient/data patient/.env
           sudo chown -R 1000:1000 patient/data/backup patient/reality_console scratch
+          # scratch/logs 同理归 runner:make agent-day 的 tee 写 agent-day.log(容器不写它,
+          # 2026-11-24 二轮实跑判例:chown -R 后 runner 无法在 1000 属主目录内 mkdir)
+          sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
           find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
 
       - name: 采集档

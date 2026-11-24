@@ -89,10 +89,16 @@ restore() {
     die "生产库已存在($DB_FILE);覆盖须加 --force(make restore-db FORCE=1)"
   fi
   if ! assets="$(release_assets)"; then
-    echo "[snapshot] 取不到 Release「$RELEASE_TAG」,生产库从空库开始"
-    echo "[snapshot]   $(printf '%s' "$assets" | head -n 1)"
-    echo "[snapshot]   首次播种:本机 gh auth login 后 make publish-db"
-    return 0
+    # 「Release 不存在」=合法的空库起步(首次播种前);其余失败(鉴权/网络)
+    # 硬退出——CI 上静默空库会把空库后裔发布成"最新"快照,污染次日血缘
+    # (2026-11-24 Actions 二轮实跑判例:恢复步漏配 GH_TOKEN,采集档在空库上
+    # 拉了全史,1.2MB 伪快照顶掉了播种库的"最新"位)
+    if printf '%s' "$assets" | grep -qi 'not found'; then
+      echo "[snapshot] Release「$RELEASE_TAG」不存在,生产库从空库开始"
+      echo "[snapshot]   首次播种:本机 gh auth login 后 make publish-db"
+      return 0
+    fi
+    die "取 Release 资产清单失败(鉴权/网络?): $(printf '%s' "$assets" | head -n 1)"
   fi
   db_asset="$(printf '%s\n' "$assets" | grep -E '^db-[0-9]{8}\.gz$' | sort | tail -n 1 || true)"
   if [ -z "$db_asset" ]; then
