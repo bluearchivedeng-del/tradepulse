@@ -96,6 +96,12 @@ def call_openai_json(
                 continue
             except httpx.HTTPError as e:
                 last_err = f"{type(e).__name__}: {e}"
+                if isinstance(e, httpx.ReadTimeout):
+                    # 读超时即放弃,不再重发(2026-11-24 降本裁决):请求已送达,
+                    # 服务端会完整生成并计费——重发=同一次生成付 N 遍且大概率
+                    # 再超时(判例:code_edit 120s×3 三倍计费,~$1 大头即此)。
+                    # 连接类错误(ConnectError/ConnectTimeout)未送达不计费,保留重试。
+                    break
                 if attempt + 1 < max_retries:
                     time.sleep(1.5 * (attempt + 1))
                 continue

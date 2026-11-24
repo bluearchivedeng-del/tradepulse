@@ -67,14 +67,18 @@ jobs:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}
         run: |
           # 修复层需要 TPA_CODE_* 三件套 + api 模式;值经 env 传入不进日志
+          # 修复层全 flash(2026-11-24 用户裁决,约 1/10 价;质量由人审+回归门
+          # 兜底)——TPA_MODEL 仅在此 workflow 内覆写,eval/compare 的金标准
+          # apparatus 不经此文件,尺子不换
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_CODE_AGENT=' \
                   -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
-                  -e '^TPA_CODE_MODEL=' .env.example \
+                  -e '^TPA_CODE_MODEL=' -e '^TPA_MODEL=' .env.example \
             | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env    # CI 直连形态
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
+          printf 'TPA_MODEL=%s\n' 'glm-5.3-flash' >> .env
           printf 'TPA_CODE_AGENT=api\n' >> .env
           printf 'TPA_CODE_BASE_URL=%s\n' 'https://open.bigmodel.cn/api/paas/v4' >> .env
-          printf 'TPA_CODE_MODEL=%s\n' 'glm-5.3' >> .env
+          printf 'TPA_CODE_MODEL=%s\n' 'glm-5.3-flash' >> .env
           printf 'TPA_CODE_API_KEY=%s\n' "$TPA_CODE_API_KEY" >> .env
           chmod 600 .env
           # patient/.env:FAS key(--latest 真事件复现须与生产同配额面,
