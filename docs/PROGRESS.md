@@ -1,5 +1,31 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-24(二) · 十二轮:修复档接真事件(apply --latest,用户裁决"要加上")+ 首跑 success
+
+- **背景**:十一轮落地的修复档是 fixture 题库重演形态,不会自动消化当日
+  ATTENTION 里的真事件(向用户如实校准后,用户裁决"要加上"事件选择器);
+- **实现**:incident_store.latest_needs_human(最近一条 needs_human,module
+  可滤;评测事件写入侧已拦,只按 verdict 挑)+ cli apply --latest 分支
+  (重构 incident 入图,source=apply-latest 活事件形态——瞬时形态可被
+  规则短路、复现为真实单跑;--replay-fixture 改可选,二者二选一)+
+  Makefile agent-apply 支持 LATEST=1 + repair.yml 输入 fixture=latest
+  (默认,真事件接诊;其他值=判例重演)。单测 4 例
+  (tests/test_apply_latest.py:挑选/module 过滤/空库/diagnosed-only);
+- **修复档首跑(9ab2f74,fixture=portwatch-deep-paging)如实录**:job 显
+  success 是 continue-on-error 的表象——apply 步实际崩于诊断层 propose
+  决策点(**ReadTimeout 90s ×3 重试后 RuntimeError**,耗时 ~10 分钟,
+  code agent 未启动、无 patch;job 绿+patch Artifact 缺席+摘要"未产出
+  patch"即此形态的如实产物)。判读:apply 走真模型诊断(非 replay 的
+  journal 接管),glm-5.3 对 propose 大载荷思考期超 90s,与上午 code_edit
+  120s 超时同类,CI 到 bigmodel 链路更慢放大之。修复:deepseek.py decide
+  超时 90→300s(与 code_edit 对齐);顺带 repair.yml 补写 patient/.env
+  (FAS key,--latest 真事件复现须与生产同配额面)及其 chown;
+- secrets 三把齐(TPA_CODE_API_KEY/DEEPSEEK_API_KEY/FAS_API_KEY,后者
+  消除 exportsales 的 DEMO_KEY 降级,自下轮 daily 生效);用户亦确认
+  gh CLI 可代网页配置 secret(同 API 同权限)。
+
+## 2026-11-24(二) · 十一轮:修复层上 Actions(提案型,用户晚裁"修复层也通过 Actions 做")
+
 ## 2026-11-24(二) · 十一轮:修复层上 Actions(提案型,用户晚裁"修复层也通过 Actions 做")
 
 - **裁决链如实记档**:上午定型裁决曾将 v1.5(自动 apply)/v2 标记"不再规划";

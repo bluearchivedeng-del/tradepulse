@@ -153,6 +153,11 @@ fixture 场景驱动 诊断→方案→code agent 沙箱改码→快照库验证
 (AGENTS)全程不变,runner 不改代码、不推分支、不写 Release。密钥:
 repo secrets `TPA_CODE_API_KEY`(code agent 真模型)+`DEEPSEEK_API_KEY`
 (诊断决策;有 journal 的 fixture 走金标准零 token)。
+**事件选择器(同日晚,用户裁决"要加上")**:`cli apply --latest`(repair.yml
+的 fixture=latest 默认)从恢复的 incidents.db 挑最近一条 needs_human 真事件
+重构 incident 入图(source=apply-latest,活事件形态:瞬时形态可被规则短路、
+复现为真实单跑)——修复档由此消化当日 ATTENTION 而非只重演判例题库;
+`incident_store.latest_needs_human` 为其查询层,单测 tests/test_apply_latest.py。
 
 ## §11 supervisor:多 agent = fan-out worker + 确定性汇聚(2026-11-08)
 

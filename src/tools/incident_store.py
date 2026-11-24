@@ -135,6 +135,26 @@ def latest_for(module: str, error: str, hours: int) -> dict | None:
     return dict(zip(("ts", "verdict", "hypothesis", "llm"), row))
 
 
+def latest_needs_human(module: str | None = None) -> dict | None:
+    """最近一条 needs_human 事件(修复档 apply --latest 的选择器)。
+
+    module 可选过滤;评测事件不在库内(source 以 fixture 开头的写入侧已拦,
+    见 is_replay_incident),故只按 verdict 挑即可。返回行含 id/ts/module/
+    kind/source/error,供 cmd_apply 重构 incident 入图。"""
+    q = ("SELECT id, ts, module, kind, source, error FROM incidents "
+         "WHERE verdict='needs_human'")
+    args: list = []
+    if module:
+        q += " AND module=?"
+        args.append(module)
+    q += " ORDER BY id DESC LIMIT 1"
+    with _LOCK:
+        row = _conn().execute(q, args).fetchone()
+    if row is None:
+        return None
+    return dict(zip(("id", "ts", "module", "kind", "source", "error"), row))
+
+
 def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
     """复发检测(T 判例"7 日内复发 ≥3 次再升级"的代码兑现):
     返回窗口内事件数达标的模块及样本,agent-day 据此把惯犯写进 ATTENTION。

@@ -56,5 +56,8 @@ class DeepSeekLLM:
             validator=lambda out: validate_decision(node, out),
             usage=self.usage,
             label=f"决策点 {node}",
-            timeout=90.0,
+            # glm-5.3 系推理模型对大载荷(docstring/runbook/历史事件)思考期长:
+            # 90s 实测超时(2026-11-24 Actions 修复档首跑判例:propose 连续 3 次
+            # ReadTimeout,CI 链路更慢);与 code_edit 300s 对齐
+            timeout=300.0,
         )

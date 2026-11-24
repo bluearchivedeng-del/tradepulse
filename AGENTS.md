@@ -30,7 +30,7 @@ make test           # 收尾门槛:unit 67 例 + 判例回放 10 例
 make daily          # 采集档(九腿采集+代理补跑+控制台+备份;定时恢复后=cron 10:30)
 make batch          # live 并行批(daily.log 断源)
 make agent-day     # 诊断档(扫描断源+批诊断+汇总;定时恢复后=cron 11:30)
-make agent-apply   # 修复档(code agent:诊断→沙箱改码→patch 待人审;FIXTURE=/VERIFY=false 可覆盖)
+make agent-apply   # 修复档(code agent:LATEST=1 挑诊断史真事件 / 默认 fixture 场景重演;VERIFY=false 关验证)
 make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
 make restore-db     # 从 Release「snapshots」拉最新数据库快照(新机/Codespace 起步;需 gh)
 make publish-db     # 本机当日快照上传到 Release(首次播种/以本机血缘对齐 CI;需 gh)

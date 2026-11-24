@@ -1,5 +1,6 @@
 # 修复档(2026-11-24 晚用户裁决:修复层上 Actions,提案型):
-#   fixture 场景驱动 诊断→方案→code agent 沙箱改码→快照库验证→patch。
+#   fixture=latest(默认)从诊断史挑最新 needs_human 真事件修;其他值=重演该
+#   判例场景。链路:诊断→方案→code agent 沙箱改码→快照库验证→patch。
 #   patch 经 Artifact 交付人审——应用主线永远是人(AGENTS 红线不变,
 #   runner 不改代码、不推分支、不写 Release)。
 # 与被裁掉的 v1.5 的差别:无 interrupt 人审门交互,人审异步发生在
@@ -13,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       fixture:
-        description: "fixture 场景(诊断→方案→改码)"
+        description: "latest=挑诊断史最新 needs_human 真事件;其他值=fixture 场景名(重演判例)"
         required: true
-        default: portwatch-deep-paging
+        default: latest
         type: string
       verify:
         description: "沙箱 live 验证(受上游可达性影响;失败不吞 patch)"
@@ -63,6 +64,7 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
+          FAS_API_KEY: ${{ secrets.FAS_API_KEY }}
         run: |
           # 修复层需要 TPA_CODE_* 三件套 + api 模式;值经 env 传入不进日志
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_CODE_AGENT=' \
@@ -75,6 +77,10 @@ jobs:
           printf 'TPA_CODE_MODEL=%s\n' 'glm-5.3' >> .env
           printf 'TPA_CODE_API_KEY=%s\n' "$TPA_CODE_API_KEY" >> .env
           chmod 600 .env
+          # patient/.env:FAS key(--latest 真事件复现须与生产同配额面,
+          # 否则 exportsales 类事件会因 DEMO_KEY 限速假性复发)
+          printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" > patient/.env
+          chmod 600 patient/.env
 
       - name: 恢复数据库快照与诊断史
         env:
@@ -84,7 +90,7 @@ jobs:
       - name: 修正运行时目录属主(容器用户 1000:1000)
         run: |
           mkdir -p patient/data/logs patient/data/backup scratch scratch/logs
-          sudo chown 1000:1000 patient/data
+          sudo chown 1000:1000 patient/data patient/.env
           sudo chown -R 1000:1000 patient/data/backup scratch
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
           find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
@@ -92,7 +98,12 @@ jobs:
       - name: 修复档(诊断→方案→沙箱改码→验证→patch)
         id: apply
         continue-on-error: true   # 验证失败/上游不可达时 patch 已落盘:产物照样交付,结论在摘要如实标注
-        run: make agent-apply FIXTURE="${{ inputs.fixture }}" VERIFY="${{ inputs.verify }}"
+        run: |
+          if [ "${{ inputs.fixture }}" = "latest" ]; then
+            make agent-apply LATEST=1 VERIFY="${{ inputs.verify }}"
+          else
+            make agent-apply FIXTURE="${{ inputs.fixture }}" VERIFY="${{ inputs.verify }}"
+          fi
 
       - name: 修复结果写入步骤摘要
         if: always()

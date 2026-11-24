@@ -36,12 +36,13 @@ agent-day:       ## 日常档手动触发(=cron 行为);控制台输出留档 sc
 	mkdir -p scratch/logs
 	docker compose run --rm agent python3 -m src.cli agent-day 2>&1 | tee -a scratch/logs/agent-day.log
 
-FIXTURE ?= portwatch-deep-paging   # agent-apply 默认场景(make 命令行/环境可覆盖)
+FIXTURE ?= portwatch-deep-paging   # agent-apply 场景模式默认值(LATEST=1 时不用)
 VERIFY ?= true                     # agent-apply 默认开沙箱 live 验证
 
-agent-apply:     ## 修复档(code agent:fixture 场景 诊断→方案→沙箱改码→patch 待人审)
+agent-apply:     ## 修复档(code agent:LATEST=1 挑诊断史真事件 / 默认 fixture 场景重演)
 	docker compose run --rm agent python3 -m src.cli apply \
-	  --replay-fixture $(FIXTURE) $(if $(filter-out true,$(VERIFY)),--no-verify,)
+	  $(if $(LATEST),--latest,--replay-fixture $(FIXTURE)) \
+	  $(if $(filter-out true,$(VERIFY)),--no-verify,)
 
 daily:           ## 采集档手动触发(=10:30 cron 行为:九腿采集+代理补跑+控制台+备份)
 	mkdir -p patient/data/logs

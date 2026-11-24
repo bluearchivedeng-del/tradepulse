@@ -300,12 +300,29 @@ def _invoke_single_graph(incident: dict, *, session_id: str, thread_prefix: str,
 
 def cmd_apply(args):
     from .codeagent import run_code_agent
-    incident = runner.incident_from_fixture(args.replay_fixture, source_prefix="apply-replay")
-    if incident is None:
-        print(f"fixture 不存在: {args.replay_fixture}")
-        return 1
+    if args.latest:
+        # 真事件模式(2026-11-24 用户裁决"要加上"):从诊断史挑最新 needs_human,
+        # 重构 incident 入图——source=apply-latest 非回放形态,诊断按活事件走
+        # (瞬时形态可被规则短路,复现为真实单跑)。修复档由此消化当日 ATTENTION。
+        rec = incident_store.latest_needs_human(args.module)
+        if rec is None:
+            print("incidents.db 内没有 needs_human 事件——无事可修")
+            return 0
+        print(f"—— 选中事件 #{rec['id']}({rec['ts']})module={rec['module']} ——")
+        incident = {"module": rec["module"], "error": rec["error"] or "",
+                    "kind": rec["kind"] or "error", "source": "apply-latest"}
+        label = f"latest#{rec['id']}"
+    else:
+        if not args.replay_fixture:
+            print("需要 --replay-fixture <场景> 或 --latest 二选一")
+            return 2
+        incident = runner.incident_from_fixture(args.replay_fixture, source_prefix="apply-replay")
+        if incident is None:
+            print(f"fixture 不存在: {args.replay_fixture}")
+            return 1
+        label = args.replay_fixture
     final, llm_name, tr = _invoke_single_graph(
-        incident, session_id="ops:apply", thread_prefix="apply", fixture=args.replay_fixture
+        incident, session_id="ops:apply", thread_prefix="apply", fixture=label
     )
     verdict = final.get("verdict")
     print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")
@@ -315,7 +332,7 @@ def cmd_apply(args):
     proposal = final.get("fix_proposal", "")
     print(f"—— 进入 code agent(沙箱工作区;模式 {config.CODE_AGENT})——")
     result = run_code_agent(incident["module"], proposal,
-                            case_id=args.replay_fixture,
+                            case_id=label,
                             verify_live=not args.no_verify, tracer=tr)
     if result.get("stage") == "refused":
         print(f"[code agent 拒绝改码] {result['refusal']}")
@@ -431,8 +448,11 @@ def main():
     s.set_defaults(fn=cmd_compare)
 
     s = sub.add_parser("apply", help="code agent:沙箱工作区改码+验证+patch(仅容器内)")
-    s.add_argument("--replay-fixture", required=True,
-                   help="以该 fixture 场景驱动(诊断→方案→改码)")
+    s.add_argument("--replay-fixture",
+                   help="以该 fixture 场景驱动(诊断→方案→改码);与 --latest 二选一")
+    s.add_argument("--latest", action="store_true",
+                   help="从诊断史挑最新 needs_human 真事件修(修复档主用法)")
+    s.add_argument("--module", help="--latest 时限定模块(可选)")
     s.add_argument("--no-verify", action="store_true", help="跳过沙箱 live 验证")
     s.set_defaults(fn=cmd_apply)
 
