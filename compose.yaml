@@ -5,18 +5,6 @@
 #   - 采集器复现在快照库上跑(scratch 内拷贝),主线数据零风险
 #   - /app/src 只读 → agent 无法自我修改
 services:
-  # —— 宿主机代理转发(2026-11-12):host Clash 只听 127.0.0.1:7897,bridge
-  #     容器经 host-gateway 够不着——sidecar 以 host 网络把 0.0.0.0:7898
-  #     转到 127.0.0.1:7897(纯标准库,src/tools/proxy_relay.py),不动
-  #     Clash 配置;agent 侧 TPA_PROXY=http://host.docker.internal:7898 ——
-  proxy-relay:
-    image: tp-agent:latest
-    network_mode: host
-    restart: unless-stopped
-    volumes:
-      - ./src:/app/src:ro
-    command: python3 -m src.tools.proxy_relay
-
   agent:
     build:
       context: .
@@ -33,16 +21,11 @@ services:
       - ./tests:/app/tests:ro
       - ./scratch:/work/scratch
       - ./patient:/srv/trade-pulse:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"   # 经 proxy-relay:7898 用宿主机代理
-    depends_on:
-      - proxy-relay
     command: python3 -m src.cli --help
 
-  # —— 采集档(2026-11-16 继任落地):daily.sh 九腿采集+代理补跑+控制台+备份,
-  #     全链容器内跑(用户裁决"收进 Docker");cron 形态见 docs/DESIGN.md §17
-  #     切换清单。代码只读 + data/reality_console 两处 rw 叠挂(其余物理不可写,
-  #     与 agent 的安全模型同构);代理走 proxy-relay(TPA_DAILY_PROXY 注入)——
+  # —— 采集档(2026-11-16 继任落地):daily.sh 全腿采集+控制台+备份,
+  #     全链容器内跑(用户裁决"收进 Docker");代码只读 + data/reality_console
+  #     两处 rw 叠挂(其余物理不可写,与 agent 安全模型同构)——
   collector:
     image: tp-agent:latest
     user: "1000:1000"
@@ -51,74 +34,6 @@ services:
       - ./patient:/srv/trade-pulse:ro
       - ./patient/data:/srv/trade-pulse/data
       - ./patient/reality_console:/srv/trade-pulse/reality_console
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     environment:
-      TPA_DAILY_PROXY: http://host.docker.internal:7898
-    depends_on:
-      - proxy-relay
+      TPA_DAILY_PROXY: "${TPA_DAILY_PROXY:-}"
     command: bash tools/daily.sh
-
-  # —— 可观测性:自托管 Langfuse v2(profile=tracing;不启用则零开销)——
-  # 启动:docker compose --profile tracing up -d
-  # 首次:浏览器开 http://localhost:3000 注册 → 建 org/project → 拷贝两个
-  # API key 填入 .env 的 LANGFUSE_PUBLIC_KEY/SECRET_KEY(README §可观测性)
-  # 选型:锁 v2——自托管免对象存储(minio 全镜像源不可达;v3+/v4 需 S3),
-  # postgres+clickhouse+redis 即可;SDK 同锁 2.x(见 docker/requirements.txt)
-  langfuse-web:
-    image: langfuse/langfuse:2
-    profiles: ["tracing"]
-    restart: unless-stopped
-    ports: ["3000:3000"]
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@langfuse-db:5432/langfuse
-      SALT: ${LANGFUSE_SALT:-dev-salt-change-me}
-      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-dev-nextauth-secret}
-      NEXTAUTH_URL: http://localhost:3000
-      TELEMETRY_ENABLED: "false"
-      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
-      CLICKHOUSE_MIGRATION_URL: clickhouse://default:clickhouse@langfuse-clickhouse:9000
-      CLICKHOUSE_MIGRATION_USER: default
-      CLICKHOUSE_MIGRATION_PASSWORD: clickhouse
-      CLICKHOUSE_USER: default
-      CLICKHOUSE_PASSWORD: clickhouse
-      REDIS_HOST: langfuse-redis
-      REDIS_PORT: 6379
-    depends_on:
-      langfuse-db: {condition: service_healthy}
-      langfuse-clickhouse: {condition: service_started}
-      langfuse-redis: {condition: service_started}
-
-  langfuse-db:
-    image: postgres:15-alpine
-    profiles: ["tracing"]
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: langfuse
-    volumes: ["langfuse-db:/var/lib/postgresql/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  langfuse-clickhouse:
-    image: clickhouse/clickhouse-server:25.3-alpine   # 24.3 在本机内核 cgroups observer 崩溃,升版修复
-    profiles: ["tracing"]
-    restart: unless-stopped
-    ulimits:
-      nofile: {soft: 262144, hard: 262144}
-    volumes: ["langfuse-ch:/var/lib/clickhouse"]   # trace 数据落 named volume:trace-down 不丢
-    environment:
-      CLICKHOUSE_PASSWORD: clickhouse
-
-  langfuse-redis:
-    image: redis:6-alpine
-    profiles: ["tracing"]
-    volumes: ["langfuse-redis:/data"]
-
-volumes:
-  langfuse-db:
-  langfuse-ch:
-  langfuse-redis:

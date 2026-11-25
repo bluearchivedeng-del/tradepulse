@@ -1,7 +1,7 @@
 """解析 trade-pulse 采集日志,提取断源事件(修复阶梯第 0 步的自动化)。
 
 日志行形态(main.py _safe / tools/daily.sh 补跑段):
-  ===== 2026-11-12 10:30:00 本地日常采集开始 =====   # 日期段标记(daily.sh/catchup.sh)
+  ===== 2026-11-12 10:30:00 本地日常采集开始 =====   # 日期段标记(daily.sh)
   [ERROR] <腿名> 采集失败,跳过: <异常>      # main.py _safe,腿名可带后缀
   [daily] <模块> ...补跑失败(...),跳过     # daily.sh ②②b②c 代理补跑段
 腿名 → 装载名归一化(main.py collect 现役:ukrbonds-mi→ukrbonds、

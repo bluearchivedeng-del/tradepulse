@@ -41,13 +41,9 @@ CREATE TABLE IF NOT EXISTS wto_monthly(
   series_id TEXT NOT NULL, date TEXT NOT NULL, value REAL,
   PRIMARY KEY(series_id, date));
 
-CREATE TABLE IF NOT EXISTS grain_daily(
-  series_id TEXT NOT NULL, date TEXT NOT NULL, value REAL,
-  PRIMARY KEY(series_id, date));
-
 -- 航贸运价指数(2026-11-22 新浪源复活:BCI/BSI/BDI/BCTI/BDTI 五指数日度,
 -- §一 运价参考子区消费;旧东财版同表 11-12 禁源清库,沿革见 src-freight
--- SKILL.md;grain_daily.FRO 股价代理同日退役清出)
+-- SKILL.md;grain_daily.FRO 股价代理同日退役清出,grain_daily 空壳 2026-11-25 摘除)
 CREATE TABLE IF NOT EXISTS freight_daily(
   index_id TEXT NOT NULL, date TEXT NOT NULL, value REAL,
   PRIMARY KEY(index_id, date));

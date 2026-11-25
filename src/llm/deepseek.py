@@ -19,19 +19,22 @@ _CLASSIFY = """你是 trade-pulse(粮食+海运贸易观测系统)的断源排�
 - D_spa: SPA/JS 渲染端点(curl 空壳;需浏览器渲染定位 XHR,会话绑定/挑战墙则止步)
 - E_dead: 源死亡/站点边界(403/签名头/付费墙;不绕墙,走镜像或盲区)
 - unknown: 证据不足
+若 payload 带 casebook_matches(历史病历),参考该模块同类错的历史定性与自愈记录
+(如历史已多次自愈则优先判断瞬时波动,避免把临时限流误判为代码损坏)。
 只输出 JSON: {"hypothesis": "<上述之一>", "rationale": "<一句话,引用判例依据>"}"""
 
-_PROPOSE = f"""你是 trade-pulse 的断源修复方案起草人。v1 阶段你只起草、不执行:
-一切代码/config 修改都是提案,由人审执行。红线:东财全线禁用;不绕反爬
-(签名头/验证码/登录墙);tp/ 纯标准库(禁 playwright/selenium/requests);
+_PROPOSE = f"""你是 trade-pulse 的断源修复方案起草人。
+红线:东财全线禁用;尊重站点边界(签名头/验证码/登录墙处止步);
+tp/ 纯标准库(禁 playwright/selenium/requests);
 psd_vintage 与 data/backup 勿动;config 未提交时禁 git checkout/reset。
 按分级给出最小修复路径,优先引用判例。
-payload 带 past_incidents 时参考历史结论:同形态复发是重要信号
-(如反复瞬时=网络面问题,反复同假设=上次修复未根治)。
+payload 带 past_incidents / casebook_matches 时参考历史病历与过往修复结果:
+同形态复发是重要信号(反复瞬时=网络/限流面无需改码;同假设复发=上次修复未根治,
+须吸取历史方案教训)。
 若 payload 带 veto_feedback(上一稿被护栏否决),必须换正面表述重写——
 避开所列关键词(如把"不要绕反爬"改写为"尊重站点边界"),不得改换实质方案。
 只输出 JSON: {{"proposal": "<具体方案,含验证步骤>", "verdict": "<{VERDICTS} 之一>"}}
-verdict 语义: diagnosed=已自愈或无需改动 / needs_human=修复需人审 / blind_spot=声明盲区"""
+verdict 语义: diagnosed=已自愈或无需改动 / needs_human=需代码或人工修复 / blind_spot=声明盲区"""
 
 PROMPTS = {"classify": _CLASSIFY, "propose": _PROPOSE}
 

@@ -1,14 +1,16 @@
-# 每日档:采集 + 诊断在一次性 runner 上顺序跑(2026-11-23 用户裁决:定时权移交
-# GitHub Actions,本地 crontab 继续挂起作回退;私有试点期控制台走 Artifact 下载,
-# Pages 部署留到开源当天再加)。**当前只有手动触发**,定时触发暂缓,见下方 on: 段。
+# 每日自愈档:采集 → 诊断 → 病历自愈沉淀 → 强 bug 直修(四闸全自动) → 快照/病历发布。
+# (2026-11-25 裁决:原独立 repair.yml 并入本链,不再单独触发修复 Action;
+#  仅当诊断确认「强 bug」时当场启动沙箱改码,429/超时/网络波动先入病历观察,
+#  次日自愈自动归档为「无需改码」,随时间推移需修 bug 越来越少、病历越来越多。)
+# **当前只有手动触发**,定时触发暂缓,见下方 on: 段。
 # 设计要点:
-#   - runner 用完即焚:生产库/诊断史/控制台归档经 Release「snapshots」存取
-#     (scripts/snapshot.sh);首次播种 = 本机 make publish-db
-#   - agent-day 读当日 daily.log 与生产库 → 必须紧跟 make daily,同一 job
-#   - compose 容器用户固定 1000:1000,runner 用户 uid 是 1001 → 容器要写的目录先
-#     chown;patient/data/logs 保持 runner 属主(make daily 的 tee 在宿主侧写日志)
-#   - 镜像不推 GHCR(私有镜像与 Actions 产物共用存储额度):构建缓存走 Actions cache;
-#     make daily 只引用 tp-agent:latest 不触发构建,故先 build
+#   - runner 用完即焚:生产库/诊断史+病历库(incidents.db)/病历本(casebook.md)/
+#     控制台归档/AI 留档经 Release「snapshots」存取(scripts/snapshot.sh)
+#   - agent-day 读当日 daily.log 与生产库,有强 bug 时直接复用内存中的诊断方案改码,
+#     不重复建环境、不重复诊断
+#   - 四闸全自动:①沙箱 verify ②重叠窗对拍 ③补丁后 make test + eval-mock 全绿
+#     ④每日限 1 个 [auto-repair] 提交;任一未过降级 Artifact 人审,不拖垮日报与快照
+#   - compose 容器用户固定 1000:1000,runner 用户 uid 是 1001 → 容器要写的目录先 chown
 name: daily
 on:
   # ⚠ 定时触发暂缓(2026-11-23 晚用户裁决:先手动测试几天,过几天再配 secret 与定时)。
@@ -18,7 +20,7 @@ on:
   workflow_dispatch:          # 手动触发:测试 / 首跑验证 / 补跑
 
 permissions:
-  contents: write             # 仅发布 Release 资产需要
+  contents: write             # 发布 Release 资产 + 四闸全过时推送 [auto-repair] 提交
 
 concurrency:
   group: daily
@@ -37,7 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false   # git 凭据不落盘;发布只用下方显式注入的 github.token
+          fetch-depth: 20              # 闸四需查近 1 日 [auto-repair] 提交历史(浅克隆 1 层会漏判)
+          persist-credentials: false   # git 凭据不落盘;发布/推送均用显式注入的 github.token
 
       - name: 日期戳(容器内时钟为 UTC,取 UTC 日期与之对齐)
         id: stamp
@@ -61,21 +64,34 @@ jobs:
         env:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}           # 经 env 传入,不写内联表达式(防注入/防进日志)
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
         run: |
-          # 未配 secret = 空值:诊断档走 mock 模式(规则剧本),采集器回退 DEMO_KEY
-          # (src-esr collector._resolve_key)。密钥只经 printf %s 落盘,不进 sed、不进日志。
+          # 未配 secret = 空值:诊断档走 mock 模式,采集器回退 DEMO_KEY,自动修复关闭。
+          # 密钥只经 printf %s 落盘,不进 sed、不进日志。
           # 诊断与修复全线默认 glm-5.3-flash(2026-11-25 用户裁决)
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
-                  -e '^TPA_LLM_TRACE_TAG=' .env.example \
-            | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env      # CI 直连形态(无 Clash)
+                  -e '^TPA_CODE_AGENT=' -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
+                  -e '^TPA_CODE_MODEL=' -e '^TPA_AUTO_REPAIR=' -e '^TPA_LLM_TRACE_TAG=' \
+                  .env.example \
+            | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env      # CI 直连形态
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
           printf 'TPA_BASE_URL=%s\n' 'https://api.z.ai/api/paas/v4' >> .env
           printf 'TPA_MODEL=%s\n' 'glm-5.3-flash' >> .env
           printf 'TPA_LLM_TRACE_TAG=daily\n' >> .env
+          if [ -n "$TPA_CODE_API_KEY" ]; then
+            printf 'TPA_CODE_AGENT=api\n' >> .env
+            printf 'TPA_CODE_BASE_URL=%s\n' 'https://api.z.ai/api/paas/v4' >> .env
+            printf 'TPA_CODE_MODEL=%s\n' 'glm-5.3-flash' >> .env
+            printf 'TPA_CODE_API_KEY=%s\n' "$TPA_CODE_API_KEY" >> .env
+            printf 'TPA_AUTO_REPAIR=1\n' >> .env
+          else
+            printf 'TPA_CODE_AGENT=off\n' >> .env
+            printf 'TPA_AUTO_REPAIR=0\n' >> .env
+          fi
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" > patient/.env
           chmod 600 .env patient/.env
 
-      - name: 恢复数据库快照与诊断史
+      - name: 恢复数据库快照与诊断史(含病历库)
         env:
           GH_TOKEN: ${{ github.token }}   # 恢复也要读 Release——漏配会静默空库(2026-11-24 二轮实跑判例)
         run: bash scripts/snapshot.sh restore
@@ -86,19 +102,82 @@ jobs:
           # patient/data/logs 不动:make daily 的 tee 以 runner 身份写 daily.log
           sudo chown 1000:1000 patient/data patient/.env
           sudo chown -R 1000:1000 patient/data/backup patient/reality_console scratch
-          # scratch/logs 同理归 runner:make agent-day 的 tee 写 agent-day.log(容器不写它,
-          # 2026-11-24 二轮实跑判例:chown -R 后 runner 无法在 1000 属主目录内 mkdir)
+          # scratch/logs 同理归 runner:make agent-day 的 tee 写 agent-day.log
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
           find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
 
       - name: 采集档
         run: make daily
 
-      - name: 诊断档
+      - name: 诊断与强 Bug 直修档(扫描+哨兵→诊断→病历沉淀→强 bug 沙箱改码与闸①②)
         run: make agent-day
 
-      - name: 发布快照与归档到 Release
-        if: always()            # 诊断档失败也要把当天的库保住
+      - name: 闸三闸四(补丁后三模式回放全绿+每日限额)→ 自动合入主线并回写病历
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          manifest="scratch/patches/READY-AUTO-APPLY.json"
+          if [ ! -f "$manifest" ]; then
+            echo "[gate3] 本轮无待自动合入的强 bug 补丁,跳过"
+            exit 0
+          fi
+          mod="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["module"])' "$manifest")"
+          sig="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["error_sig"])' "$manifest")"
+          patch_file="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["patch_file"])' "$manifest")"
+          note="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("note",""))' "$manifest")"
+          patch="scratch/patches/$patch_file"
+          container_patch="/work/scratch/patches/$patch_file"
+          if [ ! -f "$patch" ]; then
+            echo "[gate3] 清单指向的补丁文件不存在: $patch,跳过"
+            exit 0
+          fi
+
+          echo "[gate3] 补丁应用到代码树: $patch (module=$mod)"
+          if ! git apply -p1 --directory=patient "$patch"; then
+            echo "[gate3] git apply 失败,降级为提案(留 Artifact 人审)"
+            docker compose run --rm agent python3 -m src.cli mark-applied \
+              --module "$mod" --error-sig "$sig" --status gate3_failed \
+              --patch "$container_patch" --note "git apply 失败,降级人审"
+            exit 0
+          fi
+
+          echo "[gate3] 补丁后全量回归(unit + replay auto + replay mock)……"
+          if ! (make test && make eval-mock); then
+            echo "[gate3] 补丁后回归测试未全绿,回滚工作区并降级人审"
+            git checkout -- patient
+            docker compose run --rm agent python3 -m src.cli mark-applied \
+              --module "$mod" --error-sig "$sig" --status gate3_failed \
+              --patch "$container_patch" --note "闸三回归测试未过,降级人审"
+            exit 0
+          fi
+
+          # 闸四:当日限额(daily 并发组串行化,checkout 即触发时最新 main)
+          n="$(git log HEAD --since='1 day ago' --grep='\[auto-repair\]' --oneline | wc -l)"
+          if [ "$n" -ge 1 ]; then
+            echo "[gate4] 今日已有 $n 个 [auto-repair] 提交,本轮降级为提案(留 Artifact 人审)"
+            git checkout -- patient
+            docker compose run --rm agent python3 -m src.cli mark-applied \
+              --module "$mod" --error-sig "$sig" --status limit_reached \
+              --patch "$container_patch" --note "触发每日限额,降级人审"
+            exit 0
+          fi
+
+          git config user.name "tp-agent-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -u patient     # 只收补丁改动的已跟踪文件(data/.env 均 gitignore)
+          git commit -m "[auto-repair] ${mod}: 经四闸(verify+重叠窗对拍+三模式回放+限额)自动应用;回滚=git revert 此提交"
+          sha="$(git rev-parse HEAD)"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          echo "[gate4] 已自动应用并推送: ${sha:0:7}(GITHUB_TOKEN 推送不触发 workflow)"
+
+          docker compose run --rm agent python3 -m src.cli mark-applied \
+            --module "$mod" --error-sig "$sig" --status applied \
+            --commit "$sha" --patch "$container_patch" --note "$note"
+
+      - name: 发布快照、病历库与 AI 留档到 Release
+        if: always()            # 诊断或修复失败也要把当天的库与病历保住
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/snapshot.sh publish
@@ -133,13 +212,22 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      - name: 诊断汇总写入步骤摘要
+      - name: 上传补丁 Artifact(若有)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patches-${{ steps.stamp.outputs.stamp }}
+          path: scratch/patches/*.patch
+          retention-days: 90
+          if-no-files-found: ignore
+
+      - name: 诊断、修复与病历汇总写入步骤摘要
         if: always()
         env:
           STAMP: ${{ steps.stamp.outputs.stamp }}
         run: |
           {
-            echo "### 诊断档汇总"
+            echo "### 每日自愈汇总"
             echo
             for f in "scratch/reports/daily-$STAMP.md" "scratch/reports/ATTENTION-$STAMP.md"; do
               if [ -f "$f" ]; then
@@ -149,7 +237,24 @@ jobs:
                 echo
               fi
             done
-            if [ -s "scratch/llm-traces/llm-daily-$STAMP.md" ]; then
-              echo "- **AI 调用输入输出记录**: 已上传至 Release「snapshots」 → \`llm-daily-$STAMP.md\`(同日重跑覆盖)"
+            if ls scratch/patches/*.patch >/dev/null 2>&1; then
+              echo "#### 本轮产出补丁"
+              echo
+              for p in scratch/patches/*.patch; do
+                echo "##### ${p##*/}"
+                echo
+                echo '```diff'
+                cat "$p"
+                echo '```'
+                echo
+              done
             fi
+            if [ -s "scratch/casebook.md" ]; then
+              echo "- **历史病历与修复方案库**: 已更新至 Release「snapshots」 → \`casebook.md\`"
+            fi
+            for tag in daily repair; do
+              if [ -s "scratch/llm-traces/llm-$tag-$STAMP.md" ]; then
+                echo "- **AI 调用留档($tag)**: 已上传至 Release「snapshots」 → \`llm-$tag-$STAMP.md\`"
+              fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"

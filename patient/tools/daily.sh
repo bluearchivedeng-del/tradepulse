@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # trade-pulse 本地日常采集(2026-11-02 起替代 GitHub Actions CI——用户裁决全部动作本地运行)
 # 由 crontab 每日 10:30 调用;亦可手动:bash tools/daily.sh
-# 2026-11-16 随迁 tp-agent/patient:采集容器化(compose collector 服务,cron 走
-#   docker compose run)。代理地址经 TPA_DAILY_PROXY 注入——容器内走 proxy-relay
-#   (host.docker.internal:7898),宿主机手动跑默认仍是本机 Clash 127.0.0.1:7897。
+# 2026-11-16 随迁 tp-agent/patient:采集容器化(compose collector 服务)。
+#   代理地址经 TPA_DAILY_PROXY 注入:显式置空(容器直连/CI 形态)则跳过代理补跑;
+#   未设变量(宿主机直接跑)默认回退本机 Clash 127.0.0.1:7897。
 # 故障隔离:各步独立失败不中断(与原 CI 的 _safe 精神一致);日志由 crontab 重定向
 set -u
 cd "$(dirname "$0")/.."
 mkdir -p data/logs data/backup
-PROXY="${TPA_DAILY_PROXY:-http://127.0.0.1:7897}"
+PROXY="${TPA_DAILY_PROXY-http://127.0.0.1:7897}"
 
 echo "===== $(date '+%F %T') 本地日常采集开始 ====="
 
@@ -29,14 +29,11 @@ finally:
 EOF
 }
 
-# ② 哨兵补跑(Google News 需本机 Clash 代理;幂等 upsert,重复跑无副作用)
-_proxy_leg newswatch run "[daily] newswatch 代理补跑失败(Clash 未开?),跳过"
-
-# (②b FRO/Yahoo 代理补跑 2026-11-22 随 FRO 退役撤销;运价腿=① 内 freight
-#  新浪航贸指数,直连免代理,git 可考)
-
-# ②c 乌债日频补跑(Markets Insider 腿,§七 乌债表+图;直连慢超时,必须代理;幂等重跑)
-_proxy_leg ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过"
+# ② 代理补跑(仅当 PROXY 非空时执行;CI/Codespace 直连形态置空跳过,零噪音)
+if [ -n "$PROXY" ]; then
+  _proxy_leg newswatch run "[daily] newswatch 代理补跑失败(代理不可达?),跳过"
+  _proxy_leg ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过"
+fi
 
 # ③ 重生成唯一产物(控制台;内部自带乌债图刷新;代码在 skills/tp-console/)
 python3 skills/tp-console/reality_console.py

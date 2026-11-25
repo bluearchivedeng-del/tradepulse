@@ -26,21 +26,21 @@ DESIGN §17)——采集与诊断都手动触发:
 cd tp-agent
 make build          # 改依赖/代码入镜像时
 make check          # 环境自检(新人上手第一命令:挂载/数据库/代理/模型)
-make test           # 收尾门槛:unit 104 例 + 判例回放 10 例
-make daily          # 采集档(九腿采集+代理补跑+控制台+备份;定时恢复后=cron 10:30)
+make test           # 收尾门槛:unit 123 例 + 判例回放 10 例
+make daily          # 采集档(九腿采集+控制台+备份)
 make batch          # live 并行批(daily.log 断源)
-make agent-day     # 诊断档(扫描断源+批诊断+汇总;定时恢复后=cron 11:30)
-make agent-apply   # 修复档(code agent:LATEST=1 挑诊断史真事件 / 默认 fixture 场景重演;VERIFY=false 关验证)
-make trace-up       # Langfuse 栈(profile=tracing);trace-down 停
+make agent-day     # 诊断+自愈档(扫描+哨兵+批诊断+病历沉淀+强 bug 直修;AUTO_REPAIR=1 或 TPA_AUTO_REPAIR=1 开直修)
+make casebook      # 查看历史病历库并导出 scratch/casebook.md
+make agent-apply   # 手动修复调试(code agent:LATEST=1 挑诊断史真事件 / 默认 fixture 场景重演;VERIFY=false 关验证)
 make restore-db     # 从 Release「snapshots」拉最新数据库快照(新机/Codespace 起步;需 gh)
 make publish-db     # 本机当日快照上传到 Release(首次播种/以本机血缘对齐 CI;需 gh)
 ```
 
-**每日档已上 GitHub Actions,定时触发暂缓**(2026-11-23):
-`.github/workflows/daily.yml` 在 GitHub 上顺序跑 `make daily` →
-`make agent-day`,状态存 Release「snapshots」;`.github/workflows/repair.yml`
-为修复档(2026-11-24 晚裁决:提案型,patch 经 Artifact 人审,应用主线是人,
-见 DESIGN §9 修订)。用户裁决先手动测试几天,再配
+**每日自愈档已上 GitHub Actions,定时触发暂缓**(2026-11-23 起;2026-11-25 诊断+强 bug 直修合一):
+`.github/workflows/daily.yml` 在 GitHub 上顺序跑 `make daily` → `make agent-day`
+(含历史病历自愈沉淀 + 强 bug 沙箱直修)→ 闸③闸④自动合入(四闸全过经 `[auto-repair]`
+提交应用,任一不过降级 Artifact 人审),状态与 `casebook.md` 存 Release「snapshots」
+(原独立 `repair.yml` 已合并移除,见 DESIGN §21)。用户裁决先手动测试几天,再配
 secret 与定时——`schedule` 段目前注释着,**未经用户明示不要取消注释**
 (恢复方式见该文件 `on:` 段)。本地 crontab 四行继续挂起作回退。Codespace
 开发环境见 `.devcontainer/`。本地 `make daily` 仍可手动跑——与 CI 是两条
@@ -76,6 +76,6 @@ GitHub 上运行」与 `docs/GITHUB-DAILY-TODO.md`。
 
 ## 会话收尾规则
 
-1. `make test`(unit 104 例 + 判例回放 10 例)全绿;
+1. `make test`(unit 123 例 + 判例回放 10 例)全绿;
 2. 更新 `docs/PROGRESS.md`;
 3. 提醒用户 commit(代理不主动提交)。

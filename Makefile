@@ -1,4 +1,4 @@
-.PHONY: build check test unit eval eval-mock batch watchdog compare trace-up trace-down agent-day agent-apply daily restore-db publish-db
+.PHONY: build check test unit eval eval-mock batch watchdog compare casebook agent-day agent-apply daily restore-db publish-db
 
 build:            ## 构建镜像(改依赖/代码入镜像时)
 	docker compose build
@@ -26,15 +26,12 @@ watchdog:         ## 新鲜度哨兵单独巡检(表节奏+采集链标记)
 compare:          ## 金标准对照 GLM vs DeepSeek(需 .env 已填 key)
 	docker compose run --rm agent python3 -m src.cli compare
 
-trace-up:         ## 启动 Langfuse 栈(profile=tracing,首次迁移约 2 分钟)
-	docker compose --profile tracing up -d
+casebook:         ## 查看历史病历库并导出 scratch/casebook.md
+	docker compose run --rm agent python3 -m src.cli casebook --export
 
-trace-down:       ## 停 Langfuse 栈(数据在 named volume 不丢)
-	docker compose --profile tracing down
-
-agent-day:       ## 日常档手动触发(=cron 行为);控制台输出留档 scratch/logs/agent-day.log
+agent-day:       ## 日常档入口:扫描+哨兵→诊断→病历沉淀→强 bug 直修(TPA_AUTO_REPAIR=1 或 AUTO_REPAIR=1)
 	mkdir -p scratch/logs
-	docker compose run --rm agent python3 -m src.cli agent-day 2>&1 | tee -a scratch/logs/agent-day.log
+	docker compose run --rm agent python3 -m src.cli agent-day $(if $(AUTO_REPAIR),--auto-repair,) 2>&1 | tee -a scratch/logs/agent-day.log
 
 FIXTURE ?= portwatch-deep-paging   # agent-apply 场景模式默认值(LATEST=1 时不用)
 VERIFY ?= true                     # agent-apply 默认开沙箱 live 验证

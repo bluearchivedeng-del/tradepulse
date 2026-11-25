@@ -13,8 +13,8 @@ python3 -m http.server 8642 --bind 127.0.0.1   # 项目根起服 → http://127.
 ```
 
 - 数据落 `data/trade_pulse.db`(SQLite,不进 git;每日快照 data/backup/ 保留 14 份);
-- 自动化:crontab 每日 10:30 跑 `tools/daily.sh`(采集→代理补跑→重生成→快照),`@reboot tools/catchup.sh` 开机补跑——**换机后须重装这两行 crontab**;
-- 代理:Google News 哨兵与 MI 乌债日频两腿需 `https_proxy=http://127.0.0.1:7897`(daily.sh 已内置补跑段;FRO 运价腿 2026-11-22 退役,新浪运价腿直连免 key);
+- 自动化:由顶层 GitHub Actions(`.github/workflows/daily.yml`)或手动 `make daily` 跑 `tools/daily.sh`(采集→重生成→快照);
+- 代理:海外/云端环境直连免代理;国内本地运行时可配 `TPA_DAILY_PROXY`(如 `http://127.0.0.1:7897`)补跑 Google News 与 MI 乌债日频两腿(FRO 运价腿 2026-11-22 退役,新浪运价腿直连免 key);
 - `tp/` 包 = 装载器:把技能内代码按 `tp.<装载名>` 暴露给 main.py/生成器(import 全兼容;增删采集器=改 `_SOURCES` 一行)。
 
 ## 技能地图
@@ -40,7 +40,7 @@ python3 -m http.server 8642 --bind 127.0.0.1   # 项目根起服 → http://127.
 
 - **随仓库走**:clone 或拷贝整个项目即得;全部代码纯标准库,零安装;
 - **代理使用**:无自动发现——由 `AGENTS.md` 必读清单指引,直接读 `skills/<名>/SKILL.md` 照剧本执行;
-- **换机后清单**:装 Python 3.10+ → `main.py backfill` → 重生成控制台 → 重装 crontab 两行(daily.sh 10:30 + @reboot catchup.sh)→ `.env`(FAS key,可选);
+- **换机后清单**:装 Python 3.10+ → `main.py backfill` → 重生成控制台 → `.env`(FAS key,可选);
 - **注册到宿主工具(可选)**:自行拷贝/符号链接技能文件夹;注册与否不影响剧本可用性。
 
 ## 红线速查(全技能共用,违反=方案直接否决)

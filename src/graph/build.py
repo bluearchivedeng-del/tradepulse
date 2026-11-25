@@ -20,36 +20,11 @@ from langgraph.graph import END, START, StateGraph
 
 from .. import config
 from ..llm.provider import make_llm
-from ..tracing import TracedLLM, digest_state
 from .nodes import (make_nodes, route_after_ingest, route_after_investigate,
                     route_after_propose)
 from .state import IncidentState
 
 _SAVER_CACHE: dict[Path, object] = {}
-
-
-def _observed(fn, name, tracer):
-    """节点观察器:span 输入/输出摘要,异常记 level=ERROR 后原样上抛。"""
-    if tracer is None:
-        return fn
-
-    def wrapped(state):
-        sp = tracer.span(name, input=digest_state(state))
-        try:
-            out = fn(state)
-            try:
-                sp.update(output=digest_state(out))
-            except Exception:  # noqa: BLE001
-                pass
-            return out
-        except Exception as e:
-            try:
-                sp.update(level="ERROR", status_message=str(e)[:500])
-            except Exception:  # noqa: BLE001
-                pass
-            raise
-
-    return wrapped
 
 
 def _checkpointer():
@@ -66,21 +41,17 @@ def _checkpointer():
         return None
 
 
-def build_graph(llm=None, checkpointer=True, tracer=None):
+def build_graph(llm=None, checkpointer=True):
     """返回 (compiled_graph, llm_name)。
 
-    checkpointer:单事件路径用 SQLite 持久化(断点续跑/未来人审门);
+    checkpointer:单事件路径用 SQLite 持久化(断点续跑);
     supervisor 的并行 worker 显式关掉——多 worker 并发写同一 sqlite 会锁库,
-    且批量路径的记录由事件存储(incident_store)承担,不需要图内检查点。
-    tracer:Langfuse 追踪(None=no-op);LLM 包 TracedLLM 代理,
-    节点包 _observed 观察器——埋点不侵入节点本体。"""
+    且批量路径的记录由事件存储(incident_store)承担,不需要图内检查点。"""
     llm = llm or make_llm()
-    if tracer:
-        llm = TracedLLM(llm, tracer)
     nodes = make_nodes(llm)
     g = StateGraph(IncidentState)
     for name, fn in nodes.items():
-        g.add_node(name, _observed(fn, name, tracer))
+        g.add_node(name, fn)
     g.add_edge(START, "ingest")
     g.add_conditional_edges("ingest", route_after_ingest,
                             {"step_reproduce": "step_reproduce",

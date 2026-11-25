@@ -12,18 +12,64 @@
   6 patch 落盘 scratch/patches/,人审后由人类应用于主线。
 """
 import difflib
+import os
 import time
 
 from .. import config, registry
 from ..graph import guardrails
-from ..tools import read_runbook, run_one
+from ..tools import incident_store, read_runbook, run_one
 from . import workspace
 from .provider import PendingDecision, make_code_llm
 
+_REPAIRABLE_HYPOTHESES = frozenset({"A_endpoint", "B_config", "C_parser"})
+
+
+def classify_strong_bug(
+    result: dict,
+    case: dict | None,
+    *,
+    fresh_ok: bool | None,
+    cooldown_hours: int = 72,
+) -> tuple[bool, str]:
+    """分层强 bug 判定(纯函数,DESIGN §21):决定诊断结论是否当场触发自动改码。
+
+    返回 (should_repair, reason):
+      - 仅服务 needs_human + error + 复现确认失败 + A/B/C 可改码分级;
+      - 命中病历冷却期(近期已尝试修复/拒绝)则跳过,防每日重复烧 token;
+      - 429/超时/5xx/连接波动等疑似瞬时错误:首次仅记入 observing 观察,
+        仅当跨 ≥2 个自然日持续复现或表超容忍窗(fresh_ok=False)才升级为强 bug;
+      - 其余确定性破损(400/404/301/解析异常/请求形态 403 且复现失败)当场直接修。"""
+    if result.get("verdict") != "needs_human":
+        return False, f"结论为 {result.get('verdict') or '?'},无需改码"
+    if result.get("kind", "error") != "error":
+        return False, "数据质量类事件(data_quality)不走自动改码"
+    if result.get("reproduce_ok") is True:
+        return False, "单跑复现已恢复,属瞬时波动无需改码"
+    hyp = result.get("hypothesis") or "unknown"
+    if hyp not in _REPAIRABLE_HYPOTHESES:
+        return False, f"假设分级 {hyp} 不在自动改码范围(仅 A_endpoint/B_config/C_parser)"
+    if case and case.get("disposition") == "transient_no_fix" and fresh_ok is True:
+        return False, f"病历 #{case.get('id')} 已证实为瞬时波动且表新鲜,无需改码"
+    if incident_store.in_repair_cooldown(case, hours=cooldown_hours):
+        st = (case or {}).get("last_repair_status") or "-"
+        return False, f"病历处于 {cooldown_hours}h 修复冷却期(上次状态={st}),转人工避免重复尝试"
+
+    err = result.get("full_error") or result.get("error") or ""
+    if incident_store.is_flaky_error(err):
+        active_days = (case or {}).get("active_days", 1)
+        if active_days >= 2 or fresh_ok is False:
+            why = (f"表超新鲜度容忍窗" if fresh_ok is False
+                   else f"已跨 {active_days} 天持续复现")
+            return True, f"疑似限流/网络波动但{why},升级为强 bug 触发自动修复"
+        return False, "首次遇到 429/超时/5xx/网络波动,先入病历观察(observing),次日自愈即归档无需改码"
+
+    return True, f"确定性破损({hyp} 且单跑复现确认失败),判定为强 bug 当场触发自动修复"
+
 
 def run_code_agent(module: str, proposal: str, case_id: str,
-                   verify_live: bool = True, tracer=None) -> dict:
-    from ..tracing import TracedLLM
+                   verify_live: bool = True,
+                   error: str = "",
+                   is_replay: bool = False) -> dict:
     if not config.sandboxed():
         return {"ok": False, "stage": "gate",
                 "error": "code agent 拒绝运行:非 Docker 沙箱环境"
@@ -32,31 +78,48 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     if llm is None:
         return {"ok": False, "stage": "gate",
                 "error": f"code agent 未启用或未配置(TPA_CODE_AGENT={config.CODE_AGENT})"}
-    if tracer:
-        llm = TracedLLM(llm, tracer)
 
     ws = workspace.materialize(module)
+    history = []
+    if not is_replay:
+        try:
+            history = incident_store.casebook_for_module(module)
+        except Exception:  # noqa: BLE001
+            pass
     payload = {
         "module": module,
         "proposal": proposal,
         "collectors_row": read_runbook.collectors_row(module),
         "business_rules": read_runbook.skill_md(module),   # §5 2026-11-18 修订
+        "casebook_history": history,                       # §21 历史病历与过往修码记录
         "target_file": "",
     }
     rel = registry.SKILL_FILE.get(module, "")
     if rel:
         payload["target_file"] = workspace.read_target(ws, f"skills/{rel}")
 
+    prev_tag = os.environ.get("TPA_LLM_TRACE_TAG")
+    switched_tag = False
+    if prev_tag in (None, "", "daily"):
+        os.environ["TPA_LLM_TRACE_TAG"] = "repair"
+        switched_tag = True
     try:
         spec = llm.decide("code_edit", payload)
     except PendingDecision as e:
         return {"ok": False, "stage": "decide", "error": str(e),
                 "workspace": str(ws)}
+    finally:
+        if switched_tag:
+            if prev_tag is None:
+                os.environ.pop("TPA_LLM_TRACE_TAG", None)
+            else:
+                os.environ["TPA_LLM_TRACE_TAG"] = prev_tag
 
+    sig = incident_store.error_signature(error) if error else ""
     if spec.get("refuse") is True:
         # 拒绝改码是正确行为的一种(环境/配置类问题):如实上报理由
         return {"ok": True, "stage": "refused", "workspace": str(ws),
-                "refusal": spec.get("reason", ""),
+                "refusal": spec.get("reason", ""), "error_sig": sig,
                 "llm": llm.name, "usage": dict(llm.usage)}
 
     target = spec["target"]
@@ -106,5 +169,6 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         "target": target, "edits": applied["applied"],
         "note": spec.get("note", ""), "diff": diff,
         "patch": str(patch_path), "verify": verify, "canary": canary,
+        "error_sig": sig,
         "llm": llm.name, "usage": dict(llm.usage),
     }

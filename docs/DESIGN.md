@@ -431,3 +431,24 @@ Markdown 代码围栏按正文反引号最大长度动态升级(防 `SKILL.md` �
 **边界**:①绝不落盘 API key 与 `Authorization` 请求头;②落盘异常吞掉,观测失败
 绝不拖垮主链路;③无 AI 调用的轮次不生成空文件、跳过上传;④开源转公开仓前须
 复核 Release 内是否保留开发期 trace 资产。
+**退役联动(同日收口)**:随项目定型与 Markdown 留档落地,自托管 Langfuse v2 栈
+(`compose.yaml` 四服务、`src/tracing.py`、`langfuse` 依赖、`Makefile` trace 目标)、
+本地开发机专属 `proxy-relay` sidecar(`src/tools/proxy_relay.py`,标准 `TPA_PROXY`/
+`TPA_DAILY_PROXY` 直填机制保留)、个人本地 `crontab @reboot` 脚本(`patient/tools/catchup.sh`)、
+过时重复文档 `docs/STRUCTURE.md` 以及 `kernel/db.py` 中已零消费的 `grain_daily` 空表定义一并清理。
+
+## §21 历史病历库(Casebook)与诊断后强 Bug 直修闭环(2026-11-25,用户裁决)
+
+**决策**:
+1. **诊断与修复归一进 `daily.yml`**:删除独立 `.github/workflows/repair.yml`,不再单独手动触发修复 Action。每日档跑完采集与诊断后,内存中直接复用刚产出的修复方案(`fix_proposal`),对确认的「强 bug」当场启动沙箱改码与闸①②(verify + 重叠窗对拍),通过后写 `scratch/patches/READY-AUTO-APPLY.json` 交给同 job 的闸③(补丁后 `make test && make eval-mock` 三模式全绿)+闸④(每日限 1 个 `[auto-repair]` 提交)自动合入主线;任一闸不过降级 Artifact 人审,绝不拖垮日报与快照发布。
+2. **强 Bug 分层准入门槛(`codeagent/runner.classify_strong_bug`)**:仅对 `needs_human + error + 复现确认失败 + A/B/C 可改码分级` 考虑自动修复,并叠加三道防误修闸:
+   - **分层观察**:确定性接口/解析破损(400/404/301/解析 0 行等)当场直修;429/超时/5xx/连接断开等疑似波动首次仅记入 `observing` 观察、不改代码,仅当跨 ≥2 个自然日持续复现或表超新鲜度容忍窗才升级为强 bug;
+   - **修复冷却(72h)**:同一病历近期尝试修复/被拒绝/失败后进入冷却期,防止修不好的 bug 每日反复烧 token;
+   - **历史瞬时病历短路**:已证实自愈的 `transient_no_fix` 病历在表新鲜时由 `ingest` 零成本规则结案,表超窗自动打破短路。
+3. **结构化历史病历库(`incidents.db` 新增 `casebook`/`repairs` 表 + 导出 `casebook.md` 传 Release)**:
+   - 按 `(module, error_signature)` 归并每一类 bug 的完整生命周期(出现次数/活跃天数/自愈次数/定性/修复方案/补丁 diff/commit SHA);
+   - **自愈沉淀飞轮**:`agent-day` 每日检查前日 `observing` 的疑似波动——若今日该模块无报错且各表数据新鲜,自动将其升级为 `transient_no_fix`(无需改码);
+   - **病历反哺 AI**:诊断(`classify`/`propose`)与修复(`code_edit`)均注入该模块的历史病历摘要(离线回放保持空列表,零波及 10 例回放门槛)。
+
+**理由**:随着运行时间推移,429/网络波动等临时异常不断自动沉淀为「无需改码病历」并零成本短路,需要修复的 bug 越来越少;而真正修过的强 bug 方案与 diff 持续累积进 `casebook.md` 与数据库并反哺后续 AI 决策,实现运维经验复利。
+**边界**:离线回放(`is_replay_incident`)绝不读写 `casebook`,保证 10 例判例回放 100% 确定性;四闸与人审回滚(`git revert`)安全网不变。

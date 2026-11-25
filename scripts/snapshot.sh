@@ -24,6 +24,7 @@ BACKUP_DIR="$DB_DIR/backup"
 DB_FILE="$DB_DIR/trade_pulse.db"
 CONSOLE_DIR="patient/reality_console"
 INCIDENTS_DB="scratch/incidents.db"
+CASEBOOK_MD="scratch/casebook.md"
 LLM_TRACE_DIR="scratch/llm-traces"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-30}"
 CONSOLE_MEMBERS=(index.html charts data)
@@ -54,8 +55,9 @@ ensure_release() {
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(滚动)" \
     --notes "tp-agent 持久层,由 scripts/snapshot.sh 自动维护,勿手改:每日数据库快照 \
-db-YYYYMMDD.gz、诊断史 incidents.db、控制台归档 console-YYYYMMDD.tar.gz、AI 调用输入输出 \
-llm-<阶段>-YYYYMMDD.md。按日资产滚动保留 ${RETENTION_DAYS} 天(同日重跑自动覆盖;最新一份库含全部历史,逐日份仅用于对比基线与回滚)。"
+db-YYYYMMDD.gz、诊断史与病历库 incidents.db、人类可读病历本 casebook.md、控制台归档 \
+console-YYYYMMDD.tar.gz、AI 调用输入输出 llm-<阶段>-YYYYMMDD.md。按日资产滚动保留 \
+${RETENTION_DAYS} 天(同日重跑自动覆盖;最新一份库含全部历史,逐日份仅用于对比基线与回滚)。"
 }
 
 # backup/ 内最新的每日快照 db-YYYYMMDD.gz(文件名日期=容器内 UTC 日期,字典序即
@@ -195,7 +197,11 @@ publish() {
   stamp="${stamp#db-}"
   if [ -f "$INCIDENTS_DB" ]; then
     gh release upload "$RELEASE_TAG" "$INCIDENTS_DB" --clobber
-    echo "[snapshot] 已上传 incidents.db(诊断史)"
+    echo "[snapshot] 已上传 incidents.db(诊断史+结构化病历库)"
+  fi
+  if [ -s "$CASEBOOK_MD" ]; then
+    gh release upload "$RELEASE_TAG" "$CASEBOOK_MD" --clobber
+    echo "[snapshot] 已上传 casebook.md(历史病历与修复方案本)"
   fi
   if [ -f "$CONSOLE_DIR/index.html" ]; then
     TMP_CLEANUP="$(mktemp -d)"
@@ -205,7 +211,7 @@ publish() {
     gh release upload "$RELEASE_TAG" "$TMP_CLEANUP/console-$stamp.tar.gz" --clobber
     echo "[snapshot] 已上传 console-$stamp.tar.gz(控制台归档)"
   fi
-  upload_traces daily
+  upload_traces ""
   prune
 }
 

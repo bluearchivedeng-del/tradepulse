@@ -59,9 +59,8 @@ _DEFAULT_REPORTS = REPORTS   # 导入期快照:reports_dir() 据此判断 REPORT
 API_KEY = _clean_env("DEEPSEEK_API_KEY", "")
 BASE_URL = _clean_env("TPA_BASE_URL", "https://api.deepseek.com")
 MODEL = _clean_env("TPA_MODEL", "deepseek-chat")
-# 容器内指向 proxy-relay sidecar(compose:0.0.0.0:7898→宿主机 Clash 127.0.0.1:7897,
-# 2026-11-12 实测 Clash 只听 127.0.0.1,bridge 直连必拒);宿主机直跑时可直接填 127.0.0.1:7897
-PROXY = _clean_env("TPA_PROXY", "http://host.docker.internal:7898")
+# 可选 HTTP 代理(空串 = 直连形态,适用于 Actions/Codespace 及海外网络;有代理时填可达 URL)
+PROXY = _clean_env("TPA_PROXY", "")
 MAX_STEPS = _env_int("TPA_MAX_STEPS", 6)
 
 # token 成本换算(可选,单位:货币/百万 token;不填则只报 token 数不算钱)
@@ -78,6 +77,21 @@ CODE_AGENT = _clean_env("TPA_CODE_AGENT", "journal").lower()  # journal|api|off
 CODE_API_KEY = _clean_env("TPA_CODE_API_KEY", "")
 CODE_BASE_URL = _clean_env("TPA_CODE_BASE_URL", "")
 CODE_MODEL = _clean_env("TPA_CODE_MODEL", "")
+
+
+def auto_repair_enabled() -> bool:
+    """诊断后遇到强 bug 是否直接触发自动修复(默认关闭;daily.yml 配齐 key 时置 1 开启)。"""
+    return _clean_env("TPA_AUTO_REPAIR", "0").lower() in ("1", "true", "on", "yes")
+
+
+def casebook_md() -> Path:
+    """人类可读的历史病历本 Markdown(随 SCRATCH 动态解析,便于单测隔离)。"""
+    return SCRATCH / "casebook.md"
+
+
+def ready_patch_manifest() -> Path:
+    """闸① verify + 闸②对拍通过后落盘的待应用补丁清单(供 CI 闸③闸④消费)。"""
+    return SCRATCH / "patches" / "READY-AUTO-APPLY.json"
 
 
 def reports_dir() -> Path:

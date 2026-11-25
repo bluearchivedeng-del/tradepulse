@@ -7,13 +7,17 @@
   tools               列工具白名单(护栏自证)
   batch               多事件并行诊断(--from-scan / --replay id,id)
   incidents           诊断历史(事件存储 scratch/incidents.db)
-  agent-day          日常档 cron 入口:扫描+哨兵→批诊断→汇总→ATTENTION
+  casebook            历史病历与修复方案库(查表并导出 scratch/casebook.md)
+  agent-day          日常档入口:扫描+哨兵→批诊断→病历自愈沉淀→强 bug 直修→汇总
   watchdog            新鲜度哨兵单独巡检(表节奏+采集链标记)
   compare             金标准对照:GLM journal vs DeepSeek(需 key)
-  apply               code agent:沙箱改码+验证+patch(仅容器内)
+  apply               code agent:沙箱改码+验证+patch(仅容器内,手动调试/重演用)
+  mark-applied        CI 闸三闸四收尾:回写病历修复状态并刷新 casebook.md
 """
 import argparse
+import json
 import os
+from pathlib import Path
 import socket
 import sqlite3
 import sys
@@ -87,7 +91,7 @@ def cmd_check(_args):
         print(f"  [4/5] 代理转发连通性   : — 未配置(直连形态,需代理源将直连)")
     else:
         parsed = urlparse(config.PROXY)
-        p_host, p_port = parsed.hostname or "127.0.0.1", parsed.port or 7898
+        p_host, p_port = parsed.hostname or "127.0.0.1", parsed.port or 8080
         proxy_ok = False
         try:
             with socket.create_connection((p_host, p_port), timeout=1.5):
@@ -159,17 +163,166 @@ def _default_trace_tag(tag: str) -> None:
         os.environ["TPA_LLM_TRACE_TAG"] = tag
 
 
-def cmd_agent_day(_args):
-    """日常档(cron 入口):扫描+哨兵→批诊断→汇总落盘→需要人关注时写 ATTENTION。
+def _attempt_inline_repairs(
+    results: list[dict],
+    *,
+    verify_live: bool = True,
+    max_repairs: int = 1,
+) -> list[dict]:
+    """诊断后对筛选出的强 bug 当场触发沙箱改码(DESIGN §21)。
 
-    部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
+    返回每条待修候选的处置记录,同时:
+      - 任何修复尝试(成功/拒绝/失败)均落 repairs 流水并同步更新 casebook;
+      - 闸① verify + 闸② 对拍通过后写入 scratch/patches/READY-AUTO-APPLY.json,
+        供 daily.yml 闸③闸④自动应用;未过则 patch 留 scratch/patches/ 供人审。"""
+    from .codeagent.runner import classify_strong_bug, run_code_agent
+    from .graph.nodes import _module_fresh_enough
+
+    manifest = config.ready_patch_manifest()
+    if manifest.exists():
+        try:
+            manifest.unlink()
+        except OSError:
+            pass
+
+    events: list[dict] = []
+    repaired_count = 0
+    for r in results:
+        if r.get("verdict") != "needs_human":
+            continue
+        mod = r.get("module", "?")
+        err = r.get("full_error") or r.get("error") or ""
+        try:
+            case = incident_store.lookup_case(mod, err)
+        except Exception:  # noqa: BLE001
+            case = None
+        fresh_ok = _module_fresh_enough(mod)
+        should, reason = classify_strong_bug(r, case, fresh_ok=fresh_ok)
+        if not should:
+            events.append({
+                "module": mod, "action": "skipped", "reason": reason,
+                "observing": bool(case and case.get("disposition") == "observing"),
+            })
+            print(f"[auto-repair] 跳过 {mod}: {reason}")
+            continue
+        if repaired_count >= max_repairs:
+            events.append({
+                "module": mod, "action": "deferred",
+                "reason": f"本轮自动修复已达上限({max_repairs} 例),留待下轮或人工",
+            })
+            continue
+        if not config.sandboxed() or config.CODE_AGENT == "off":
+            events.append({
+                "module": mod, "action": "unavailable",
+                "reason": f"未在沙箱或 code agent 已关闭(CODE_AGENT={config.CODE_AGENT})",
+            })
+            continue
+
+        print(f"—— [auto-repair] 判定 {mod} 为强 bug({reason}),启动沙箱修复 ——")
+        repaired_count += 1
+        try:
+            res = run_code_agent(
+                mod, r.get("fix_proposal", ""),
+                case_id=f"auto-{mod}",
+                verify_live=verify_live,
+                error=err,
+                is_replay=False,
+            )
+        except Exception as e:  # noqa: BLE001——修复失败绝不拖垮日报与快照发布
+            incident_store.record_repair(
+                module=mod, error=err, status="error",
+                trigger_source="agent-day", note=f"{type(e).__name__}: {e}",
+            )
+            events.append({
+                "module": mod, "action": "error",
+                "reason": f"{type(e).__name__}: {e}",
+            })
+            print(f"[auto-repair] {mod} 修复异常: {type(e).__name__}: {e}")
+            continue
+
+        tok = (res.get("usage") or {}).get("total_tokens", 0)
+        if res.get("stage") == "refused":
+            refusal = res.get("refusal", "")
+            incident_store.record_repair(
+                module=mod, error=err, status="refused",
+                trigger_source="agent-day", note=refusal,
+                llm=res.get("llm", ""), total_tokens=tok,
+            )
+            events.append({"module": mod, "action": "refused", "reason": refusal})
+            print(f"[auto-repair] {mod} 合法拒绝改码: {refusal}")
+            continue
+
+        if not res.get("ok"):
+            status = "verify_failed" if res.get("stage") == "done" else "error"
+            msg = res.get("error") or "沙箱验证未过"
+            incident_store.record_repair(
+                module=mod, error=err, status=status,
+                trigger_source="agent-day", target=res.get("target", ""),
+                patch_path=res.get("patch", ""), patch_diff=res.get("diff", ""),
+                note=msg, llm=res.get("llm", ""), total_tokens=tok,
+            )
+            events.append({
+                "module": mod, "action": status, "reason": msg,
+                "patch": res.get("patch", ""),
+            })
+            print(f"[auto-repair] {mod} 修复未通过({status}): {msg}")
+            continue
+
+        canary = res.get("canary")
+        if canary is not None and not canary["ok"]:
+            msg = f"重叠窗对拍未过: {canary['reason']}"
+            incident_store.record_repair(
+                module=mod, error=err, status="canary_failed",
+                trigger_source="agent-day", target=res.get("target", ""),
+                patch_path=res.get("patch", ""), patch_diff=res.get("diff", ""),
+                note=f"{msg} | {res.get('note', '')}",
+                llm=res.get("llm", ""), total_tokens=tok,
+            )
+            events.append({
+                "module": mod, "action": "canary_failed", "reason": msg,
+                "patch": res.get("patch", ""),
+            })
+            print(f"[auto-repair] {mod} {msg} → 降级人审")
+            continue
+
+        # 闸① verify + 闸② 对拍全过 → 落盘待应用清单,供 CI 闸③闸④自动合入
+        sig = res.get("error_sig") or incident_store.error_signature(err)
+        incident_store.record_repair(
+            module=mod, error=err, error_sig=sig, status="patch_pending",
+            trigger_source="agent-day", target=res.get("target", ""),
+            patch_path=res.get("patch", ""), patch_diff=res.get("diff", ""),
+            note=res.get("note", ""), llm=res.get("llm", ""), total_tokens=tok,
+        )
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({
+            "module": mod,
+            "error_sig": sig,
+            "hypothesis": r.get("hypothesis", "-"),
+            "target": res.get("target", ""),
+            "patch_file": Path(res["patch"]).name,
+            "note": res.get("note", ""),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        events.append({
+            "module": mod, "action": "ready_for_apply",
+            "reason": f"闸①verify+闸②对拍通过({res.get('note', '')[:80]})",
+            "patch": res.get("patch", ""),
+        })
+        print(f"[auto-repair] {mod} 补丁就绪(闸①②通过): {res['patch']}")
+    return events
+
+
+def cmd_agent_day(args):
+    """日常档入口:扫描+哨兵→批诊断→病历自愈沉淀→强 bug 直修→汇总+病历本导出。
+
+    部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,日志次日可验。"""
     _default_trace_tag("daily")
     from .tools import freshness as fw
+    from .tools import read_runbook
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-agent 日常档开始")
     today_str = time.strftime("%Y-%m-%d")
     stamp = today_str.replace("-", "")   # 报告文件名日期戳(与 today_str 同源,跨零点不分裂)
 
-    # 1. 扫描当日错误行 + 过滤停采模块 + 24h 去重
+    # 1. 扫描当日错误行 + 过滤停采模块 + 24h/瞬时病历剧集去重
     hits = read_log.scan(limit=10, today_only=True)
     incidents = _filter_scan_incidents(hits, dedup=True)
 
@@ -186,9 +339,41 @@ def cmd_agent_day(_args):
     aggregate, results = "", []
     if incidents:
         aggregate, results = _run_supervisor(incidents)
+
+    # 3.5 病历自愈沉淀:前日处于 observing 的疑似波动若今日无报错且表新鲜,自动升级 transient_no_fix
+    recovered: list[dict] = []
+    error_mods_today = {h["module"] for h in hits} | {w["module"] for w in wd}
+    try:
+        fresh_map = fw.collect()
+        if fresh_map:
+            stale_mods = {f["module"] for f in fw.evaluate(fresh_map)}
+            healthy_mods = set(read_runbook.known_modules()) - stale_mods
+            recovered = incident_store.mark_recovered_cases(
+                error_modules_today=error_mods_today,
+                healthy_modules=healthy_mods,
+                today=today_str,
+            )
+            for c in recovered:
+                print(f"[casebook] 病历 #{c['id']}({c['module']}) 今日无错且表新鲜 → 自动归档为瞬时无需改码")
+    except Exception:  # noqa: BLE001——库不可用时跳过沉淀,不拖垮主链
+        pass
+
+    # 3.8 强 bug 判定 + 诊断后直接沙箱修复(DESIGN §21)
+    auto_repair = bool(getattr(args, "auto_repair", False) or config.auto_repair_enabled())
+    repair_events: list[dict] = []
+    if auto_repair and results:
+        repair_events = _attempt_inline_repairs(
+            results, verify_live=not getattr(args, "no_verify", False)
+        )
+    observing_mods = {
+        e["module"] for e in repair_events
+        if e.get("action") == "skipped" and e.get("observing")
+    }
+
     attention = [
         r for r in results
         if r.get("verdict") in ("needs_human", "blind_spot", "error")
+        and r.get("module") not in observing_mods
     ]
 
     # 4. 采集链断链直判(附录 C 判例):不需要图,直接进 ATTENTION 最高优先级
@@ -196,12 +381,12 @@ def cmd_agent_day(_args):
     if not alive:
         attention.insert(0, {
             "module": "(采集链)", "verdict": "error", "hypothesis": "-",
-            "error": f"daily.log 断链迹象:{evidence}——查 crontab 与 tools/catchup.sh(附录 C 判例)",
+            "error": f"daily.log 断链迹象:{evidence}——查采集档运行记录与 daily.sh(附录 C 判例)",
         })
 
     # 5. 复发升级(T 判例兑现):7 日内 ≥3 次且最近一次发生在今日(或今日仍有断源)才进今日 ATTENTION,
     #    避免在 0 断源的健康日每天重复生成旧惯犯告警
-    today_active_mods = {h["module"] for h in hits} | {w["module"] for w in wd}
+    today_active_mods = error_mods_today
     rec = [
         r for r in incident_store.recurrence()
         if r["module"] not in RETIRED
@@ -215,8 +400,14 @@ def cmd_agent_day(_args):
                      f"按 T 判例升级排查,勿再按瞬时自愈关闭",
         })
 
-    # 6. 生成日常汇总与 ATTENTION 报告
+    # 6. 导出人类可读病历本 + 生成日常汇总与 ATTENTION 报告
+    try:
+        cb_path = incident_store.export_casebook_md()
+    except Exception:  # noqa: BLE001
+        cb_path = None
     s = incident_store.stats()
+    cb_st = incident_store.casebook_stats()
+    cb_bd = cb_st["by_disposition"]
     recent_rows = incident_store.recent(10)
     recent_lines = [
         f"- #{r['id']} {r['ts']} {r['module']} → {r['verdict']}({r['hypothesis']})"
@@ -226,11 +417,31 @@ def cmd_agent_day(_args):
         f"# tp-agent 日常汇总 · {today_str}",
         f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项 | 今日批 {len(results)} 例"
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
+        f"- 病历库: 共 {cb_st['total']} 份(已自动修复 {cb_bd.get('auto_fixed', 0)} / "
+        f"瞬时无需改码 {cb_bd.get('transient_no_fix', 0)} / 观察中 {cb_bd.get('observing', 0)} / "
+        f"待人审或人工 {cb_bd.get('patch_pending', 0) + cb_bd.get('needs_human', 0)})",
         "",
         "## 今日断源(daily.log,同模块取最新)",
         *([f"- {h['module']}: {h['error'][:100]}" for h in hits] or ["- 无"]),
         "",
         *aggregate.splitlines(),
+    ]
+    if recovered:
+        lines += [
+            "",
+            "## 病历自愈沉淀(次日恢复 → 归档为瞬时无需改码)",
+            *[f"- 病历 #{c['id']} **{c['module']}** (`{c['error_sig'][:70]}`) · 累计自愈 {c['auto_resolved_count']} 次"
+              for c in recovered],
+        ]
+    if repair_events:
+        lines += [
+            "",
+            "## 强 Bug 判定与自动修复",
+            *[f"- **{e['module']}** → `{e['action']}`: {e['reason']}"
+              + (f" (`{e['patch']}`)" if e.get("patch") else "")
+              for e in repair_events],
+        ]
+    lines += [
         "",
         "## 最近诊断(事件存储)",
         *(recent_lines or ["- (空)"]),
@@ -250,6 +461,8 @@ def cmd_agent_day(_args):
             encoding="utf-8",
         )
         print(f"⚠ 需人关注 {len(attention)} 例 → {att}")
+    if cb_path:
+        print(f"病历本已导出 {cb_path}")
     print(f"汇总已写 {daily}")
     return 0
 
@@ -289,21 +502,66 @@ def cmd_incidents(args):
     return 0
 
 
-def _invoke_single_graph(incident: dict, *, session_id: str, thread_prefix: str, **meta) -> tuple[dict, str, object]:
+def cmd_casebook(args):
+    """查看结构化历史病历库,并可导出 scratch/casebook.md。"""
+    cases = incident_store.list_cases(module=args.module, limit=args.limit)
+    if not cases:
+        print("历史病历库为空(scratch/incidents.db;仅记录真实运维事件)")
+    for c in cases:
+        print(
+            f"#{c['id']:<3} {c['module']:<12} {c['disposition']:<16} "
+            f"{c['hypothesis']:<11} n={c['occurrences']}/{c['active_days']}d "
+            f"自愈={c['auto_resolved_count']} 修={c['repair_attempts']} "
+            f"| {c['error_sig'][:55]}"
+        )
+    st = incident_store.casebook_stats()
+    print(
+        f"—— 病历共 {st['total']} 份 | 累计 {st['occurrences']} 次 | "
+        f"免修自愈 {st['auto_resolved']} 次 | 修复尝试 {st['repair_attempts']} 次 | "
+        f"分布 {st['by_disposition']}"
+    )
+    if args.export:
+        out = incident_store.export_casebook_md()
+        print(f"病历本已导出 → {out}")
+    return 0
+
+
+def cmd_mark_applied(args):
+    """CI 闸三闸四收尾:回写自动修复的最终状态(applied/gate3_failed/limit_reached)并刷新 casebook.md。"""
+    patch_diff = ""
+    if args.patch:
+        p = Path(args.patch)
+        if p.exists():
+            patch_diff = p.read_text(encoding="utf-8")
+    if args.status == "applied":
+        incident_store.mark_repair_applied(
+            args.module, args.error_sig,
+            commit_sha=args.commit or "",
+            patch_diff=patch_diff,
+            note=args.note or "",
+        )
+    else:
+        incident_store.record_repair(
+            module=args.module, error="", error_sig=args.error_sig,
+            status=args.status, trigger_source="ci-gate",
+            patch_path=args.patch or "", patch_diff=patch_diff,
+            note=args.note or "", commit_sha=args.commit or "",
+        )
+    out = incident_store.export_casebook_md()
+    print(f"[casebook] 已回写 {args.module} 状态={args.status}, 病历本已刷新 → {out}")
+    return 0
+
+
+def _invoke_single_graph(incident: dict, *, thread_prefix: str) -> tuple[dict, str]:
     """单事件入图公共执行器(供 cmd_incident 与 cmd_apply 共用,消除重复样板)。"""
     from .graph.build import build_graph
-    from .tracing import Tracer
-    tr = Tracer(f"{thread_prefix}:{incident.get('module')}", session_id=session_id, **meta)
-    graph, llm_name = build_graph(tracer=tr)
+    graph, llm_name = build_graph()
     tid = f"{thread_prefix}-{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    try:
-        final = graph.invoke(
-            {"incident": incident, "evidence": []},
-            config={"recursion_limit": 20, "configurable": {"thread_id": tid}},
-        )
-    finally:
-        tr.flush()
-    return final, llm_name, tr
+    final = graph.invoke(
+        {"incident": incident, "evidence": []},
+        config={"recursion_limit": 20, "configurable": {"thread_id": tid}},
+    )
+    return final, llm_name
 
 
 def cmd_apply(args):
@@ -330,9 +588,7 @@ def cmd_apply(args):
             print(f"fixture 不存在: {args.replay_fixture}")
             return 1
         label = args.replay_fixture
-    final, llm_name, tr = _invoke_single_graph(
-        incident, session_id="ops:apply", thread_prefix="apply", fixture=label
-    )
+    final, llm_name = _invoke_single_graph(incident, thread_prefix="apply")
     verdict = final.get("verdict")
     print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")
     if verdict != "needs_human":
@@ -342,15 +598,37 @@ def cmd_apply(args):
     print(f"—— 进入 code agent(沙箱工作区;模式 {config.CODE_AGENT})——")
     result = run_code_agent(incident["module"], proposal,
                             case_id=label,
-                            verify_live=not args.no_verify, tracer=tr)
+                            verify_live=not args.no_verify,
+                            error=incident.get("error", ""),
+                            is_replay=not args.latest)
     if result.get("stage") == "refused":
         print(f"[code agent 拒绝改码] {result['refusal']}")
         print("(拒绝是合法产出:环境/配置类问题改码无效且越界,见方案)")
+        if args.latest:
+            incident_store.record_repair(
+                module=incident["module"], error=incident.get("error", ""),
+                status="refused", trigger_source="cli-apply",
+                note=result.get("refusal", ""), llm=result.get("llm", ""),
+                total_tokens=(result.get("usage") or {}).get("total_tokens", 0),
+            )
+            incident_store.export_casebook_md()
         return 0
     if not result.get("ok"):
         print(f"[{result.get('stage')}] 失败: {result.get('error')}")
         if result.get("diff"):
             print(result["diff"])
+        if args.latest:
+            st = "verify_failed" if result.get("stage") == "done" else "error"
+            incident_store.record_repair(
+                module=incident["module"], error=incident.get("error", ""),
+                status=st, trigger_source="cli-apply",
+                target=result.get("target", ""), patch_path=result.get("patch", ""),
+                patch_diff=result.get("diff", ""),
+                note=result.get("error") or result.get("note", ""),
+                llm=result.get("llm", ""),
+                total_tokens=(result.get("usage") or {}).get("total_tokens", 0),
+            )
+            incident_store.export_casebook_md()
         return 2
     print(f"目标: {result['target']} | 决策: {result['llm']}"
           f"(api {result['usage']['calls']} 次)")
@@ -371,9 +649,30 @@ def cmd_apply(args):
             print(f"  · {t}: {note}")
     print(f"\npatch 已存: {result['patch']}")
     if c is not None and not c["ok"]:
+        if args.latest:
+            incident_store.record_repair(
+                module=incident["module"], error=incident.get("error", ""),
+                status="canary_failed", trigger_source="cli-apply",
+                target=result.get("target", ""), patch_path=result.get("patch", ""),
+                patch_diff=result.get("diff", ""),
+                note=f"对拍未过:{c['reason']} | {result.get('note', '')}",
+                llm=result.get("llm", ""),
+                total_tokens=(result.get("usage") or {}).get("total_tokens", 0),
+            )
+            incident_store.export_casebook_md()
         print("[对拍未过] 值与重叠窗历史不一致——改错或刻意改值均有可能,"
               "降级人审提案,不进入自动应用(退出码 3)")
         return 3
+    if args.latest:
+        incident_store.record_repair(
+            module=incident["module"], error=incident.get("error", ""),
+            status="patch_pending", trigger_source="cli-apply",
+            target=result.get("target", ""), patch_path=result.get("patch", ""),
+            patch_diff=result.get("diff", ""), note=result.get("note", ""),
+            llm=result.get("llm", ""),
+            total_tokens=(result.get("usage") or {}).get("total_tokens", 0),
+        )
+        incident_store.export_casebook_md()
     print("闸一(verify)闸二(对拍)已过;闸三(补丁后回放)闸四(每日限额)由 CI 步骤执行")
     return 0
 
@@ -388,9 +687,7 @@ def cmd_incident(args):
             return 1
         incident.update({"replay_stdout": fx_inc.get("replay_stdout"),
                          "replay_probes": fx_inc.get("replay_probes", {})})
-    final, llm_name, _ = _invoke_single_graph(
-        incident, session_id="ops:single", thread_prefix="inc", source=incident.get("source")
-    )
+    final, llm_name = _invoke_single_graph(incident, thread_prefix="inc")
     print(f"\n—— 事件 {incident['module']}(模型 {llm_name},模式 {config.mode()})——")
     print(final.get("report", "(无报告)"))
     return 0
@@ -454,9 +751,28 @@ def main():
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_incidents)
 
+    s = sub.add_parser("casebook", help="历史病历与修复方案库(可导出 scratch/casebook.md)")
+    s.add_argument("--module", help="按模块过滤")
+    s.add_argument("--limit", type=int, default=50)
+    s.add_argument("--export", action="store_true", help="导出人类可读 scratch/casebook.md")
+    s.set_defaults(fn=cmd_casebook)
+
     s = sub.add_parser("agent-day",
-                       help="日常档(cron 入口):扫描→批诊断→汇总→ATTENTION")
+                       help="日常档入口:扫描+哨兵→批诊断→病历自愈沉淀→强 bug 直修→汇总")
+    s.add_argument("--auto-repair", action="store_true",
+                   help="对筛选出的强 bug 当场触发沙箱自动修复(亦可通过 TPA_AUTO_REPAIR=1 开启)")
+    s.add_argument("--no-verify", action="store_true", help="强 bug 直修时跳过沙箱 live 验证")
     s.set_defaults(fn=cmd_agent_day)
+
+    s = sub.add_parser("mark-applied", help="回写 CI 闸三闸四自动修复结果并刷新 casebook.md")
+    s.add_argument("--module", required=True)
+    s.add_argument("--error-sig", required=True)
+    s.add_argument("--status", default="applied",
+                   choices=["applied", "gate3_failed", "limit_reached", "patch_pending"])
+    s.add_argument("--commit", default="")
+    s.add_argument("--patch", default="")
+    s.add_argument("--note", default="")
+    s.set_defaults(fn=cmd_mark_applied)
 
     s = sub.add_parser("watchdog", help="新鲜度哨兵单独巡检(表节奏+链标记)")
     s.set_defaults(fn=cmd_watchdog)

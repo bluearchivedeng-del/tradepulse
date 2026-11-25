@@ -1,5 +1,35 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-25(三) · 三轮:历史病历库(Casebook) + 诊断后强 Bug 直修一体化闭环(DESIGN §21)
+
+- **用户裁决(三项全采纳推荐方案)**:
+  1. 诊断后遇到确认「强 bug」直接触发修复,不再单独手动跑修复 Action——自动修复主链并入 `.github/workflows/daily.yml`,删除独立 `.github/workflows/repair.yml`(本地仍保留 `make agent-apply` 手动调试);
+  2. 分层触发门槛:400/404/301/解析异常等确定性破损且复现失败 → 当场直修;429/超时/5xx/连接断开等疑似瞬时波动 → 首次记入 `observing` 病历观察,次日无报错且表新鲜则自动归档为 `transient_no_fix`(无需改码),跨 ≥2 天持续复现或表超新鲜度容忍窗才升级强 bug;叠加 72h 修复冷却防反复烧 token;
+  3. 结构化病历存入现有 `scratch/incidents.db`(`casebook` + `repairs` 表,老库自动幂等迁移),每次运行导出人类可读 `scratch/casebook.md` 同步上传 Release「snapshots」(`scripts/snapshot.sh publish`,非日期持久资产不被 30 天清理误删)。
+- **代码实现**:
+  - `src/tools/incident_store.py`:新增 `error_signature()`(保留 HTTP 状态码、归一动态数字/日期/hex)、`is_flaky_error()`、`casebook`/`repairs` 表与老库迁移、`mark_recovered_cases()`(次日自愈自动沉淀 `transient_no_fix`)、`lookup_case()`、`casebook_for_module()`、`record_repair()`、`mark_repair_applied()`、`in_repair_cooldown()`、`export_casebook_md()`;离线 replay 守卫全程隔离零污染;
+  - `src/graph/nodes.py` & `supervisor.py`:`ingest` 新增历史瞬时病历短路(`casebook_transient_close`,表超窗自动打破短路);`transient_episode_reported` 覆盖病历已证实瞬时错;`classify`/`propose` 注入 `casebook_matches` 反哺诊断;worker 返回 `reproduce_ok`/`fix_proposal`/`full_error` 供内存直修复用(免二次诊断);
+  - `src/codeagent/runner.py` & `provider.py` & `src/llm/deepseek.py`:新增纯函数 `classify_strong_bug()` 分层准入器;`run_code_agent` 注入 `casebook_history` 并在 `daily` 下调用 `code_edit` 时自动切 `TPA_LLM_TRACE_TAG=repair` 分开留档;
+  - `src/cli.py` & `Makefile` & `.env.example` & `src/config.py`:`cmd_agent_day` 串联「自愈沉淀 → 强 bug 判定 → 沙箱直修与闸①② → 落盘 `READY-AUTO-APPLY.json` → 导出 `casebook.md`」;新增 `cli casebook` / `make casebook` 与 `cli mark-applied`;
+  - `.github/workflows/daily.yml`(并删 `repair.yml`)与 `scripts/snapshot.sh`:同 job 顺序跑采集 → 诊断+强 bug 闸①② → 闸③(补丁后 `make test && make eval-mock`)+闸④(每日限一,`fetch-depth: 20` 防浅克隆漏判)自动 `[auto-repair]` 推送并回写 `casebook` → `snapshot.sh publish` 上传快照/`incidents.db`/`casebook.md`/双档 `llm-*.md`。
+- **单测与文档**:新增 `tests/test_casebook_autorepair.py` 19 例,同步 `DESIGN.md`(§21)、`README.md`、`AGENTS.md`、`DEVELOPMENT.md`、`GITHUB-RUNBOOK.md`、`GITHUB-DAILY-TODO.md`。
+- **验证**:`daily.yml`/`ci.yml`/`compose.yaml` YAML 解析全过、`bash -n scripts/snapshot.sh` 通过、`make test`(unit **123** + 回放 auto **10/10**)与 `make eval-mock`(**10/10**)全绿。
+
+## 2026-11-25(三) · 二轮:项目定型精简清理(退役 Langfuse / proxy-relay / catchup.sh / STRUCTURE.md / grain_daily 空表与本地旧残留)
+
+- **本地运行时残留清理(共释放 ~137 MB,均属 gitignore 产物)**:
+  - 清空 `scratch/` 2026-11-20 测试残留(~78 MB,保留 `.gitkeep`;正式诊断史与快照由 Release「snapshots」持久);
+  - 删除 3 个已退役/移除技能在磁盘遗留的 `__pycache__` 空壳目录(`patient/skills/{src-bdry,browser-to-curl,tp-retire}`);
+  - 清空 `patient/reality_console/`(~24 MB)与 `patient/data/`(~34 MB)的 2026-11-20 早期回填测试残留(保留 `.gitkeep`;需真数据时 `make restore-db` 从 Release 拉最新库);
+  - 清理全仓 `__pycache__/` 与 `.pytest_cache/`。
+- **退役不再使用的功能与冗余文件(用户裁决"项目基本定型,不再使用的都可删除")**:
+  - **自托管 Langfuse 栈整套退役**:删除 `src/tracing.py`、`docker/requirements.txt` 中的 `langfuse` 依赖、`compose.yaml` 四个 `langfuse-*` 服务及 `volumes`、`Makefile` 的 `trace-up`/`trace-down`、`.env.example` 的 `LANGFUSE_*` 段,并清除 `build.py`/`supervisor.py`/`cli.py`/`evals/runner.py`/`codeagent/runner.py` 中的无用 `Tracer`/`TracedLLM` 挂钩(AI 调用观测已由 `llm-*.md` Markdown 留档+Release 取代,DESIGN §20);
+  - **本地 Clash `proxy-relay` sidecar 退役**:删除 `src/tools/proxy_relay.py` 及 `compose.yaml` 中 `proxy-relay` 服务与 `depends_on`/`extra_hosts`(避免云端/开源环境空跑 `network_mode: host` 监听 `0.0.0.0:7898`);`src/config.py` 与 `.env.example` 的 `TPA_PROXY` 默认置空(直连形态);`patient/tools/daily.sh` 在 `TPA_DAILY_PROXY` 显式为空时静默跳过代理补跑段(消除 CI/Codespace 日志噪音;宿主机未设变量仍回退 `127.0.0.1:7897`,标准代理 URL 仍可直填);
+  - **个人本地遗留与过时文档清理**:删除 `patient/tools/catchup.sh`(同步更新 `src/cli.py` 断链告警文案、`src/tools/read_log.py` 与 `patient/skills/README.md`)与过时重复文档 `docs/STRUCTURE.md`;
+  - **空表清理**:摘除 `patient/skills/kernel/db.py` 中 FRO 退役后零消费的 `grain_daily` 建表空壳,同步 `patient/skills/kernel/SKILL.md`(13 张现役表=12 freshness 表+`ports_meta`),经 SQLite `:memory:` `executescript` 验证通过。
+- **保留确认**:`docs/GITHUB-DAILY-TODO.md`(仍含待执行的定时/开源清单)、`src/evals/fixtures/007-008`(现役 `market` 停采回归判例)、`src/evals/compare.py` 与 `accept.sh`/`run_one.py` 运维脚本继续保留。
+- **验证**:`patient/skills/kernel/db.py` SCHEMA 经 SQLite `:memory:` 验证 13 表全过(无 `grain_daily`)、`bash -n patient/tools/daily.sh` 通过、全仓 66 个 `.py` AST 解析无误且零残留引用;`make test`(unit **104** + 回放 auto **10/10**)与 `make eval-mock`(**10/10**)全绿。
+
 ## 2026-11-25(三) · 一轮:daily 实跑全绿(2m53s) + AI 调用完整输入输出 Markdown 留档并分档传 Release
 
 - **Actions `daily` 实跑(Run `#45572260829`,手动触发)**:全绿成功,总耗时 **2m53s**

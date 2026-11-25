@@ -89,6 +89,38 @@ def transient_close(incident: dict, fresh_ok: bool | None) -> dict | None:
     }
 
 
+def casebook_transient_close(
+    incident: dict, case: dict | None, fresh_ok: bool | None
+) -> dict | None:
+    """历史病历证实的瞬时/波动规则结案(纯函数):
+    同类 (module, error_sig) 曾在历史病历中被证实为 transient_no_fix(且有自愈记录)
+    且该模块全部在册表仍在新鲜度容忍窗内 → 零模型零复现直接结案,不改代码。
+    若表超容忍窗或新鲜度不可知则自动放行完整诊断(安全网兜底)。"""
+    if fresh_ok is not True or incident.get("kind", "error") != "error":
+        return None
+    if not case or case.get("disposition") != "transient_no_fix":
+        return None
+    if (case.get("auto_resolved_count") or 0) < 1:
+        return None
+    mod = incident["module"]
+    cid = case.get("id", "?")
+    res_n = case.get("auto_resolved_count", 0)
+    occ_n = case.get("occurrences", 0)
+    return {
+        "hypothesis": "T_transient",
+        "verdict": "diagnosed",
+        "fix_proposal": (
+            f"命中历史病历 #{cid}(瞬时/波动无需改码,历史出现 {occ_n} 次、自愈 {res_n} 次),"
+            f"且 {mod} 各表均在新鲜度容忍窗内,规则结案不改代码。"
+            "若后续持续恶化导致表超容忍窗,新鲜度哨兵将自动打破短路并升级排查。"
+        ),
+        "evidence": [
+            f"[病历命中] #{cid} 历史证实为瞬时波动(自愈 {res_n} 次)且 {mod} 表数据新鲜 "
+            "→ 跳过复现与模型决策(DESIGN §21)"
+        ],
+    }
+
+
 def _episode_hours(module: str) -> int:
     """瞬时剧集去重窗 = 该模块最大表容忍天数 × 24。
 
@@ -101,18 +133,27 @@ def _episode_hours(module: str) -> int:
 
 def transient_episode_reported(incident: dict) -> bool:
     """该事件是否属「已报过的已知瞬时形态剧集」——是则扫描层整例跳过
-    (不进图、不再产报告/记录)。三条件全真才跳过:签名命中 + 该模块各表
-    在容忍窗内 + 去重窗内同错误的上一条结论是规则瞬时结案。任何一环
-    不成立都放行——失败方向倒向多诊断。手工 incident 入图不经此滤
-    (显式触发=显式诊断)。"""
-    if not _transient_signature(incident.get("error", "")):
-        return False
+    (不进图、不再产报告/记录)。三条件全真才跳过:硬编码瞬时签名命中或历史病历已定性
+    transient_no_fix + 该模块各表在容忍窗内 + 去重窗内同错误的上一条结论是规则瞬时结案。
+    任何一环不成立都放行——失败方向倒向多诊断。手工 incident 入图不经此滤。"""
     mod = incident["module"]
+    err = incident.get("error", "")
+    known_transient = bool(_transient_signature(err))
+    if not known_transient:
+        try:
+            case = incident_store.lookup_case(mod, err)
+            known_transient = bool(
+                case and case.get("disposition") == "transient_no_fix"
+                and (case.get("auto_resolved_count") or 0) >= 1
+            )
+        except Exception:  # noqa: BLE001
+            known_transient = False
+    if not known_transient:
+        return False
     if _module_fresh_enough(mod) is not True:
         return False
     try:
-        last = incident_store.latest_for(mod, incident.get("error", ""),
-                                         hours=_episode_hours(mod))
+        last = incident_store.latest_for(mod, err, hours=_episode_hours(mod))
     except Exception:  # noqa: BLE001——存储不可读 → 不敢跳过
         return False
     return bool(last and last["verdict"] == "diagnosed"
@@ -141,13 +182,26 @@ def make_nodes(llm=None):
             return {"verdict": "needs_human",
                     "fix_proposal": f"未知采集器 {mod!r}。现役可跑模块: {' '.join(known)}",
                     "evidence": [f"[定位] 未知模块 {mod!r},不在现役装载表"]}
-        # 已知瞬时形态规则结案(2026-11-24,§7b 扩展):先匹配签名再查新鲜度,
-        # 常规事件只多一次字符串扫描,零额外开销;replay 事件跳过(确定性)
-        if (not incident_store.is_replay_incident(inc)
-                and _transient_signature(inc.get("error", ""))):
-            hit = transient_close(inc, _module_fresh_enough(mod))
-            if hit:
-                return hit
+        # 已知瞬时形态规则结案(§7b)与历史病历瞬时短路(§21):
+        # 常规事件只多一次字符串/SQLite 查询;replay 事件跳过(保确定性)
+        if not incident_store.is_replay_incident(inc):
+            err_text = inc.get("error", "")
+            fresh_ok = None
+            if _transient_signature(err_text):
+                fresh_ok = _module_fresh_enough(mod)
+                hit = transient_close(inc, fresh_ok)
+                if hit:
+                    return hit
+            try:
+                case = incident_store.lookup_case(mod, err_text)
+            except Exception:  # noqa: BLE001
+                case = None
+            if case and case.get("disposition") == "transient_no_fix":
+                if fresh_ok is None:
+                    fresh_ok = _module_fresh_enough(mod)
+                hit = casebook_transient_close(inc, case, fresh_ok)
+                if hit:
+                    return hit
         return {"incident": inc, "steps": 0, "max_steps": config.MAX_STEPS,
                 "llm": llm.name}
 
@@ -164,11 +218,13 @@ def make_nodes(llm=None):
 
     def classify(state):
         inc, rep = state["incident"], state.get("reproduce", {})
-        past = []
-        try:
-            past = incident_store.similar(inc["module"])
-        except Exception:  # noqa: BLE001——经验记忆是增益不是依赖
-            pass
+        past, cases = [], []
+        if not incident_store.is_replay_incident(inc):
+            try:
+                past = incident_store.similar(inc["module"])
+                cases = incident_store.casebook_for_module(inc["module"])
+            except Exception:  # noqa: BLE001——经验记忆是增益不是依赖
+                pass
         payload = {
             "kind": inc.get("kind", "error"),   # error=运行失败 | data_quality=数据缺口类
             "module": inc["module"],
@@ -178,6 +234,7 @@ def make_nodes(llm=None):
             "runbook_row": read_runbook.collectors_row(inc["module"]),
             "docstring": read_runbook.docstring(inc["module"], max_chars=1200),
             "past_incidents": past,   # 经验记忆:同模块历史结论(有则参考复发形态)
+            "casebook_matches": cases,  # 历史病历:该模块已沉淀的瞬时/修复方案记录
         }
         d = llm.decide("classify", payload)
         hyp = d.get("hypothesis", "unknown")
@@ -237,12 +294,19 @@ def make_nodes(llm=None):
     def propose(state):
         inc = state["incident"]
         attempts = state.get("propose_attempts", 0)
+        cases = []
+        if not incident_store.is_replay_incident(inc):
+            try:
+                cases = incident_store.casebook_for_module(inc["module"])
+            except Exception:  # noqa: BLE001
+                pass
         payload = {
             "module": inc["module"],
             "error": inc.get("error", ""),
             "hypothesis": state.get("hypothesis", "unknown"),
             "evidence": state.get("evidence", [])[-6:],
             "runbook_row": read_runbook.collectors_row(inc["module"]),
+            "casebook_matches": cases,  # 历史病历:参考过往修复方案与结果
             "veto_feedback": state.get("veto_feedback", []),  # 上稿否决理由(若有)
         }
         d = llm.decide("propose", payload)

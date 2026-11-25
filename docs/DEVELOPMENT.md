@@ -1,7 +1,7 @@
 # tp-agent 开发文档 —— 逐文件代码导览
 
 > 文档分工:[README](../README.md)=是什么 / [DESIGN](DESIGN.md)=为什么这样设计 /
-> [STRUCTURE](STRUCTURE.md)=每文件一行速查 / **本文=代码怎么读**:每个文件里
+> **本文=代码怎么读**:每个文件里
 > 有哪些关键符号、谁调用它、坑在哪。新人路径:§0 建全局图(10 分钟)→
 > §1 按依赖序逐文件精读 → §2 五个关键机制深潜 → §3 实操上手。
 >
@@ -79,18 +79,18 @@ tp-agent/
 ├── README.md AGENTS.md Makefile compose.yaml          # 主文档/会话入口/命令封装/编排
 ├── .env(.example) .gitignore .dockerignore            # 密钥位/忽略规则
 ├── docker/{Dockerfile,requirements.txt}               # 镜像与依赖(刻意无 langchain)
-├── .github/workflows/{ci.yml,daily.yml}                # CI:单测层 / Actions 每日档(采集+诊断,DESIGN §17)
+├── .github/workflows/{ci.yml,daily.yml}                # CI:单测层 / Actions 每日自愈档(采集+诊断+强 bug 直修,DESIGN §21)
 ├── scripts/snapshot.sh  .devcontainer/                 # 快照存取(Release 持久层)/ Codespace 开发环境
-├── docs/            6 件                               # DESIGN/PROGRESS/STRUCTURE/GitHub 运行手册与待办/本文
-├── src/            36 件 .py
-│   ├── config.py registry.py cli.py tracing.py __init__.py  # 配置/采集器注册表(单一事实源)/CLI/Langfuse 埋点
-│   ├── llm/        7 件  ~430 行                      # 模型接入层(工厂+公共重试引擎/mock/journal/deepseek/校验/枚举)
-│   ├── tools/      9 件  ~700 行                      # 工具层(白名单 6 件+哨兵+代理转发)
-│   ├── graph/      6 件  ~560 行                      # 编排层(状态/节点/护栏/建图/supervisor)
-│   ├── codeagent/  4 件  ~300 行                      # 改码执行人(沙箱工作区)
-│   └── evals/      3 件 py + fixtures 10 + journals 13 # 评测层(判例回放/对照 harness)
+├── docs/            5 件                               # DESIGN/PROGRESS/GitHub 运行手册与待办/本文
+├── src/            34 件 .py
+│   ├── config.py registry.py cli.py __init__.py        # 配置/采集器注册表(单一事实源)/CLI
+│   ├── llm/        7 件  ~430 行                      # 模型接入层(工厂+公共重试引擎+Markdown 留档/mock/journal/deepseek/校验/枚举)
+│   ├── tools/      8 件  ~640 行                      # 工具层(白名单 6 件+哨兵)
+│   ├── graph/      6 件  ~520 行                      # 编排层(状态/节点/护栏/建图/supervisor)
+│   ├── codeagent/  5 件  ~400 行                      # 改码执行人(沙箱工作区+重叠窗对拍)
+│   └── evals/      3 件 py + fixtures 10 + journals 10 # 评测层(判例回放/对照 harness)
 ├── patient/         被诊目标(trade-pulse 随迁,2026-11-16 继任落地,DESIGN §17)
-│   ├── main.py tp/__init__.py config.json tools/{daily.sh,catchup.sh}
+│   ├── main.py tp/__init__.py config.json tools/daily.sh
 │   ├── skills/     11 技能目录(8 采集器+kernel+剧本+控制台;~1150 行采集器)
 │   ├── docs/       判例档案(附录 C 运维判例/接口复现手册)
 │   └── data/ reality_console/ .env                    # gitignore 运行时态(库 112MB/备份/日志/控制台产物)
@@ -174,22 +174,7 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`HOSTS`/`NEED_PROXY`
   batch --from-scan / agent-day 三处的停采过滤+当日去重+瞬时剧集去重
   (2026-11-24:同一错误容忍窗内只报一次,nodes.transient_episode_reported)。
 - **依赖**:graph.build/supervisor、tools(read_log/incident_store/freshness)、
-  evals.runner、codeagent、tracing。
-
-#### `src/tracing.py`(140 行)——Langfuse 埋点(旁路,三层降级)
-
-- **职责**:可观测性。无 `LANGFUSE_*` key 全程 no-op;服务不可达静默;单点
-  异常吞掉——观测失败永远不拖垮诊断本体。
-- **关键符号**:
-  - `Tracer(name, session_id=, **metadata)`——一次运行一条顶层 trace;
-    `.span()/.generation()/.flush()`。批共享 `batch:*` session_id → Langfuse
-    Sessions 视图=整批工作进度。
-  - `TracedLLM(inner, tracer)`——LLM 代理:包住 decide(),自动记 generation
-    (input/output 截断 2400 字 + **token 差值**——重试轮也记账)。
-  - `digest_state()`——节点输入/输出摘要(evidence 只留尾 2 条),span 里人能读。
-  - `_client()`——进程级懒加载单例(lru_cache,线程安全)。
-- **依赖**:仅被 build.py(_observed + TracedLLM)、runner/cli/supervisor/
-  codeagent(创建 Tracer)消费;langfuse SDK 缺失/未配都不炸。
+  evals.runner、codeagent。
 
 #### `src/__init__.py`(1 行)——包标识。
 
@@ -256,13 +241,13 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`HOSTS`/`NEED_PROXY`
 
 #### `src/llm/__init__.py`(2 行)——导出 make_llm。
 
-### 1.3 src/tools/ 工具层(9 件;6 件进白名单)
+### 1.3 src/tools/ 工具层(8 件;6 件进白名单)
 
-#### `src/tools/__init__.py`(19 行)——白名单即物理边界
+#### `src/tools/__init__.py`(18 行)——白名单即物理边界
 `TOOLS` 字典收录 6 个诊断工具模块。**刻意不存在的能力**(写在 docstring):
 purge/清库、git 操作、任意文件写、SQL 写、POST。incident_store 虽写库但只写
-agent 自有的 incidents.db(固定 schema);freshness(哨兵)与 proxy_relay
-(基础设施)不进白名单——它们由 CLI/agent-day 直接调用,不是 agent 动作。
+agent 自有的 incidents.db(固定 schema);freshness(哨兵)不进白名单——由
+CLI/agent-day 直接调用,不是 agent 动作。
 
 #### `src/tools/read_log.py`(89 行)——断源事件解析(修复阶梯第 0 步)
 - `scan(limit, path, today_only)` → `[{module, error, raw, line_date}]`,
@@ -360,13 +345,6 @@ SQLite `scratch/incidents.db`,线程锁保护(supervisor worker 并行写);
   断链直进 ATTENTION 最高优先级。
 - `watchdog_incidents()`——发现转 data_quality 事件(与内洞判例同通道);
   `age_text(f)`——距今天数文案(与 cli watchdog 共用)。
-
-#### `src/tools/proxy_relay.py`(62 行)——容器代理转发基础设施
-纯标准库 TCP 直通 `0.0.0.0:7898 → 127.0.0.1:7897`,由 compose 以
-`network_mode: host` 的 sidecar 拉起(进程常驻,`python3 -m src.tools.proxy_relay`)。
-背景:宿主机 Clash 只听 127.0.0.1,bridge 容器够不着——sidecar 转发是不动
-Clash 配置的最小侵入解。**不在 TOOLS 白名单**(不是诊断动作)。agent/collector 侧
-`TPA_PROXY=http://host.docker.internal:7898`。
 
 ### 1.4 src/graph/ 编排层(6 件)
 
@@ -539,24 +517,23 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
 
 ### 1.8 顶层与 docker/CI(8 件 + GitHub 自动化 4 件)
 
-- **`Makefile`(46 行)**——15 个目标:`build/check/test(=unit+eval)/unit/
-  eval/eval-mock/batch/watchdog/compare/trace-up/trace-down/agent-day/daily/
+- **`Makefile`(50 行)**——常用目标:`build/check/test(=unit+eval)/unit/
+  eval/eval-mock/batch/watchdog/compare/agent-day/agent-apply/daily/
   restore-db/publish-db`,
   几乎全部转发 `docker compose run --rm agent python3 -m src.cli …`
   (`daily` 转发 collector 服务;一切经 Docker)。`restore-db`/`publish-db`
   转发 `scripts/snapshot.sh`(宿主侧跑,需 gh,不进容器)。
-- **`compose.yaml`(约 125 行)**——五组服务:proxy-relay(host 网络 sidecar;
-  **部署形态演进——Codespace 免代理/容器化代理见 §3.6**)、
+- **`compose.yaml`(约 35 行)**——两组服务:
   agent(诊断沙箱:patient+src 双 ro 挂载 + scratch + uid 1000 +
-  TPA_SANDBOX=1 + host-gateway)、**collector**(采集档:patient ro 挂载 +
-  data/reality_console 两处 rw 叠挂 + TPA_DAILY_PROXY 走 proxy-relay,
-  DESIGN §17)、Langfuse v2 栈 ×4(profile=tracing,锁 v2 免对象存储;
-  clickhouse 数据在 named volume)。env_file 必须存在(.env 占位,判例)。
-- **`docker/Dockerfile`(9 行)**——python:3.12-slim + pip(国内镜像,build-arg
+  TPA_SANDBOX=1)、**collector**(采集档:patient ro 挂载 +
+  data/reality_console 两处 rw 叠挂 + 可选 `TPA_DAILY_PROXY`,DESIGN §17)。
+  env_file 必须存在(.env 占位,判例)。原 `proxy-relay` 与 Langfuse v2 栈已于
+  2026-11-25 退役移除。
+- **`docker/Dockerfile`(15 行)**——python:3.14-slim + pip(国内镜像,build-arg
   可覆盖)+ COPY src/tests。依赖变更才需 rebuild(`make build`);日常改码
   经 ro 挂载即时生效。
-- **`docker/requirements.txt`(7 行)**——langgraph/sqlite checkpointer/httpx/
-  python-dotenv/langfuse 2.x/pytest。**刻意无 langchain 模型层**(DESIGN §2)。
+- **`docker/requirements.txt`(6 行)**——langgraph/sqlite checkpointer/httpx/
+  python-dotenv/pytest。**刻意无 langchain 模型层**(DESIGN §2)。
 - **`.github/workflows/ci.yml`(18 行)**——push/PR 跑单测层;eval 留本地
   (需真实数据),分工写在注释里。
 - **`.github/workflows/daily.yml`**——Actions 每日档(2026-11-23,DESIGN §17
@@ -583,7 +560,7 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   (Codespaces secrets → `.env`/`patient/.env`,逐行重写、值不经 shell 展开)
   / 首建镜像 / 库为空则拉快照 / `make check`。
 - **`.env`(gitignore,密钥位)/`.env.example`(同步模板)**——DEEPSEEK_*、
-  TPA_PROXY(经 proxy-relay 7898)、TPA_CODE_*、LANGFUSE_*。**真实 key 不进
+  TPA_PROXY(默认留空直连)、TPA_CODE_*、TPA_LLM_TRACE*。**真实 key 不进
   代码与文档**(AGENTS 红线)。
 - **`.gitignore` / `.dockerignore`**——前者忽略 .env/scratch/缓存/
   patient 运行时态(data/reality_console/.env);后者把
@@ -599,8 +576,7 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   容器内…)/收尾规则(make test→更新 PROGRESS→提醒 commit)。
 - **`docs/DESIGN.md`(162 行)**——16 节决策记录(决策+理由+代价),含 §8
   langgraph 坑清单。**改设计先改这里**。
-- **`docs/PROGRESS.md`(381 行)**——会话档案 + 项目判例库,每会话结束前更新。
-- **`docs/STRUCTURE.md`(131 行)**——每文件一行速查 + 运行时布局 + 阅读路径。
+- **`docs/PROGRESS.md`**——会话档案 + 项目判例库,每会话结束前更新。
 - **`docs/DEVELOPMENT.md`**——本文。
 
 ---

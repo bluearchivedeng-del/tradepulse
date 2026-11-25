@@ -29,23 +29,24 @@ class SupervisorState(TypedDict, total=False):
 
 
 async def _diagnose_one(state):
-    from ..tracing import Tracer
     from .build import build_graph
     inc = dict(state["incident"])
-    session_id = state.get("session_id") or f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
-    tr = Tracer(f"incident:{inc.get('module')}", session_id=session_id,
-                batch=True, error=inc.get("error", "")[:120])
     base = {"module": inc.get("module", "?"), "kind": inc.get("kind", "error")}
     try:
-        graph, llm_name = build_graph(checkpointer=False, tracer=tr)
+        graph, llm_name = build_graph(checkpointer=False)
         final = await graph.ainvoke({"incident": inc, "evidence": []},
                                     config={"recursion_limit": 20})
         u = final.get("usage") or {}
+        rep = final.get("reproduce")
         return {"results": [{
             **base,
             "error": (inc.get("error") or "")[:120],
+            "full_error": inc.get("error") or "",
             "hypothesis": final.get("hypothesis") or "-",
             "verdict": final.get("verdict", "?"),
+            "reproduce_ok": bool(rep.get("ok")) if isinstance(rep, dict) else False,
+            "reproduce_ran": rep is not None,
+            "fix_proposal": final.get("fix_proposal") or "",
             "llm": llm_name,
             "tokens": u.get("total_tokens", 0),
             "calls": u.get("calls", 0),
@@ -58,16 +59,13 @@ async def _diagnose_one(state):
             "hypothesis": "-", "verdict": "error", "llm": "-",
             "tokens": 0, "calls": 0, "report": [],
         }]}
-    finally:
-        tr.flush()
 
 
 def _fan_out(state):
-    """按批次生成唯一的 session_id 并随 Send 下发给各并行 worker(消除全局可变字典)。"""
+    """按事件列表扇出并行诊断 worker。"""
     from langgraph.constants import Send
-    batch_session = f"batch:{time.strftime('%Y%m%d-%H%M%S')}"
     return [
-        Send("diagnose_one", {"incident": inc, "evidence": [], "session_id": batch_session})
+        Send("diagnose_one", {"incident": inc, "evidence": []})
         for inc in state.get("incidents", [])
     ]
 

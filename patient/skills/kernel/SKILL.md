@@ -1,11 +1,11 @@
 ---
 name: kernel
-description: trade-pulse 数据底件技能(db.py:连接/SCHEMA 建表/upsert/新鲜度)。改表结构、加新表、查 fresh­ness 逻辑、或排查"新建库缺表"时使用。SCHEMA 是 13 张现役表的唯一真相;改 SCHEMA 必须内存库 executescript 验证(py_compile 不查字符串)。红线:psd_vintage 与 data/backup/ 勿断勿删。
+description: trade-pulse 数据底件技能(db.py:连接/SCHEMA 建表/upsert/新鲜度)。改表结构、加新表、查 freshness 逻辑、或排查"新建库缺表"时使用。SCHEMA 是 13 张现役表的唯一真相(12 张 freshness 追踪表 + ports_meta);改 SCHEMA 必须内存库 executescript 验证(py_compile 不查字符串)。红线:psd_vintage 与 data/backup/ 勿断勿删。
 ---
 
 # kernel:数据底件(db.py)
 
-**角色**:全项目唯一的数据层——`db.connect()`(SQLite 连接,落 `data/trade_pulse.db`)、`SCHEMA`(13 张现役表的 CREATE 语句,新建库即建全)、`upsert_many()`(幂等 INSERT OR REPLACE,全部采集器的写入通道)、`table_freshness()`(status/新鲜度清单)、`REPO_ROOT`。
+**角色**:全项目唯一的数据层——`db.connect()`(SQLite 连接,落 `data/trade_pulse.db`)、`SCHEMA`(13 张现役表的 CREATE 语句,新建库即建全;原 grain_daily 空壳已随 FRO 退役摘除)、`upsert_many()`(幂等 INSERT OR REPLACE,全部采集器的写入通道)、`table_freshness()`(status/新鲜度清单)、`REPO_ROOT`。
 **依赖方**:全部 src-* 采集器 + tp-console 生成器(经 `tp/__init__.py` 装载器以 `tp.db` 名字访问)。
 
 ## 改 SCHEMA 的规程(判例固化)
@@ -17,6 +17,6 @@ description: trade-pulse 数据底件技能(db.py:连接/SCHEMA 建表/upsert/�
 
 ## 红线
 
-- `psd_vintage` 与 `data/backup/` 勿断勿删;`freight_daily` 已于 2026-11-12 用户裁决整表清库(SCHEMA/freshness 同步摘除,勿凭惯性重建);
+- `psd_vintage` 与 `data/backup/` 勿断勿删;`freight_daily` 旧东财版已于 2026-11-12 禁源清库,2026-11-22 以新浪源复活(勿再引入东财源);
 - 删数据的测试只允许内存库(`:memory:`),生产库数据不删;
 - 库文件不进 git(data/ 已 gitignore),唯一备份=data/backup/ 每日快照(14 份轮换)。

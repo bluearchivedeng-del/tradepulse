@@ -110,7 +110,7 @@ runner 和 Codespace 网络畅通,不需要代理。
 |---|---|---|---|
 | `FAS_API_KEY` | 建议 | 本机 `patient/.env` 里 `FAS_API_KEY=` 后面那串 | 回退到公共 DEMO_KEY,限速很紧,日常增量勉强够,回填会失败 |
 | `DEEPSEEK_API_KEY` | 可选 | 诊断 AI 的 API key(现为智谱国际站 `api.z.ai`,默认 `glm-5.3-flash`) | 诊断档走 mock 模式 |
-| `TPA_CODE_API_KEY` | 可选 | 修复 AI(Code Agent)的 API key(同平台可填同一把 key,默认 `glm-5.3-flash`) | `repair.yml` 无法调用真模型改码 |
+| `TPA_CODE_API_KEY` | 可选 | 修复 AI(Code Agent)的 API key(同平台可填同一把 key,默认 `glm-5.3-flash`) | `daily.yml` 仅诊断、关闭强 bug 自动直修 |
 
 ### 1.3 提交并推送
 
@@ -179,7 +179,9 @@ git push
 | 诊断报告(逐事件 + 当日汇总 + 需关注) | 运行页 Artifacts → `reports-<日期>` | 30 天 |
 | 诊断汇总(不用下载) | 运行页底部 Summary | 跟随运行记录 |
 | 每一步的完整日志 | 运行页点开各步骤 | 跟随运行记录 |
-| 历史归档(库快照、控制台归档、诊断史) | 仓库 Releases →「snapshots」 | 快照与归档 30 天滚动;诊断史只留最新 |
+| 历史归档(库快照、控制台归档、诊断史+病历库) | 仓库 Releases →「snapshots」 | 快照与归档 30 天滚动;`incidents.db` 与 `casebook.md` 持久覆盖 |
+| 历史病历与修复方案本(`casebook.md`) | 仓库 Releases →「snapshots」 | 随运行持续累积覆盖(记录所有历史 bug、自愈证实与修复方案/diff) |
+| 强 bug 补丁(若有) | 运行页 Artifacts → `patches-<日期>` | 90 天(四闸全过已自动合入,未过则供人审) |
 | AI 调用输入输出留档(`llm-daily-*.md` / `llm-repair-*.md`) | 仓库 Releases →「snapshots」 | 同日覆盖,30 天滚动(无 AI 调用不上传;不含 API key) |
 
 Artifact 里的控制台不含 `data/ports_daily.csv`(约 89MB,页面不引用它)。

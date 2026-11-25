@@ -6,7 +6,7 @@
 
 **完全自含(2026-11-16 继任落地)**:被诊目标随迁本仓 `patient/` 子树
 (trade-pulse 的采集器 skills 全树 + tp 装载器 + config.json + 采集编排
-daily.sh/catchup.sh + 判例档案 docs),**每日采集职责亦由本仓接管**
+daily.sh + 判例档案 docs),**每日采集职责亦由本仓接管**
 (compose `collector` 服务,`make daily`);`../trade-pulse` 仓库删除后
 诊断与采集一切照常。patient 仍以 ro 挂载进 agent 容器(容器路径沿用
 `/srv/trade-pulse`,消费方代码零改动),agent 与被诊目标的边界、安全
@@ -18,7 +18,7 @@ daily.sh/catchup.sh + 判例档案 docs),**每日采集职责亦由本仓接管*
 
 ## 快速开始(容器内,主机零污染)
 
-常用入口已 Makefile 化(`make test / batch / agent-day / trace-up`),
+常用入口已 Makefile 化(`make test / batch / agent-day / agent-apply`),
 以下为等价的原始命令:
 
 ```bash
@@ -48,10 +48,8 @@ Codespace);③免代理环境(如 Codespace)`TPA_PROXY=` 置空(直连形态)。
 **glm5.3-journal**(决策日志回放——开发期"零 API 成本的真实模型"模式,见下)、
 **deepseek**(填 key 即启)。判例回放默认 auto:有决策日志的 fixture 走 journal。
 
-需代理的源(market/ukrbonds/newswatch)复现与探针经 **proxy-relay sidecar**:
-宿主机 Clash 只监听 127.0.0.1,bridge 容器够不着——sidecar 以 host 网络把
-`0.0.0.0:7898 → 127.0.0.1:7897`(`src/tools/proxy_relay.py`,纯标准库),
-容器内 `TPA_PROXY=http://host.docker.internal:7898`,不动 Clash 配置。
+默认直连形态(`TPA_PROXY=` 留空,适用于 Actions/Codespace 及海外网络);本地受限网络
+需代理访问 `ukrbonds`/`newswatch` 时,在 `.env` 配置可达的 `TPA_PROXY` / `TPA_DAILY_PROXY`。
 
 ## 一次诊断的完整流程(剧本 → 状态机的翻译)
 
@@ -92,9 +90,8 @@ daily.log [ERROR] portwatch ...
 | `src/evals/` | 判例回放 | fixture(附录 C 真实案例)+ runner 三类断言;需真实 trade-pulse 数据,留本地跑 |
 
 **配套文档**:[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)(**开发文档:逐文件
-代码导览——关键符号/依赖关系/坑,新人入门首选**)、[docs/STRUCTURE.md](docs/STRUCTURE.md)
-(结构手册:在册文件一行速查 + 运行时布局 + 阅读路径)、
-[docs/DESIGN.md](docs/DESIGN.md)(16 节设计决策)、[docs/PROGRESS.md](docs/PROGRESS.md)
+代码导览——关键符号/依赖关系/坑,新人入门首选**)、
+[docs/DESIGN.md](docs/DESIGN.md)(设计决策记录)、[docs/PROGRESS.md](docs/PROGRESS.md)
 (会话档案+项目判例库)。
 
 ## 双层编排:单事件图 与 supervisor 批
@@ -185,11 +182,12 @@ Artifact → 诊断汇总写进步骤摘要。诊断档紧跟采集档,因为它
 
 **持久层** = 滚动 Release「snapshots」([scripts/snapshot.sh](scripts/snapshot.sh)
 自动维护,勿手改):`db-YYYYMMDD.gz`(每日库快照,保留 30 天;最新一份含全部
-历史,逐日份供控制台〇节对比与回滚)、`incidents.db`(诊断史:当日去重/
-复发升级/经验记忆)、`console-YYYYMMDD.tar.gz`(控制台归档,不含页面未引用
-的 `ports_daily.csv`)、`llm-daily-YYYYMMDD.md` / `llm-repair-YYYYMMDD.md`
-(每次真实 AI 调用的完整输入输出 Markdown 记录,同日重跑覆盖、滚动保留 30 天,
-不含 API key;无 AI 调用则跳过上传)。
+历史,逐日份供控制台〇节对比与回滚)、`incidents.db`(诊断史 + 结构化历史病历库
+`casebook`/`repairs`:当日去重/自愈沉淀/经验记忆/冷却防循环)、`casebook.md`
+(人类可读历史病历与修复方案本,随运行持续累积)、`console-YYYYMMDD.tar.gz`
+(控制台归档,不含页面未引用的 `ports_daily.csv`)、`llm-daily-YYYYMMDD.md` /
+`llm-repair-YYYYMMDD.md`(每次真实 AI 调用的完整输入输出 Markdown 记录,同日重跑
+覆盖、滚动保留 30 天,不含 API key;无 AI 调用则跳过上传)。
 
 ```bash
 # 本机的 gh 访问 github.com 须带代理(直连不通;git push 走 SSH 不受影响)
@@ -212,7 +210,7 @@ secrets(`DEEPSEEK_API_KEY`/`TPA_CODE_API_KEY`/`FAS_API_KEY`)存在则同步进
 **需要配的 secrets**(Actions 与 Codespaces 是两套,各配一份):Actions 侧
 `FAS_API_KEY`(不配则回退 DEMO_KEY,仅够日常增量)、可选 `DEEPSEEK_API_KEY`
 (配了诊断档即用真模型 `glm-5.3-flash`;不配=mock 规则剧本)与 `TPA_CODE_API_KEY`
-(修复档 `repair.yml` 用);Codespaces 侧同名按需另配。
+(配了则在 `daily.yml` 诊断发现强 bug 时当场启动沙箱直修与四闸自动合入);Codespaces 侧同名按需另配。
 
 **启用步骤**:① 播种首个快照(已完成);② 提交并推送(已完成);
 ③ Actions 页手动 Run workflow 测试,逐项核对日志;④ 配好 secret 后恢复
@@ -233,12 +231,19 @@ Release 内已有更晚日期的快照,更早的本机快照不会被选中(此�
 加 Pages 部署步骤(控制台改为 URL 直看)、镜像可改推 GHCR(公开仓免费)、
 定时任务加 keepalive(公开仓 60 天无仓库活动会被自动停用)。
 
-## 经验记忆(最小形态)
+## 历史病历库(Casebook)与诊断后强 Bug 直修
 
-classify 的 payload 携带 `past_incidents`:同模块最近 3 次真实诊断的
-结论/分级/错误——"上次这个源怎么判的"成为分级上下文(反复瞬时=网络面,
-同假设复发=上次未根治)。评测回放不入库(record 防污染守卫),故 replay
-时该列表为空、金标准不受影响;记忆只在真实运维中生长。
+项目已把诊断、历史病历沉淀与强 bug 自动修复收口进同一条每日流水线(DESIGN §21):
+
+- **强 bug 分层触发**:400/404/301/解析异常等确定性破损且复现失败 → 当场启动沙箱
+  改码 + 四闸全自动(verify → 重叠窗对拍 → 补丁后三模式回放 → 每日限 1 提交,
+  任一不过降级 Artifact 人审);429/超时/5xx/连接波动等疑似瞬时故障 → 首次记入
+  `observing` 病历观察,次日无错且表新鲜则自动升级为 `transient_no_fix`(无需改码),
+  跨 ≥2 天仍持续复现或表超容忍窗才升级强 bug;
+- **历史病历越积越多、需修 bug 越来越少**:`scratch/incidents.db` 维护结构化
+  `casebook` 与 `repairs` 表,每次同步导出人类可读的 `casebook.md` 到 Release「snapshots」;
+  历史已证实的瞬时病历在表新鲜时零成本规则短路,全部历史病历与过往修码结果反哺
+  后续 `classify`/`propose`/`code_edit`。评测回放不入库(防污染守卫),金标准不受影响。
 
 ## 金标准对照(等 key 的最后一步)
 
@@ -249,30 +254,21 @@ token 实账,报告落 `scratch/reports/model-compare-*.md`;未配 key 明确
 
 ## 测试与 CI
 
-- `make unit`:pytest 单测层(104 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
+- `make unit`:pytest 单测层(123 例,<2s,纯逻辑不依赖 trade-pulse 挂载)
   ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
   受限编辑/事件防污染/日志腿名归一化;
 - `make eval`:判例回放(auto 模式 10 例,CI 环境跑不了——需要真实
   trade-pulse 数据,见 .github/workflows/ci.yml 的分工说明)。
 
-## 可观测性:Langfuse(agent 工作进度可视化)
+## 可观测性:AI 调用完整输入输出留档
 
-自托管 Langfuse v2,compose profile 隔离——不启用零开销:
-
-```bash
-docker compose --profile tracing up -d      # 启动(首次跑 271 个迁移约 2 分钟)
-# 浏览器 http://localhost:3000 注册账号 → 建 org/project →
-# Settings → API Keys → 拷贝两个 key 填入 .env:
-#   LANGFUSE_PUBLIC_KEY=pk-...  LANGFUSE_SECRET_KEY=sk-...
-# 之后任何运行(replay/batch/incident/apply)自动上报;未填 key = no-op
-```
-
-UI 里看什么:**Traces** 视图=每事件一条(六节点 span 时间线 + 每次 LLM 决策
-的 generation 含 token);**Sessions** 视图=批的聚合进度(`batch:*` 一批
-断源的全部事件);generation 的 input/output 就是决策 payload 与结论。
-选型注记:minio 全镜像源不可达 → v3+ 需对象存储不可行,锁 v2
-(postgres+clickhouse+redis,SDK 同锁 2.x);埋点见 `src/tracing.py`
-(三层降级:无 key no-op / 服务不可达静默 / 单点异常吞掉)。
+每次真实模型 API 调用(诊断 AI `classify`/`propose` 与修复 AI `code_edit`,含
+校验重试、推理过程 `reasoning_content`、HTTP 错误与超时失败)在公共调用引擎
+`src/llm/provider.py` 中自动落盘为人类可读的 Markdown:
+`scratch/llm-traces/llm-<tag>-YYYYMMDD.md`(`daily`/`repair`/`local` 按档分开,
+默认开启,`TPA_LLM_TRACE=0` 可关闭,绝不记录 API key)。Actions 运行后自动上传至
+Release「snapshots」(同日覆盖、30 天滚动清理)。原自托管 Langfuse 栈已于
+2026-11-25 随此方案定型退役。
 
 ## token 计量与成本
 
@@ -321,14 +317,12 @@ comexstat 停采误报(ingest 规则短路)、market 429(重试即过)、market 
 
 ## 路线图
 
-**项目已定型(2026-11-24 用户裁决)**:采集内容不再变动,仅采集与修复现有
-8 源。**修复层经 Actions 上线(2026-11-24 晚两裁:上 CI→四闸全自动,repair.yml)**:
-fixture/latest 驱动 诊断→方案→code agent 沙箱改码→patch;四闸
-(verify+重叠窗对拍+补丁后回放+每日限额)全过 → [auto-repair] 提交自动
-应用,任一不过降级 Artifact 人审,人保留终审与回滚(回归门不变;对拍闸
-即"修复不得改变历史日期读数"的自动化抽查)。不规划的是 v1.5 的 interrupt 交互人审门与 v2 可审计 RSI
-(原设计记录见 DESIGN §9 修订)。运维剧本已随定型精简(新源接入/退役/
-端点攻坚三技能删除,git 历史可考)。
+**项目已定型(2026-11-24/25 用户裁决)**:采集内容不再变动,仅采集、诊断与自愈现有
+8 源。**每日自愈一体化(`daily.yml`,原独立 `repair.yml` 已并入移除)**:
+采集 → 诊断 → 病历自愈沉淀 → 强 bug 分层直修(四闸全自动:verify+重叠窗对拍+
+补丁后三模式回放+每日限额,全过经 `[auto-repair]` 自动应用,任一不过降级 Artifact
+人审,人保留终审与 `git revert` 回滚)。不规划的是 v1.5 的 interrupt 交互人审门与
+v2 可审计 RSI(原设计记录见 DESIGN §9/§21)。运维剧本已随定型精简。
 
 ## 面试叙事(为什么这个项目不是玩具)
 
