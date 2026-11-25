@@ -187,7 +187,9 @@ Artifact → 诊断汇总写进步骤摘要。诊断档紧跟采集档,因为它
 自动维护,勿手改):`db-YYYYMMDD.gz`(每日库快照,保留 30 天;最新一份含全部
 历史,逐日份供控制台〇节对比与回滚)、`incidents.db`(诊断史:当日去重/
 复发升级/经验记忆)、`console-YYYYMMDD.tar.gz`(控制台归档,不含页面未引用
-的 `ports_daily.csv`)。
+的 `ports_daily.csv`)、`llm-daily-YYYYMMDD.md` / `llm-repair-YYYYMMDD.md`
+(每次真实 AI 调用的完整输入输出 Markdown 记录,同日重跑覆盖、滚动保留 30 天,
+不含 API key;无 AI 调用则跳过上传)。
 
 ```bash
 # 本机的 gh 访问 github.com 须带代理(直连不通;git push 走 SSH 不受影响)
@@ -208,9 +210,9 @@ secrets(`DEEPSEEK_API_KEY`/`TPA_CODE_API_KEY`/`FAS_API_KEY`)存在则同步进
 端口 8642 已配置转发。
 
 **需要配的 secrets**(Actions 与 Codespaces 是两套,各配一份):Actions 侧
-`FAS_API_KEY`(不配则回退 DEMO_KEY,仅够日常增量),可选 `DEEPSEEK_API_KEY`
-(配了诊断档即用真模型;不配=mock 规则剧本,与本机不填 key 时一致);
-Codespaces 侧同名另配,可再加 `TPA_CODE_API_KEY`。
+`FAS_API_KEY`(不配则回退 DEMO_KEY,仅够日常增量)、可选 `DEEPSEEK_API_KEY`
+(配了诊断档即用真模型 `glm-5.3-flash`;不配=mock 规则剧本)与 `TPA_CODE_API_KEY`
+(修复档 `repair.yml` 用);Codespaces 侧同名按需另配。
 
 **启用步骤**:① 播种首个快照(已完成);② 提交并推送(已完成);
 ③ Actions 页手动 Run workflow 测试,逐项核对日志;④ 配好 secret 后恢复
@@ -226,9 +228,10 @@ Release 内已有更晚日期的快照,更早的本机快照不会被选中(此�
 页删掉更晚的 `db-*` 资产)。同理,**首个快照要在推送 workflow 之前播种**,
 否则首轮会从空库起跑并存下一份近乎空的快照。
 
-**开源当天要做的**(私有试点期不适用):仓库转公开后加 Pages 部署步骤
-(控制台改为 URL 直看)、镜像可改推 GHCR(公开仓免费)、定时任务加 keepalive
-(公开仓 60 天无仓库活动会被自动停用)。
+**开源当天要做的**(私有试点期不适用,详单见 [docs/GITHUB-DAILY-TODO.md](docs/GITHUB-DAILY-TODO.md)):
+补 `LICENSE` 协议文件、复核 `TPA_LLM_TRACE` 是否对外公开 Release 里的 prompt 留档、
+加 Pages 部署步骤(控制台改为 URL 直看)、镜像可改推 GHCR(公开仓免费)、
+定时任务加 keepalive(公开仓 60 天无仓库活动会被自动停用)。
 
 ## 经验记忆(最小形态)
 
@@ -246,7 +249,7 @@ token 实账,报告落 `scratch/reports/model-compare-*.md`;未配 key 明确
 
 ## 测试与 CI
 
-- `make unit`:pytest 单测层(67 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
+- `make unit`:pytest 单测层(104 例,<1s,纯逻辑不依赖 trade-pulse 挂载)
   ——覆盖红线 veto/分级规则表/决策校验/journal 队列/replay 分支/关联规则/
   受限编辑/事件防污染/日志腿名归一化;
 - `make eval`:判例回放(auto 模式 10 例,CI 环境跑不了——需要真实

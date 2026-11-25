@@ -86,6 +86,23 @@ def reports_dir() -> Path:
     return SCRATCH / "reports" if REPORTS == _DEFAULT_REPORTS else REPORTS
 
 
+def llm_traces_dir() -> Path:
+    """AI 调用完整输入输出 Markdown 记录目录(随 SCRATCH 动态解析,便于单测隔离)。"""
+    return SCRATCH / "llm-traces"
+
+
+def llm_trace_enabled() -> bool:
+    """是否将每次真实 API 调用的完整输入输出落盘 Markdown(默认开启;TPA_LLM_TRACE=0/off 关闭)。"""
+    return _clean_env("TPA_LLM_TRACE", "1").lower() not in ("0", "false", "off", "no")
+
+
+def llm_trace_tag(default: str = "local") -> str:
+    """当前运行的 trace 分类标签(daily/repair/local),决定文件名 llm-<tag>-YYYYMMDD.md。"""
+    raw = _clean_env("TPA_LLM_TRACE_TAG", "") or default
+    clean = "".join(c for c in raw.lower() if c.isalnum() or c in "-_")
+    return clean or "local"
+
+
 # —— 被诊目标路径(函数而非常量:单测 monkeypatch TP_ROOT 时随之生效)——
 def live_db() -> Path:
     """生产库(容器内只读挂载)。"""

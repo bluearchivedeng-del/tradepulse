@@ -126,7 +126,9 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`HOSTS`/`NEED_PROXY`
     单一构造点(**函数而非常量**:单测 monkeypatch TP_ROOT 时随之生效)。
   - `SCRATCH` / `REPORTS`——运行时产物根(`TPA_SCRATCH`,容器 `/work/scratch`);
     `reports_dir()` 动态解析报告目录(REPORTS 未被显式改写则跟 SCRATCH 走,
-    单测 monkeypatch SCRATCH 时报告跟走;全部报告写盘方统一经它)。
+    单测 monkeypatch SCRATCH 时报告跟走;全部报告写盘方统一经它);
+    `llm_traces_dir()` / `llm_trace_enabled()` / `llm_trace_tag()` 动态解析
+    AI 调用输入输出 Markdown 目录与开关/分档标签(`TPA_LLM_TRACE`/`TPA_LLM_TRACE_TAG`)。
   - `API_KEY/BASE_URL/MODEL`——DeepSeek 三件套;`mode()` 有 key→deepseek 无→mock,
     这是"模型工厂"选择的唯一依据。
   - `PROXY` + `NEED_PROXY`——代理地址与需代理模块集 `{newswatch, market, ukrbonds}`
@@ -206,9 +208,12 @@ tables(表→最大容忍天数)。派生视图 `ENDPOINTS`/`HOSTS`/`NEED_PROXY`
   压扁**),列表/字典在标签内 JSON 保形;mock/journal 不渲染 prompt,
   仅真模型调用受影响(回放门槛零波及)。
 - `call_openai_json(...)`——OpenAI 兼容 JSON 决策公共引擎(DeepSeekLLM 与
-  CodeAPILLM 共用):HTTP/网络异常指数退避重试、逐响应累计 usage(**含校验
-  失败的重试轮**)、校验失败把上轮输出+错误原因追加回对话自愈重试
-  (Self-Correction),连续 max_retries 次不合法抛 RuntimeError。
+  CodeAPILLM 共用):HTTP/网络异常指数退避重试(`ReadTimeout` 即放弃不重发)、
+  逐响应累计 usage(**含校验失败的重试轮**)、校验失败把上轮输出+错误原因追加回对话
+  自愈重试(Self-Correction),连续 max_retries 次不合法抛 RuntimeError;
+  `finally` 中经 `_write_llm_trace()` 线程安全地将完整输入输出(含推理过程、
+  重试与超时失败,不含 key)落盘 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md`
+  (反引号围栏自适应,落盘异常静默隔离,DESIGN §20)。
 
 #### `src/llm/graph_state_enums.py`(17 行)——枚举单一事实源
 `HYPOTHESES`(T_transient/A_endpoint/B_config/C_parser/D_spa/E_dead/unknown,
@@ -564,10 +569,12 @@ docker/requirements.txt)。**判例回放不在此层**——它要真实 patien
   发布步 `if: always()`(诊断档失败也保住当天的库)。secret:`FAS_API_KEY`
   与可选的 `DEEPSEEK_API_KEY`(配了即写进 `.env`,诊断档转真模型;不配=mock)。
   操作手册见 [GITHUB-RUNBOOK.md](GITHUB-RUNBOOK.md)。
-- **`scripts/snapshot.sh`**——快照存取,四个子命令:`restore [--force]`
+- **`scripts/snapshot.sh`**——快照存取,五个子命令:`restore [--force]`
   (最新 db-*.gz → backup/ 并解压为生产库,incidents.db → scratch/;已有库
-  拒绝覆盖)/`publish`(当日 db + incidents.db + 控制台归档 → Release,清理
-  超龄资产)/`publish-db`(只传库:本机播种,或以本机血缘对齐 CI)/
+  拒绝覆盖)/`publish`(当日 db + incidents.db + 控制台归档 + `llm-daily-*.md`
+  → Release,清理超龄资产)/`publish-db`(只传库:本机播种,或以本机血缘对齐 CI)/
+  `publish-trace [tag]`(独立上传 `scratch/llm-traces/llm-<tag>-*.md`,供
+  `repair.yml` 上传 `llm-repair-YYYYMMDD.md`,同日 `--clobber` 覆盖)/
   `stage-console <目录>`(归档包与 Artifact 共用同一份文件清单,排除页面
   未引用的 ports_daily.csv)。依赖 gh + GNU date;鉴权 GH_TOKEN 或 gh 登录态。
 - **`.devcontainer/devcontainer.json` + `bootstrap.sh`**——Codespace 开发
@@ -696,6 +703,7 @@ docker compose run --rm agent python3 -m src.cli <子命令>  # 任意原始入�
 |---|---|---|
 | incidents.db | 运维史(记忆/复发/审计底座) | **长期保留** |
 | reports/ | 诊断报告(仅真实事件)+ daily 汇总 + ATTENTION + model-compare | 长期(审计链) |
+| llm-traces/ | AI 调用完整输入输出 Markdown(`llm-daily-YYYYMMDD.md` / `llm-repair-YYYYMMDD.md`,不含 key) | 同步上传 Release(30 天滚动) |
 | patches/ | code agent patch | 至人审应用 |
 | logs/ | agent-day.log(`make agent-day` 控制台留档,2026-11-24 起);agent-cron.log(挂起的 crontab 路径) | 长期(验"部署≠跑了") |
 | snap-*.db / ws-* | 快照库/工作区(各自动留最近 10 份;adapter 已内存直传,不再落脚本文件) | 可再生 |

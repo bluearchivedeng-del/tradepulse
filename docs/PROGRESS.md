@@ -1,5 +1,57 @@
 # tp-agent 进度档案(每会话结束前更新)
 
+## 2026-11-25(三) · 一轮:daily 实跑全绿(2m53s) + AI 调用完整输入输出 Markdown 留档并分档传 Release
+
+- **Actions `daily` 实跑(Run `#45572260829`,手动触发)**:全绿成功,总耗时 **2m53s**
+  (昨日 12m49s → 2m53s:镜像走 gha 缓存 + 7 组并行采集 + `FAS_API_KEY` 生效 +
+  全源健康)。7 组全通无断源(portwatch 499/429 已自愈,exportsales 走个人 key
+  写入 353 行);诊断档 `断源 0 | 哨兵 0 | token 0`(无 AI 调用);快照与控制台已上传
+  Release「snapshots」(`db-20261125.gz` / `incidents.db` / `console-20261125.tar.gz`)。
+  *(注:Codespace 内置 `GITHUB_TOKEN` 仅具备 `actions:read` 权限,触发 `workflow_dispatch`
+  报 HTTP 403,需网页手动触发或另行 `gh auth login`。)*
+- **AI 调用完整输入输出留档(用户裁决"偏好人看的 md,然后分开放",DESIGN §20)**:
+  - `src/config.py`:新增 `llm_traces_dir()` / `llm_trace_enabled()`(`TPA_LLM_TRACE`,
+    默认开启)/ `llm_trace_tag()`(`TPA_LLM_TRACE_TAG`,默认 `local`);
+  - `src/llm/provider.py`:在公共引擎 `call_openai_json()` 的 `finally` 中线程安全
+    落盘 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md`——一次覆盖诊断 AI(`classify`/
+    `propose`)与修复 AI(`code_edit`),完整记录 `system_prompt`、XML `user_content`、
+    逐次尝试回复(含 `reasoning_content` 推理过程、校验重试与自愈反馈、HTTP 错误体、
+    `ReadTimeout` 失败)、耗时与 token;反引号围栏按正文自适应(防 `SKILL.md` 内嵌
+    ```` ``` ```` 破版);绝不落盘 API key 与请求头;落盘异常静默吞掉不拖垮主链路;
+  - `src/cli.py`:`agent-day` / `apply` 在未显式配置标签时默认设 `daily` / `repair`,
+    本地与 CI 分档命名一致;
+  - `scripts/snapshot.sh`:新增 `publish-trace [tag]` 子命令与 `upload_traces()`,
+    `publish` 自动附带上传 `llm-daily-*.md`(同日 `--clobber` 覆盖,无调用静默跳过),
+    `prune` 30 天滚动清理同步覆盖 `llm-<tag>-YYYYMMDD.md`;
+  - `.github/workflows/daily.yml` 与 `repair.yml`:分别写入 `TPA_LLM_TRACE_TAG=daily`
+    / `repair`,步骤摘要标注 Release 文件名;`repair.yml` 增加 `if: always()` 上传步
+    `snapshot.sh publish-trace repair`(即便 `code_edit` 超时失败也能在 Release 看到
+    实际发出的完整 prompt 与载荷规模);`.env.example` 与 README/DESIGN/DEVELOPMENT 同步;
+- **验证**:新增 `tests/test_llm_trace.py` 7 例(围栏自适应/完整内容与零密钥泄漏/
+  校验重试/ReadTimeout 失败留档且不重发/daily 与 repair 分文件/开关关闭/落盘异常隔离);
+  `make test` unit **104** + 回放 auto **10/10** + `make eval-mock` **10/10** 全绿;
+  `bash -n scripts/snapshot.sh` + 桩测试验证 `publish`/`publish-trace`/`prune` 三路径全过;
+  `scratch/llm-traces/` 未被评测污染;
+- **诊断 AI 统一改用 `glm-5.3-flash`(用户裁决)**:`.env.example`、`daily.yml` 与本机
+  Codespace `.env` 均将 `TPA_MODEL` 切为 `glm-5.3-flash`(与 `repair.yml` /
+  `TPA_CODE_MODEL` 对齐,端点 `https://api.z.ai/api/paas/v4`;需要用 `glm-5.3` 做
+  金标准对照时临时改 `.env` 即可);
+- **开源前全仓体检与收口(用户令"检查并把所有细节修复好,未来会开源")**:
+  - **Workflows**:①`ci.yml` 限 `push.branches: [main]`(防 `snapshots` tag 误触发)、
+    对 `docs/**` / 根文档加 `paths-ignore`(刻意保留 `patient/skills/**/*.md` 供单测)、
+    补 `permissions: contents: read` 与 `concurrency` 取消过时 run;②`daily.yml` 补
+    fork 守卫(`if: github.event_name != 'schedule' || github.repository == ...`,
+    `schedule` 仍按约定保持注释);③`repair.yml` 修复 `apply` 合法返回 0 但无补丁
+    (无 needs_human / 已自愈 / code agent 合法拒绝)时 `ls *.patch` 在 `set -eu` 下
+    崩溃误红的 bug;
+  - **隐私脱敏与安全**:移除 `patient/docs/README.md` 末尾个人 Tailscale 主机名/IP
+    与远程桌面段落;脱敏 `docs/PROGRESS.md` 中运营商 IP 前缀与个人工作区名;加固
+    `.gitignore`(补 `.env.*` / `*.db` / `*.sqlite*` / `*.key` / `*.pem` / `.DS_Store`);
+    新增标准 `SECURITY.md`;扫描 131 个跟踪文件与 git 历史确认零 API key 泄漏;
+  - **文档同步**:更新 `AGENTS.md` / `README.md` 单测计数(→104 例),刷新
+    `docs/GITHUB-RUNBOOK.md` 与 `docs/GITHUB-DAILY-TODO.md` 为现态与开源切换清单
+    (注:`LICENSE` 需用户拍板协议类型后再补;git 历史旧 commit 留痕已如实提醒)。
+
 ## 2026-11-24(二) · 十五轮:四闸全自动落地 + 端点/超时排查收敛 + 账单事故(会话收尾)
 
 - **四闸全自动(用户裁决,承接"重叠窗验证数据正确性"的确认)**:
@@ -300,7 +352,7 @@
     (**仍含待用户动作**:手动首跑验证/配 secret/恢复定时——测试期清单
     未过完,且可能有并行会话在写,不动)、patient 两份判例档案(修复
     的知识库)、catchup.sh(挂起的 crontab 回退路径的组成部分);
-  - 求职物料:README「面试叙事」节保留(workspace 名即 betterJob);
+  - 架构叙事:README「面试叙事」节保留;
 - **两个更大的删减候选,未动待裁**:`src/codeagent/`(受审写子系统,
   仅本地 `cli apply` 可触发,CI 每日档不产 patch——定型后大概率不再跑,
   但它是修复执行机制与项目核心卖点,删则牵动 tests/journal/DESIGN §15/
@@ -419,7 +471,7 @@
   - **429 归因实测(用户质疑"是否请求了历史数据导致请求过多")**:与本机
     请求量及出口 IP 均无关——17:25:14 静默 6.5 分钟后仅发 2 个请求(元数据
     +查询)仍 429(7983 单位);17:26:24 经代理仅发 1 个请求仍 429(9133),
-    两条路径出口已核不同(直连 CN 120.229.x.x / 代理 KR 168.110.x.x)。读数
+    两条路径出口已核不同(直连 CN 出口 / 代理 KR 出口,两路径出口 IP 不同)。读数
     逐次不同(8080/7983/9133)=上游该图层的配额计数在被他人占满。先例:
     11-07 采集档同一 429 文案(6328–6539),海峡/港口/静态/tradenow 四样
     全中,无人为重试。**更正**:采集器只上抛末次错误,重试前 7 次的错误码

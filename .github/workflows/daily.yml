@@ -26,6 +26,9 @@ concurrency:
 
 jobs:
   daily:
+    # 开源防误跑守卫:定时任务仅在主仓执行,避免 fork 仓库意外触发报错;
+    # fork 仓库仍可随时手动 workflow_dispatch 测试。
+    if: github.event_name != 'schedule' || github.repository == 'bluearchivedeng-del/trade-pulge-agent'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -61,9 +64,14 @@ jobs:
         run: |
           # 未配 secret = 空值:诊断档走 mock 模式(规则剧本),采集器回退 DEMO_KEY
           # (src-esr collector._resolve_key)。密钥只经 printf %s 落盘,不进 sed、不进日志。
-          grep -v '^DEEPSEEK_API_KEY=' .env.example \
+          # 诊断与修复全线默认 glm-5.3-flash(2026-11-25 用户裁决)
+          grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
+                  -e '^TPA_LLM_TRACE_TAG=' .env.example \
             | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env      # CI 直连形态(无 Clash)
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
+          printf 'TPA_BASE_URL=%s\n' 'https://api.z.ai/api/paas/v4' >> .env
+          printf 'TPA_MODEL=%s\n' 'glm-5.3-flash' >> .env
+          printf 'TPA_LLM_TRACE_TAG=daily\n' >> .env
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" > patient/.env
           chmod 600 .env patient/.env
 
@@ -141,4 +149,7 @@ jobs:
                 echo
               fi
             done
+            if [ -s "scratch/llm-traces/llm-daily-$STAMP.md" ]; then
+              echo "- **AI 调用输入输出记录**: 已上传至 Release「snapshots」 → \`llm-daily-$STAMP.md\`(同日重跑覆盖)"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

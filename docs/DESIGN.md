@@ -411,3 +411,23 @@ getMacDATA 有 Referer 防盗链(勿用)。
 backup/retire-fro-*.tar.gz 含复活公式;grain_daily.FRO 2,521 行清出,清前快照
 db-purge-20261122-*.gz;grain_daily 现空表留壳);判例 bdry-429/bdry-403 转
 retired-noise 形态(同 comexstat 先例,journal 随删)。
+
+## §20 AI 调用完整输入输出 Markdown 留档(2026-11-25,用户裁决)
+
+**决策**:在公共真模型调用引擎 `provider.call_openai_json()` 收口,每次真实 API
+调用(诊断 AI 的 `classify`/`propose` 与修复 AI 的 `code_edit`,含校验重试、
+HTTP 错误与 `ReadTimeout` 失败)在 `finally` 中把完整 `system_prompt`、XML 渲染
+后的 `user_content`、逐次尝试的模型输出(含推理模型 `reasoning_content`)、耗时与
+token 落盘为人类可读的 Markdown(`scratch/llm-traces/llm-<tag>-YYYYMMDD.md`,
+默认开启,`TPA_LLM_TRACE=0` 可关)。`daily` 与 `repair` 按标签分文件
+(`llm-daily-YYYYMMDD.md` / `llm-repair-YYYYMMDD.md`),经 `scripts/snapshot.sh`
+上传至滚动 Release「snapshots」(同日重跑 `--clobber` 覆盖,30 天滚动清理)。
+**理由**:①开发期需要核对实际发给模型的 prompt 全文与回复(Langfuse 在 CI 上
+不启用且默认 2400 字截断);②在 `call_openai_json` 一处收口即可覆盖双 AI 与
+所有异常/超时路径(尤其方便排查 `code_edit` 300s 超时的载荷规模),mock/journal
+离线回放不触及此路径,零污染;③按 `daily`/`repair` 分开存放避免同日互踩,
+Markdown 代码围栏按正文反引号最大长度动态升级(防 `SKILL.md` 内嵌 ```` ``` ````
+破坏排版)。
+**边界**:①绝不落盘 API key 与 `Authorization` 请求头;②落盘异常吞掉,观测失败
+绝不拖垮主链路;③无 AI 调用的轮次不生成空文件、跳过上传;④开源转公开仓前须
+复核 Release 内是否保留开发期 trace 资产。

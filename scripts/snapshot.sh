@@ -3,10 +3,12 @@
 # 用户裁决"定时权移交 GitHub Actions"的配套;workflow 见 .github/workflows/daily.yml)。
 #   restore [--force]    最新 db-YYYYMMDD.gz → patient/data/backup/ 并解压为生产库;
 #                        incidents.db → scratch/(当日去重/复发升级/经验记忆都读它)
-#   publish              当日 db-YYYYMMDD.gz + incidents.db + 控制台归档 → 滚动
+#   publish              当日 db-YYYYMMDD.gz + incidents.db + 控制台归档 + AI 调用记录 → 滚动
 #                        Release「snapshots」(Actions 每日档用;同日重跑覆盖;超龄清理)
 #   publish-db           只上传当日 db-YYYYMMDD.gz:本机首次播种,或本机与 CI 各跑过
 #                        daily 后以本机血缘对齐
+#   publish-trace [tag]  上传 scratch/llm-traces/llm-<tag>-YYYYMMDD.md 到 Release「snapshots」
+#                        (Actions 修复档/独立上传用;同日重跑覆盖;无调用则静默跳过)
 #   stage-console <目录> 控制台拷到 <目录>(与归档包同一份文件清单,供 Artifact 上传)
 # 依赖 gh + gzip + GNU date(runner 与 Codespace 自带;本机仅播种/对齐/拉取时需要,
 # 须先 gh auth login;开发机网络下 gh 访问 github.com 须带代理,如
@@ -22,6 +24,7 @@ BACKUP_DIR="$DB_DIR/backup"
 DB_FILE="$DB_DIR/trade_pulse.db"
 CONSOLE_DIR="patient/reality_console"
 INCIDENTS_DB="scratch/incidents.db"
+LLM_TRACE_DIR="scratch/llm-traces"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-30}"
 CONSOLE_MEMBERS=(index.html charts data)
 # ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
@@ -34,7 +37,7 @@ die() {
 }
 
 usage() {
-  echo "用法: scripts/snapshot.sh restore [--force] | publish | publish-db | stage-console <目录>" >&2
+  echo "用法: scripts/snapshot.sh restore [--force] | publish | publish-db | publish-trace [tag] | stage-console <目录>" >&2
   exit 2
 }
 
@@ -51,8 +54,8 @@ ensure_release() {
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(滚动)" \
     --notes "tp-agent 持久层,由 scripts/snapshot.sh 自动维护,勿手改:每日数据库快照 \
-db-YYYYMMDD.gz、诊断史 incidents.db、控制台归档 console-YYYYMMDD.tar.gz。db-/console- 资产滚动保留 \
-${RETENTION_DAYS} 天(最新一份库含全部历史,逐日份仅用于对比基线与回滚)。"
+db-YYYYMMDD.gz、诊断史 incidents.db、控制台归档 console-YYYYMMDD.tar.gz、AI 调用输入输出 \
+llm-<阶段>-YYYYMMDD.md。按日资产滚动保留 ${RETENTION_DAYS} 天(同日重跑自动覆盖;最新一份库含全部历史,逐日份仅用于对比基线与回滚)。"
 }
 
 # backup/ 内最新的每日快照 db-YYYYMMDD.gz(文件名日期=容器内 UTC 日期,字典序即
@@ -140,8 +143,8 @@ prune() {
   list="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" \
     --jq '.assets[] | "\(.id) \(.name) \(.created_at)"')"
   while read -r id name created; do
-    # 只清理带日期的快照/归档;incidents.db 等非日期资产不动
-    if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz)$'; then
+    # 只清理带日期的快照/归档/AI 调用记录;incidents.db 等非日期资产不动
+    if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz|llm-[a-z0-9_-]+-[0-9]{8}\.md)$'; then
       continue
     fi
     if [ "$(date -ud "$created" +%s)" -lt "$cutoff" ]; then
@@ -151,8 +154,38 @@ prune() {
   done <<< "$list"
 }
 
+upload_traces() {
+  local tag="${1:-}" pattern files=() f
+  if [ -n "$tag" ]; then
+    pattern="llm-${tag}-*.md"
+  else
+    pattern="llm-*.md"
+  fi
+  if [ -d "$LLM_TRACE_DIR" ]; then
+    while IFS= read -r f; do
+      [ -s "$f" ] && files+=("$f")
+    done < <(find "$LLM_TRACE_DIR" -maxdepth 1 -type f -name "$pattern" | sort)
+  fi
+  if [ "${#files[@]}" -eq 0 ]; then
+    echo "[snapshot] 本轮无 AI 调用记录($LLM_TRACE_DIR/$pattern),跳过上传"
+    return 0
+  fi
+  ensure_release
+  for f in "${files[@]}"; do
+    gh release upload "$RELEASE_TAG" "$f" --clobber
+    echo "[snapshot] 已上传 $(basename "$f") → Release「$RELEASE_TAG」(AI 调用输入输出)"
+  done
+}
+
 publish_db() {
   upload_db
+}
+
+publish_trace() {
+  upload_traces "${1:-}"
+  if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
+    prune
+  fi
 }
 
 publish() {
@@ -172,6 +205,7 @@ publish() {
     gh release upload "$RELEASE_TAG" "$TMP_CLEANUP/console-$stamp.tar.gz" --clobber
     echo "[snapshot] 已上传 console-$stamp.tar.gz(控制台归档)"
   fi
+  upload_traces daily
   prune
 }
 
@@ -179,6 +213,7 @@ case "${1:-}" in
   restore)          shift; restore "$@" ;;
   publish)          publish ;;
   publish-db)       publish_db ;;
+  publish-trace)    shift; publish_trace "$@" ;;
   stage-console)    shift; stage_console "${1:-}" ;;
   *)                usage ;;
 esac

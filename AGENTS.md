@@ -26,7 +26,7 @@ DESIGN §17)——采集与诊断都手动触发:
 cd tp-agent
 make build          # 改依赖/代码入镜像时
 make check          # 环境自检(新人上手第一命令:挂载/数据库/代理/模型)
-make test           # 收尾门槛:unit 67 例 + 判例回放 10 例
+make test           # 收尾门槛:unit 104 例 + 判例回放 10 例
 make daily          # 采集档(九腿采集+代理补跑+控制台+备份;定时恢复后=cron 10:30)
 make batch          # live 并行批(daily.log 断源)
 make agent-day     # 诊断档(扫描断源+批诊断+汇总;定时恢复后=cron 11:30)
@@ -76,6 +76,6 @@ GitHub 上运行」与 `docs/GITHUB-DAILY-TODO.md`。
 
 ## 会话收尾规则
 
-1. `make test`(unit 67 例 + 判例回放 10 例)全绿;
+1. `make test`(unit 104 例 + 判例回放 10 例)全绿;
 2. 更新 `docs/PROGRESS.md`;
 3. 提醒用户 commit(代理不主动提交)。

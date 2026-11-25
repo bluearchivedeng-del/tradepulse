@@ -499,7 +499,3 @@ python3 skills/tp-console/reality_console.py  # 生成唯一产物(内部自带�
 - **2026-11-03 断链修复**:crontab 未装 → 手动全流程补采+装 crontab(30 10 * * * daily.sh >> data/logs/daily.log);恢复 FGIS 10-29/乌债 11-02/psd_vintage 第二份快照(修订表上线)/哨兵 7 条。
 - **2026-11-02 大扫除(两轮)**:周报 md 废除、产物层删 ~1000 行周报引擎+64 图+专题页;采集层 20→6 采集器、config 34→10 键;验收=基线 HTML 逐字节 diff。
 - **周报退役沿革**:原七章周报按 2026-10-30 起裁决陆续裁撤,内容由控制台各节承载;全部指标生成时现算不落库。
-
-### 远程接入判例(2026-10-30 配置)
-
-①Tailscale+SSH:节点 taufikpc(100.83.251.87),Tailscale SSH 免密;②zcode 无法在 SSH 终端运行(GUI 无 DISPLAY),远程用 zcode 只能 RDP;③GNOME RDP 已启用(3389/自签);④VS Code Remote-SSH:公司网挡微软 CDN 时手装 ~/.vscode-server/bin/<commit>/ 绕过;⑤微信桥接在外可联系桌面会话;⑥插电不休眠已设。

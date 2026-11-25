@@ -13,6 +13,7 @@
   apply               code agent:沙箱改码+验证+patch(仅容器内)
 """
 import argparse
+import os
 import socket
 import sqlite3
 import sys
@@ -152,10 +153,17 @@ def cmd_batch(args):
     return _run_batch(incidents)
 
 
+def _default_trace_tag(tag: str) -> None:
+    """未显式设 TPA_LLM_TRACE_TAG 时按子命令分档(daily/repair),本地与 CI 命名一致。"""
+    if not os.environ.get("TPA_LLM_TRACE_TAG", "").split("#", 1)[0].strip():
+        os.environ["TPA_LLM_TRACE_TAG"] = tag
+
+
 def cmd_agent_day(_args):
     """日常档(cron 入口):扫描+哨兵→批诊断→汇总落盘→需要人关注时写 ATTENTION。
 
     部署≠跑了判例(trade-pulse 附录 C):首行打「开始」标记,cron 日志次日可验。"""
+    _default_trace_tag("daily")
     from .tools import freshness as fw
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tp-agent 日常档开始")
     today_str = time.strftime("%Y-%m-%d")
@@ -299,6 +307,7 @@ def _invoke_single_graph(incident: dict, *, session_id: str, thread_prefix: str,
 
 
 def cmd_apply(args):
+    _default_trace_tag("repair")
     from .codeagent import run_code_agent
     if args.latest:
         # 真事件模式(2026-11-24 用户裁决"要加上"):从诊断史挑最新 needs_human,
