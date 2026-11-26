@@ -1,5 +1,5 @@
 # 核心依赖：LangGraph 编排 + httpx 直连 OpenAI 兼容模型接口
 langgraph>=0.2,<0.4
-httpx>=0.27
+httpx>=0.28.1
 python-dotenv>=1.0
 pytest>=8
