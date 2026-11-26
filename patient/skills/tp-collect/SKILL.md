@@ -1,84 +1,69 @@
 ---
 name: tp-collect
-description: trade-pulse 数据采集与断源修复。当 CI/collect 报"采集失败"、main.py status 显示某表新鲜度停滞、数据源 URL 或页面格式变更、WASDE 发布后月度采集、或需要为某个 tp/ 采集器修码时使用。流程:status/日志定位断源 → 单跑采集器复现 → 修复阶梯(端点→config→解析→端点重发现→镜像或盲区)→ 单跑验证+控制台 diff 验收。判例在各采集器 docstring(速查表见本目录 collectors.md);红线:东财全线禁用、不绕反爬、psd_vintage 勿断、config 禁 checkout 类命令。
+description: trade-pulse 数据采集与断源排障指南。当采集任务报错、main.py status 显示某表新鲜度停滞、上游数据源 URL 或页面结构变更时使用。流程：定位断源 → 单跑复现 → 按修复阶梯（A 端点 / B 配置 / C 解析 / D 端点重发现 / E 镜像或盲区）处置 → 验证闭环。速查表见同目录 collectors.md。
 ---
 
-# tp-collect:数据采集与断源修复
+# tp-collect：数据采集与断源排障
 
-8 个采集器,代码在各源技能内(`skills/src-*/collector.py`,2026-11-07 用户裁决「代码随技能存放」;经 `tp/` 装载器以 `tp.<名>` 访问)→ SQLite(data/trade_pulse.db)→ 控制台。
-market(Yahoo FRO 运价腿,§一 消费)与 newswatch 本机必须代理;
-采集器是独立故障单元:单源故障由 `main.py _safe` 隔离,不拖垮整次 collect——
-所以修复永远是"定位一个源技能、修一个技能、验一个技能",不做全量重写。
-**自升级闭环**:断源 → 定位 src-* 技能 → 单跑复现 → 读该技能 collector.py 顶部 docstring(端点/解析/判例)→ **就地改 collector.py** → 复跑验证——修码即修技能。
-停采源复活 = git 恢复 src-* 技能文件夹 + `tp/__init__.py` _SOURCES 行 + main.py 接线 + config 键 + db SCHEMA。
+系统包含 8 个独立数据源技能（`skills/src-*/collector.py`，经 `tp/` 装载器按 `tp.<装载名>` 调用）。日常采集由 `main.py _safe` 实施单源故障隔离，排障与修复始终以单个源技能为最小单元推进。
 
-## 三条原则(先读)
+## 核心原则
 
-1. **判例在 docstring。** 修哪个采集器,先读它头顶的模块注释——端点结构、解析坑、
-   回退链、历史判例都在那里(例:esr 的 429 退避与断点判例、portwatch 的翻页分块)。
-   本技能不重复这些细节,`collectors.md` 只做模块→端点→落表的定位。
-2. **修复阶梯从轻到重,命中即停;改完必须单跑验证**,禁止"改完就走"。
-3. **红线不可越**(文末速查);越线方案(绕反爬/引回东财)直接否决,换镜像或声明盲区。
+1. **优先读取源技能规格**：修改某采集器前，先阅读对应 `skills/src-*/SKILL.md` 与 `collector.py` 顶部 docstring，了解端点结构、解析守卫与已知异常形态；跨源定位见同目录 `collectors.md`。
+2. **修复阶梯从轻到重，命中即停**：完成修改后必须单跑复现并确认数据落库。
+3. **严守工程约束**：保持纯 Python 标准库实现，遵守站点合规边界与历史档案保护要求。
 
-## 第 0 步:定位断源
+## 第 0 步：定位断源
 
-- **采集日志**(data/logs/daily.log):`[ERROR] <name> 采集失败,跳过: <异常>` —— name 即模块名(main.py `_safe` 包装)。
-- **手动**:`python3 main.py status` → 哪张表"最新"日期异常久远 → 查 `collectors.md` 的"落表"列反查模块。
-- **用户报"页面上 XX 数据旧/没了"** → 先经 tp-console 技能的章节↔采集器映射表定位模块,再回到本技能。
-- 月度例行:WASDE(每月 10-12 日)发布后跑一次 `collect`——psd_vintage 快照自动入库,历史不可回补。
-- 自动化断链排查:当日 daily.log 无「本地日常采集开始」行 = crontab/@reboot 补跑都没跑(附录 C 判例)。
+- **采集日志**（`data/logs/daily.log`）：查找 `[ERROR] <module> 采集失败,跳过: <异常>` 或代理补跑失败行。
+- **表级新鲜度**：执行 `python3 main.py status`，对照 `collectors.md` 的「落表」列反查责任模块。
+- **页面定位**：若控制台某节缺数或滞后，通过 `tp-console` 技能的章节映射表定位对应采集器。
 
-## 第 1 步:单跑复现(不要全量 collect)
+## 第 1 步：单跑复现
+
+仅针对目标模块运行，不触发全量采集：
 
 ```bash
-python3 skills/tp-collect/scripts/run_one.py <module>          # 例: ukrbonds
-python3 skills/tp-collect/scripts/run_one.py newswatch --proxy # 需代理的源
-python3 skills/tp-collect/scripts/run_one.py exportsales --daily  # 日度大单入口
+python3 skills/tp-collect/scripts/run_one.py <module>              # 标准单跑
+python3 skills/tp-collect/scripts/run_one.py newswatch --proxy     # 受限网络走代理
+python3 skills/tp-collect/scripts/run_one.py exportsales --daily   # ESR 日度大单入口
 ```
 
-脚本 = 单跑该采集器(幂等,落生产库)+ 自动回显全部表新鲜度。
-无脚本环境的等价手写:
+`run_one.py` 以幂等方式单跑指定采集器并自动回显各表最新日期。在受限网络环境下，`newswatch` 与 `ukrbonds` 需配合 `--proxy`（或 `https_proxy` 环境变量）运行；海外或云端环境可直接运行。
 
-```bash
-python3 - <<'EOF'
-import json, sys; sys.path.insert(0, ".")
-from tp import db, <module>          # 例: ukrbonds
-cfg = json.load(open("config.json"))
-conn = db.connect()
-<module>.run(conn, cfg)              # 观察异常栈与输出行数(ukrbonds 例外:入口=run_mi)
-EOF
-```
+## 第 2 步：修复阶梯（按序排查）
 
-- **newswatch、market(FRO)与 ukrbonds(MI 日频)必须代理**:`https_proxy=http://127.0.0.1:7897`(脚本 `--proxy` 已内置);其余源直连。
-- USDA FGIS 对云机房时通时断:失败先重跑一次再判死(判例)。
-
-## 第 2 步:修复阶梯(按序尝试)
-
-| 级 | 症状 | 动作 |
+| 级别 | 典型症状 | 处置方式 |
 |---|---|---|
-| A 端点级 | 404/301/空响应/超时——源侧 URL 迁移 | `curl -sL -A "Mozilla/5.0" -w "%{http_code}"` 验证新旧端点 → 改模块常量(`API_BASE` 等)→ 回第 1 步 |
-| B 配置级 | 源侧 id/行号/列名变了 | 改 `config.json` 对应节(**只用编辑器改,禁 checkout/reset——config 含未提交改动**) |
-| C 解析级 | 请求 200 但行数为 0 / 值错乱——页面或 PDF 格式变 | 先把原始响应 dump 到 /tmp 看真实结构,再改正则;数字散空格、表头星号、字段换位等判例见该模块 docstring |
-| D 端点重发现 | curl 打不开/SPA 空壳/JS 渲染 | 先 curl 分类(多数"要浏览器"的站点 curl 直连可用);确属 SPA 时在宿主侧用浏览器渲染定位 XHR(调研动作,不进采集链)→ curl 复放;会话绑定或站点挑战墙即放弃该端点,转 E 级 |
-| E 源死亡 | 官方下线/付费墙/持续反爬 | 找官方镜像(判例:印度 AGMARKNET 403 → FAO GIEWS 正是其镜像)或按 `docs/README.md` 附录 D 声明盲区——不硬扛、不绕墙 |
+| **A 端点级** | 404 / 301 / 空响应 / 超时（源站路径迁移或参数越界） | 用 `curl -sL -w "%{http_code}"` 探测新旧端点，核对分页/查询参数后更新模块常量或请求逻辑 |
+| **B 配置级** | 上游字段 ID、行号、列名或代理配置变化 | 更新 `config.json` 对应配置节或代理环境配置 |
+| **C 解析级** | HTTP 200 但写入 0 行或数值异常（HTML / CSV / JSON 格式调整） | 留存原始响应样本核对结构，更新解析规则与字段守卫 |
+| **D 端点重发现** | 页面改版为前端动态渲染或接口迁移 | 先验证直接 HTTP 请求是否可达；若确需从页面重发现 JSON/XHR 接口，应固化为标准库直接请求，不将浏览器库引入采集链 |
+| **E 源不可达** | 官方下线、付费墙或强反爬限制 | 切换至公开官方镜像，或在文档中声明为已知数据盲区，不绕过站点限制 |
 
-**改采集器时的既有不变式**(各源细节在其 docstring):幂等写入、重试退避、增量带重叠窗(增量与回填分道)、列位/期数/量纲守卫;异常保持上抛——单源隔离是 `main.py` `_safe` 的职责,采集器内吞异常=失败信号丢失。
+### 采集器公共不变式
 
-## 第 3 步:验证闭环
+修改任意 `collector.py` 时须保持以下约束：
 
-1. 单跑该采集器成功(输出新行数 ≥1);
-2. `python3 main.py status` → 该表"最新"恢复到预期日期(run_one 已自动回显);
-3. 若影响控制台显示 → 跑 `skills/tp-console/scripts/accept.sh` 做基线 diff 验收;
-4. 涉及删数据的实验**只允许内存库**(`--db :memory:` 或 `sqlite3.connect(":memory:")`),生产库与 `data/backup/` 勿动。
+- **幂等写入**：统一使用 `upsert_many()`，重复执行不产生脏数据。
+- **重试与退避**：区分间歇性网络/服务端错误（指数退避）与网关硬拒绝（避免盲目重试）。
+- **增量重叠窗**：增量拉取与全史回填分道，保持尾形缺口可次日自动自愈。
+- **结构守卫**：保留表头列位、完整性与量纲校验，防止上游静默变更污染历史分位。
+- **异常上抛**：采集器内部不吞掉关键失败异常，交由外层 `_safe` 统一捕获与告警。
 
-## 红线速查
+## 第 3 步：验证闭环
 
-- **东财全线禁用**(用户令):BDI 族/中国 10Y 冻结留档。勿以任何理由引回。
-- **不绕反爬**:客户端签名头/验证码/登录墙是站点边界。判例:乌债日频十端点攻坚(2026-11-02,附录 D)——法兰克福 API 有数据但带 X-Security 签名头,止步。
-- **psd_vintage 与 data/backup/ 勿断勿删**:月度快照历史不可回补。
-- **tp/ 纯标准库**:禁止引入任何第三方依赖(playwright/selenium/requests 均不可)。
-- **config.json 含未提交改动时禁用 git checkout/reset 类命令**(2026-10-29 误回滚事故判例)。
+1. 单跑目标采集器退出码为 0 且写入预期记录。
+2. 核对 `python3 main.py status` 中对应数据表的最新日期已恢复。
+3. 若改动波及控制台输出，执行 `bash skills/tp-console/scripts/accept.sh` 验证页面与导出文件一致性。
 
-## 速查表
+## 工程红线
 
-见同目录 `collectors.md`(源技能 × 端点 × 落表 × 特殊注意,8 行存活 + 停采档案)。每个采集器有独立源技能文件夹 `skills/src-*/`(含自己的 SKILL.md 与 collector.py)——修码去那里,本表只做跨源定位。
+- **数据源合规**：禁用受限商业镜像源；不绕过验证码、登录墙或客户端签名验证。
+- **历史快照保护**：`psd_vintage` 与 `data/backup/` 不可中断或删除；严禁在生产库执行清库操作。
+- **纯标准库**：采集器与控制台禁止引入第三方 Python 依赖（如 `playwright`、`selenium`、`requests`）。
+- **配置保护**：修改 `config.json` 时使用精确编辑，避免粗暴重置覆盖本地变更。
+
+## 速查索引
+
+全部 8 个现役采集器的端点、落表与注意事项见同目录 [collectors.md](collectors.md)。

@@ -33,13 +33,18 @@ upsert() {
 
 if [ ! -f .env ]; then
   cp .env.example .env
+  chmod 600 .env
   upsert .env TPA_PROXY ""
   say "已生成 .env(TPA_PROXY 置空 = 直连形态)"
+else
+  chmod 600 .env
 fi
 if [ ! -f patient/.env ]; then
   cp patient/.env.example patient/.env
   chmod 600 patient/.env
   say "已生成 patient/.env(FAS_API_KEY 待填或由 Codespaces secret 注入)"
+else
+  chmod 600 patient/.env
 fi
 # secret 以环境变量为准、每次启动同步(.env 留在磁盘上,轮换 secret 后重启即生效)
 for kv in "DEEPSEEK_API_KEY:.env" "TPA_CODE_API_KEY:.env" "FAS_API_KEY:patient/.env"; do
@@ -52,10 +57,18 @@ for kv in "DEEPSEEK_API_KEY:.env" "TPA_CODE_API_KEY:.env" "FAS_API_KEY:patient/.
 done
 
 # docker-in-docker 特性的 dockerd 与 postStart 并发启动,等它就绪
+docker_ready=0
 for _ in $(seq 1 30); do
-  docker info >/dev/null 2>&1 && break
+  if docker info >/dev/null 2>&1; then
+    docker_ready=1
+    break
+  fi
   sleep 2
 done
+if [ "$docker_ready" -ne 1 ]; then
+  say "警告: dockerd 在 60 秒内未就绪，跳过镜像构建与环境自检（稍后可手动 make build && make check）"
+  exit 0
+fi
 if ! docker image inspect tp-agent:latest >/dev/null 2>&1; then
   say "构建镜像(首次约 3–5 分钟)…"
   make build

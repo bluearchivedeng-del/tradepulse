@@ -364,14 +364,22 @@ def make_nodes(llm=None):
             "## 修复方案",
             state.get("fix_proposal", "(无)"),
         ]
-        text = "\n".join(lines)
+        text = config.redact_secrets("\n".join(lines))
         report_path = None
         # 与 incident_store 共用 is_replay_incident 单一防污染守卫:
         # 离线回放不落报告文件——判例:评测一天刷 200+ 报告文件,真实运维史被噪音淹没
         if not incident_store.is_replay_incident(inc):
             try:
                 config.ensure_dirs()
-                path = config.reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S', now)}-{inc.get('module')}.md"
+                raw_mod = str(inc.get("module") or "unknown")
+                safe_mod = "".join(c if (c.isalnum() or c in "-_") else "_" for c in raw_mod) or "unknown"
+                stamp = time.strftime("%Y%m%d-%H%M%S", now)
+                rdir = config.reports_dir()
+                path = rdir / f"{stamp}-{safe_mod}.md"
+                seq = 1
+                while path.exists():
+                    path = rdir / f"{stamp}-{safe_mod}-{seq}.md"
+                    seq += 1
                 path.write_text(text, encoding="utf-8")
                 report_path = path
             except OSError:

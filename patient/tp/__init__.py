@@ -1,11 +1,6 @@
-"""trade-pulse 运行时装载器(2026-11-07 用户裁决「代码随技能存放」)。
+"""trade-pulse 运行时懒加载装载器（PEP 562）。
 
-实体模块在各技能文件夹内(skills/src-*/collector.py、skills/kernel/db.py、
-skills/tp-console/*),本包只做「装载名 → 技能内文件」的按需懒加载(PEP 562),
-保持 `from tp import X` / `from . import X` 全兼容——main.py、daily.sh、
-控制台生成器、跨采集器引用零改动。
-**退役采集器 = 删 _SOURCES 一行**(复活=逆向加回)。
-注意:`importlib.import_module("tp.xxx")` 不走本装载器,请用 `getattr(tp, "xxx")`。
+将 skills/ 下各技能模块按装载名暴露为 tp.<name>。
 """
 import importlib.util
 import sys
@@ -13,8 +8,6 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 
-# 装载名 → skills/ 内文件(懒加载,顺序无关;依赖图:db←全部,portwatch←tradenow,
-# indicators←report/charts 由生成链消费,加载器自动递归解析)
 _SOURCES = {
     "db":          "kernel/db.py",
     "portwatch":   "src-portwatch/collector.py",
@@ -37,8 +30,8 @@ def _load(name):
     path = _ROOT / "skills" / _SOURCES[name]
     spec = importlib.util.spec_from_file_location(f"tp.{name}", path)
     mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = "tp"            # 相对导入 from . import X 依赖此值
-    sys.modules[f"tp.{name}"] = mod   # 先注册后执行,防重入
+    mod.__package__ = "tp"
+    sys.modules[f"tp.{name}"] = mod
     spec.loader.exec_module(mod)
     return mod
 

@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# trade-pulse 本地日常采集(2026-11-02 起替代 GitHub Actions CI——用户裁决全部动作本地运行)
-# 由 crontab 每日 10:30 调用;亦可手动:bash tools/daily.sh
-# 2026-11-16 随迁 tp-agent/patient:采集容器化(compose collector 服务)。
-#   代理地址经 TPA_DAILY_PROXY 注入:显式置空(容器直连/CI 形态)则跳过代理补跑;
-#   未设变量(宿主机直接跑)默认回退本机 Clash 127.0.0.1:7897。
-# 故障隔离:各步独立失败不中断(与原 CI 的 _safe 精神一致);日志由 crontab 重定向
+# trade-pulse 每日采集、控制台生成与数据库备份编排脚本。
+# 默认直连；受限网络环境下显式设置 TPA_DAILY_PROXY（如 http://host:port）即可开启代理补跑。
 set -u
 cd "$(dirname "$0")/.."
 mkdir -p data/logs data/backup
-PROXY="${TPA_DAILY_PROXY-http://127.0.0.1:7897}"
+PROXY="${TPA_DAILY_PROXY:-}"
+FAIL=0
 
 echo "===== $(date '+%F %T') 本地日常采集开始 ====="
 
-# ① 全量采集(直连;Google News 直连会失败,由 ② 代理补齐;单源故障 _safe 自动隔离)
-python3 main.py collect
+# 1. 全量增量采集（单源故障由 _safe 隔离；主进程级异常记入 FAIL）
+if ! python3 main.py collect; then
+  echo "[daily] main.py collect 异常退出" >&2
+  FAIL=1
+fi
 
 _proxy_leg() {
   local mod="$1" entry="$2" fail_msg="$3"
-  https_proxy="$PROXY" python3 - "$mod" "$entry" <<'EOF' || echo "$fail_msg"
+  http_proxy="$PROXY" https_proxy="$PROXY" HTTP_PROXY="$PROXY" HTTPS_PROXY="$PROXY" \
+    python3 - "$mod" "$entry" <<'EOF' || echo "$fail_msg"
 import json, sys; sys.path.insert(0, ".")
 import tp
-cfg = json.load(open("config.json"))
+cfg = json.load(open("config.json", encoding="utf-8"))
 conn = tp.db.connect()
 try:
     getattr(getattr(tp, sys.argv[1]), sys.argv[2])(conn, cfg)
@@ -29,34 +30,55 @@ finally:
 EOF
 }
 
-# ② 代理补跑(仅当 PROXY 非空时执行;CI/Codespace 直连形态置空跳过,零噪音)
+# 2. 可选代理补跑（仅当 TPA_DAILY_PROXY 非空时执行）
 if [ -n "$PROXY" ]; then
   _proxy_leg newswatch run "[daily] newswatch 代理补跑失败(代理不可达?),跳过"
   _proxy_leg ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过"
 fi
 
-# ③ 重生成唯一产物(控制台;内部自带乌债图刷新;代码在 skills/tp-console/)
-python3 skills/tp-console/reality_console.py
+# 3. 生成 HTML 控制台与图表
+if ! python3 skills/tp-console/reality_console.py; then
+  echo "[daily] reality_console.py 生成失败" >&2
+  FAIL=1
+fi
 
-# ④ 数据库本地快照(替代原 CI 的 GitHub Release 云端备份;保留最近 14 份)
-python3 - <<'EOF' || echo "[daily] 数据库备份失败,跳过(采集结果不受影响)"
-import sqlite3, gzip, shutil, time
+# 4. 在线数据库快照备份（原子写入 + 滚动保留最近 14 份）
+if ! python3 - <<'EOF'
+import gzip, os, shutil, sqlite3, time
 from pathlib import Path
-bak = Path("data/backup"); bak.mkdir(exist_ok=True)
+
+bak = Path("data/backup")
+bak.mkdir(exist_ok=True)
 dst = bak / ("db-" + time.strftime("%Y%m%d") + ".gz")
-tmp = bak / "db-tmp"
-s = sqlite3.connect("data/trade_pulse.db")
-d = sqlite3.connect(tmp)
-s.backup(d)          # 在线快照,不锁库
-d.close(); s.close()
-with open(tmp, "rb") as fi, gzip.open(dst, "wb") as fo:
-    shutil.copyfileobj(fi, fo)
-tmp.unlink()
+pid = os.getpid()
+tmp_db = bak / f"db-tmp-{pid}"
+tmp_gz = bak / f"{dst.name}.tmp-{pid}"
+try:
+    s = sqlite3.connect("data/trade_pulse.db")
+    d = sqlite3.connect(tmp_db)
+    try:
+        s.backup(d)
+    finally:
+        d.close()
+        s.close()
+    with open(tmp_db, "rb") as fi, gzip.open(tmp_gz, "wb") as fo:
+        shutil.copyfileobj(fi, fo)
+    tmp_gz.replace(dst)
+finally:
+    for p in (tmp_db, tmp_gz):
+        if p.exists():
+            p.unlink()
+
 olds = sorted(bak.glob("db-*.gz"))
 for p in olds[:-14]:
     p.unlink()
 print(f"[backup] {dst.name}({dst.stat().st_size // 1024} KB);目录共保留 {len(list(bak.glob('db-*.gz')))} 份")
 EOF
+then
+  echo "[daily] 数据库备份失败(采集结果不受影响)" >&2
+  FAIL=1
+fi
 
-python3 main.py status
+python3 main.py status || FAIL=1
 echo "===== $(date '+%F %T') 完成 ====="
+exit "$FAIL"

@@ -71,8 +71,34 @@ def _decode_stream(data: str | bytes | None) -> str:
     return data
 
 
+_SUBPROCESS_ENV_ALLOWLIST: tuple[str, ...] = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LANGUAGE",
+    "TZ",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "TMPDIR",
+)
+
+
+def _build_subprocess_env(module: str) -> dict[str, str]:
+    """为采集器子进程构造最小白名单环境变量，彻底剥离 LLM/GitHub 等私有 API Key。"""
+    env: dict[str, str] = {"HOME": "/tmp"}
+    for key in _SUBPROCESS_ENV_ALLOWLIST:
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    if module in config.NEED_PROXY and config.PROXY:
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+            env[k] = config.PROXY
+    return env
+
+
 def run_collector(module: str, replay_stdout: str | None = None,
-                  timeout: int = 300, tp_root=None) -> dict:
+                  timeout: int = 300, tp_root=None,
+                  prepare_snapshot=None) -> dict:
     """tp_root 默认生产挂载;code agent 传工作区根以验证"改过的"采集器。"""
     tp_root = Path(tp_root) if tp_root else config.TP_ROOT
     if replay_stdout is not None:
@@ -88,13 +114,15 @@ def run_collector(module: str, replay_stdout: str | None = None,
     config.ensure_dirs()
     _prune_snapshots()
     uid = uuid.uuid4().hex[:6]
-    snap = config.SCRATCH / f"snap-{module}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}.db"
+    safe_mod = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(module))
+    snap = config.SCRATCH / f"snap-{safe_mod}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}.db"
     shutil.copy(src_db, snap)
 
-    env = dict(os.environ)
-    if module in config.NEED_PROXY:
-        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
-            env[k] = config.PROXY
+    prepared = None
+    if prepare_snapshot is not None:
+        prepared = prepare_snapshot(snap)
+
+    env = _build_subprocess_env(module)
 
     t0 = time.time()
     # 直接通过 python3 -c 执行适配逻辑,消除并行 worker 覆写 adapter-{module}.py 的文件竞态
@@ -108,10 +136,14 @@ def run_collector(module: str, replay_stdout: str | None = None,
         partial = (_decode_stream(e.stdout) + "\n" + _decode_stream(e.stderr)).strip()
         out, code = f"{partial}\n[adapter] 超时 {timeout}s", -9
 
+    out = config.redact_secrets(out)
     # 退出码之外还看采集器失败标记:run_mi 首错即停是"打印『拉取失败』后
     # 返回 0"的吞异常形态(2026-11-12 实测)——只认退出码会把腿失败误报成
     # 复现成功,分级会错走 T_transient。
     ok = code == 0 and "拉取失败" not in out
-    return {"ok": ok, "replayed": False, "exit_code": code,
-            "tail": out[-3000:], "snapshot": str(snap),
-            "duration_s": round(time.time() - t0, 1)}
+    res = {"ok": ok, "replayed": False, "exit_code": code,
+           "tail": out[-3000:], "snapshot": str(snap),
+           "duration_s": round(time.time() - t0, 1)}
+    if prepared is not None:
+        res["prepared"] = prepared
+    return res

@@ -71,14 +71,14 @@ def scan(limit: int = 20, path: Path | None = None,
                 "line_date": cur_date,
             }
             continue
-        # daily.sh 代理补跑段失败(②newswatch/②b market/②c ukrbonds):
-        # 形如 "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过"
+        # daily.sh 代理补跑段失败(newswatch/ukrbonds):
+        # 形如 "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过"
         m = _DAILY_RE.search(line)
         if m:
             last[m.group(1)] = {
                 "module": m.group(1),
                 "error": f"代理补跑失败:{m.group(2).strip()}"
-                         f"(daily.sh 代理段,常因 Clash 未开)",
+                         f"(daily.sh 代理段,常因代理不可达)",
                 "raw": line.strip(),
                 "line_date": cur_date,
             }

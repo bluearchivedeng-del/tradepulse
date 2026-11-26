@@ -1,26 +1,16 @@
-# 每日自愈档:采集 → 诊断 → 病历自愈沉淀 → 强 bug 直修(四闸全自动) → 快照/病历发布。
-# (2026-11-25 裁决:原独立 repair.yml 并入本链,不再单独触发修复 Action;
-#  仅当诊断确认「强 bug」时当场启动沙箱改码,429/超时/网络波动先入病历观察,
-#  次日自愈自动归档为「无需改码」,随时间推移需修 bug 越来越少、病历越来越多。)
-# **当前只有手动触发**,定时触发暂缓,见下方 on: 段。
-# 设计要点:
-#   - runner 用完即焚:生产库/诊断史+病历库(incidents.db)/病历本(casebook.md)/
-#     控制台归档/AI 留档经 Release「snapshots」存取(scripts/snapshot.sh)
-#   - agent-day 读当日 daily.log 与生产库,有强 bug 时直接复用内存中的诊断方案改码,
-#     不重复建环境、不重复诊断
-#   - 四闸全自动:①沙箱 verify ②重叠窗对拍 ③补丁后 make test + eval-mock 全绿
-#     ④每日限 1 个 [auto-repair] 提交;任一未过降级 Artifact 人审,不拖垮日报与快照
-#   - compose 容器用户固定 1000:1000,runner 用户 uid 是 1001 → 容器要写的目录先 chown
+# 每日自愈流水线：快照恢复 → 采集 → 诊断与病历沉淀 → 强 bug 沙箱修复（四闸校验）→ 提交审合 PR → 状态发布。
+# 四闸校验：① 沙箱 verify ② 重叠窗回写对拍 ③ 补丁后 make test && make eval-mock ④ 每日限 1 份自动修复 PR；
+# 为保障开源主干安全，自动修复永不直推 main，而是创建 Draft PR（或降级补丁 Artifact）供人工审核合入。
 name: daily
 on:
-  # ⚠ 定时触发暂缓(2026-11-23 晚用户裁决:先手动测试几天,过几天再配 secret 与定时)。
-  #   恢复每日自动运行 = 取消下面两行注释并推送到 main(schedule 只在默认分支生效):
+  # 启用每日自动定时：取消下面两行注释并推送至默认分支
   # schedule:
-  #   - cron: "33 2 * * *"   # UTC 02:33 = 北京 10:33(沿用本地 10:30 档,避开整点高峰)
-  workflow_dispatch:          # 手动触发:测试 / 首跑验证 / 补跑
+  #   - cron: "33 2 * * *"   # UTC 02:33（北京时间 10:33）
+  workflow_dispatch:
 
 permissions:
-  contents: write             # 发布 Release 资产 + 四闸全过时推送 [auto-repair] 提交
+  contents: write             # 发布 Release 资产 + 推送 auto-repair/* 审合分支（不直推 main）
+  pull-requests: write        # 为通过四闸的补丁创建 Draft PR 供人工审核
 
 concurrency:
   group: daily
@@ -28,9 +18,9 @@ concurrency:
 
 jobs:
   daily:
-    # 开源防误跑守卫:定时任务仅在主仓执行,避免 fork 仓库意外触发报错;
+    # 开源防误跑守卫：定时任务仅在非 fork 主仓执行（不硬编码仓库名，新建/改名仓库自动生效）；
     # fork 仓库仍可随时手动 workflow_dispatch 测试。
-    if: github.event_name != 'schedule' || github.repository == 'bluearchivedeng-del/trade-pulge-agent'
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,8 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 20              # 闸四需查近 1 日 [auto-repair] 提交历史(浅克隆 1 层会漏判)
-          persist-credentials: false   # git 凭据不落盘;发布/推送均用显式注入的 github.token
+          fetch-depth: 20              # 查近 1 日历史，避免浅克隆 1 层漏判
+          persist-credentials: false   # git 凭据不落盘;推送通过 gh auth setup-git 读取 GH_TOKEN
 
       - name: 日期戳(容器内时钟为 UTC,取 UTC 日期与之对齐)
         id: stamp
@@ -55,8 +45,6 @@ jobs:
           file: docker/Dockerfile   # 默认在 context 根找 Dockerfile——本文件在 docker/ 下
           load: true
           tags: tp-agent:latest
-          build-args: |              # Dockerfile 默认清华源面向国内构建机;runner 走官方源
-            PIP_INDEX_URL=https://pypi.org/simple
           cache-from: type=gha,scope=tp-agent
           cache-to: type=gha,scope=tp-agent,mode=max
 
@@ -66,17 +54,17 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
         run: |
-          # 未配 secret = 空值:诊断档走 mock 模式,采集器回退 DEMO_KEY,自动修复关闭。
-          # 密钥只经 printf %s 落盘,不进 sed、不进日志。
-          # 诊断与修复全线默认 glm-5.3-flash(2026-11-25 用户裁决)
+          # 未配 secret 时自动回退：诊断走规则模式，采集回退 DEMO_KEY，自动修复关闭。
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
                   -e '^TPA_CODE_AGENT=' -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
-                  -e '^TPA_CODE_MODEL=' -e '^TPA_AUTO_REPAIR=' -e '^TPA_LLM_TRACE_TAG=' \
+                  -e '^TPA_CODE_MODEL=' -e '^TPA_AUTO_REPAIR=' \
+                  -e '^TPA_LLM_TRACE=' -e '^TPA_LLM_TRACE_TAG=' \
                   .env.example \
             | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env      # CI 直连形态
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
           printf 'TPA_BASE_URL=%s\n' 'https://api.z.ai/api/paas/v4' >> .env
           printf 'TPA_MODEL=%s\n' 'glm-5.3-flash' >> .env
+          printf 'TPA_LLM_TRACE=1\n' >> .env                # 保留脱敏后的 AI 调用输入输出留档（上传至 Artifact）
           printf 'TPA_LLM_TRACE_TAG=daily\n' >> .env
           if [ -n "$TPA_CODE_API_KEY" ]; then
             printf 'TPA_CODE_AGENT=api\n' >> .env
@@ -88,19 +76,23 @@ jobs:
             printf 'TPA_CODE_AGENT=off\n' >> .env
             printf 'TPA_AUTO_REPAIR=0\n' >> .env
           fi
+          # patient/.env 保持 runner 属主(1001) + 0600：
+          # collector 通过 docker compose env_file(宿主机侧读取)获得 FAS_API_KEY，
+          # agent 容器(uid 1000)无法直接读取 /srv/trade-pulse/.env，物理隔离采集密钥。
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" > patient/.env
           chmod 600 .env patient/.env
 
       - name: 恢复数据库快照与诊断史(含病历库)
         env:
-          GH_TOKEN: ${{ github.token }}   # 恢复也要读 Release——漏配会静默空库(2026-11-24 二轮实跑判例)
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/snapshot.sh restore
 
       - name: 修正运行时目录属主(容器用户 1000:1000)
         run: |
           mkdir -p patient/data/logs patient/data/backup scratch
           # patient/data/logs 不动:make daily 的 tee 以 runner 身份写 daily.log
-          sudo chown 1000:1000 patient/data patient/.env
+          # patient/.env 不改属主:由 collector 的 compose env_file 注入，防止 agent 容器(1000)读取
+          sudo chown 1000:1000 patient/data
           sudo chown -R 1000:1000 patient/data/backup patient/reality_console scratch
           # scratch/logs 同理归 runner:make agent-day 的 tee 写 agent-day.log
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
@@ -112,21 +104,29 @@ jobs:
       - name: 诊断与强 Bug 直修档(扫描+哨兵→诊断→病历沉淀→强 bug 沙箱改码与闸①②)
         run: make agent-day
 
-      - name: 闸三闸四(补丁后三模式回放全绿+每日限额)→ 自动合入主线并回写病历
+      - name: 闸三闸四(补丁后三模式回放全绿+每日限额)→ 创建审合 PR 并回写病历
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: |
-          set -eu
+          set -euo pipefail
           manifest="scratch/patches/READY-AUTO-APPLY.json"
           if [ ! -f "$manifest" ]; then
-            echo "[gate3] 本轮无待自动合入的强 bug 补丁,跳过"
+            echo "[gate3] 本轮无待提交审合的强 bug 补丁,跳过"
             exit 0
           fi
           mod="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["module"])' "$manifest")"
           sig="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["error_sig"])' "$manifest")"
           patch_file="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["patch_file"])' "$manifest")"
           note="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("note",""))' "$manifest")"
+
+          # 严格校验文件名与模块名，防止清单路径穿越
+          if [[ ! "$mod" =~ ^[A-Za-z0-9_-]+$ ]] || [[ ! "$patch_file" =~ ^[A-Za-z0-9._-]+\.patch$ ]]; then
+            echo "[gate3] 非法清单字段(module=$mod, patch_file=$patch_file),拒绝应用"
+            exit 1
+          fi
           patch="scratch/patches/$patch_file"
           container_patch="/work/scratch/patches/$patch_file"
           if [ ! -f "$patch" ]; then
@@ -134,9 +134,16 @@ jobs:
             exit 0
           fi
 
+          rollback_patient() {
+            git checkout -- patient
+            git clean -fd patient
+          }
+
           echo "[gate3] 补丁应用到代码树: $patch (module=$mod)"
-          if ! git apply -p1 --directory=patient "$patch"; then
+          if ! git apply --check -p1 --directory=patient "$patch" \
+             || ! git apply -p1 --directory=patient "$patch"; then
             echo "[gate3] git apply 失败,降级为提案(留 Artifact 人审)"
+            rollback_patient
             docker compose run --rm agent python3 -m src.cli mark-applied \
               --module "$mod" --error-sig "$sig" --status gate3_failed \
               --patch "$container_patch" --note "git apply 失败,降级人审"
@@ -146,40 +153,71 @@ jobs:
           echo "[gate3] 补丁后全量回归(unit + replay auto + replay mock)……"
           if ! (make test && make eval-mock); then
             echo "[gate3] 补丁后回归测试未全绿,回滚工作区并降级人审"
-            git checkout -- patient
+            rollback_patient
             docker compose run --rm agent python3 -m src.cli mark-applied \
               --module "$mod" --error-sig "$sig" --status gate3_failed \
               --patch "$container_patch" --note "闸三回归测试未过,降级人审"
             exit 0
           fi
 
-          # 闸四:当日限额(daily 并发组串行化,checkout 即触发时最新 main)
-          n="$(git log HEAD --since='1 day ago' --grep='\[auto-repair\]' --oneline | wc -l)"
-          if [ "$n" -ge 1 ]; then
-            echo "[gate4] 今日已有 $n 个 [auto-repair] 提交,本轮降级为提案(留 Artifact 人审)"
-            git checkout -- patient
+          # 闸四：当日限额（已合并提交 + 今日已创建的 auto-repair PR 合计不超过 1 份）
+          n_commits="$(git log HEAD --since='1 day ago' --grep='\[auto-repair\]' --oneline | wc -l)"
+          today_iso="$(date -u +%Y-%m-%d)"
+          n_prs="$(gh pr list --state all --search "head:auto-repair/ created:>=$today_iso" --json number --jq 'length' 2>/dev/null || echo 0)"
+          if [ "$((n_commits + n_prs))" -ge 1 ]; then
+            echo "[gate4] 今日已有自动修复提交/PR(commits=$n_commits, prs=$n_prs),本轮降级为提案(留 Artifact 人审)"
+            rollback_patient
             docker compose run --rm agent python3 -m src.cli mark-applied \
               --module "$mod" --error-sig "$sig" --status limit_reached \
               --patch "$container_patch" --note "触发每日限额,降级人审"
             exit 0
           fi
 
+          # 创建独立分支与 Draft PR（永不直推默认分支 main，防御开源供应链投毒）
+          branch="auto-repair/${mod}-${STAMP}"
           git config user.name "tp-agent-bot"
           git config user.email "actions@users.noreply.github.com"
+          git checkout -b "$branch"
           git add -u patient     # 只收补丁改动的已跟踪文件(data/.env 均 gitignore)
-          git commit -m "[auto-repair] ${mod}: 经四闸(verify+重叠窗对拍+三模式回放+限额)自动应用;回滚=git revert 此提交"
+          git commit -m "[auto-repair] ${mod}: 经四闸(verify+对拍+回放+限额)生成修复提案"
           sha="$(git rev-parse HEAD)"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
-          echo "[gate4] 已自动应用并推送: ${sha:0:7}(GITHUB_TOKEN 推送不触发 workflow)"
 
-          docker compose run --rm agent python3 -m src.cli mark-applied \
-            --module "$mod" --error-sig "$sig" --status applied \
-            --commit "$sha" --patch "$container_patch" --note "$note"
+          gh auth setup-git
+          pr_url=""
+          if git push --force-with-lease origin "HEAD:refs/heads/$branch"; then
+            pr_body="$(printf '本 PR 由 `daily` 流水线在通过四闸校验（沙箱验证 + 重叠窗回写对拍 + 全量单测/回放 + 每日限额）后自动创建。\n\n- **模块**: `%s`\n- **改码说明**: %s\n- **提交**: `%s`\n\n请人工复核 diff 与 CI 结果后再决定合入。' "$mod" "$note" "${sha:0:7}")"
+            if pr_url="$(gh pr create --draft --base "$DEFAULT_BRANCH" --head "$branch" \
+                --title "[auto-repair] ${mod}: 沙箱自动修复提案 (${STAMP})" \
+                --body "$pr_body" 2>&1)"; then
+              echo "[gate4] 已创建审合 Draft PR: $pr_url"
+            else
+              echo "[gate4] 创建 PR 失败(可能未在仓库设置中开启 Allow GitHub Actions to create pull requests),补丁保留为 Artifact: $pr_url"
+              pr_url=""
+            fi
+          else
+            echo "[gate4] 推送分支失败,补丁保留为 Artifact 供人审"
+          fi
 
-      - name: 发布快照、病历库与 AI 留档到 Release
+          # 切回原工作树，不干扰后续产物发布
+          git checkout -
+          rollback_patient
+
+          if [ -n "$pr_url" ]; then
+            docker compose run --rm agent python3 -m src.cli mark-applied \
+              --module "$mod" --error-sig "$sig" --status patch_pending \
+              --commit "$sha" --patch "$container_patch" \
+              --note "已自动提交审合 PR: $pr_url | $note"
+          else
+            docker compose run --rm agent python3 -m src.cli mark-applied \
+              --module "$mod" --error-sig "$sig" --status patch_pending \
+              --patch "$container_patch" --note "四闸通过(未建 PR，留 Artifact 人审) | $note"
+          fi
+
+      - name: 发布快照与病历库到 Release
         if: always()            # 诊断或修复失败也要把当天的库与病历保住
         env:
           GH_TOKEN: ${{ github.token }}
+          TPA_PUBLISH_LLM_TRACES: "0"   # AI 调用留档改由下方 Artifact 保存，不默认发至匿名公开 Release
         run: bash scripts/snapshot.sh publish
 
       - name: 暂存控制台
@@ -212,6 +250,15 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+      - name: 上传 AI 调用留档 Artifact(已脱敏)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-traces-${{ steps.stamp.outputs.stamp }}
+          path: scratch/llm-traces
+          retention-days: 30
+          if-no-files-found: ignore
+
       - name: 上传补丁 Artifact(若有)
         if: always()
         uses: actions/upload-artifact@v4
@@ -226,35 +273,28 @@ jobs:
         env:
           STAMP: ${{ steps.stamp.outputs.stamp }}
         run: |
-          {
-            echo "### 每日自愈汇总"
-            echo
-            for f in "scratch/reports/daily-$STAMP.md" "scratch/reports/ATTENTION-$STAMP.md"; do
-              if [ -f "$f" ]; then
-                echo "#### ${f##*/}"
-                echo
-                cat "$f"
-                echo
-              fi
-            done
-            if ls scratch/patches/*.patch >/dev/null 2>&1; then
-              echo "#### 本轮产出补丁"
-              echo
-              for p in scratch/patches/*.patch; do
-                echo "##### ${p##*/}"
-                echo
-                echo '```diff'
-                cat "$p"
-                echo '```'
-                echo
-              done
-            fi
-            if [ -s "scratch/casebook.md" ]; then
-              echo "- **历史病历与修复方案库**: 已更新至 Release「snapshots」 → \`casebook.md\`"
-            fi
-            for tag in daily repair; do
-              if [ -s "scratch/llm-traces/llm-$tag-$STAMP.md" ]; then
-                echo "- **AI 调用留档($tag)**: 已上传至 Release「snapshots」 → \`llm-$tag-$STAMP.md\`"
-              fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - "$STAMP" >> "$GITHUB_STEP_SUMMARY" <<'PYEOF'
+          import pathlib, re, sys
+
+          stamp = sys.argv[1]
+          out = ["### 每日自愈汇总", ""]
+          for name in (f"daily-{stamp}.md", f"ATTENTION-{stamp}.md"):
+              p = pathlib.Path("scratch/reports") / name
+              if p.is_file():
+                  out += [f"#### {name}", "", p.read_text(encoding="utf-8", errors="replace"), ""]
+          patches = sorted(pathlib.Path("scratch/patches").glob("*.patch")) if pathlib.Path("scratch/patches").is_dir() else []
+          if patches:
+              out += ["#### 本轮产出补丁", ""]
+              for p in patches:
+                  body = p.read_text(encoding="utf-8", errors="replace")
+                  longest = max((len(m.group(0)) for m in re.finditer(r"`+", body)), default=0)
+                  fence = "`" * max(3, longest + 1)
+                  out += [f"##### {p.name}", "", f"{fence}diff", body.rstrip("\n"), fence, ""]
+          if pathlib.Path("scratch/casebook.md").is_file() and pathlib.Path("scratch/casebook.md").stat().st_size > 0:
+              out.append("- **历史病历与修复方案库**: 已更新至 Release「snapshots」 → `casebook.md`")
+          for tag in ("daily", "repair"):
+              tf = pathlib.Path(f"scratch/llm-traces/llm-{tag}-{stamp}.md")
+              if tf.is_file() and tf.stat().st_size > 0:
+                  out.append(f"- **AI 调用留档({tag})**: 已上传至本轮 Artifact `llm-traces-{stamp}` → `{tf.name}`")
+          print("\n".join(out))
+          PYEOF

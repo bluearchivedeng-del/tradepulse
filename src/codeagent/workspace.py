@@ -24,7 +24,8 @@ def materialize(tag: str) -> Path:
     config.ensure_dirs()
     _prune_workspaces()
     uid = uuid.uuid4().hex[:6]
-    ws = config.SCRATCH / f"ws-{tag}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}"
+    safe_tag = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(tag)) or "ws"
+    ws = config.SCRATCH / f"ws-{safe_tag}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}"
     ws.mkdir(parents=True, exist_ok=True)
     shutil.copytree(config.TP_ROOT / "skills", ws / "skills",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -37,11 +38,13 @@ def materialize(tag: str) -> Path:
 def target_allowed(module: str, target: str) -> bool:
     """编辑目标白名单:该模块的 collector.py(registry.SKILL_FILE 映射)或 config.json。"""
     rel = SKILL_FILE.get(module, "")
+    if not rel:
+        return False
     return target in (f"skills/{rel}", "config.json")
 
 
-def read_target(ws: Path, target: str, max_chars: int = 20000) -> str:
-    """读取目标文件内容(默认上限放宽至 20000 字,覆盖完整单文件采集器,防尾部函数被截断)。"""
+def read_target(ws: Path, target: str, max_chars: int = 40000) -> str:
+    """读取目标文件内容(默认上限 40000 字,覆盖完整单文件采集器与 config.json)。"""
     p = ws / target
     return p.read_text(encoding="utf-8")[:max_chars]
 

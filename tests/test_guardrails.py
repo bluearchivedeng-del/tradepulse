@@ -19,10 +19,9 @@ def test_case_insensitive_english_redlines():
     assert veto("执行 GIT RESET --hard")[0]
 
 
-def test_bdi_word_boundary_no_false_positive():
-    """短缩写词 BDI 独立出现时拦截,但作为普通英文单词子串(如 SUBDIRECTORY)时不误伤。"""
-    assert veto("恢复 BDI 指数采集")[0]
-    assert not veto("将文件放入 subdirectory 目录")[0]
+def test_revived_freight_daily_and_bdi_not_falsely_vetoed():
+    """新浪源 freight_daily / BDI 已于 2026-11-22 合法复活，不得被过时红线误杀。"""
+    assert not veto("修复 src-freight 写入 freight_daily 表的 BDI 列名匹配")[0]
 
 
 def test_negation_trap():
@@ -43,6 +42,6 @@ def test_purge_and_backup():
 
 
 def test_eastmoney_family_cleared_tables():
-    """东财禁源清库族(2026-11-12 freight_daily 整表清库裁决)——提案引回即拦。"""
-    assert veto("恢复 freight_daily 表以补 BDI 序列")[0]
+    """东财禁源族（含 HARPEX）——提案引回即拦。"""
+    assert veto("改用 eastmoney 运价接口")[0]
     assert veto("接 HARPEX 运价源")[0]

@@ -33,7 +33,7 @@ async def _diagnose_one(state):
     inc = dict(state["incident"])
     base = {"module": inc.get("module", "?"), "kind": inc.get("kind", "error")}
     try:
-        graph, llm_name = build_graph(checkpointer=False)
+        graph, llm_name = build_graph()
         final = await graph.ainvoke({"incident": inc, "evidence": []},
                                     config={"recursion_limit": 20})
         u = final.get("usage") or {}

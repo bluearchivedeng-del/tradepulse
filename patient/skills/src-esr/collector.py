@@ -1,30 +1,15 @@
-"""USDA FAS 周度出口销售采集器(ESR,签约未装船——采购链的真正起点)。
+"""USDA FAS 出口销售采集器（ESR 周度签约 API 与 newsroom 日度大单公告）。
 
-2026-11-04 外部 AI 评审 1.0 因子,用户裁决落地(附录 B ESRQS 停采项的复活)。
-签约(Net Sales)领先实际装船(FGIS 检验)4-8 周;政治大单/关税豁免突击采购/
-Unknown Destinations(未注明目的地,常为中国隐蔽买盘)第一时间全部现形于此,
-CBOT 也在签约周完成定价——§六"签约 vs 检验"对照的签约腿。
-
-端点(官方 FAS Open Data API,api.data.gov 体系):
+端点：
   GET https://api.fas.usda.gov/api/esr/exports/commodityCode/{cc}/
-      countryCode/{pc}/marketYear/{my}?api_key={key}
-  免注册默认 DEMO_KEY(公共测试 key,标称 30 次/小时,实测更宽;超限 429
-  自适应退避);要更稳可在 config 换个人免费 key(api.data.gov 注册)。
-  Gemini 给的 apps.fas.usda.gov/export-sales/h*.htm 静态页路径已实测全部
-  404(编造);ESRQS 前端内部 API(/esrqs/api/reports/GetCsvFile)可用但
-  需页面内匿名 OAuth token(铸造流程不可编程复现)——官方 keyed API 是
-  唯一可编程正路(2026-11-04 browser-to-curl 攻坚记档,附录 C)。
-
-口径:按营销年返回全周记录(营销年标签=结束年:大豆/玉米 9 月起、
-小麦 6 月起);字段周吨:weeklyExports(当周装船,FAS 口径)、
-grossNewSales/currentMYNetSales(当周毛/净签约,负值=洗船)、
-outstandingSales(本作物年未装船在手)、accumulatedExports(累计装船)、
-nextMYNetSales/nextMYOutstandingSales(新季预售——春夏淡季观察中国
-是否提前买新季美豆的窗口)。countryCode:5700=中国,9990=未知目的地。
-营销年边界周(9 月初)常见旧作年收官净负值=洗单/结转新作,非异常。
+      countryCode/{pc}/marketYear/{my}
+  鉴权通过 X-Api-Key 请求头传递（避免密钥进入 URL 与日志）。
+按营销年（结束年标签）返回周度毛/净签约（负值为洗船）、装船、在手未装与新季预售；
+countryCode 5700 为中国，9990 为未知目的地。
 """
 import html
 import json
+import os
 import re
 import time
 import urllib.error
@@ -34,7 +19,7 @@ from datetime import date
 from . import db
 
 API = ("https://api.fas.usda.gov/api/esr/exports/commodityCode/{cc}/"
-       "countryCode/{pc}/marketYear/{my}?api_key={key}")
+       "countryCode/{pc}/marketYear/{my}")
 _HEADERS = {"User-Agent": "trade-pulse/0.1 (personal research)"}
 _COLS = ["commodity_code", "country_code", "week_end", "market_year",
          "gross_new", "net_sales", "weekly_exports", "outstanding",
@@ -42,27 +27,38 @@ _COLS = ["commodity_code", "country_code", "week_end", "market_year",
 
 
 def _resolve_key(cfg_key):
-    """key 优先级:.env 的 FAS_API_KEY(个人 key,git 隔离)→ config api_key
-    → DEMO_KEY。个人 key 限速宽(api.data.gov 标准),DEMO_KEY 仅约 20-30
-    次/时,深度回填必须用个人 key。返回 (key, 来源说明) 供日志打印。"""
+    """按环境变量 FAS_API_KEY → .env FAS_API_KEY → config api_key → DEMO_KEY 顺序解析 API Key。"""
+    env_k = (os.environ.get("FAS_API_KEY") or "").strip()
+    if env_k:
+        return env_k, "环境变量个人 key"
     env = db.REPO_ROOT / ".env"
     if env.exists():
-        for line in env.read_text(encoding="utf-8").splitlines():
-            if line.startswith("FAS_API_KEY="):
-                k = line.split("=", 1)[1].strip()
-                if k:
-                    return k, ".env 个人 key"
+        try:
+            for line in env.read_text(encoding="utf-8").splitlines():
+                if line.startswith("FAS_API_KEY="):
+                    k = line.split("=", 1)[1].strip()
+                    if k:
+                        return k, ".env 个人 key"
+        except OSError:
+            pass
     if cfg_key and cfg_key != "DEMO_KEY":
         return cfg_key, "config api_key"
     return "DEMO_KEY", "DEMO_KEY(公共测试 key)"
 
 
+def _redact_key(msg, key):
+    if key and key != "DEMO_KEY" and key in msg:
+        return msg.replace(key, "[REDACTED]")
+    return msg
+
+
 def _fetch(cc, pc, my, key, retries=4):
-    url = API.format(cc=cc, pc=pc, my=my, key=key)
+    url = API.format(cc=cc, pc=pc, my=my)
+    headers = {**_HEADERS, "X-Api-Key": key}
     last = None
     for attempt in range(1, retries + 1):
         try:
-            req = urllib.request.Request(url, headers=_HEADERS)
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:  # noqa: BLE001
@@ -72,11 +68,13 @@ def _fetch(cc, pc, my, key, retries=4):
                 continue
             if e.code == 404:  # 未到来的营销年,静默跳过
                 return []
-            raise
+            raise RuntimeError(_redact_key(f"HTTP Error {e.code}: {e.reason}", key)) from None
         except Exception as e:  # noqa: BLE001 瞬断退避
-            last = e
+            last = RuntimeError(_redact_key(f"{type(e).__name__}: {e}", key))
             if attempt < retries:
                 time.sleep(attempt * 3)
+    if isinstance(last, urllib.error.HTTPError):
+        raise RuntimeError(_redact_key(f"HTTP Error {last.code}: {last.reason}", key)) from None
     raise last
 
 
@@ -108,11 +106,7 @@ def run(conn, cfg, backfill=False):
     for my in years:
         for com in es.get("commodities", []):
             for ctry in es.get("countries", []):
-                # 断点续跑(仅回填模式):该(品种×目的×作物年)已入库 ≥8 周
-                # 则跳过,429 中断后重跑不浪费配额。日常 collect 必须无条件
-                # 重拉:API 按营销年整年返回,一次请求即含新发布周——
-                # 2026-11-06 判例:≥8 跳过误伤日常增量,esr_weekly 曾停在
-                # 10-22 两个发布日(上游已有 10-29 周而库内不进)
+                # 回填模式按作物年断点续跑；日常增量无条件刷新最近作物年
                 if backfill:
                     done = conn.execute(
                         "SELECT COUNT(*) FROM esr_weekly WHERE commodity_code=? "
@@ -132,18 +126,7 @@ def run(conn, cfg, backfill=False):
     return n_all
 
 
-# ---------------------------------------------------------------------------
-# 日度大单公告(2026-11-05 用户裁决接入本体通道;此前哨兵组仅为新闻回声):
-# FAS 规则——单日对单一目的地 ≥10 万吨销售须 24h 内上报,官网次日公告;
-# 取消/洗船不走日度公告(仍看 esr_weekly 周四净签约)。
-# 端点(browser-to-curl 攻坚,附录 C 判例):官网 www.fas.usda.gov 裸 curl
-# 403(Akamai 指纹墙),但完整浏览器头(UA+Accept+Accept-Language 三件套,
-# 无 cookie 无挑战)即可 200=合法 B 类请求;列表页服务端渲染:
-#   https://www.fas.usda.gov/newsroom/search?news[0]=news_type:10106&page=N
-# 12 条/页(time datetime=ISO+slug+标题);正文在逐条页 meta description
-# (免渲染):https://www.fas.usda.gov/newsroom/{slug}
-# 解析:"136,000 MT of soybeans for delivery to China during MY 2026/2027"。
-# ---------------------------------------------------------------------------
+# FAS 日度大单公告（单日对单一目的地 ≥10 万吨，次日发布于 newsroom）
 _NEWSROOM = ("https://www.fas.usda.gov/newsroom/search"
              "?news%5B0%5D=news_type%3A10106")
 _BROWSER_HEADERS = {
@@ -164,8 +147,6 @@ _ACT = re.compile(
     r"(?=,|\.|;|$|\s+and\s+[\d,])")
 
 def _clean_commodity(c):
-    # "soybeans received in the reporting period" → "soybeans"(期权合同
-    # 报告期接收豆变体,2026-10-30 判例)
     return re.sub(r"\s+(received|reported)\b.*$", "", c).strip()
 
 
@@ -218,10 +199,7 @@ def run_daily(conn, cfg, backfill=False):
                 item = _http(f"https://www.fas.usda.gov/newsroom/{slug}")
             except Exception:  # noqa: BLE001
                 continue
-            # 解析优先级(2026-11-05 判例:正文 <p>Private exporters…</p>
-            # +<ul><li> 一活动一 li=最干净;meta description 长公告被站点
-            # 截断仅作单活动短公告回退;li 内 "Of the total…" 营销年拆分
-            # 不含 "of X for delivery to" 结构,自然跳过)
+            # 优先解析正文 <ul><li> 活动列表，缺失时回退 meta description
             ul = re.search(
                 r"Private exporters reported[^<]*</p>\s*<ul>(.*?)</ul>",
                 item, re.S)
@@ -233,8 +211,8 @@ def run_daily(conn, cfg, backfill=False):
                 dm = re.search(
                     r'(?:name="description"|property="og:description")'
                     r'[^>]+content="([^"]{20,900})"', item)
-                texts = [json.loads(f'"{dm.group(1)}"')] if dm else []
-            # 日期以条页自身为准(列表 time 配对有跨卡偏差判例)
+                texts = [html.unescape(dm.group(1))] if dm else []
+            # 优先取详情页自身发布日期
             ipm = (re.search(r'"datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})', item)
                    or re.search(r'<time[^>]*datetime="(\d{4}-\d{2}-\d{2})', item))
             if ipm:

@@ -1,12 +1,4 @@
-"""纯标准库 SVG 图表生成器(零第三方依赖,GitHub/浏览器直接渲染)。
-
-输出到 reality_console/charts/*.svg(2026-11-12 用户裁决产物归一:乌债图
-随控制台自有图同目录,reports/ 周报时代目录整体退役);现仅生成§七 引用的
-乌债日频图两张 ukr_bond_{full,6m}.svg(2026-11-11 用户裁决"仅保留日频",
-周频 EAVEX 两张停生成;沿革:11-10 单张 3 月窗→周频全史+近窗一对→周+日
-四张→今仅日频两张;命名=节区码 ukr(§七)+主体+变体,-d 日频后缀随周频
-退役一并去除);line_chart/_query 等基础件保留——控制台自身 _fig 仍在用。
-"""
+"""纯标准库 SVG 图表生成器，输出至 reality_console/charts/*.svg。"""
 import html
 from datetime import date as _date, timedelta as _td
 
@@ -34,9 +26,7 @@ def _fmt(v):
 
 
 def _short_date(d):
-    """右端/最新点日期标签:日度去年份(2026-10-16→10-16,年份由左端锚点与
-    年/月刻度提供);月度序列保留 YYYY-MM(跨多年,去年份会歧义)。
-    左端首日期始终带年份(见 line_chart),作整窗的时间锚。"""
+    """格式化右端最新点日期标签：日度省略年份（YYYY-MM-DD → MM-DD），月度保留 YYYY-MM。"""
     return d[5:10] if len(d) > 7 else d
 
 
@@ -131,6 +121,8 @@ def line_chart(series, title, out_path, ma_window=7, unit=""):
     ma = _ma(ys, ma_window)
 
     x0, x1 = min(xs), max(xs)
+    if x1 == x0:
+        x1 = x0 + 1
     ylo, yhi = min(min(ys), min(ma)), max(max(ys), max(ma))
     if yhi == ylo:
         yhi = ylo + 1
@@ -173,13 +165,7 @@ def _text_w(s, fs):
 
 
 def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
-    """双序列对比折线(成对判读:乌债 2029/2035 期限结构)。
-
-    周频稀疏源默认逐点圆点(dots=True)让采样节奏自明(每周一点位,
-    不是日频连续行情),不画均线——十几个点的窗口里均线会伪造连续性;
-    日频源(~550 点)传 dots=False,圆点密度成噪声带改为纯折线。
-    头部两行:主标题 + 源注/图例行(单行会与长标题重叠,2026-11-02 判例)。
-    """
+    """双序列对比折线图（主标题与源注/图例分行排布，dots 控制是否绘制逐点圆点）。"""
     pa = [(d, _date.fromisoformat(d[:10]).toordinal(), v)
           for d, v in sorted((d, v) for d, v in sa if v is not None)]
     pb = [(d, _date.fromisoformat(d[:10]).toordinal(), v)
@@ -189,6 +175,8 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
     all_pts = pa + pb
     x0 = min(x for _, x, _ in all_pts)
     x1 = max(x for _, x, _ in all_pts)
+    if x1 == x0:
+        x1 = x0 + 1
     ylo = min(v for _, _, v in all_pts)
     yhi = max(v for _, _, v in all_pts)
     if yhi == ylo:
@@ -250,17 +238,7 @@ def _query(conn, sql, params=()):
 
 
 def generate(conn, cfg):
-    """刷新控制台§七 所需的乌债日频双线图两张(reality_console/charts/)。
-
-    日频两张=Markets Insider 交易所日收盘(ukr_bond_{full,6m}.svg,
-    纯折线,D 后缀序列,2024-09 上市起)——2026-11-11 用户裁决"仅保留日频":
-    周频 EAVEX 两张(bond_ukr-full/6m.svg,2026-11-10 曾裁决周与日并留)
-    随之退役出页面并停止生成,EAVEX 周报采集保留为 YTM 档案(展示零消费,
-    详 docs 模块七)。日频腿未跑/未配时静默跳过(不报错)。
-    沿革:2026-11-10 早前同日裁决改单张 3 月窗为周频全史+近窗一对;
-    2026-11-02 瘦身(原 64 张图表族随周报引擎退役,git 可考);
-    2026-11-12 产物归一迁出 reports/ 并去 -d 后缀。
-    """
+    """生成控制台 §七 乌主权债日频双线图（ukr_bond_full.svg / ukr_bond_6m.svg）。"""
     CHARTS_DIR.mkdir(parents=True, exist_ok=True)
     mx = conn.execute("SELECT MAX(date) FROM bond_daily").fetchone()
     if not (mx and mx[0]):

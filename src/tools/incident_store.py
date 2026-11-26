@@ -290,11 +290,11 @@ def record(incident: dict, final: dict, report_path: str) -> int | None:
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     mod = incident.get("module", "?")
     kind = incident.get("kind", "error")
-    err = (incident.get("error") or "")[:200]
+    err = config.redact_secrets((incident.get("error") or ""))[:200]
     sig = error_signature(err)
     hyp = final.get("hypothesis") or "-"
     verdict = final.get("verdict", "?")
-    proposal = (final.get("fix_proposal") or "")[:2000]
+    proposal = config.redact_secrets((final.get("fix_proposal") or ""))[:2000]
     try:
         with _LOCK:
             conn = _conn()
@@ -441,11 +441,15 @@ def record_repair(
     llm: str = "",
     total_tokens: int = 0,
     error_sig: str | None = None,
+    increment_attempts: bool = True,
 ) -> int | None:
     """记录一次修复尝试并同步更新对应病历。
 
     status: applied | patch_pending | refused | verify_failed | canary_failed
             | gate3_failed | limit_reached | error"""
+    error = config.redact_secrets(error or "")
+    patch_diff = config.redact_secrets(patch_diff or "")
+    note = config.redact_secrets(note or "")
     sig = error_sig or error_signature(error)
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     day = ts[:10]
@@ -460,6 +464,7 @@ def record_repair(
         "error": "needs_human",
     }
     new_disp = disp_map.get(status, "needs_human")
+    delta = 1 if increment_attempts else 0
     try:
         with _LOCK:
             conn = _conn()
@@ -480,8 +485,8 @@ def record_repair(
                     "disposition,patch_diff,code_note,commit_sha,repair_attempts,"
                     "last_repair_status,first_seen,last_seen,last_seen_day,last_repaired_at) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (module, sig, (error or "")[:200], "error", new_disp,
-                     patch_diff[:4000], note[:1000], commit_sha, 1, status,
+                    (module, sig, error[:200], "error", new_disp,
+                     patch_diff[:4000], note[:1000], commit_sha, delta, status,
                      ts, ts, day, ts),
                 )
             else:
@@ -490,13 +495,13 @@ def record_repair(
                     "patch_diff=CASE WHEN ?!='' THEN ? ELSE patch_diff END, "
                     "code_note=CASE WHEN ?!='' THEN ? ELSE code_note END, "
                     "commit_sha=CASE WHEN ?!='' THEN ? ELSE commit_sha END, "
-                    "repair_attempts=repair_attempts+1, last_repair_status=?, "
+                    "repair_attempts=repair_attempts+?, last_repair_status=?, "
                     "last_repaired_at=? WHERE id=?",
                     (new_disp,
                      patch_diff, patch_diff[:4000],
                      note, note[:1000],
                      commit_sha, commit_sha,
-                     status, ts, row[0]),
+                     delta, status, ts, row[0]),
                 )
             conn.commit()
             return cur.lastrowid
@@ -620,11 +625,13 @@ def export_casebook_md(path: Path | None = None) -> Path:
         lines += ["", "## 病历详情", ""]
         for c in cases:
             label = _DISPOSITION_LABELS.get(c["disposition"], c["disposition"])
+            sig_clean = (c["error_sig"] or "").replace("`", "'").replace("\n", " ")
+            sample_clean = (c["sample_error"] or "").replace("`", "'").replace("\n", " ")
             lines += [
                 f"### 病历 #{c['id']} · `{c['module']}` · {label}",
                 "",
-                f"- **错误指纹**: `{c['error_sig']}`",
-                f"- **原始报错样本**: `{c['sample_error']}`",
+                f"- **错误指纹**: `{sig_clean}`",
+                f"- **原始报错样本**: `{sample_clean}`",
                 f"- **类型 / 分级**: `{c['kind']}` / `{c['hypothesis']}`",
                 f"- **频次**: 首见 {c['first_seen']} · 最近 {c['last_seen']} · "
                 f"累计 {c['occurrences']} 次（跨 {c['active_days']} 天，自愈 {c['auto_resolved_count']} 次）",
@@ -641,7 +648,10 @@ def export_casebook_md(path: Path | None = None) -> Path:
             if c["code_note"]:
                 lines += ["", f"**改码说明**: {c['code_note']}"]
             if c["patch_diff"]:
-                lines += ["", "#### 补丁 Diff", "", "```diff", c["patch_diff"].rstrip(), "```"]
+                body = c["patch_diff"].rstrip()
+                longest = max((len(m.group(0)) for m in re.finditer(r"`+", body)), default=0)
+                fence = "`" * max(3, longest + 1)
+                lines += ["", "#### 补丁 Diff", "", f"{fence}diff", body, fence]
             lines.append("")
 
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -667,12 +677,20 @@ def seen_recent(module: str, error: str, hours: int = 24) -> bool:
     的问题由复发检测(7 日 ≥3 次)在第 3 天接住,不靠重复报警刷存在感。"""
     prefix = (error or "")[:80]
     with _LOCK:
-        row = _conn().execute(
-            "SELECT 1 FROM incidents WHERE module=? "
-            "AND ts >= datetime('now', 'localtime', ?) "
-            "AND substr(COALESCE(error, ''), 1, ?) = ? LIMIT 1",
-            (module, f"-{hours} hours", len(prefix), prefix),
-        ).fetchone()
+        if not prefix:
+            row = _conn().execute(
+                "SELECT 1 FROM incidents WHERE module=? "
+                "AND ts >= datetime('now', 'localtime', ?) "
+                "AND COALESCE(error, '') = '' LIMIT 1",
+                (module, f"-{hours} hours"),
+            ).fetchone()
+        else:
+            row = _conn().execute(
+                "SELECT 1 FROM incidents WHERE module=? "
+                "AND ts >= datetime('now', 'localtime', ?) "
+                "AND substr(COALESCE(error, ''), 1, ?) = ? LIMIT 1",
+                (module, f"-{hours} hours", len(prefix), prefix),
+            ).fetchone()
     return row is not None
 
 
@@ -681,13 +699,22 @@ def latest_for(module: str, error: str, hours: int) -> dict | None:
     供瞬时形态剧集去重判断「上次这个错误怎么结的」(nodes.transient_episode_reported)。"""
     prefix = (error or "")[:80]
     with _LOCK:
-        row = _conn().execute(
-            "SELECT ts, verdict, hypothesis, llm FROM incidents "
-            "WHERE module=? AND ts >= datetime('now', 'localtime', ?) "
-            "AND substr(COALESCE(error, ''), 1, ?) = ? "
-            "ORDER BY id DESC LIMIT 1",
-            (module, f"-{hours} hours", len(prefix), prefix),
-        ).fetchone()
+        if not prefix:
+            row = _conn().execute(
+                "SELECT ts, verdict, hypothesis, llm FROM incidents "
+                "WHERE module=? AND ts >= datetime('now', 'localtime', ?) "
+                "AND COALESCE(error, '') = '' "
+                "ORDER BY id DESC LIMIT 1",
+                (module, f"-{hours} hours"),
+            ).fetchone()
+        else:
+            row = _conn().execute(
+                "SELECT ts, verdict, hypothesis, llm FROM incidents "
+                "WHERE module=? AND ts >= datetime('now', 'localtime', ?) "
+                "AND substr(COALESCE(error, ''), 1, ?) = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (module, f"-{hours} hours", len(prefix), prefix),
+            ).fetchone()
     if row is None:
         return None
     return dict(zip(("ts", "verdict", "hypothesis", "llm"), row))

@@ -7,6 +7,8 @@ TPA_SCRATCH=/work/scratch);宿主机直跑时自动回退到仓内 patient/ 子�
 """
 import os
 from pathlib import Path
+import re
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
@@ -16,8 +18,16 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 
+def _raw_env(key: str, default: str = "") -> str:
+    """读取环境变量原值并仅剥离首尾空白（用于 API Key / URL / 代理等可能含 # 的字段）。"""
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    return raw.strip()
+
+
 def _clean_env(key: str, default: str = "") -> str:
-    """读取环境变量并剥离行内注释与首尾空白(防 .env 手工编辑带 # 注释导致解析崩溃)。"""
+    """读取标量/开关类环境变量并剥离行内注释与首尾空白。"""
     raw = os.environ.get(key)
     if raw is None:
         return default
@@ -56,11 +66,11 @@ SCRATCH = Path(_clean_env("TPA_SCRATCH", str(PROJECT_ROOT / "scratch")))
 REPORTS = SCRATCH / "reports"
 _DEFAULT_REPORTS = REPORTS   # 导入期快照:reports_dir() 据此判断 REPORTS 是否被显式改写
 
-API_KEY = _clean_env("DEEPSEEK_API_KEY", "")
-BASE_URL = _clean_env("TPA_BASE_URL", "https://api.deepseek.com")
-MODEL = _clean_env("TPA_MODEL", "deepseek-chat")
+API_KEY = _raw_env("DEEPSEEK_API_KEY", "")
+BASE_URL = _raw_env("TPA_BASE_URL", "https://api.deepseek.com")
+MODEL = _raw_env("TPA_MODEL", "deepseek-chat")
 # 可选 HTTP 代理(空串 = 直连形态,适用于 Actions/Codespace 及海外网络;有代理时填可达 URL)
-PROXY = _clean_env("TPA_PROXY", "")
+PROXY = _raw_env("TPA_PROXY", "")
 MAX_STEPS = _env_int("TPA_MAX_STEPS", 6)
 
 # token 成本换算(可选,单位:货币/百万 token;不填则只报 token 数不算钱)
@@ -72,11 +82,63 @@ PROBE_EXTRA_HOSTS = [
     h.strip() for h in _clean_env("TPA_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()
 ]
 
-# —— Code Agent(改码执行人)——
-CODE_AGENT = _clean_env("TPA_CODE_AGENT", "journal").lower()  # journal|api|off
-CODE_API_KEY = _clean_env("TPA_CODE_API_KEY", "")
-CODE_BASE_URL = _clean_env("TPA_CODE_BASE_URL", "")
-CODE_MODEL = _clean_env("TPA_CODE_MODEL", "")
+# —— Code Agent（沙箱自动改码）——
+CODE_AGENT = _clean_env("TPA_CODE_AGENT", "off").lower()  # api|off
+CODE_API_KEY = _raw_env("TPA_CODE_API_KEY", "")
+CODE_BASE_URL = _raw_env("TPA_CODE_BASE_URL", "")
+CODE_MODEL = _raw_env("TPA_CODE_MODEL", "")
+
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"([?&]api_key=)[^&\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(Authorization\s*:\s*Bearer\s+)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(\bBearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1[REDACTED]"),
+    (re.compile(r"(X-Api-Key\s*:\s*)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(https?://)([^/\s:@]+):([^/\s:@]+)@"), r"\1[REDACTED]@"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\b[0-9a-f]{32}\.[A-Za-z0-9]{10,}\b"), "[REDACTED]"),
+)
+
+
+def redact_url(url: str) -> str:
+    """脱敏 URL 中的账密与 api_key 参数，用于日志与终端显示。"""
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        netloc = f"[REDACTED]@{host}" if (parts.username or parts.password) else parts.netloc
+        cleaned = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        return redact_secrets(cleaned)
+    except Exception:  # noqa: BLE001
+        return redact_secrets(url)
+
+
+def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
+    """对日志、报告与 LLM 留档做纵深脱敏：擦除当前运行期密钥值及常见密钥模式。"""
+    if not text:
+        return text
+    out = text
+    candidates = [
+        API_KEY,
+        CODE_API_KEY,
+        os.environ.get("DEEPSEEK_API_KEY", "").strip(),
+        os.environ.get("TPA_CODE_API_KEY", "").strip(),
+        os.environ.get("FAS_API_KEY", "").strip(),
+        os.environ.get("GH_TOKEN", "").strip(),
+        os.environ.get("GITHUB_TOKEN", "").strip(),
+        *extra,
+    ]
+    for secret in candidates:
+        if secret and len(secret) >= 6 and secret != "DEMO_KEY" and secret in out:
+            out = out.replace(secret, "[REDACTED]")
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
 
 
 def auto_repair_enabled() -> bool:

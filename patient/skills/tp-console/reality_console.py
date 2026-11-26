@@ -1,60 +1,14 @@
 #!/usr/bin/env python3
-"""贸易现实控制台:验证层(物理现实)+ 存档层(官方定论)的浏览与裁决台。
-
-三层架构定位(见 docs/README.md 运行总览):预测层市场端(乌主权债)
-与物理现实同页并读——本台回答"预期兑现了吗、量到底变了多少、供需会怎样、
-价格反映了多少":
-  验证层:海峡/港口 AIS 遥测(IMF PortWatch)+ 美对华粮食周检(USDA FGIS,跨源)
-  存档层:国别月度物量 TradeNow(吨,量的裁判)
-  预测层:全球粮食供需与库存(USDA PSD 官方年度预估——发布虽迟、内容前瞻,
-          辅助预判;2026-10-27 用户裁决改 USDA 单一公认基准、总量趋势窗口
-          (2010/11 起,经 1960 全史→1995/96→2010/11 三轮裁决);
-          FAO/IGC/CSDB 三机构对照退役(AMIS/CSDB 停采,停采数据 2026-11-06 已清库);
-          市场端=乌主权债(§七)——「九、市场坐标」章节 2026-11-06 整节撤销,生成时钟归位九节
-(WTO 美元口径 2026-10-26 用户裁决不进本台:汇总数据集发布滞后约 5-6 个月,
- 过于延迟;勿重加。)
-生成 reality_console/(已 gitignore):
-  index.html          浏览器打开;阅读路径:顶部红线→〇(本次运行动态,
-                      当前库 vs 上份日备份的增量摘要,2026-11-22 用户裁决
-                      增设)→三(TradeNow,贸易量
-                      裁判)→四(异常聚焦)(原§〇 总览接口表已迁 docs/接口复现
-                      手册.md,2026-11-12)
-                      (二=中国港口地域观察,2026-11-04 用户裁决港口层转向:
-                       仅采中国港,按五沿海区域聚合——回答"哪个区域的量在变",
-                       吞吐含内贸≠跨境贸易量;原全球港口遥测/驾驶舱/港口信号
-                       /南北美份额均已退役,历史沿革见 docs 附录 E)
-                      五(对华装船:ESR 周度签约 × 美 FGIS 周检;巴西 SECEX
-                      腿 2026-11-05 撤,沿革见 docs 附录 E)/六(PSD 库存时钟)
-                      及以后置尾=正式排列
-                      (2026-10-29 用户裁决:专题置尾优于层分组插入中段,勿再归位)
-  data/*.csv          原始数据完整导出(不截时钟,保持原始)
-  charts/*.svg        每序列一张图,共 154 张,命名={节区码}_{主体}[_变体]:
-                      §一海峡 cp_*(8 海峡×3 船型×全史+近窗)48 + 航贸运价
-                      fr_*(5 指数×2019 起+近窗,2026-11-22 接入即日二轮
-                      裁决图窗 2019 对齐海峡 AIS 基期:油轮 BDTI/
-                      BCTI 与海峡 AIS 并读做真伪鉴别,干散 BSI/BCI/BDI 补
-                      粮食船型运价维度;CSV 导出仍全史)10 / §二中国
-                      区域 cn_* 20 / §三物量 tn_*(34 序列×全史+近窗)68 /
-                      §五 esr_* 4+fgis_* 2 / §七乌债 ukr_bond_{full,6m}
-                      (§六平价 par_* 与出口流量图 2026-11-20 当日接入又
-                      随面板撤下移除,沿革见 docs PROGRESS/DESIGN §18;
-                      FRO 股价代理 2026-11-22 退役,失真判定层撤销)
-                      (2026-11-12 产物归一:乌债图随控制台自有图同目录,
-                      reports/ 周报时代目录退役;-d 日频后缀随周频腿去除)
-时钟(2026-11-03 用户裁决,修正 v0.3.21 统一时钟):验证层(一/二/四,
-异常聚焦随注册节)与五/七/八展示各自自然最新(海峡源顶)——原"截断到
-物量月末"的承接方(周报)已于 11-02 废除,验证层的价值恰在物量数据的
-3-4 周盲窗期;原跨层对质(港口×TradeNow 方向核对)已随驾驶舱撤下
-(2026-11-04)。存档层(三)按物量月度时钟;六(PSD)按营销年时钟。
-运行:python3 skills/tp-console/reality_console.py
-"""
+"""贸易现实控制台生成器：读取 SQLite 现役表，输出 reality_console/index.html、charts/*.svg 与 data/*.csv。"""
 import csv
+import html as _html
 import json
 import re
 import sys
 import datetime as _dtm
 from datetime import date as _date, timedelta as _td
 from pathlib import Path
+from urllib.parse import urlparse as _urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
@@ -64,11 +18,24 @@ ROOT = db.REPO_ROOT / "reality_console"
 CHARTS = ROOT / "charts"
 DATA = ROOT / "data"
 
-# PortWatch country(英文) → 中文;未映射的回退英文原值
-# (2026-11-10 §四 并入§二 后仅覆盖率一行消费,不再需要逐港国名中文化,
-#  COUNTRY_CN/INDUSTRY_CN/_country_of 随撤,git 可考)
 
-# FGIS grain(英文) → 中文;对华周检节的品种名
+def _esc(val):
+    """HTML 文本与属性安全转义，阻断外部数据源注入的存储型 XSS。"""
+    return _html.escape("" if val is None else str(val), quote=True)
+
+
+def _safe_url(raw):
+    """仅放行 http/https 外链，阻断 javascript:/data: 等伪协议注入。"""
+    s = ("" if raw is None else str(raw)).strip()
+    if not s or any(ch.isspace() for ch in s):
+        return "#"
+    try:
+        p = _urlparse(s)
+    except ValueError:
+        return "#"
+    return s if p.scheme in ("http", "https") and p.netloc else "#"
+
+# FGIS 品种英文名到中文映射
 FGIS_CN = {"SOYBEANS": "大豆", "CORN": "玉米", "WHEAT": "小麦",
            "SORGHUM": "高粱", "BARLEY": "大麦", "CANOLA": "油菜籽",
            "OATS": "燕麦", "FLAXSEED": "亚麻籽", "SUNFLOWER": "葵花籽",
@@ -90,10 +57,7 @@ def _stats_note(rows=None, window=7, seasonal=False, unit="", st=None):
 
 
 def _reg(anoms, cat, title, st, fig_html, pri=0):
-    """登记极端序列(🔴),供文末'异常聚焦'区复用同一批图(不重复生成 SVG)。
-    🟠 偏离不进聚焦区(数量大、噪音高),其状态在所在分区的组头/图注可见。
-    pri:可信级(2026-11-05 外部评审)——0=硬信号;1=矿煤混杂国干散货
-    (⚠️含矿煤降级,排序置后,分类集见 §三 _TN_DRY_MIXED 注释)。"""
+    """登记 🔴 极端序列供异常聚焦区复用（pri=0 为硬信号，pri=1 为矿煤混杂国降级）。"""
     status = st.get("status", "")
     if "🔴" in status:
         pct = st.get("pct")
@@ -130,14 +94,8 @@ def _fig(rows, title, fname, note, zoom_cutoff=None, zoom_label=None,
     return "".join(blocks)
 
 
-# PSD 品种营销年度起止月(真源=docs 模块六;_MY_MONTHS/_MY_SPAN 已随旧趋势图退役)
-
-
 def _psd_cons(d, my):
-    """国内消费:PSD 官方 domestic_consumption 直取(2026-11-19 用户裁决
-    切换,采集属性 20→125);旧快照/食糖无官方值回退自算(总供给−出口−
-    期末库存)——切换前全矩阵实测 5 品种×12 国×2010/11-2027/28 共 1,003
-    格与自算零偏差,两条路径恒等等价。"""
+    """优先取官方 domestic_consumption，缺失（旧快照或食糖）时按总供给−出口−期末库存计算。"""
     v = d.get("domestic_consumption", {}).get(my)
     if v is not None:
         return v
@@ -175,15 +133,7 @@ def _wasde_rel_avail(rel_date):
 
 
 def _wasde_window(cfg, snap_dates):
-    """修订考古的发布日锚定窗口(2026-11-06 重构,取代"末两份快照+快照日
-    ≥12 归属月"推断——两个判例:①时差错位,2026-11 月 WASDE=美东 11-10
-    12:00=北京 11-11 凌晨采到,9-11 日发布的月份 12 日界永远判不中,导致
-    修订表先误待命、再拿两份相同的快照比出全 0 表;②自家换码重采(11-05→
-    11-06 豆油)会被当成 USDA 修订)。
-    r=日历中最近一次"北京可见日 ≤ 最新快照"的发布;base=r 可见日前最后
-    一份快照(旧口径);last=最新快照(新口径,含发布后修正)。发布延后/
-    断采不改口径:变更快照哪天入档,窗口就哪天出数;重采伪差异因区间内
-    无发布日,永不入选。日历缺配返回 None(展示层出待命说明,不猜日期)。"""
+    """按 config wasde_release_dates 计算最近一次 WASDE 修订锚定窗口（发布前基线 → 最新快照）。"""
     rel = sorted(cfg.get("wasde_release_dates") or [])
     if not rel or not snap_dates:
         return None
@@ -200,13 +150,7 @@ def _wasde_window(cfg, snap_dates):
 
 
 def _delta_section(conn):
-    """〇、本次运行动态:当前库 vs 上一份日备份(=上次 daily 后的库快照)。
-
-    基准选择(用户裁决 2026-11-22:增量摘要置顶,免通读全页):backup/
-    db-YYYYMMDD.gz 中日期非今日的最新一份——daily 管线里控制台生成于
-    当日备份之前,流程内基准即上次运行;当日单独重生成控制台时跳过今日
-    备份,基准仍是上次 daily。无备份/读取失败降级为占位说明,不阻塞生成。
-    """
+    """〇、本次运行动态：对比当前库与上一份非今日日备份，列出发生变动的章节与数据。"""
     import sqlite3 as _sq
     cur = conn.cursor()
     today = _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y%m%d")
@@ -227,10 +171,7 @@ def _delta_section(conn):
         return cur.execute(
             f"SELECT COUNT(*), IFNULL(MAX({dcol}),'') FROM {table}").fetchone()
 
-    # (表, 日期列, 节数, 节全名, 数据名)——章节归属以§八生成时钟的
-    # "消费节区"为准(wto_monthly 表名带 WTO 但内容是 TradeNow 国别物量);
-    # 渲染为"第{节}节({节全名})的{数据名}"(2026-11-22 用户裁决:直述式
-    # 标签;grain_daily.FRO 行已随 FRO 退役撤出,运价=freight_daily)
+    # (表名, 日期列, 节号, 节名, 数据名)
     TABLES = [
         ("chokepoints_daily", "date", "一", "海峡日度通行", "海峡 AIS 通行"),
         ("ports_daily", "date", "二", "中国港口地域观察", "港口挂靠吞吐"),
@@ -258,12 +199,9 @@ def _delta_section(conn):
     try:
         with _gz.open(base, "rb") as f, open(tmp.name, "wb") as o:
             _sh.copyfileobj(f, o)
-        conn.execute(f"ATTACH DATABASE '{tmp.name}' AS oldv")
+        conn.execute("ATTACH DATABASE ? AS oldv", (tmp.name,))
         attached = True
 
-        # 2026-11-22 用户裁决二轮:只列有变化的章节,行数/最新等数字
-        # 一律不进〇节,细节留给对应章节正文;三轮改直述式标签
-        # ("第X节(节全名)的XX数据")方便直接定位阅读。
         changed = []
         for t, dcol, sec, sec_name, data in TABLES:
             new = _snap(t, dcol)
@@ -293,10 +231,18 @@ def _delta_section(conn):
             except _sq.OperationalError:
                 pass
         if changed:
-            out.append("<p style='margin:4px 0'>本次变动:"
-                       + "、".join(f"<b>第{sec}节({name})的{data}</b>"
-                                   for sec, name, data in changed)
-                       + "</p>")
+            sec_order = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8}
+            by_sec = {}
+            for sec, name, data in changed:
+                by_sec.setdefault((sec, name), []).append(data)
+            items = "".join(
+                f"<li><b>第{sec}节（{name}）</b>：{'、'.join(datas)}</li>"
+                for (sec, name), datas in sorted(
+                    by_sec.items(), key=lambda kv: sec_order.get(kv[0][0], 99)
+                )
+            )
+            out.append("<p style='margin:4px 0'>本次变动：</p>"
+                       f"<ul style='margin:4px 0 0;padding-left:20px'>{items}</ul>")
         else:
             out.append("<p style='margin:4px 0'>各节均无数据变化。</p>")
 
@@ -304,24 +250,27 @@ def _delta_section(conn):
         return "".join(out)
     except Exception as e:
         return head.format(base_day) + \
-            f"<p class='note'>对比失败:{e}</p></section>"
+            f"<p class='note'>对比失败:{_esc(e)}</p></section>"
     finally:
         if attached:
-            conn.execute("DETACH DATABASE oldv")
+            try:
+                conn.execute("DETACH DATABASE oldv")
+            except _sq.Error:
+                pass
         import os as _os
-        _os.unlink(tmp.name)
+        try:
+            _os.unlink(tmp.name)
+        except OSError:
+            pass
 
 
 def build(conn, cfg):
     today = _dtm.date.today()
     tn_max = conn.execute("SELECT MAX(date) FROM wto_monthly "
                           "WHERE series_id LIKE 'TN_%'").fetchone()[0]
-    # §三 文字块的数据窗口声明行(2026-11-10 用户裁决:开场白整段撤下,
-    # 仅留数据来源+数据窗口两行);空表回退源文档起点
     tn_min = (conn.execute("SELECT MIN(date) FROM wto_monthly "
                            "WHERE series_id LIKE 'TN_%'").fetchone()[0]
               or "2019-01")
-    # 验证层自然边缘(2026-11-03 裁决):海峡/港口展示到源顶,不再截到物量月末
     _cp_max, cp_min = conn.execute(
         "SELECT MAX(date), MIN(date) FROM chokepoints_daily").fetchone()
     _pt_max, pt_min = conn.execute(
@@ -364,7 +313,7 @@ def build(conn, cfg):
         for i, v in enumerate(vals):
             x = i * step + 2
             last = i == n - 1
-            if v > 0:  # 红涨:净买入红柱向上(国内盘面习惯,2026-11-05)
+            if v > 0:  # 净买入红柱向上
                 h = max(2, int(v / mx * up))
                 c = ("#b91c1c" if last else
                      "#ef4444" if v > mx * 0.6 else "#fca5a5")
@@ -404,6 +353,8 @@ def build(conn, cfg):
 
     html = ["<!DOCTYPE html><html><head><meta charset='utf-8'>"
             "<meta name='color-scheme' content='light'>"
+            "<meta http-equiv='Content-Security-Policy' "
+            "content=\"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';\">"
             "<title>贸易现实控制台</title><style>"
             ":root{color-scheme:light}"
             "body{font-family:sans-serif;margin:24px;max-width:900px;"
@@ -423,7 +374,7 @@ def build(conn, cfg):
             "padding:4px 12px;margin:6px 0 16px;background:#fafafa}"
             "summary{cursor:pointer;font-weight:bold;color:#374151}"
             "details[open] summary{color:#2563eb}"
-            # §五 组件(2026-11-05 外部 AI 重设计采纳:L0 横幅/L1 矩阵/微柱)
+            # §五 组件样式
             ".s6-banner{display:flex;flex-wrap:wrap;justify-content:space-between;"
             "align-items:center;gap:8px;padding:8px 12px;border-radius:4px;"
             "margin:10px 0;border-left:4px solid #10b981;background:#f8fafc}"
@@ -457,9 +408,7 @@ def build(conn, cfg):
             ".s6-pbar i.low{background:#ef4444}.s6-pbar i.high{background:#16a34a}"
             ".s6-flex{display:flex;align-items:center;"
             "justify-content:space-between;gap:8px}"
-            # §六 组件(2026-11-05 Claude 评审重构:L1 矩阵/Δ微柱/火花线;
-            # 正常格静默,仅红/橙点亮。L0 缓冲异常雷达横幅 2026-11-22 用户
-            # 裁决删除——红/橙告警矩阵格已点亮可见,git 可考)
+            # §六 库存时钟矩阵样式
             ".s7-wrap{overflow-x:auto}"
             "table.s7{border-collapse:separate;border-spacing:3px;"
             "font-size:.88em;min-width:800px;table-layout:fixed;margin:8px 0}"
@@ -510,24 +459,15 @@ def build(conn, cfg):
             ".s7-spark{margin:3px 0 1px;padding-top:2px;"
             "border-top:1px dashed #e2e8f0}"
             ".s7-spark svg{width:100%;height:22px;display:block}"
-            # 2026-11-19 外部评审(Claude Code)采纳:移动端首列冻结/
-            # 雷达待决新增胶囊(格内待决胶囊同日按用户裁决移除,样式随之清除)
             "table.s7 th:first-child,table.s7 td.s7-cty{position:sticky;"
             "left:0;z-index:2}"
             "</style></head><body>"
             "<h1>贸易现实控制台</h1>",
             f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>"]
 
-    # ============ §〇 总览接口表已随 2026-11-12 用户裁决撤出页面 ============
-# 接口一览与逐接口手工复现用法(curl 直连/curl+代理/浏览器/urllib/POST)
-# 迁至 docs/接口复现手册.md(端点真源仍=skills/src-*/collector.py,
-# 改端点须同步该手册);顶部红线警示行保留,仍经下方锚点插在页面顶部。
     idx_after_overview = len(html)
 
-    # ============ CSV 导出(只导仍在采集的活表;停采表 2026-11-02 移除) ============
-    # ORDER BY 与各表主键一致:无序 SELECT 的全表扫描顺序跨连接不稳定
-    # (2026-11-03 实测 ports_daily 同库两次导出行序不同),会破坏基线
-    # 逐字节 diff 验收;排序后同库同码输出确定。
+    # 导出 11 张现役表 CSV（按主键排序保证输出确定性）
     for table, cols, fname, wcond, order in [
             ("chokepoints_daily", "*", "chokepoints_daily.csv", "",
              " ORDER BY date, portid"),
@@ -559,11 +499,7 @@ def build(conn, cfg):
             wcsv.writerows(rows)
         html.append(f"<!-- {fname}: {len(rows)} 行 -->")
 
-    # ============ 一、海峡 ============
-    # AIS 失真自动判定已于 2026-11-22 用户裁决撤销(通行分位×运价代理分位
-    # 挂旗的规则层退役,FRO 股价代理随之退役、grain_daily 清库):海峡 AIS
-    # 图与下方「航贸运价参考」子区并读,真伪鉴别交给读者——通行塌而运价
-    # 平≈遥测失真,通行塌而运价极端≈真实断流(方法论沿革 git 可考)。
+    # ============ 一、海峡日度通行与航贸运价参考 ============
     tanker_cache = {}
     for cp in cfg["chokepoints"]:
         rows0 = c.execute("SELECT date, n_tanker FROM chokepoints_daily "
@@ -571,7 +507,6 @@ def build(conn, cfg):
                           (cp["name"],)).fetchall()
         st0 = indicators.stats(rows0)
         tanker_cache[cp["name"]] = (rows0, st0)
-    # 数据集名(图层名)只在 docs/接口复现手册.md 展示(§〇 撤出页面,2026-11-12)
     html.append("<h2>一、海峡日度通行</h2>"
                 "<p class='note'>通行读数与下方航贸运价并读:通行塌而运价"
                 "平稳≈AIS 遥测失真;通行塌而运价极端高≈真实断流/绕行。</p>")
@@ -602,12 +537,7 @@ def build(conn, cfg):
                     "(干散货/油轮/集装箱 × 全史+近6月)</summary>"
                     + "".join(figs) + "</details>")
 
-    # —— 航贸运价参考(2026-11-22 用户裁决:运价直接成图并读,判定层撤销;
-    #   同日二轮裁决图窗 2019 起,与海峡 AIS 同基期并读,状态灯分位同窗)——
-    # 数据=src-freight 新浪腿(freight_daily,五指数 2006 起日度,CSV 导出
-    # 仍全史);与海峡 AIS 并读做真伪鉴别(见节首文案)。油轮双指数=海峡
-    # 油轮流的运价对照;干散三兄弟=粮食海运主力船型运价(接替 11-10 退役
-    # 的 BDRY 维度)。每序列 2019 起+近6月两张(_fig 惯例)。
+    # 航贸运价参考（2019 起图窗，与海峡 AIS 同基期并读）
     _FREIGHT = [
         ("BDTI", "原油轮运价指数 BDTI",
          "波罗的海原油轮即期运价加权(点);与海峡油轮通行并读的运价"
@@ -644,22 +574,18 @@ def build(conn, cfg):
                 "(油轮双指数+干散三兄弟 × 2019起+近6月)</summary>"
                 + "".join(fr_figs) + "</details>")
 
-    # ============ 二、中国港口地域观察(2026-11-04 用户裁决:港口层转向) ============
-    # 港口数据使命变更:全球验证 → 中国国内地域级贸易观察("哪个区域的量在变")。
-    # 2026-11-10 用户裁决:§四(港口属性与监控覆盖率)并入本节——覆盖率一行
-    # 小字 + 区域挂靠构成画像;逐港静态属性明细表撤下(数据在 ports_meta 库)。
-    # 画像用活动数据(ports_daily 近12月挂靠构成)而非静态行业标签:72 港中
-    # 49 港 top1=Mineral Products(干散港通用标签)、22 港为空,无区分度。
-    # ⚠️ 区域读数含国内沿海转运≠跨境贸易量,跨境国别判断仍以第三节 TradeNow 为准。
+    # ============ 二、中国港口地域观察 ============
     cn_ports = [p for p in cfg["ports"] if p.get("region")]
     by_region = {}
     for p in cn_ports:
         by_region.setdefault(p["region"], []).append(p)
     _REGION_KEY = {"环渤海": "bohai", "长三角": "yangtze", "东南沿海": "seast",
                    "珠三角": "prd", "西南沿海": "swest", "待标注": "unloc"}
-    # 覆盖率一行(原§四 覆盖率表的现役信息量:72 港占中国海运进/出口份额)
     if not conn.execute("SELECT COUNT(*) FROM ports_meta").fetchone()[0]:
-        portwatch.collect_ports_meta(conn)  # 空表自愈(正常由 collect 维护)
+        try:
+            portwatch.collect_ports_meta(conn)
+        except Exception:  # noqa: BLE001 离线或空库渲染时不因静态表拉取失败而崩溃
+            pass
     _cov = conn.execute(
         "SELECT COUNT(*), SUM(share_country_maritime_import), "
         "SUM(share_country_maritime_export) FROM ports_meta WHERE portid IN "
@@ -706,11 +632,7 @@ def build(conn, cfg):
                     f"{len(plist)} 港 ｜ 干散货吞吐 {st_d.get('status', '⏳回填中')}"
                     f" ｜ 集装箱 {st_b.get('status', '⏳回填中')}"
                     f" ｜ 总挂靠 {st_c.get('status', '⏳回填中')}</span></h3>")
-        # 区域产业画像(2026-11-10 用户裁决:§四 并入后按区域标注主业构成;
-        # 近12月挂靠船型占比 + 🌾 核心粮港数,活动数据现算。ids/fm 须在本
-        # 循环按 plist 重算——沿用构建循环残留值会让五区画像全为最后区域的
-        # 数字(首版实抓判例)。四项=干散/集装箱/油轮/其他(滚装/杂货等),
-        # 合计恰 100%(同日方案 A 裁决:两项版加不到 100 被用户质疑,补全))
+        # 近 12 月区域船型挂靠构成画像
         ids = [p["id"] for p in plist]
         fm = ",".join("?" * len(ids))
         pr = c.execute(
@@ -769,20 +691,12 @@ def build(conn, cfg):
                     "全史+近6月;分港三分位表)</summary>"
                     + fig_d + fig_b + "".join(tbl) + "</details>")
 
-    # ============ 三、TradeNow(贸易量判断基准:状态表可见,图表折叠) ============
-    # 开场白 2026-11-10 用户裁决整段撤下(读法/口径警示真源=docs 模块三;
-    # 矿煤混杂国降级标注仍随§四 注册行自见),仅留数据来源+数据窗口两行
+    # ============ 三、国别月度物量（TradeNow） ============
     html.append("<h2>三、国别月度物量</h2>"
                 "<p class='note'>数据来源:IMF PortWatch。</p>"
                 f"<p class='note'>数据窗口:{tn_min} 至 {tn_max}。</p>")
     tn_figs = []
-    # §四注册分级(2026-11-05 外部评审采纳):干散货吞吐里粮食仅占全球海运
-    # 12-15%,铁矿+煤炭合计占七成以上的国家(中/巴/澳/印尼/俄/日/韩/印)
-    # 其全国干散货 🔴 反映的是黑色系(地产/基建/钢铁)周期而非粮食周期,
-    # 直接进§四 会以最高优先级劫持聚焦区(当日实案:韩国干散进口 🔴+61%
-    # =煤炭周期、印度干散出口 🔴+95%=铁矿)——降级:注册但类名带 ⚠️含矿煤、
-    # pri=1 排序置后,读数须与§五官方装船核对。纯粮食流(乌/阿/埃干散)
-    # 与集装箱流不受影响;美/加干散粮与煤约对半、不降级(只标读法警示)。
+    # 矿煤主导型干散货国家在 §四 注册时降级排序（pri=1）
     _TN_DRY_MIXED = {"CHN", "BRA", "AUS", "IDN", "RUS", "JPN", "KOR", "IND"}
     for e in cfg.get("tradenow", []):
         rows = c.execute("SELECT date, value FROM wto_monthly WHERE series_id=?",
@@ -816,18 +730,7 @@ def build(conn, cfg):
                 "(全史曲线 + 近 6 个月放大,蓝粗线为 3 月均线)</summary>"
                 + "".join(fig for _, _, fig in tn_figs) + "</details>")
 
-    # ============ 四、异常聚焦(仅🔴极端,按可信度排序) ============
-    # 本区只收 🔴 极端项(🟠 偏离数量大,不聚焦,状态见各分区组头/图注)。
-    # 类别命名按测量层级:贸易量(TradeNow 全国跨境吨位)=最硬的国家信号;
-    # 海峡=航线事件层。**全国港口信号(监控港合计/分港齐升降,含内贸)已于
-    # 2026-11-04 用户裁决撤出本区**——港口监视≠贸易量、条目多噪声大;
-    # 港口数据展示面(含驾驶舱)已于同日全撤,明细在库与 CSV。
-    # ⚡新变化(|同比|≥10%)排在平台期极值前:单调增长序列每年刷同季新高,
-    # 分位恒 100% 却无新信息(中国集装箱出口案:+0.4% 同比)——惊喜才有信息
-    # 性质列措辞 2026-11-10 用户裁决两连:"平台期和新变化读起来有点怪"→
-    # ⚡同比大变/趋势延续;再裁决"把变化的方向标注出来"→⚡同比大增/大减。
-    # ⚡=|同比|≥10% 近一年真变化;趋势延续=水平处历史极端但同比平稳
-    # (单调增长序列每年刷同季新高,分位恒 100% 却无新信息——故排在⚡之后)
+    # ============ 四、异常聚焦 ============
     _is_new = lambda st: abs(st.get("yoy") or 0) >= 10  # noqa: E731
 
     def _nature(st):
@@ -850,11 +753,6 @@ def build(conn, cfg):
 
     tn_anoms = [a for a in anomalies if a["cat"].startswith("国家信号")]
     cp_anoms = [a for a in anomalies if a["cat"] == "海峡通行"]
-    # 展示序=国家信号块(TradeNow)在前、海峡块在后(两列表拼接为固定块序),
-    # 块内按 pri(矿煤降级置后)→⚡→极端度(2026-11-10 用户问询记档)
-    # 文字块 2026-11-10 用户裁决整段撤下("只是单独展示一下之前的异常"):
-    # 仅🔴口径/⚠️含矿煤与⚡性质列的判读知识真源=docs 模块四;计数在表行
-    # 自见,页面顶部警示行亦有计数
     html.append("<h2 id='anomaly'>四、异常聚焦</h2>"
                 "<p class='note'>数据来源:§一/§三 注册的极端序列"
                 "(仅🔴,生成时现算)。</p>"
@@ -865,25 +763,13 @@ def build(conn, cfg):
     for a in tn_anoms + cp_anoms:
         html.append(_row(a["cat"], a["title"], a["st"]))
     html.append("</table>")
-    # 图表逐项折叠(2026-10-30 用户裁决):summary=状态行,展开才见图
     for a in tn_anoms + cp_anoms:
         st = a["st"].get("status", "")
         html.append(
             f"<details><summary>{st} {a['cat']} ｜ {a['title']}"
             "</summary>" + a["fig"] + "</details>")
 
-    # (原七、印度专题已于 2026-10 移除:跨源内容(FAO/GIEWS)破坏本页
-    # "仅 IMF 数据"定位;预测层部件周报第六章已有——政策阶梯/GIEWS 触发/
-    # FAO 指数,历史时间线同在周报;坎德拉单港状态在库与 CSV)
-
-    # ============ 五、美对华粮食周检(对华装船;置尾=正式排列) ============
-    # 排列裁决(2026-10-29 用户):本节与八节(PSD)置尾优于层分组插入中段,
-    # 主体保持"监控→物量→属性→异常"叙事流,专题深钻放最后。勿再归位中段。
-    # USDA 官方出口检验(对华),滞后约 4 天——验证层"中国买船了吗"的直接证据。
-    # ⏱ 自然最新(2026-10-26 用户裁决"最快官方口径截断失义";2026-11-03 时钟
-    # 裁决后验证层同展自然边,本节不再单独例外),且不参与跨层裁决(无核对列)。
-    # 序列 2025-01 起(不足两年):分位对照有限;玉米/小麦对华为间歇性采购
-    # (数周乃至数月才有船),样本积累期不给分位与状态灯(五守卫之样本守卫)。
+    # ============ 五、对华粮食装船 ============
     fgis_by_grain = {}
     for w, g, t in c.execute(
             "SELECT week_end, grain, tons FROM fgis_weekly "
@@ -891,11 +777,7 @@ def build(conn, cfg):
             "ORDER BY week_end"):
         fgis_by_grain.setdefault(g, []).append((w, t))
     fgis_max = max((s[-1][0] for s in fgis_by_grain.values()), default=None)
-    # PSD 品种映射(FGIS 品种名 → psd_annual 商品 id);大麦已删出 psd config
     _PSD_GRAIN = {"SOYBEANS": "soybean", "CORN": "corn", "WHEAT": "wheat"}
-    # 文字块 2026-11-10 用户裁决整段撤下,仅留数据来源+数据窗口两行
-    # (三条数据腿窗口不同,分腿列出;签约领先/转购南美等判读知识真源=
-    # docs 模块五读法段);h2 副题与括号同批撤下(裸标题,§一~§四 同款)
     _esr_lo, _esr_hi = c.execute(
         "SELECT MIN(week_end), MAX(week_end) FROM esr_weekly").fetchone()
     _fg_lo, _fg_hi = c.execute(
@@ -905,23 +787,11 @@ def build(conn, cfg):
     html.append("<h2>五、对华粮食装船</h2>"
                 "<p class='note'>数据来源:USDA FAS(ESR 出口销售周报 + "
                 "日度大单公告)+ USDA FGIS(出口检验)。</p>"
-                f"<p class='note'>数据窗口:签约 {_esr_lo} 至 {_esr_hi}"
-                f" · 检验 {_fg_lo} 至 {_fg_hi}"
-                f" · 大单 {_ed_lo[:10]} 至 {_ed_hi[:10]}。</p>")
+                f"<p class='note'>数据窗口:签约 {_esc(_esr_lo or '—')} 至 {_esc(_esr_hi or '—')}"
+                f" · 检验 {_esc(_fg_lo or '—')} 至 {_esc(_fg_hi or '—')}"
+                f" · 大单 {_esc((_ed_lo or '—')[:10])} 至 {_esc((_ed_hi or '—')[:10])}。</p>")
 
-    # —— 中美采购异常雷达(2026-11-05 用户要求聚焦异常:签约异常/出口异常
-    #    →贸易摩擦信号的一眼判定):签约腿=ESR 对华「近 4 个发布周无任何
-    #    正净签约」(零活动周 API 无行=零)——历史验证(2026-11-05 实测):
-    #    大豆历史红灯率仅 5% 且 4 个红段全部对应真实摩擦(2018-11 洗船潮/
-    #    2019-01 谈判破裂/2025-06~08 关税战/2025-10 停买);高粱 2018-09~
-    #    2019-02 反倾销调查期连红 25 周;玉米 2025-04 起结构性停买(红段
-    #    ≥12 周改判「停买持续」,不按新触发闪红——判例同 FGIS 死流行裁决)。
-    #    检验腿=FGIS 对华 4 周分位(与主表同口径)。信号性质:ESR 为法律
-    #    强制申报(单日 10 万吨+ 24h 内公告)、FGIS 为物理检验——比新闻慢
-    #    4-10 天,但可证伪新闻(真变差 vs 嘴上变差);ESR 可洗船、政治大单
-    #    可高估商业性,终验看 FGIS。
-    # 2026-11-10 用户裁决:§五 品种面只留大豆(玉米/高粱撤出展示——玉米
-    # 结构性停买 80 周死序列、高粱量级零头;数据照采不删,复活=加回两行)
+    # 对华采购双腿异常雷达（签约腿 + 检验腿）
     _RADAR = ((801, "SOYBEANS", "大豆"),)
     _esr_grid = [w for (w,) in c.execute(
         "SELECT DISTINCT week_end FROM esr_weekly ORDER BY week_end")]
@@ -988,9 +858,7 @@ def build(conn, cfg):
                   else "") + u_mark).lstrip("、")
         tip = ("摩擦判定:签约腿=近 4 个 ESR 发布周对华无任何正净签约;"
                "检验腿=FGIS 对华 4 周分位≤15% 或停流;双红=摩擦,单红=关注;"
-               "红段≥12 周改判停买持续(结构性,非新事件)。历史验证见 docs"
-               "/README §五。ESR 强制申报+FGIS 物理检验——慢于新闻 4-10 天"
-               "但可证伪新闻;签约可洗船,终验看检验。")
+               "红段≥12 周改判停买持续(结构性,非新事件)。")
         radar_tip[cn] = tip
         radar_diag[cn] = dict(fric=fric_now, fbad=f_bad, net4=net4,
                               last=last_net, fp=fp, stale=f_stale)
@@ -998,12 +866,7 @@ def build(conn, cfg):
             f"<br><span class='note'>{' · '.join(x for x in (note, marks) if x)}"
             f"</span>") if (note or marks) else "")
 
-    # 2026-11-05 外部评审采纳:营销年累计进度(出口目标完成率)=FGIS 全
-    # 目的地累计检验 ÷ USDA 美国全年出口预估(§六 PSD),并与近 5 个营销年
-    # 同周(同"入营销年天数")平均完成率对比——单周近 4 周均易受飓风封港/
-    # 河道枯水扰动,年度完成率是交易员看周度出口的核心锚;落后均值→下月
-    # WASDE 大概率被迫下调出口/上调结转(§五→§六 的先行指标)。高粱无
-    # PSD 分项不给数(判例);历史年对照用各年终版出口预估(含轻微后见)。
+    # 营销年累计检验进度（对比近 5 个营销年同周均值）
     _MY_START_M = {"WHEAT": 6, "CORN": 9, "SOYBEANS": 9}
 
     def _my_start(my):
@@ -1028,7 +891,7 @@ def build(conn, cfg):
             return "—"
         elapsed = (_date.fromisoformat(fgis_max)
                    - _date.fromisoformat(st_cur)).days
-        # psd_annual 为千吨口径,×1000 与 FGIS 吨对齐(量纲判例)
+        # psd_annual 为千吨，换算为吨与 FGIS 对齐
         cur_pct = (100.0 * _cum_tons(g, st_cur, fgis_max)
                    / (exp_d[my_cur] * 1000.0)) if exp_d[my_cur] else None
         if cur_pct is None:
@@ -1053,13 +916,9 @@ def build(conn, cfg):
     fgis_figs = []
     for g, rows in sorted(fgis_by_grain.items()):
         if g != "SOYBEANS":
-            # 品种面 2026-11-10 用户裁决只留大豆(检验图组随 L1 同步收缩;
-            # 其余品种数据在库,FGIS 全量照采)
             continue
         s = indicators.stats(rows, window=4)
-        # 同比:近 4 观测周合计 vs 去年同窗合计(每周 −364 天 ±14 天匹配;
-        # 2026-11-04 由"最新单周 vs 去年同周"改窗合计——高粱 9 月骤停这类
-        # 变化在单周口径下被近零值噪声淹没,窗合计让 ⚡ 新变化可见)
+        # 同比：近 4 观测周合计 vs 去年同窗合计
         w4 = rows[-4:]
         ly4 = sum(
             next((t for x, t in rows
@@ -1085,8 +944,6 @@ def build(conn, cfg):
             note += f" ｜ 分位 {s['pct']:.0f}%"
         note += (f" ｜ 同比(近4周vs去年同窗) {indicators.fmt_yoy(yoy)}{yoy_tag}"
                  f" ｜ {s.get('status', '')}")
-        # 标题带状态标注(2026-11-05 用户要求:折叠图展开即可见哪张异常);
-        # 停流品种标 ⛔ 而非状态灯——序列已死,残余读数会误导
         _dead = (fgis_max
                  and (_date.fromisoformat(fgis_max)
                       - _date.fromisoformat(rows[-1][0])).days > 70)
@@ -1107,28 +964,13 @@ def build(conn, cfg):
         share = 100.0 * chn4 / tot4 if tot4 else None
         pace_cell = _pace_cell(_PSD_GRAIN.get(g))
         fgis_figs.append((g, cn, s, yoy, yoy_tag, share, pace_cell, fig))
-    # 活跃流/停流注记 2026-11-10 用户裁决删除(与品种面收缩同轮:
-    # 停流日期知识归 docs 附录 E 记档;_edge_o/_active/stopped 随撤)
 
-    # —— 签约 vs 检验(USDA FAS 周度出口销售 ESR;2026-11-04 外部评审 1.0
-    #    因子落地,附录 B ESRQS 复活):签约领先检验 4-8 周——政治大单/关税
-    #    豁免突击采购/洗船(负净签约)/Unknown Destinations 隐蔽买盘的第一
-    #    现场,CBOT 亦在签约周定价。官方 keyed API(api.fas.usda.gov,
-    #    DEMO_KEY 免注册);周吨,营销年标签=结束年。
-    _ESR_COM = {801: ("大豆", "SOYBEANS")}  # 品种面 2026-11-10 用户裁决只留大豆
+    _ESR_COM = {801: ("大豆", "SOYBEANS")}
 
-    # —— 对华+未知总承诺进度(2026-11-05 四轮评审采纳):(累计装船+未装船
-    #    在手)对华与未知目的地两腿合计 ÷ USDA 全年出口预估,较近 5 营销年
-    #    同周均值 Δpp——合同已签口径比 FGIS 船到港提前 4-6 周预示 WASDE
-    #    被迫改口;销售旺季持续领先均值 ≥5pp≈USDA 后续上调出口/下调结转
-    #    的最硬领先底座。全目的地版需逐国拉取(≈新采集维度,API 无世界
-    #    端点,countryCode=0000 实测空),未做——本列为对华+未知腿,中国系
-    #    占比的系统偏差被同周对照抵消;高粱无 PSD 分项不给数(判例同上)。
+    # 对华 + 未知目的地总承诺进度（对比近 5 个营销年同周均值）
     def _esr_commit_cell(cc, psd_id):
         if not psd_id:
             return "—"
-        # PSD 键为 "YYYY/YY" 字符串(如 2026/27),ESR market_year 为结束年
-        # int(2027)——映射不对则全列静默 "—"(2026-11-05 diff 验收实抓)
         _pk = lambda m: f"{m - 1}/{str(m)[2:]}"  # noqa: E731
         exp_d = {my: v for my, v in c.execute(
             "SELECT marketing_year, value FROM psd_annual WHERE commodity=? "
@@ -1158,8 +1000,6 @@ def build(conn, cfg):
                     tot += (r[0] or 0) + (r[1] or 0)
             return tot
 
-        # psd 千吨 ×1000 对齐吨(量纲判例同 _pace_cell);本组 ESR 品种
-        # (大豆/玉米/高粱)营销年均为 9 月起
         cur_pct = 100.0 * _commit(my_cur, w_cur) / (exp_d[_pk(my_cur)] * 1000.0)
         elapsed = (_date.fromisoformat(w_cur)
                    - _date.fromisoformat(f"{my_cur - 1}-09-01")).days
@@ -1185,15 +1025,8 @@ def build(conn, cfg):
                 + (f"<br><span class='note'>{dpp:+.0f}pp</span>"
                    if dpp is not None else "") + "</span>")
 
-    # —— 同季分位(2026-11-05 用户要求落地):营销年起点(9/1)至最新周的
-    #    对华累计净签约(主行)与累计装船(小字),在库内各历史季同窗累计
-    #    分布中的分位——"本季中国买/装得算多还是少"的一眼定位。零活动周
-    #    API 不返回行=计 0(累计不受影响);2018/19 季窗内无行时不入对照
-    #    基(起点早于采集 horizon 2019,缺收≠停买;而 2025/26 大豆秋季
-    #    停买季虽窗内无行,但其季在 horizon 内=真零,保留在基内)。
+    # 营销年累计净签约与装船同季分位（全局发布钟锚定，中秩分位）
     def _esr_season_cell(cc):
-        # 全局发布钟锚定(2026-11-10 二轮评审,同 win4 Bug2 修复):按品种
-        # 取 MY/周会在对华零活动时滞留旧季;三品种共享 9/1 营销年
         g = c.execute("SELECT market_year, week_end FROM esr_weekly "
                       "ORDER BY week_end DESC LIMIT 1").fetchone()
         if not g:
@@ -1216,9 +1049,6 @@ def build(conn, cfg):
                 "commodity_code=? AND market_year<? ORDER BY market_year",
                 (cc, my_cur)).fetchall():
             s, end = _cum(m, "net_sales")
-            # 入基守卫(2026-11-10 外部评审修正,与 win4 同款):原"存在
-            # week_end<=阶段日的行"对早期采集中断的季恒真,会把缺口当零采购;
-            # 改查该季数据(任一目的地)是否已采到当前阶段日
             mx = c.execute(
                 "SELECT MAX(week_end) FROM esr_weekly WHERE "
                 "commodity_code=? AND market_year=?", (cc, m)).fetchone()[0]
@@ -1230,8 +1060,6 @@ def build(conn, cfg):
         cur_e = _cum(my_cur, "weekly_exports")[0]
 
         def _pct(cur, idx):
-            # 中秩分位(2026-11-10 二轮评审焦点3:与 win4 统一,并列计半——
-            # 消除"打平历史最高=100%"与 ⚡ 的语义冲突,季初两列口径一致)
             dist = [b[idx] for b in base]
             return 100.0 * (sum(1 for v in dist if v < cur)
                             + 0.5 * sum(1 for v in dist if v == cur)) / len(dist)
@@ -1251,50 +1079,16 @@ def build(conn, cfg):
                 "</span></span>")
 
     def _esr_win4_cell(cc):
-        """近4周对华净签约的历史同窗分位(2026-11-06 用户裁决新增:回答
-        "最近几周的签约强度在同期历史上是否正常")。day-of-season 锚定
-        (各季对齐到与当前季相同的季内 28 天窗,零活动周无行=计 0)——
-        固定日历窗会给历史季多算活跃周而系统性压低当前分位(11-05 判例);
-        单周净签约被政治大单/洗船支配噪声大,4 周窗对应月度采购节奏且与
-        L0 判定/检验腿 4 周口径一致;当周值+历季同周排名入悬停(回答
-        "当周是否正常")。
-        2026-11-10 外部评审(Gemini)修订采纳五项(判例逐条实测证实):
-        ①正锚=起始年 9/1(原结束年 9/1 负锚,跨闰年 2 月的历史季窗口
-        错位 1 天);②历史季窗中心化 (D-25, D+3]——周四相位随年漂移,
-        原窗 (D-28, D] 使历史窗系统性偏早 0~5 天(实测 8 季均值 -2.6),
-        爬坡期压低基线虚增当前分位;中心化后偏移收敛 [-3,+3] 均值 0;
-        ③中秩分位(并列计半)——并列历史最高不再误触 ⚡,原 s<=cur 惯例
-        在 0 值/并列处虚高;④入基守卫改覆盖检查——原"该季存在 week_end
-        <=当前周的行"对历史季恒真,采集中断的季会被当零采购入基;改查
-        该季数据(中国+未知任一)是否已采到当前进度 D;⑤量级门槛(吨,
-        4 周合计:大豆 25 万/玉米 15 万/高粱 6 万,评审启发式)——淡季/
-        稀疏品种"绝对量极小+分位极高"假阳性降级为「零星采购」不出
-        偏高/⚡;另悬停补常态中位倍数(剔除 ≤0 停买季后的中位数比值)。
-        季初不足 4 完整周不出滚动分位(9 月残周+相位,退看累计分位)。
-        2026-11-10 二轮评审(Claude)修复三 Bug(均当日实况实证):①全局
-        发布钟锚定 w_cur(原按品种取,玉米对华零活动滞留 MY2026 整窗错季
-        56 天);②季初守卫改日历判据 D<21 或全局发布周数<4(原对华行数判
-        会误杀含零活动周的季中窗口,玉米当日 0 行即中招);③当周值/同周值
-        严格取末周行缺行计 0(原 hv[-1] 是"最后有行周"的值)。另:入基守卫
-        升级跨品种 MAX(防高粱/玉米真零采购季被当未采集踢出基线)、季末
-        钳制 D_hist=min(D,361)(防 8/31 残周挤出 8 月首周,不按天数归一——
-        结转脉冲非均匀采购)、⚡改严格破纪录且过量级门槛、当周 0/负不计
-        排名(防"0 万吨排中游")、并列标注「并列第」;量级门槛标定=物理
-        船期(巴拿马型 6-6.5 万吨:大豆≈4 船/玉米≈2.5-3 船/高粱≈1 船,
-        勿用历史同窗分位做门槛——淡季会自动坍缩归零失去过滤作用)。"""
+        """近 4 周对华净签约历史同窗分位（day-of-season 中心化 28 天窗、中秩分位与量级门槛）。"""
         rows = c.execute(
             "SELECT market_year, week_end, net_sales FROM esr_weekly WHERE "
             "commodity_code=? AND country_code=5700 ORDER BY week_end",
             (cc,)).fetchall()
-        # 全局发布钟锚定(二轮评审 Bug2 修复):w_cur/my_cur 取全表最新周——
-        # 单品种对华零活动时行缺失,按品种取会滞留旧季(当日实况:玉米对华
-        # 最新行 2026-09-03=MY2026,滞后全局 56 天,整窗错季)
         g = c.execute("SELECT market_year, week_end FROM esr_weekly "
                       "ORDER BY week_end DESC LIMIT 1").fetchone()
         if not g:
             return None
         my_cur, w_cur = g
-        # 起始年 9/1 正锚(market_year 标签=结束年):D=当前季内进度天数
         _start = lambda m: _date.fromisoformat(f"{m - 1}-09-01")  # noqa: E731
         D = (_date.fromisoformat(w_cur) - _start(my_cur)).days
 
@@ -1302,19 +1096,14 @@ def build(conn, cfg):
             return [v or 0 for my, w, v in rows if my == m and
                     dlo < (_date.fromisoformat(w) - _start(m)).days <= dhi]
 
-        # 季初守卫(二轮评审 Bug1 修复):看日历进度与全局已发布周数——
-        # 窗口含零活动周(缺行)≠季初,用对华行数判会把玉米/高粱季中误杀
-        # (当日实况:玉米当前窗 0 行)
         n_gw = c.execute(
             "SELECT COUNT(DISTINCT week_end) FROM esr_weekly "
             "WHERE market_year=? AND week_end<=?",
             (my_cur, w_cur)).fetchone()[0]
         if D < 21 or n_gw < 4:
-            return None  # 季初不足 4 个发布周(9 月残周),不出滚动分位
+            return None
         wv = _win(my_cur, D - 28, D)
         s_cur = sum(wv)
-        # 当周值=严格取 offset==D 的行,缺行=0(二轮评审 Bug3 修复:原
-        # wv[-1] 是"最后一条有行周"的值,末位零活动周时会错取两周前的值)
         wk_cur = sum(v for my, w, v in rows if my == my_cur and
                      (_date.fromisoformat(w) - _start(my_cur)).days == D)
         _GATE = {801: 25e4, 401: 15e4, 701: 6e4}  # 量级门槛(吨/4周)
@@ -1323,24 +1112,18 @@ def build(conn, cfg):
                 "SELECT DISTINCT market_year FROM esr_weekly WHERE "
                 "commodity_code=? AND market_year<? ORDER BY market_year",
                 (cc, my_cur)).fetchall():
-            # 入基守卫(二轮评审升级:跨品种查 MAX)——单品种守卫会把"该品种
-            # 当季真零采购"(高粱/玉米停买季两国均无行)误判为数据未采集而
-            # 踢出基线;三品种同一采集任务,任一有行即证周报已覆盖该季
             mx = c.execute(
                 "SELECT MAX(week_end) FROM esr_weekly WHERE "
                 "market_year=?", (m,)).fetchone()[0]
             if (mx and (_date.fromisoformat(mx) - _start(m)).days >= D):
-                # 季末钳制(二轮评审焦点1):D≥362 时右缘越过 8/31 挤出 8 月
-                # 首周且纳入结转残周;历史窗最大停 (336,364]
                 dh = min(D, 361)
-                hv = _win(m, dh - 25, dh + 3)  # 中心化窗(长 28 天,恰 4 周四)
+                hv = _win(m, dh - 25, dh + 3)
                 wk_h = sum(v for my, w, v in rows if my == m and
                            dh - 4 < (_date.fromisoformat(w) - _start(m)).days
-                           <= dh + 3)  # 同周值=中心化末周(7 天窗),缺行=0
+                           <= dh + 3)
                 base.append((m, sum(hv), wk_h))
         if len(base) < 3:
             return None
-        # 中秩分位:并列计半(打平历史最高≈93.8%,严格破纪录才 100%)
         n_less = sum(1 for _, s, _ in base if s < s_cur)
         n_equal = sum(1 for _, s, _ in base if s == s_cur)
         pct = 100.0 * (n_less + 0.5 * n_equal) / len(base)
@@ -1352,11 +1135,8 @@ def build(conn, cfg):
             word = "零星采购"
         else:
             word = ("偏高" if pct >= 70 else "偏低" if pct <= 30 else "正常")
-        # ⚡=严格破同窗纪录且过量级门槛(中秩下打平最高≈94% 不触发)
         top = bool(base) and s_cur > max(s for _, s, _ in base) \
             and s_cur >= _GATE.get(cc, 0)
-        # 当周排名(二轮评审焦点4):wk_cur>0 才给——零签约/净洗船周不计
-        # 排名(防"0 万吨排中游"悖论);与历史同周并列时标注「并列」
         if wk_cur > 0:
             rank = 1 + sum(1 for _, _, wkh in base if wkh > wk_cur)
             tie = any(wkh == wk_cur for _, _, wkh in base)
@@ -1451,12 +1231,7 @@ def build(conn, cfg):
                 "签约−取消的净额:正=新采购节奏,负=洗船/撤单;"
                 f"最新 {w} = {indicators.fmt(ns)} 吨",
                 zoom_cutoff=zoom6, zoom_label="6月", ma_window=4)))
-    # ============ §五 三层展示(2026-11-05 外部 AI 重设计采纳,用户裁决
-    # "让其他 AI 看看怎么编排"):L0 一句话判定横幅+日度大单速报条(1 秒)
-    # → L1 三品种双腿矩阵:日度突发/周净签约(正负微柱=洗船一眼可见)/
-    # 在手+同季/检验装船(微折线)/传导诊断(2-3 秒)→ L2 按分析意图重组的
-    # 抽屉:12 周全链对齐/口径字典+历史基准/序列图(按需)。判定阈值全部
-    # 沿用已验证规则(425 周回测,docs 附录 E),仅换视觉编码不换算法。===
+    # §五 L0/L1/L2 展示组装
     _fg_by_g = {f[0]: f for f in fgis_figs}
 
     def _row_key(kv):
@@ -1465,8 +1240,6 @@ def build(conn, cfg):
 
     _WT = 1e4  # 吨→万吨
 
-    # 日度大单数据(esr_daily,2026-11-05 本体接入:单日 ≥10 万吨须 24h
-    # 申报次日公告;取消/洗船不走此通道,看周净签约负值)
     _ed_max = _ed_hi
 
     # ---- L0:横幅(一句话判定 + 近7天日度大单胶囊条)----
@@ -1478,12 +1251,7 @@ def build(conn, cfg):
     _cn7 = [r for r in _ed7 if "china" in (r[3] or "").lower()]
 
     def _ed_burst(com=None):
-        """日度大单聚类突发(2026-11-06 用户裁决新增):对华公告是稀疏
-        事件(年仅 20-47 条)且库内仅 3 个完整历史年,做分位是过度宣称;
-        基线=各历史年在公告日 ±10 天同季窗内、任意滚动 7 天的对华公告
-        条数最大值(同季最佳周比均值稳健),⚡聚类突发=当前 7 天条数
-        超基线最大且 ≥3 条。校准:2023-11/12 曾达 6 条/7天(历史顶),
-        正常节奏 1-2 条;洗船/取消不走公告通道,聚类异常只指放量方向。"""
+        """日度大单聚类突发判定：当前 7 天对华条数超历史同季（±10 天窗）最大 7 天条数且 ≥3 条。"""
         if not _ed_max:
             return None
         anchor = _date.fromisoformat(_ed_max)
@@ -1552,14 +1320,15 @@ def build(conn, cfg):
         _surge = True
     _pills = []
     for pub, com, tons, dest in _ed7[:6]:
-        mega = tons >= 500000
+        tons_v = tons or 0
+        mega = tons_v >= 500000
         flag = "🇨🇳" if "china" in (dest or "").lower() else "❓"
-        tip = (f"公告日 {pub}\n品种 {com}\n目的地 {dest}\n营销年见明细\n"
-               + ("触发突发阈值(单条≥50万吨)" if mega else ""))
+        pub_s = _esc((pub or "")[5:])
+        com_s = _esc(_ED_CN6.get(com, com))
         _pills.append(
-            f'<span class="s6-pill s6-pill--{"mega" if mega else "norm"}" '
-            f'title="{tip}">{"🔥 " if mega else ""}{pub[5:]} '
-            f'{_ED_CN6.get(com, com)} {flag}{tons / _WT:+.1f}万吨</span>')
+            f'<span class="s6-pill s6-pill--{"mega" if mega else "norm"}">'
+            f'{"🔥 " if mega else ""}{pub_s} '
+            f'{com_s} {flag}{tons_v / _WT:+.1f}万吨</span>')
     _banner_cls = ("s6-banner--alert" if _alert else
                    "s6-banner--surge" if _surge or (not _parts) else "")
     _cn7_txt = (f"对华 {len(_cn7)} 条共 "
@@ -1571,7 +1340,7 @@ def build(conn, cfg):
     html.append(
         f'<div class="s6-banner {_banner_cls}">'
         f'<div class="s6-verdict"><span>⚡ 3秒结论:</span>'
-        f'<span title="按已验证判定规则自动拼装(425 周回测,阈值见下方'
+        f'<span title="按规则自动拼装(阈值见下方'
         f'口径抽屉)">{";".join(_parts) or "全部正常"}</span></div>'
         f'<div class="s6-flash">'
         f'<span class="note" title="USDA 24h 强制申报通道(单笔≥10万吨),'
@@ -1688,7 +1457,7 @@ def build(conn, cfg):
             + "</td>"
             f'<td><div class="s6-flex" title="{_tip5}">'
             f"<div><b>{last_fg / _WT:,.1f}</b> 万吨/周<br>"
-            f"<span class='note'>4周分位 {fp:.0f}% ｜ 占美 "
+            f"<span class='note'>4周分位 {f'{fp:.0f}%' if fp is not None else '—'} ｜ 占美 "
             f"{f'{share:.0f}%' if share is not None else '—'}</span></div>"
             + _s6_line(fg8) + "</div></td>"
             f"<td>{_chain}</td></tr>")
@@ -1710,9 +1479,7 @@ def build(conn, cfg):
         fg_d = dict(fgis_by_grain.get(g) or [])
         for w_end, ns, out, nmo in sorted(wk, reverse=True):
             wk_lo = (_date.fromisoformat(w_end) - _td(days=6)).isoformat()
-            # esr_daily.commodity 存 FAS 原文小写(soybeans),≠FGIS 大写
-            # 品种名 g;SQLite = 大小写敏感,传错则恒空和(2026-11-06 判例:
-            # 本列自上线起全 +0.0 的根因)
+            # esr_daily.commodity 存储小写品种名，按 _CN2ED 映射匹配
             dd = c.execute(
                 "SELECT SUM(CASE WHEN dest LIKE 'China%' THEN tons ELSE 0 END),"
                 " SUM(CASE WHEN dest LIKE 'unknown%' THEN tons ELSE 0 END) "
@@ -1739,10 +1506,8 @@ def build(conn, cfg):
             "<th>FGIS 装船</th></tr>" + "".join(_wk_rows) + "</table>"
             + "</details>")
 
-    # ---- L2 抽屉 2:口径字典 + 历史摩擦基准 ----
+    # ---- L2 抽屉 2:指标计算口径 ----
     html.append(
-        # 口径字典 2026-11-10 用户裁决精简:只讲表中指标怎么算(读法/历史
-        # 摩擦基准/425 周回测等判读知识真源=docs 模块五,历史验证留档附录 E)
         "<details><summary>🧭 指标计算口径</summary>"
         "<ul>"
         "<li><b>状态胶囊</b>:签约腿异常=近 4 个发布周对华无正净签约;"
@@ -1787,24 +1552,8 @@ def build(conn, cfg):
             f"4 周均线)——{_tagline}</summary>"
             + "".join(_all_figs) + "</details>")
 
-    # —— 巴西 SECEX 腿已撤(2026-11-05 用户裁决):月度滞后 1-3 周,仅能
-    #    事后验证替代——对华解约(ESR)即可先行推出转购南美(除美国外仅
-    #    巴西能承接中国的大豆量),价格含义由 §九 雷亚尔先行定价。采集器
-    #    停采已清库(2026-11-06,快照 db-20261106b.gz);复活四处=git 恢复
-    #    模块+main.py 接线+config 键+db SCHEMA(附录 B 判例)。
-
-    # ============ 六、全球粮食供需与库存时钟(USDA 单一口径;置尾=正式排列) ============
-    # 归预测层(2026-10-26 裁决);⑩(2026-10-27)USDA 单一公认基准,
-    # FAO/IGC/CSDB 对照退役(AMIS/CSDB 停采,停采数据 2026-11-06 已清库)。
-    # ⑪(2026-10-27)本节定位=消耗与库存时钟的基座:展示国内消费与库存月数
-    # (=期末库存÷月均国内消费,物理覆盖算术,**不是市场预测**——与设计原则 6
-    # nowcast 否决不冲突:不做价格/供需外推,只陈述"按当前消耗速度库存还剩
-    # 几个月");印度与主要粮仓单独成视图;后续将加告警时点估算(规划见 TODO
-    # 步骤 D)。窗口 2010/11 起 17 个营销年:危机参照=玉米 2010/11(库销比
-    # 13.2%,窗口最薄)、小麦 2012/13(26.3%);富足参照=2014-2020 收储期
-    # (仅玉米/小麦/大豆成立——稻米峰值 2025/26、大麦高点 2010/11);
-    # 再长则读不动(API 可回溯 1960/61,改 config 即扩)。
-    # PSD 内存视图缓存(单次 SQL 整表载入,替代数百次逐品种/国别/属性往返查询)
+    # ============ 六、全球粮食供需与库存时钟（USDA PSD） ============
+    # PSD 内存视图缓存（单次 SQL 整表载入）
     _psd_cache: list[dict] = [{}]
 
     def _load_psd_cache(snap):
@@ -1825,25 +1574,22 @@ def build(conn, cfg):
         return _psd_cache[0].get(commodity, {}).get(country, {}).get(attr, {})
 
     def _cons_dict(commodity, country="World"):
-        """国内消费字典(2026-11-19 起官方直取 PSD domestic_consumption;
-        旧快照/食糖无官方值回退自算:总供给-出口-期末库存,与库销比分母
-        同口径,恒等等价)。"""
+        """国内消费字典：优先官方 domestic_consumption，缺失时按总供给−出口−期末库存计算。"""
         off = _psd_dict(commodity, "domestic_consumption", country)
         if off:
-            return {my: v for my, v in off.items() if v > 0}
+            return {my: v for my, v in off.items() if v is not None and v > 0}
         ts = _psd_dict(commodity, "total_supply", country)
         ex = _psd_dict(commodity, "exports", country)
         st = _psd_dict(commodity, "ending_stocks", country)
         out = {}
         for my in set(ts) & set(ex) & set(st):
+            if None in (ts[my], ex[my], st[my]):
+                continue
             val = ts[my] - ex[my] - st[my]
             if val > 0:
                 out[my] = val
         return out
 
-    # 全球(除中国)可撑月数(2026-11-03 外部审计建议):中国静态国储约占全球玉米六成/
-    # 稻米一半且不参与国际缓冲,剔除后才是贸易商可得缓冲。主出口国合计行(_EXPT_BASE/
-    # _grp_months)已于 2026-11-06 用户裁决撤下(复活可自 git 历史恢复)。
     def _excn_series(commodity):
         """全球(除中国)可撑月数的全窗历史序列。"""
         ts_d = _psd_dict(commodity, "total_supply")
@@ -1862,23 +1608,12 @@ def build(conn, cfg):
                 out.append(v)
         return out
 
-    # —— WASDE 修订轨迹(⑭/㉒):快照自启用月起累积;幅度表=发布日锚定窗口
-    # (拐点/时机信号,判例:2026-10 美玉米结转曾被单月上修 18%)。2026-11-06
-    # 重构:配对由"末两份快照 + 快照日 ≥12 归属月推断"改为 _wasde_window
-    # 发布日历锚定(时差错位/重采伪差异两判例见其 docstring)——
     snap_dates = [r[0] for r in c.execute(
         "SELECT DISTINCT snapshot_date FROM psd_vintage "
         "ORDER BY snapshot_date")]
     win = _wasde_window(cfg, snap_dates) if snap_dates else None
 
-    # 发布同步快照(2026-11-18 用户反馈闭环:「10月→11月 WASDE 改了什么」
-    # 的表不得混入发布后的 PSD 间期批次——判例:2026-11-18 食糖间期批次
-    # 229 行一度混进考古表食糖行。定义=发布可见日后首份"数值异于发布前
-    # 基线"的快照,搜索限定下一发布可见日前(防间期批次晚于发布被误归因);
-    # 考古表右端与前瞻表定稿锚共用本锚,两表链式衔接零重叠:
-    # base→sync=已发布修订,sync→last=待决差值。部分同步缺陷(某品种迟到,
-    # 判例:2026-11 美国食糖迟到 8 天)会错位到前瞻表、下月窗口自愈——
-    # 口径真源=docs 模块六读法段。)
+    # 发布同步快照：WASDE 可见日后首份数值异于发布前基线的快照（限定在下次发布前）
     sync = None
     if win and win["base"] and win["r"]:
         _a_cur = _wasde_rel_avail(win["r"])
@@ -1900,10 +1635,7 @@ def build(conn, cfg):
                 break
 
     def _psd_view(snap):
-        """§六 L0+L1 计算体(2026-11-18 双视图重构):snap=None=
-        psd_annual 现值,快照日=psd_vintage 定稿视图——同一套计算跑两遍
-        (主矩阵锚 WASDE 定稿/滚动修订节用现值),进出保存/恢复内存缓存。
-        返回 (items, my, first, 矩阵html, 雷达胶囊html, 胶囊池list)。"""
+        """计算 §六 库存时钟矩阵（snap=None 取 psd_annual 现值，否则取指定 psd_vintage 快照）。"""
         _old = _psd_cache[0]
         _psd_cache[0] = _load_psd_cache(snap)
         try:
@@ -1932,22 +1664,12 @@ def build(conn, cfg):
             psd_my = max((it["my"] for it in psd_items), default=None)
             psd_first = min((it["wser"][0][0] for it in psd_items), default="—")
 
-            # —— L0 异常横幅 + L1 统一库存时钟矩阵(2026-11-05 Claude 评审方案落地:
-            #    世界总表/印度表/粮仓矩阵三表合一:品种为列(=psd config 列序,与§九
-            #    持仓同序可互证),行=世界 → 除中国 → 可贸易粮仓分国 →
-            #    政策缓冲池;正常格静默不点灯(告别绿海),Δ微柱=左绿变薄(减少,利多)/
-            #    右红变厚(增加,宽松;2026-11-06 红涨绿跌统一),世界行嵌全窗火花线。
-            #    点灯口径与原三表逐字保留:
-            #    世界/合计行=自身分位≤15% 红、≤35% 橙;国家行=分位≤15%/≤35% 且
-            #    较上年降 ≥0.3 月(2026-11-05 四轮评审,"意外地薄且在降"才告警)。
             by_id = {it["id"]: it for it in psd_items}
             _cols = [e["id"] for e in cfg.get("psd", []) if e["id"] in by_id]
             _cn_of = {x: by_id[x]["name"] for x in _cols}
 
             def _mo_series(commodity, country):
-                """(品种,国家)可撑月全窗序列 [(营销年, 月数)];世界=÷国内消费
-                (全球出口是内部流),其余=÷总消失(Stocks-to-Disappearance,
-                2026-11-05 评审口径)。"""
+                """(品种, 国家) 结转可撑月数历史序列（世界÷国内消费，国家÷总消失）。"""
                 st_d = _psd_dict(commodity, "ending_stocks", country)
                 if not st_d:
                     return []
@@ -1956,9 +1678,11 @@ def build(conn, cfg):
                 else:
                     ts_d = _psd_dict(commodity, "total_supply", country)
                     den_d = {my: ts_d[my] - v for my, v in st_d.items()
-                             if my in ts_d and ts_d[my] - v > 0}
+                             if my in ts_d and ts_d[my] is not None and v is not None
+                             and ts_d[my] - v > 0}
                 return [(my, 12.0 * st_d[my] / den_d[my])
-                        for my in sorted(set(st_d) & set(den_d)) if den_d[my] > 0]
+                        for my in sorted(set(st_d) & set(den_d))
+                        if st_d[my] is not None and den_d[my] is not None and den_d[my] > 0]
 
             def _s7_lit(pct, d, pct_only):
                 """点灯:世界/合计行(pct_only)分位即点;国家行须再较上年降≥0.3 月。"""
@@ -1973,13 +1697,7 @@ def build(conn, cfg):
                 return None
 
             def _s7_cell(m, d, pct, pct_only, mid="", label=""):
-                """统一矩阵格:月数 + 分位角标 + 较上年 Δ 微柱;点亮格入 L0 胶囊池。
-                (悬停提示 2026-11-10 用户裁决整批撤销,tip 参数与 title 属性随之拆除;
-                格内「待决」胶囊 2026-11-19 试装当日按用户裁决移除——双矩阵分工
-                (定稿主表+滚动修订现值表)后单格叠加冗余,git 可考。)
-                2026-11-19 评审采纳(仍在役):微柱量程 ±2.0 月(×24)。
-                (胶囊池/L0 横幅 2026-11-22 用户裁决整体删除——红/橙告警
-                矩阵格已点亮可见,无需单独提炼,git 可考。)"""
+                """渲染库存时钟单个单元格（可撑月数 + 历史分位角标 + 较上年 Δ 微柱，量程 ±2.0 月）。"""
                 if d is not None and abs(d) < 0.05:
                     d = 0.0
                 lit = _s7_lit(pct, d, pct_only)
@@ -2059,9 +1777,6 @@ def build(conn, cfg):
                 pct = indicators.percentile_of(m, ms[:-1]) if len(ms) >= 6 else None
                 return _s7_cell(m, d, pct, False, "", f"{cn}·{_cn_of[x]}")
 
-            # 行组=(国家码, 中文名, 徽章)。徽章=产物身份(2026-11-11 用户裁决"我要
-            # 产物标签",「南半球MY」类账期标签退役)——各国在六品种盘面的主导产物;
-            # 南半球账期知识由图例点名三国承载,季末落点细节真源=docs 模块六
             _GRAN_B = [("United States", "美国", "玉米·大豆"),
                        ("Brazil", "巴西", "大豆·食糖"),
                        ("Argentina", "阿根廷", "大豆·玉米"),
@@ -2074,9 +1789,6 @@ def build(conn, cfg):
 
             _mtx = ["<div class='s7-wrap'><table class='s7'>"
                     "<tr><th style='width:158px'>视角 / 粮仓</th>"
-                    # 列头=季标签而非日历日期(2026-11-11 用户裁决):原「结转 2027-05」
-                    # 是美国口径季末日,被读成"全列同一日的库存快照"——季末日期随
-                    # 国家而异(北半球月份在图例行,南半球在行内小字),列头只留季编号
                     + "".join(
                         f"<th>{_cn_of[x]}<br><span class='note'>{psd_my} 季末结转"
                         "</span></th>" for x in _cols)
@@ -2090,10 +1802,6 @@ def build(conn, cfg):
                         "<span class='s7-badge'>可贸易</span></td>")
             for x in _cols:
                 _mtx.append(_s7_excn_cell(x))
-            # 主出口国合计行已撤(2026-11-06 用户裁决):固定成员清单覆盖率不足
-            # (小麦 69.5% 缺加拿大、稻米 46.8% 缺泰越巴,详见附录 E 会话七审计),
-            # 而 B 组 7 国明细行俱在,组合信号可逐国读;数据列(exc/exp)保留计算
-            # 备复活(悬停消费方已随 2026-11-10 裁决撤销),仅不再输出该行。
             _mtx.append("</tr>"
                         f"<tr class='s7-grp'><td colspan='{1 + len(_cols)}'>▼ 主要可贸易"
                         "粮仓(分母=国内消费+出口)</td></tr>")
@@ -2114,13 +1822,7 @@ def build(conn, cfg):
                 for x in _cols:
                     _mtx.append(_s7_cty_cell(x, code, cn))
                 _mtx.append("</tr>")
-            # 棕榈油主产国组(2026-11-06 用户裁决接入棕榈油——打仗年份植物油价格
-            # 剧震的锚,2022 俄乌后印尼出口禁令判例):印尼/马来合计持全球棕榈库存
-            # 六成上下且均为出口政策市,单独成组。2026-11-19 评审修复:ID/MY 配入
-            # 共享国别表后全品种有数,旧注释「其余品种列自然 —」失真——热带纯
-            # 进口国(小麦/玉米随买随用)周转库存天然极薄,分位极易触 0-6%,
-            # 曾霸榜 L0 雷达 4/8 枚;白名单只留主产/政策市品种,余列静音「—」
-            # (印尼稻米/食糖保留=政策市信号,2026-11-18 食糖即真告警)。
+            # 棕榈油主产国组（仅展示主产与政策市相关品种，纯进口列静音）
             _GRAN_D = [("Indonesia", "印尼", "棕榈主产",
                         {"palmoil", "rice", "sugar"}),
                        ("Malaysia", "马来西亚", "棕榈主产", {"palmoil"})]
@@ -2142,11 +1844,7 @@ def build(conn, cfg):
         finally:
             _psd_cache[0] = _old
 
-    # 主视图锚=WASDE 定稿快照(2026-11-18 用户裁决:「这部分依据确定的
-    # WASDE」);sync 缺席(归档早期/发布未同步)自动回退现值。
-    # 先算现值视图(其格指标 dict 作定稿渲染的「待决」叠加源)再算定稿主视图。
-    # _pend_n=当季(psd_my)且 |Δ|≥0.1% 的实质待决行数(2026-11-19 评审修复:
-    # 旧制全营销年无幅度门槛,历史 ±1 千吨尾差也触发滚动修订节渲染)
+    # 主矩阵锚定最近 WASDE 定稿快照（无同步快照时回退现值），并统计当季实质待决行数
     _psd_live = _psd_view(None) if sync else None
     psd_items, psd_my, psd_first, _mtx_html = _psd_view(sync)
     _pend_n = (c.execute(
@@ -2159,23 +1857,11 @@ def build(conn, cfg):
         (win["last"], sync, psd_my)).fetchone()[0]
         if (sync and win and psd_my) else 0)
 
-    # 画图:营销年度映射为起始年月份("2026/27"→"2026-01")复用日期轴;
-    # 年度序列无需放大图,均线用 3 年(年度序列惯例);千吨→百万吨
-    # 节首文字块 2026-11-10 用户裁决统一两行制(§一~§五 同款):定位句/可撑月数
-    # 公式/点灯阈值/危机参照等判读知识真源=docs 模块六读法段;格内图例=矩阵尾注
     html.append("<h2>六、全球粮食供需与库存时钟</h2>"
                 "<p class='note'>数据来源:USDA PSD。</p>"
                 f"<p class='note'>数据窗口:{psd_first} 至 {psd_my} 营销年"
                 "(WASDE 月度修订)。</p>")
-    # L0「⚡ 缓冲异常雷达」横幅 2026-11-22 用户裁决删除——红/橙告警在
-    # 矩阵格已点亮可见,无需单独提炼(_chip_html/_pend_chip_html 构造与
-    # .s7-banner/.s7-chip* 样式随之退役,git 可考;此前 2026-11-11 已删
-    # 横幅右侧修订摘要,同理)
     html.append(_mtx_html)
-    # 矩阵尾注 2026-11-10 压缩为纯格内图例(节首开场白随两行制撤下,主数/分位
-    # 角标/微柱的解码说明合并于此);行序判读与「1-2 月→出口禁令」锚=docs 模块六
-    # 图例 2026-11-11 用户裁决精简:北半球季末月份列举撤下(真源=docs 模块六
-    # 与 _MY_MONTHS 常量),保留"随国家而异+南半球错半年"规则与格内解码
     html.append(
         "<p class='note'>各列=" + (psd_my or "—") + " 营销年季末结转——季末"
         "日期随国家而异,南半球(巴/阿/澳)错约半年,勿与北半球行比水平。"
@@ -2188,12 +1874,8 @@ def build(conn, cfg):
             f"<p class='note'>本矩阵锚={win['v1']} 月 WASDE "
             f"定稿快照({sync});其后的 PSD 滚动修订见下方对应节。</p>")
 
-    # WASDE 修订考古(2026-11-05 Claude 评审收进抽屉;2026-11-11 用户裁决
-    # 撤折叠直接展示——h3+表常显;回溯改历史年扫描已撤 2026-11-06)
+    # WASDE 修订考古
     if snap_dates:
-        # 标题口径 2026-11-11 用户裁决:以 WASDE 版本号表述(「10 月 → 11 月
-        # 报告改了什么」)——快照日期=本台拉取日,写进标题会被误读为发布日;
-        # 起止快照日期只在表尾口径注出现(带各自代表的报告月份)
         if win and win["base"]:
             _v0l = f"{win['v0']} 月 WASDE" if win["v0"] else "归档前基线"
             _sum = f"{_v0l} → {win['v1']} 月 WASDE 改了什么"
@@ -2203,8 +1885,7 @@ def build(conn, cfg):
             _sum = "待配置发布日历"
         html.append("<h3>WASDE 修订考古:" + _sum + "</h3>")
     if win and win["base"]:
-        d0, d1 = win["base"], sync  # 发布前基线 → 发布同步快照(间期批次
-        # 归前瞻表,2026-11-18 用户反馈闭环)
+        d0, d1 = win["base"], sync
         v1 = win["v1"]
         if d1 is None:
             # 已发布但数据未到:出说明不出全 0 表(零差异≠无修订——发布
@@ -2231,12 +1912,7 @@ def build(conn, cfg):
                 return 100.0 * (b_ - a_) / a_
 
             def _rv(v, unit="", cap=3):
-                """修订量自适应精度(2026-11-11 用户裁决"出现 ±0.0 就多保留
-                几位"):默认一位小数;非零值在当前精度下会被舍成 0.0 时逐位
-                加深直到可见(百分比最多三位、月数两位);真零或不足最深末位
-                一半显示"持平"(同日三轮用户裁决:裸 0 会被误读成"产量变成
-                0",文字化=明确表达无修订;判例:大豆产量 -0.046% 与食糖
-                真零曾同糊成一列 ±0.0%);缺数据="—"。"""
+                """修订量自适应小数位格式化（非零小值自动加深位数，零值显示「持平」）。"""
                 if v is None:
                     return "—"
                 for p in range(1, cap + 1):
@@ -2254,8 +1930,6 @@ def build(conn, cfg):
                 ds = _dpct(lambda sd, _c=cid, _t=ct:
                            _vint_at(_c, _t, "ending_stocks", sd))
 
-                # 可撑月数Δ(消费:官方 domestic_consumption 直取,旧快照
-                # 回退自算 TS−出口−库存——2026-11-19 切换,恒等等价)
                 def _mo(sd, _c=cid, _t=ct):
                     st_ = _vint_at(_c, _t, "ending_stocks", sd)
                     if st_ is None:
@@ -2287,16 +1961,11 @@ def build(conn, cfg):
                     f"<td class='note'>{'，'.join(parts) or '—'}</td></tr>")
             rv_rows.append("</table>")
             html.append("".join(rv_rows))
-            # 表尾口径注 2026-11-11 用户裁决删除(成分各有归宿:版本对比在
-            # h3 标题,快照日期/发布日历/门槛/利多利空方向=docs 模块六读法段)
     elif snap_dates:
-        # 待命三分支:日历缺配 / 无发布前基线(含待发布与已发布待数据)
         if win is None:
             html.append(
                 "<p class='note'>⏸ <b>月度修订幅度表:待命</b>——config 缺 "
-                "wasde_release_dates(USDA 官方发布日历;每年 12 月发布次年"
-                "日程,顺手补配);勿以快照日推断归属替代——时差错位判例 "
-                "2026-11(美东 9-11 日发布的月份,北京次日才采到)。</p>")
+                "wasde_release_dates(USDA 官方发布日历;每年 12 月补充次年日程)。</p>")
         else:
             if win["pending"]:
                 _stat = ("已发布、待 PSD 数值入档"
@@ -2314,18 +1983,11 @@ def build(conn, cfg):
                 f"({snap_dates[0]}→{snap_dates[-1]})均在最近一次发布之后,"
                 "无发布前基线可比;" + _pend
                 + (f",发布前基线 {_nb} 已在档" if _nb else "")
-                + "。数值变更快照入档当天本表自动出现(判例:2026-10 美玉米"
-                "结转单月上修 18%);快照=每月首采基线 + 数值变更追加,标签="
-                "拉取日;窗口锚定官方发布日历,发布延后/断采不改口径。</p>")
+                + "。数值变更快照入档当天本表自动出现;窗口锚定官方发布日历。</p>")
 
-    # —— PSD 滚动修订(2026-11-18 用户裁决新增,同日二轮改口定名):「上次
-    # WASDE 定稿值 → 当前
-    # PSD 现值」并排——存档层定论与预测层持续重估同框,差值即下次 WASDE 的
-    # 候选修订,回答"下月报告大概会改成什么"。锚=发布可见日后首份快照;
-    # PSD 同步延迟判例(2026-11 美国食糖迟到 8 天)会让锚偶含发布前旧值,
-    # 该部分显示为待决差值、下月发布后自愈——口径真源=docs 模块六读法段。
+    # PSD 滚动修订（最近 WASDE 定稿快照 → 当前 PSD 现值）
     if win and win["r"]:
-        _a0 = sync  # 定稿锚=发布同步快照,与考古表右端同锚链式衔接
+        _a0 = sync
         if not _a0:
             html.append(
                 "<p class='note'>⏸ <b>PSD 滚动修订:待数据</b>——"
@@ -2337,11 +1999,7 @@ def build(conn, cfg):
             html.append(f"<h3>PSD 滚动修订:依据当前 PSD,较 {win['v1']} 月 "
                         f"WASDE 定稿{_ptail}</h3>")
 
-            # 逐批次修订说明(2026-11-19 用户裁决:「间期多次 PSD 修订须逐批
-            # 带时间戳列明,方便知道每次修订了什么;次月 WASDE 修订后删除」
-            # ——sync 后每份快照=一批,说明随窗口轮替自然清除)。择要口径:
-            # 当季(psd_my)核心科目,世界行 |Δ|≥3%、国别 |Δ|≥10%,世界行
-            # 置前;无实质变动的批次(纯历史年尾差)如实标注行数。
+            # 逐批次列出自最近 WASDE 同步之后的间期 PSD 实质修订
             _ATTR_CN = {"production": "产量", "ending_stocks": "库存",
                         "imports": "进口", "exports": "出口"}
             _CTY_CN = {"World": "世界", "China": "中国",
@@ -2390,8 +2048,6 @@ def build(conn, cfg):
                         by_com.setdefault(com, {}).setdefault(
                             _CTY_CN.get(ct, ct), []).append(
                             _ATTR_CN.get(at, at))
-                    # 清单式(2026-11-19 用户裁决精简:只报改了什么,具体
-                    # 数值看矩阵):品种——国(科目/科目)、国(科目)
                     parts = [
                         f"{_com_cn.get(k, k)}——"
                         + "、".join(f"{ct}({'/'.join(ats)})"
@@ -2401,46 +2057,23 @@ def build(conn, cfg):
                 elif n_all:
                     _batches.append(
                         f"📄 {s} 批次:仅历史营销年微调({n_all} 行)")
-                # else:movers 与 n_all 皆零=零变更快照(判例:2026-11-19
-                # 属性切换 20→125 的管线过渡批次)——不渲染批次行(同日
-                # 用户裁决「仅展示有数值变动的」);快照本身仍入 psd_vintage
-                # 归档(红线勿断勿删),仅展示层静默
             if _batches:
                 html.append("<p class='note'>"
                             + "<br>".join(_batches) + "</p>")
             else:
                 html.append(
                     "<p class='note'>📋 当前 PSD 与定稿一致,无滚动修订。</p>")
-            # 现值整表(2026-11-19 用户裁决恢复「之前的做法」:单独一张同构
-            # 矩阵展示 PSD 修复后的下次 WASDE 预览;_pend_n 门槛保证仅当季
-            # 实质修订存在时渲染,纯历史尾差批次不再触发整表)
             if _psd_live and _pend_n:
                 html.append(
                     "<p class='note'>下表=同一矩阵,数据源切换为当前 PSD"
                     "(数据库最新状态,含未发布修订):</p>")
                 html.append(_psd_live[3])
-    # ㉕ 趋势图抽屉已撤(2026-11-06 用户裁决,现势读数以 L0/L1 为准),
-    # 此块只保留月度修订幅度表与占位说明
     else:
         html.append("<p class='note'>📅 WASDE 修订轨迹归档已启用"
-                    f"(现有快照 {len(snap_dates)} 份,基线 2026-10)——每月首采自动"
-                    "追加;自第二份起,此处先出<b>「月度修订幅度表」</b>(本月 WASDE"
-                    "对产量/库存改了多少,大修订打 ⚠️;历史月份不可回补,归档持续勿断)。"
-                    "判例:2026-10 美玉米结转被单月上修 18%——那种级别的变动,"
-                        "今后每月自动落在这张表里。</p>")
-    # 回溯修订扫描已撤(2026-11-06 用户裁决):历史修订经全量覆盖式采集
-    # 自动反映进活表与所有分位,展示层无需再点名;归因/审计能力由
-    # psd_vintage 档案保留(勿断勿删),需要时对快照做 SQL 即可复原。
+                    f"(现有快照 {len(snap_dates)} 份)——每月首采与数值变更自动"
+                    "追加;自第二份起此处显示<b>「月度修订幅度表」</b>。</p>")
 
-    # —— L2 趋势图抽屉已撤(2026-11-06 用户裁决"更关心当前库存,趋势图用处不大";谷物合计/品种三图/印度图 24 张 SVG 停止生成,
-    # 现势读数以 L0 横幅+L1 矩阵为准,逐月轨迹可由 vintage 档案复原)——
-
-    # —— USDA 官方报告 circular(2026-11-19 用户裁决接入§六:近 7 日新刊,
-    # 滚动修订节的人话版——间期批次(circular 发布→PSD 同步)的官方叙事与
-    # 政策段;同日三轮改版:①初版§七→归§六;②纯 7 日窗→每系列常驻一行
-    # 最新刊+🆕 近 7 日标记;③下载归档制→**外链制不下载**(表只登记发布
-    # 日,链接直达源站当前期;同名 URL 每期整份覆盖,历史期源头即逝,取舍
-    # 用户知悉);节奏=月刊族随每月 WASDE 10-12 日,糖报 5/11 月半年刊)——
+    # USDA 官方报告（FAS circular 外链列表）
     _CIR_CN = {"grain": "谷物业(麦/玉米/稻米/大麦)",
                "oilseeds": "油籽业(大豆/棕榈油)", "sugar": "食糖(半年刊)"}
     _cir_all = c.execute(
@@ -2458,11 +2091,13 @@ def build(conn, cfg):
         html.append("<table><tr><th>发布</th><th>系列</th><th>原文</th></tr>")
         for _s, _pub in _cir_rows:
             _mark = " 🆕" if _pub >= _cir_cut else ""
+            _s_safe = re.sub(r"[^A-Za-z0-9_-]", "", str(_s))
             html.append(
-                f"<tr><td class='note'>{_pub}{_mark}</td>"
-                f"<td>{_CIR_CN.get(_s, _s)}</td>"
+                f"<tr><td class='note'>{_esc(_pub)}{_mark}</td>"
+                f"<td>{_esc(_CIR_CN.get(_s, _s))}</td>"
                 f"<td><a href='https://apps.fas.usda.gov/psdonline/"
-                f"circulars/{_s}.pdf' target='_blank'>源站 PDF</a></td></tr>")
+                f"circulars/{_s_safe}.pdf' target='_blank' "
+                "rel='noopener noreferrer'>源站 PDF</a></td></tr>")
         html.append("</table>")
         html.append(
             "<p class='note'>🆕=近 7 日新刊;每系列常驻一行最新刊;链接直达"
@@ -2473,13 +2108,7 @@ def build(conn, cfg):
             "<p class='note'>circular 归档待采集(src-usda "
             "collect_circulars)。</p>")
 
-    # ============ 七、事件守望(Google News 哨兵,⑮;2026-10-30 化肥链节迁出后升九位) ============
-    # 2026-10-30 接入(PLAN-grain-gaps ⑮,用户已批准):出口禁令/关税/制裁
-    # **先于流量变化**——第六节库存时钟说"快到线了",本节回答"政策扳机
-    # 动了没"(报告日历与 GDACS 灾害节已先后退役,事件面现仅本节)。
-    # 去噪三道闸(域名白名单/标题品种词/30 日窗)见 skills/src-newswatch/collector.py。
-    # 展示滚动窗全量。跨层基础设施(⚪),
-    # 展示自然最新,不参与跨层裁决。
+    # ============ 七、事件守望与乌主权债 ============
     try:
         _nw_days = int((cfg.get("newswatch") or {}).get("days", 30))
     except (TypeError, ValueError):
@@ -2496,24 +2125,20 @@ def build(conn, cfg):
             "<th>来源</th></tr>")
         for pub, title, title_cn, publisher, link in _nw_rows:
             t_cn = (title_cn or "").split(" - ")[0]
-            t_orig = title.split(" - ")[0]   # 悬停提示=英文原文
+            t_orig = (title or "").split(" - ")[0]
             t_show = t_cn or t_orig          # 中文优先,翻译失败回退英文
+            href = _esc(_safe_url(link))
             html.append(
-                f"<tr><td class='note'>{pub[5:10]}</td>"
-                f"<td><a href='{link}' target='_blank' title='{t_orig}'>"
-                f"{t_show}</a></td>"
-                f"<td class='note'>{publisher}</td></tr>")
+                f"<tr><td class='note'>{_esc((pub or '')[5:10])}</td>"
+                f"<td><a href='{href}' target='_blank' rel='noopener noreferrer'>"
+                f"{_esc(t_show)}</a></td>"
+                f"<td class='note'>{_esc(publisher)}</td></tr>")
         html.append("</table>")
     else:
         html.append(
             "<h2>七、事件守望与乌主权债</h2>"
-            "<p>数据待积累:需要 config newswatch(queries/whitelist)且至少"
-            "跑过一次 tp/newswatch(本机走代理);窗口内无白名单事件时本节"
-            "自动收起。</p>")
+            "<p>数据待积累:需要 config newswatch 配置并运行一次采集;窗口内无白名单事件时自动收起。</p>")
 
-    # —— 乌主权债(2026-11-02 用户裁决:自九节移入本节;停火观察金融腿)——
-    # 2026-11-11 用户裁决"仅保留日频":表与图均改由交易所日收盘(D 后缀
-    # 序列)驱动,EAVEX 周频腿退役出页面(YTM 不再展示,采集保留为档案)
     charts.generate(conn, cfg)
     _bond_tbl = _report._ukr_bonds_table(conn)
     html.append("<h3>乌主权债</h3>")
@@ -2530,14 +2155,7 @@ def build(conn, cfg):
                 f"loading='lazy' alt='乌主权债 2029/2035 价格·{_cap}'>"
                 f"<figcaption>乌主权债 2029/2035 价格·{_cap}</figcaption></figure>")
 
-    # ============ 八、生成时钟与数据源发布状态(2026-11-02 乌债移入八节;
-    # 2026-11-03 曾因市场坐标插位顺延为十,2026-11-06 归位九并重构:原
-    # 「各节时钟表+未来7日事件日历」两表合一为「数据源发布节奏与获取
-    # 状态表」(用户裁决——静态惯例日历展示不佳;逐源列发布节奏/数据至/
-    # 三态状态,阅读者一眼看清页面用了哪些源、何时发布、当前拿到没有)。
-    # 状态由「发布节奏预期 vs 各表 MAX(date)」生成时实算,不落库不联网;
-    # tp/events.py 静态规则引擎随之退役(节奏描述并入本表,WASDE 窗口由
-    # PSD 行状态体现;config calendar_events 手动条目保留为表下注记)。) ============
+    # ============ 八、生成时钟与数据源发布状态 ============
     def _mx2(sql):
         try:
             r = c.execute(sql).fetchone()
@@ -2638,8 +2256,6 @@ def build(conn, cfg):
     _psd_max = snap_dates[-1] if snap_dates else None
     _cir_max = _cir_all[0][1] if _cir_all else None
     _nw_max = _mx2("SELECT MAX(published) FROM news_event")
-    # 乌债周频 EAVEX 行已随 2026-11-11「仅保留日频」裁决撤下(页面零消费,
-    # 采集保留为档案);_bd_max 查询随之退役
     _bd_d_max = _mx2("SELECT MAX(date) FROM bond_daily "
                      "WHERE series_id LIKE '%D'")
     _fr_max = _mx2("SELECT MAX(date) FROM freight_daily")
@@ -2662,11 +2278,11 @@ def build(conn, cfg):
          _psd_max, _psd_stat(_psd_max), "§六"),
         ("USDA FAS · 官方报告 circular", "月刊族随 WASDE 日出品;糖报 5/11 月半年刊(稀疏属正常)",
          _cir_max, _lag_stat(_cir_max, 40, 46, "半年刊/月刊间隔"), "§六"),
-        ("Google News · 政策哨兵", "日度(本机代理)",
+        ("Google News · 政策哨兵", "日度(受限网络需代理)",
          _nw_max, _lag_stat(_nw_max, 1, 2), "§七"),
-        ("Markets Insider · 乌债日频收盘", "日度:交易日收盘(周末/美债假日跳空属正常;本机代理)",
+        ("Markets Insider · 乌债日频收盘", "日度:交易日收盘(周末/美债假日跳空属正常;受限网络需代理)",
          _bd_d_max, _lag_stat(_bd_d_max, 1, 4, "周末/假日窗"), "§七"),
-        ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 key;§八 消费)",
+        ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
          _fr_max, _lag_stat(_fr_max, 1, 4, "周末/假日窗"), "§一"),
     ]
     html.append(
@@ -2685,19 +2301,14 @@ def build(conn, cfg):
         "日程,节假日挪期会使 ⏳ 偶现,连续 ⚠️ 才是故障。</p>")
 
     html.append("</body></html>")
-    # 页面顶部红线警示行(事后插入;原§〇 总览区 2026-11-12 撤出,驾驶舱/国家速览 2026-11-04 已撤)
     html.insert(idx_after_overview,
                 f"<p class='warnline'>⚠️ <b>异常聚焦:</b>"
                 f"国家贸易量极端 {len(tn_anoms)} 项"
                 + f" ｜ 海峡极端 {len(cp_anoms)} 项 ——"
                 f"<a href='#anomaly'>直达文末「四、异常聚焦」</a></p>")
-    # 〇、运行动态插在红线行之后(2026-11-22 用户裁决:增量置顶免通读)
     html.insert(idx_after_overview + 1, _delta_section(conn))
 
-    # 用户裁决(2026-11-22):控制台删除一切鼠标悬停提示——落盘前统一剥离
-    # title 属性(浏览器原生 tooltip)与 cursor:help 光标暗示;源码各处的
-    # tip 文案构造保留(阈值/口径知识,便于将来恢复悬停),仅不再进页面。
-    # <title> 页面标题(标签页名)非属性,不受 \s+title= 模式影响。
+    # 剥离元素 title 悬停属性与 cursor:help（不影响 <title> 标签）
     page = "\n".join(html)
     page = re.sub(r'\s+title="[^"]*"', "", page)
     page = re.sub(r"\s+title='[^']*'", "", page)

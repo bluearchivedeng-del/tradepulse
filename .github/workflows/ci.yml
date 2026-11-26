@@ -1,8 +1,4 @@
-# CI 只跑纯逻辑单测层(tests/)。判例回放(make eval)已随 patient/ 子树
-# 自含本仓(2026-11-16 继任落地,collectors.md/采集器 docstring 均在 git 内),
-# 可本地随时跑;是否纳入 CI 按需另行裁决(曾因依赖 ../trade-pulse 挂载而留本地)。
-# 触发过滤(2026-11-25 开源收口):只监听 main 分支与 PR(避免 snapshots 等 tag 误触发),
-# 跳过 docs/ 与根文档等纯文档改动;刻意不忽略 patient/skills/**/*.md(单测校验 SKILL.md 与 collectors.md)。
+# CI 单元测试与判例回放（跳过纯文档改动，保留 patient/skills/**/*.md 以校验技能文档约束）
 name: ci
 on:
   push:
@@ -10,7 +6,6 @@ on:
     paths-ignore:
       - "docs/**"
       - "README.md"
-      - "AGENTS.md"
       - "SECURITY.md"
       - "LICENSE"
       - ".gitignore"
@@ -18,7 +13,6 @@ on:
     paths-ignore:
       - "docs/**"
       - "README.md"
-      - "AGENTS.md"
       - "SECURITY.md"
       - "LICENSE"
       - ".gitignore"
@@ -35,9 +29,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
+          cache-dependency-path: docker/requirements.txt
       - run: pip install -r docker/requirements.txt
       - run: python3 -m pytest tests -q
+      - run: python3 -m src.cli replay && python3 -m src.cli replay -p mock

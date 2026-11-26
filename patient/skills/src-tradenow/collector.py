@@ -1,9 +1,7 @@
-"""IMF PortWatch Monthly_TradeNow:国别月度 AIS 贸易物量(吨口径)。
+"""IMF PortWatch Monthly_TradeNow：国别月度 AIS 贸易物量（吨口径）。
 
-旧 WTO 美元口径源(已停采)滞后 1-2 月,本源是同一 AIS 管道的吨口径
-月度聚合,滞后仅约 3-4 周;吨口径天然免疫汇率与商品价格波动,更接近
-"实物流"。落表 wto_monthly(series_id 前缀 TN_,日期 YYYY-MM)。
-复用 portwatch 的分页/重试/分块基建(ArcGIS 同组织)。
+月度发布（滞后约 3-4 周），全量幂等写入 wto_monthly（TN_ 前缀），
+复用 portwatch 的 ArcGIS 分页与重试基础设施。
 """
 from . import db, portwatch
 

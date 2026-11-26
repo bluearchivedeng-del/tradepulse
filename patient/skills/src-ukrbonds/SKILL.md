@@ -1,27 +1,28 @@
 ---
 name: src-ukrbonds
-description: 乌主权债日频采集技能:Markets Insider 交易所收盘(Chart_GetChartData 端点,需代理)→ bond_daily(D 后缀序列),供§七 停火预期市场定价腿。当乌债表停滞(每交易日应更新)、采集失败或端点变更时使用。代码即技能,修码=自升级。
+description: 乌克兰主权债日频收盘价采集技能（Markets Insider 图表接口），写入 bond_daily（UKRBOND_*D 序列），供控制台 §七 消费。受限网络环境下需经代理访问。当乌债数据停滞或端点变更时使用。
 ---
 
-# src-ukrbonds:乌主权债日频(Markets Insider)
+# src-ukrbonds：乌克兰主权债日频收盘（Markets Insider）
 
-**run_mi(现役独腿)**:Markets Insider 图表端点 `https://markets.businessinsider.com/Ajax/Chart_GetChartData?instrumentType=Bond&tkData=1,<ChartValor>,16,333&from=19700201&to=YYYYMMDD` 返回交易所日收盘 OHLC 全史(2024-09 新券上市起,一次全量覆盖幂等);**仅价格无 YTM**;**本机必须代理**(直连网络层慢超时 120s,故 run_mi 短超时+首错即停,生产路径=daily.sh ②c 代理段)。
-**落表**:`bond_daily`——日频 UKRBOND_*D 四只(2029/2034/2035/2036,2030B 页待查;date=交易日;price=美分/美元面值)。
-**频率与滞后**:交易日收盘当日;config `ukrbonds.mi_ids`(ChartValor 映射)。
-**消费节区**:§七 乌债表+ 图两张 ukr_bond_{full,6m}.svg(生成时经 charts.generate 刷新,落 `reality_console/charts/` 与控制台自有图同目录——2026-11-12 产物归一,reports/ 退役)+§八 源表 MI 行。
+- **上游接口**：`GET https://markets.businessinsider.com/Ajax/Chart_GetChartData?instrumentType=Bond&tkData=1,<ChartValor>,16,333&from=19700201&to=YYYYMMDD`。仅需常规 `User-Agent` 即可返回交易所日收盘 OHLC JSON 全史（2024-09 新券上市起），仅含价格不含到期收益率（YTM）。
+- **入口函数**：`run_mi`（全量覆盖幂等写入）；受限网络环境下直连易超时，需配置代理运行，因此直连探测采用短超时并遇首错即停。
+- **目标表**：`bond_daily`，写入四只日频序列（`UKRBOND_2029D`、`UKRBOND_2034D`、`UKRBOND_2035D`、`UKRBOND_2036D`，单位为美分/美元面值）。
+- **更新节奏**：交易日收盘当日更新；周末与美债市场假日无新行属正常现象。
+- **配置键**：`config.json` 中的 `ukrbonds.mi_ids`（债券代码至 `ChartValor` 映射）。
+- **消费节区**：控制台 §七 乌主权债汇总表及双线趋势图（`reality_console/charts/ukr_bond_{full,6m}.svg`）、§八 数据源状态表。
 
-**EAVEX 周频腿(run)已于 2026-11-11 停采删除**——同日三轮裁决:先"仅保留日频展示、采集保留为 YTM 档案",后用户令大扫除"以当前控制台 HTML 为标准,不参与生成的内容不再需要"→周频零消费,采集随之退役。历史数据已于 2026-11-12 清库(无 D 后缀序列,清前快照 db-purge-20261112-152841.gz);周频沿革与攻坚判例(WordPress 媒体 API 发现 PDF→纯标准库 zlib 解析、kerning _squash 判例)见 docs/README.md 附录 C/E 与 git 历史;**复活=git 恢复 run() 一族 + main.py 接线 + config ukrbonds.start 键**。
-
-## 运行与自升级闭环
+## 单跑与修复流程
 
 ```bash
-https_proxy=http://127.0.0.1:7897 python3 skills/tp-collect/scripts/run_one.py ukrbonds  # 需代理
+python3 skills/tp-collect/scripts/run_one.py ukrbonds          # 直连环境
+python3 skills/tp-collect/scripts/run_one.py ukrbonds --proxy  # 代理环境
 ```
 
-1. 单跑复现("日频 4 只写入 N 行 → 数据至 X",无新数据 0 行属正常)→ 2. 读 `collector.py` docstring → 3. 改 `collector.py` → 4. 复跑至 bond_daily 恢复最近交易日 → 5. `bash skills/tp-console/scripts/accept.sh`(§七 表与图随之更新)。
+排障步骤：单跑复现 → 阅读 `collector.py` 顶部 docstring → 修改 `collector.py` → 复跑确认 `bond_daily` 更新至最近交易日 → 必要时运行 `bash skills/tp-console/scripts/accept.sh`。
 
-## 判例速查
+## 业务约束与排障要点
 
-- **MI 日频端点(2026-11-10 攻坚)**:browser-to-curl 全流程发现——债券页 HTML 无内嵌序列(finando 图表运行时拉取)→ 浏览器抓 performance 定位 XHR → curl 复放 A 级(仅 UA 即 200);**ChartValor 在债券页 HTML `model={"ChartValor":…}` 内嵌**,按 ISIN 构造 slug(`…/bonds/ukrainedl-notes_2024{YY}_regs-bond-{年}-xs{ISIN}`)抓页即得;端点无鉴权无 cookie 需求,但本机直连网络层慢超时(120s)——判"代理腿"而非"源死";全判例在 docs 附录 C MI 条目;
-- 日频周末/美债假日跳空属正常;
-- 周频时代判例(kerning/_squash/一致性防线)随 run() 删除入 git 历史,复活时再考。
+- **`ChartValor` 来源**：债券详情页 HTML 中内嵌 `model={"ChartValor": ...}`，按 ISIN 构造债券页 URL 可核对或补充仪器 ID。
+- **合规边界**：该图表 JSON 接口无需 cookie 或客户端签名；若候选替代接口存在签名头或验证墙，须止步并遵守不绕反爬原则。
+- **假日与零新行语义**：非交易日运行写入 0 行属正常现象，不应误判为断源。

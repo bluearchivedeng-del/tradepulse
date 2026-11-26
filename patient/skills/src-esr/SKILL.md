@@ -1,30 +1,33 @@
 ---
 name: src-esr
-description: USDA FAS 出口销售采集技能(ESR 周度签约 keyed API + newsroom 日度大单公告)→ esr_weekly + esr_daily,供§五 签约腿(政治大单/洗船/隐蔽买盘第一现场)。当§五 签约数据停滞、ESR 采集失败、429 限速或 FAS 页面/接口变更时使用。代码即技能,修码=自升级。
+description: USDA FAS 出口销售采集技能（ESR 周度签约 API 与 newsroom 日度大单公告），写入 esr_weekly 与 esr_daily，供控制台 §五 签约腿消费。当 §五 签约数据停滞、ESR 接口报错或 FAS 页面结构变更时使用。
 ---
 
-# src-esr:USDA FAS 出口销售(周度签约 + 日度大单)
+# src-esr：USDA FAS 出口销售（周度签约 + 日度大单）
 
-**源与端点**:①ESR keyed API `GET https://api.fas.usda.gov/api/esr/exports/...`(api.data.gov 体系;key 优先级 `.env` FAS_API_KEY → config → DEMO_KEY 免注册回退;个人 key 于 api.data.gov 免费注册,`patient/.env` 为 gitignore 密钥位——**新机器部署须手动申请或搬运**,DEMO_KEY 约 30 次/时从零回填必 429,判例 2026-11-20);②FAS 官网 newsroom 日度大单公告(`www.fas.usda.gov/newsroom/...`,完整浏览器头三件套直连过 Akamai=合法 B 类)。
-**落表**:`esr_weekly`(周度签约/装船/在手,负净签约=洗船)+ `esr_daily`(≥10 万吨公告,slug+品种+目的地主键)。
-**频率与滞后**:周度周四 08:30 ET 当日可得 + 日度次日;按营销年返回全周记录(标签=结束年);country 5700=中国 9990=未知目的地。
-**config 键**:`exportsales`(品种码/国别/回填页数等)。
-**消费节区**:§五 L0 判定横幅/L1 签约腿/L2 十二周对齐;§八 ESR+大单两行源状态。
+- **上游接口**：
+  1. **ESR 周度 API**：`GET https://api.fas.usda.gov/api/esr/exports/commodityCode/{cc}/countryCode/{pc}/marketYear/{my}`（`api.data.gov` 体系，通过 `X-Api-Key` 请求头传参，不拼入 URL）。Key 解析优先级：环境变量 `FAS_API_KEY` → `patient/.env` → `config.json` → 公共 `DEMO_KEY`（限速约 20–30 次/小时，仅适用于小流量增量，全史回填需配置个人免费 Key）。
+  2. **日度大单公告**：`https://www.fas.usda.gov/newsroom/search?news[0]=news_type:10106&page=N` 与逐条公告页 `www.fas.usda.gov/newsroom/{slug}`，通过标准库 `urllib` 配合完整浏览器请求头（`User-Agent`、`Accept`、`Accept-Language`）直连抓取。
+- **目标表**：
+  - `esr_weekly`：周度毛/净签约（负净签约代表洗船/解约）、装船、在手未装与新季预售；`country_code` 5700 为中国、9990 为未知目的地。
+  - `esr_daily`：单日 ≥10 万吨大单公告（主键 `slug + commodity + dest`）。
+- **更新节奏**：周报于每周四 08:30 ET 发布（当日可得），按营销年（以结束年标注）返回全周记录；日度大单于次日公告。
+- **配置键**：`config.json` 中的 `exportsales`。
+- **消费节区**：控制台 §五（L0 判定横幅、L1 双腿矩阵、L2 十二周对齐表）及 §八 数据源状态表。
 
-## 运行与自升级闭环
+## 单跑与修复流程
 
 ```bash
-python3 skills/tp-collect/scripts/run_one.py exportsales            # 周报(增量)
-python3 skills/tp-collect/scripts/run_one.py exportsales --daily    # 日度大单
+python3 skills/tp-collect/scripts/run_one.py exportsales            # 周报增量
+python3 skills/tp-collect/scripts/run_one.py exportsales --daily    # 日度大单增量
 python3 skills/tp-collect/scripts/run_one.py exportsales --backfill # 全史回填
 ```
 
-1. 单跑复现 → 2. 读 `collector.py` docstring(端点/解析四版迭代/断点判例)→ 3. 改 `collector.py` → 4. 复跑至新周入库 → 5. `bash skills/tp-console/scripts/accept.sh`。
+排障步骤：单跑复现 → 阅读 `collector.py` 顶部 docstring → 修改 `collector.py` → 复跑验证落库与 `main.py status` → 涉及页面展示时运行 `bash skills/tp-console/scripts/accept.sh`。
 
-## 判例速查
+## 业务约束与不变式
 
-- **429 递增退避 + 按作物年断点续跑**(DEMO_KEY ~20-30 次/时);key 来源由 `_resolve_key` 返回并打进日志;
-- **断点续跑守卫仅限 backfill 模式**——日常 collect 无条件重拉(判例:曾因守卫误伤致增量停摆两周);
-- 日度公告解析:meta description 被截断须进逐条页 ul 锚定;相关公告卡片含别人家全文勿取"最长段";日期以条页 datePublished 优先;"during MY 2026/2027" 两变体/连字符拆分/期权接收豆变体均已容错;
-- 增量=整页已知即止,回填模式深翻——断点逻辑必须区分两模式;
-- 零活动周 API 无行=真零(停买),非缺口;upsert 永不删行。
+- **限速与续跑边界**：遇到 429 执行递增退避；按作物年跳过已入库记录的断点续跑守卫**仅限 `backfill` 模式**，日常 `collect` 必须无条件刷新近期作物年。
+- **日度公告解析**：列表页与 meta description 可能截断，必须进入逐条详情页锚定正文 `<ul><li>` 列表；避免误抓页面侧边“相关公告”卡片；发布日期优先取条页 `datePublished` 字段；需兼容营销年文本变体、连字符拆分与期权接收描述。
+- **翻页终止条件**：增量模式遇到整页均已入库即停止翻页；回填模式须按配置页数深翻，两模式终止条件不可混淆。
+- **零活动语义**：某周 API 无记录表示真实零签约而非采集缺口；所有写入保持幂等 `upsert`，不删旧行。

@@ -1,19 +1,7 @@
-"""事件哨兵:Google News RSS 关键词守望(PLAN-grain-gaps ⑮,免 key)。
+"""出口政策事件哨兵采集器（Google News RSS + 标题翻译，免 Key）。
 
-定位:跨层基础设施(扳机列)——出口禁令/关税**先于流量变化**,是三轨告警
-政策轨的事件流(报告日历与 GDACS 灾害节已先后退役,事件面现仅本源)。
-用户工作流(2026-10-29):PSD 定方向 → 事件扳机定时机 → 股票端执行。
-
-通道:news.google.com/rss/search 免 key 可编程;查询词内嵌 when:30d 时间窗
-(默认窗会把数月前旧闻混进来,实测)。去噪三道闸:
-1) 域名白名单(config newswatch.whitelist;路透/AP 等通讯社+粮食贸易专业媒体,
-   Google News 长尾源(如地方语种站)一律拦下);
-2) 时间窗(when:30d,config days 可调);
-3) 去重(eventid=sha1(link),Google 链接按报道聚类唯一)。
-
-网络判例(2026-10-29):本机需走代理——`https_proxy=http://127.0.0.1:7897
-python3 main.py collect`,urllib 自动识别零代码改动(海外机房可直连)。
-表 news_event 按 config days 之外再加 60 天缓冲后清理(哨兵不是档案库)。
+按配置词组拉取 Google News RSS，经域名白名单、标题品种词与滚动时间窗三道过滤后
+写入 news_event，并按滚动窗口 + 60 天缓冲定期清理过期记录。受限网络环境需配置代理。
 """
 import hashlib
 import json
@@ -30,12 +18,11 @@ RSS_URL = ("https://news.google.com/rss/search?"
            "q={q}&hl=en&gl=US&ceid=US:en")
 _HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) trade-pulse/0.1"}
 
-# 标题中文化(2026-10-30 用户需求,自动化无 AI):主通道=Google clients5
-# 公开端点(Chrome 扩展同款,免 key;gtx 端点 2026-10-30 实测对代理 IP 429);
-# 备胎=MyMemory(免 key,匿名每日限字数)。失败留空,展示回退英文原文。
+# 标题翻译端点（主：Google clients5，备：MyMemory；失败保留英文原文）
 TR_PRIMARY = ("https://clients5.google.com/translate_a/t?client=dict-chrome-ex"
               "&sl=en&tl=zh-CN&q={q}")
 TR_FALLBACK = "https://api.mymemory.translated.net/get?langpair=en|zh-CN&q={q}"
+_MAX_BYTES = 10 * 1024 * 1024
 
 
 def _translate(text):
@@ -46,7 +33,8 @@ def _translate(text):
         try:
             req = urllib.request.Request(
                 url.format(q=urllib.parse.quote(text)), headers=_HEADERS)
-            out = json.loads(urllib.request.urlopen(req, timeout=20).read())
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                out = json.loads(resp.read(_MAX_BYTES))
             cn = parse(out)
             if cn and not str(cn).upper().startswith(
                     ("MYMEMORY WARNING", "INVALID", "QUERY LENGTH")):
@@ -56,10 +44,34 @@ def _translate(text):
     return None
 
 
+def _extract_host(raw):
+    s = (raw or "").strip().lower()
+    if not s:
+        return ""
+    if "://" not in s:
+        s = "https://" + s
+    try:
+        return (urllib.parse.urlparse(s).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _safe_http_link(raw):
+    s = (raw or "").strip()
+    try:
+        p = urllib.parse.urlparse(s)
+    except ValueError:
+        return ""
+    if p.scheme in ("http", "https") and p.netloc:
+        return s
+    return ""
+
+
 def _fetch_items(query, timeout=40):
     url = RSS_URL.format(q=urllib.parse.quote(query))
     req = urllib.request.Request(url, headers=_HEADERS)
-    body = urllib.request.urlopen(req, timeout=timeout).read()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read(_MAX_BYTES)
     out = []
     for it in ET.fromstring(body).findall(".//item"):
         src = it.find("source")
@@ -68,15 +80,14 @@ def _fetch_items(query, timeout=40):
                 it.findtext("pubDate") or "").strftime("%Y-%m-%dT%H:%M")
         except Exception:  # noqa: BLE001 日期解析失败按无日期丢弃
             continue
-        # source url 判例(2026-11-11):Google News 对多数源给裸域(reuters.com),
-        # 对部分源给完整 URL(https://theedgemalaysia.com)——整串入 domain 会使
-        # 白名单的 ==/endswith 匹配恒假,该源新闻全拦(palm-oil 组 0 命中根因);
-        # 统一剥协议与路径取裸 host
-        _u = (src.get("url") or "").strip().lower() if src is not None else ""
-        _u = _u.replace("https://", "").replace("http://", "").split("/")[0]
+        link = _safe_http_link(it.findtext("link") or "")
+        if not link:
+            continue
+        # 统一剥离协议、端口与路径提取裸 host，供白名单匹配
+        _u = _extract_host(src.get("url") if src is not None else "")
         out.append({
             "title": (it.findtext("title") or "").strip(),
-            "link": (it.findtext("link") or "").strip(),
+            "link": link,
             "published": pub,
             "publisher": (src.text or "").strip() if src is not None else "",
             "domain": _u,
@@ -90,7 +101,7 @@ def run(conn, cfg):
     days = int(nw.get("days", 30))
     win_since = (_date.today() - _td(days=days)).isoformat()
     keep_since = (_date.today() - _td(days=days + 60)).isoformat()
-    # 轻量迁移:旧库无 title_cn 列时补上(2026-10-30)
+    # 兼容老库自动补齐 title_cn 列
     try:
         conn.execute("ALTER TABLE news_event ADD COLUMN title_cn TEXT")
     except Exception:  # noqa: BLE001 列已存在
@@ -98,21 +109,22 @@ def run(conn, cfg):
     _done_cn = dict(conn.execute(
         "SELECT eventid, title_cn FROM news_event WHERE title_cn IS NOT NULL"))
     results = {}
-    for e in nw.get("queries", []):
+    queries = nw.get("queries", [])
+    errs = []
+    for e in queries:
         try:
             items = _fetch_items(e["q"])
         except Exception as err:  # noqa: BLE001 单查询失败不拖垮其余
             print(f"[newswatch] {e['id']} 拉取失败,跳过: {err}")
+            errs.append(f"{e['id']}: {err}")
             continue
         rows, skipped = [], 0
         for it in items:
-            # 时间窗在代码内过滤:Google 的 when: 算子与引号/OR 组合会零结果
-            # (2026-10-30 实测),且默认搜索会混入多月前旧闻
+            # 按代码内时间窗过滤，避免混入旧闻
             if it["published"][:10] < win_since:
                 skipped += 1
                 continue
-            # 标题必须含本组品种词:查询词按 OR 展开后会混入"柴油出口禁令"
-            # 这类同词干异品种命中(2026-10-30 判例)
+            # 标题须命中本组品种关键词
             require = [w.lower() for w in e.get("require", []) if w]
             if require and not any(
                     w in it["title"].lower() for w in require):
@@ -147,4 +159,6 @@ def run(conn, cfg):
     # 清理:哨兵只留滚动窗口,不是长期档案(归档职责不在本表)
     conn.execute("DELETE FROM news_event WHERE published < ?", (keep_since,))
     conn.commit()
+    if queries and len(errs) == len(queries):
+        raise RuntimeError(f"newswatch 全部 {len(queries)} 组查询失败: {errs[0]}")
     return results

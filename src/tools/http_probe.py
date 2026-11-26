@@ -29,7 +29,12 @@ PROBE_HEADERS = {
 
 
 def _allowed(url: str) -> bool:
-    host = urlparse(url).hostname or ""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.port not in (None, 80, 443):
+        return False
+    host = parsed.hostname or ""
     allowed_hosts = set(HOSTS.values()) | set(config.PROBE_EXTRA_HOSTS)
     return bool(host) and host in allowed_hosts
 
@@ -58,5 +63,5 @@ def probe(url: str, timeout: float = 15.0, replay: dict | None = None) -> dict:
                 out["location"] = r.headers.get("location", "")
             return out
     except Exception as e:  # noqa: BLE001——网络错误是探针的正常输出之一
-        return {"url": url, "replayed": False, "status": None,
-                "error": f"{type(e).__name__}: {e}"}
+        return {"url": config.redact_url(url), "replayed": False, "status": None,
+                "error": config.redact_secrets(f"{type(e).__name__}: {e}")}

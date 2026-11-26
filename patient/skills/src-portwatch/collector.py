@@ -1,29 +1,12 @@
-"""IMF PortWatch 采集器(ArcGIS REST,免 key)。
+"""IMF PortWatch 采集器（ArcGIS REST，免 Key）。
 
-- Daily_Chokepoints_Data:海峡日度通行(船数 n_* / 吨位 capacity_*)
-- Daily_Ports_Data:港口日度挂靠(portcalls_*)与进出口吨(import_*/export_*)
-历史自 2019-01-01,滞后约 8-10 天;贸易吨位为 AIS 模型估算,只看相对变化。
+- Daily_Chokepoints_Data：海峡日度通行（chokepoints_daily）
+- Daily_Ports_Data：港口日度挂靠与进出口吞吐（ports_daily）
+- PortWatch_ports_database：全球港口静态属性（ports_meta）
 
-2026-11-05 增量/回填分道(用户裁决"增量每天或每 N 天跑,每次回补缺失"):
-- 增量=合并查询:监控海峡/港口各并为一个 IN 查询。实测 72 港 × 13 天窗
-  合并单查 936 行/16.8s,对比旧 2 港/块 × 36 次串行请求 ≈3 分钟——瓶颈
-  是服务端每请求 3~5s 处理时延(与行数无关),合并请求是唯一提速路径。
-- 自愈不变式:**缺口只能是尾形**。since 锚定库内 MAX(date)-12d(非日历),
-  关机 N 天自动从缺口续拉;窗口 >45 天升序切片、逐片提交、遇错即停 ⇒
-  失败永远落在尾部、MAX 不虚高,下一轮 since 必然覆盖。反面判例:"跳过
-  失败片继续"会制造内洞(MAX 被后续片顶高,旧洞永不回补,2026-11-03
-  增量盲区根因)——悬决待办"块级失败隔离"以此设计闭环,不实现隔离。
-- 层隔离:海峡层失败不拖累港口层(各层各自保尾形缺口,各自自愈)。
-- 回填/新港全史仍走小块(海峡 3/块、港口 2/块):深分页(offset>1 万必挂)
-  是全史场景保险;增量合并片单页 ≤~3300 行,远离危险区。
-- 增量重试 8 次指数退避(≈4.2 分钟窗,跨坏节点窗口——2026-11-05 滚动故障
-  实测同 URL 4 连败后成功,旧 5×线性 ~55s 窗不够跨);回填维持 5×线性。
-- 网关硬错(429 配额/499 网关锁)不适用长退避(2026-11-24 用户裁决"改"):
-  这两类非坏节点轮询——429 配额可被他人占满(当日实测:静默 6.5 分钟仅发
-  2 个请求仍 429,直连/代理双出口同拒,读数逐次波动=他人流量),499 为网关
-  锁;长退避纯浪费等待且给限流中的上游加压。_fetch_page 收到此类错误即把
-  预算收缩为"按服务端 Retry-After(60s)再试 1 次,仍败即停";尾形缺口+
-  12 天重叠窗的次日自愈不变(11-07 四表全 429、11-17 双层 499,次日皆自愈)。
+增量采用合并 IN 查询 + 12 天重叠窗 + 升序切片遇错即停（确保缺口始终在尾部、次日自愈）；
+全史回填采用小块分页以规避深分页 offset > 10000 触发 HTTP 400。
+海峡、港口与静态属性三层隔离；429/499 网关硬拒绝按 Retry-After 最多重试 1 次即停。
 """
 import datetime
 import json
@@ -40,18 +23,15 @@ HISTORY_START = "2019-01-01"
 _HEADERS = {"User-Agent": "trade-pulse/0.1 (personal research)"}
 _layer_limit_cache = {}
 
-# 增量长窗口切片:45 天 × 72 港 ≈ 3240 行 ≤ 4 页(offset ≤3000,远离
-# 深分页 400/504 危险区);日常 12-13 天重叠窗自然退化为单片(=单查询)
+# 增量长窗口切片上限（天），控制单查页数远离深分页上限
 SLICE_DAYS = 45
-# 增量合并查询的失败退避(秒,7 次等待配 8 次尝试):共 ~4.2 分钟,
-# 跨坏节点窗口;增量每轮仅 1~3 个请求,付得起长退避
+# 增量查询指数退避序列（秒，配 8 次尝试）
 INCREMENT_WAITS = (5, 10, 20, 40, 60, 60, 60)
 
-# 网关硬错(ArcGIS 错误码 429/499)的收缩策略:配额被他人占满/网关锁,
-# 非坏节点轮询,长退避无意义且加压上游(2026-11-24 裁决,见模块 docstring)
+# 网关硬错（429 配额 / 499 网关锁）收缩重试策略
 GATEWAY_CODES = (429, 499)
-GATEWAY_RETRIES = 2  # 网关硬错总尝试上限(即首个硬错后最多再试 1 次)
-GATEWAY_WAIT = 60   # 服务端错误文案明示 "Retry after 60 sec"
+GATEWAY_RETRIES = 2
+GATEWAY_WAIT = 60
 
 
 def _page_size(service):
@@ -71,8 +51,7 @@ def _fetch_page(service, where, offset, retries=5, waits=None):
     params = {
         "where": where,
         "outFields": "*",
-        # 不传 orderByFields:该图层对排序参数行为不稳定(实测间歇 400),
-        # 默认按 ObjectId 顺序分页即可保证遍历完整。
+        # 不传 orderByFields，默认按 ObjectId 顺序分页遍历
         "resultRecordCount": page_size,
         "resultOffset": offset,
         "f": "json",
@@ -142,7 +121,7 @@ def _slices(since, max_days=SLICE_DAYS):
 
 
 def _quote(values):
-    return ",".join("'{}'".format(v.replace("'", "\\'")) for v in values)
+    return ",".join("'{}'".format(v.replace("'", "''")) for v in values)
 
 
 def _chunks(xs, size):
@@ -176,9 +155,7 @@ def collect_chokepoints(conn, names, since, merged=False):
             "capacity_container", "capacity_tanker", "capacity_dry_bulk",
             "capacity_roro"]
     if not merged:
-        # 分块查询控制分页深度:深 offset(>1 万)时服务端开始 504/400
-        # (2026-10-21 实测,11 港 3.1 万行单查询在 offset≈11k 必挂);
-        # 分块后单查询 ≤3 千行,且单块失败不拖垮已提交块
+        # 分块查询控制单查分页深度，避免深分页触发 400/504
         n = 0
         for chunk in _chunks(names, 3):
             where = f"portname IN ({_quote(chunk)}) AND date >= '{since}'"
@@ -191,9 +168,7 @@ def collect_chokepoints(conn, names, since, merged=False):
 
 
 def collect_ports(conn, port_ids, since, merged=False):
-    """港口层。merged=True 增量合并路径(全部港口一个 IN + 升序切片遇错
-    即停);默认 False 为回填路径(2 港/块:单查询 ≤~5.7 千行,offset
-    ≤5000 实测安全区)。"""
+    """港口层采集：merged=True 走合并增量，False 走 2 港/块回填。"""
     # API 返回字段名 → 落库列名(import/export 是 SQL 关键字,落库改列名)
     field_map = [
         ("date", "date"), ("portid", "portid"), ("portname", "portname"),
@@ -310,10 +285,7 @@ def run(conn, cfg, backfill=False):
     return results
 
 
-# 增量起点回退 12 天重叠窗(2026-11-03 合入,外部审计建议):since=全表
-# MAX(date)+1 会在单块失败/上游分批发布后留下"个别港中间洞且重跑永不回补"
-# (2026-11-03 实案:189/193 港缺一周,手动补采 2702 行);幂等 upsert 下重叠
-# 窗无副作用,还能顺带吸收上游对近两周的回溯修订。代价:每日多拉 ~13 天。
+# 增量起点回退 12 天重叠窗，保障幂等补漏并吸收上游近期修订
 def _overlap_since(date_str, days=12):
     d = datetime.date.fromisoformat(date_str)
     return max(HISTORY_START,

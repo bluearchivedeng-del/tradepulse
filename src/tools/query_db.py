@@ -4,28 +4,38 @@ db="live"     生产库(只读挂载,URI mode=ro 双保险)
 db="snapshot" 最近一次复现的快照库(比对"修复前"状态用)
 """
 from pathlib import Path
+import re
 import sqlite3
+from urllib.parse import quote
 
 from .. import config
+
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 
 
 def ro_connect(path: Path) -> sqlite3.Connection:
     """只读连接单一构造点(URI mode=ro;freshness / cli check 共用)。"""
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    uri = f"file:{quote(str(path), safe='/:')}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
 
 
 def _latest_snapshot(module: str | None = None) -> Path | None:
     if not config.SCRATCH.exists():
         return None
-    pattern = f"snap-{module}-*.db" if module else "snap-*.db"
+    if module:
+        safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in module)
+        pattern = f"snap-{safe}-*.db"
+    else:
+        pattern = "snap-*.db"
     snaps = sorted(config.SCRATCH.glob(pattern), key=config.mtime_of)
     return snaps[-1] if snaps else None
 
 
 def _strip_sql_comments(sql: str) -> str:
-    """剥离前导行注释(-- ...),避免带注释的合法 SELECT 被首词检查误拒。"""
+    """剥离块注释(/* ... */)与前导行注释(-- ...),避免带注释的合法 SELECT 被首词检查误拒。"""
+    cleaned = _BLOCK_COMMENT_RE.sub(" ", sql)
     lines = [
-        line for line in sql.strip().splitlines()
+        line for line in cleaned.strip().splitlines()
         if not line.strip().startswith("--")
     ]
     return "\n".join(lines).strip().rstrip(";").strip()

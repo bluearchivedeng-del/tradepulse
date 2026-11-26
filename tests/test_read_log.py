@@ -34,12 +34,12 @@ def test_same_module_keeps_latest(tmp_path):
 
 
 def test_daily_sh_proxy_leg_failure(tmp_path):
-    """daily.sh ②②b②c 代理补跑失败行(Clash 未开形态)——代理腿断源信号。"""
+    """daily.sh 代理补跑失败行——代理腿断源信号。"""
     p = _log(tmp_path, "\n".join([
         "===== 2026-11-12 10:30:00 本地日常采集开始 =====",
-        "[daily] newswatch 代理补跑失败(Clash 未开?),跳过",
-        "[daily] market 代理补跑失败(Clash 未开?),跳过",
-        "[daily] ukrbonds MI 日频补跑失败(Clash 未开?),跳过",
+        "[daily] newswatch 代理补跑失败(代理不可达?),跳过",
+        "[daily] market 代理补跑失败(代理不可达?),跳过",
+        "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过",
     ]))
     out = {e["module"]: e["error"] for e in scan(path=p)}
     assert set(out) == {"newswatch", "market", "ukrbonds"}

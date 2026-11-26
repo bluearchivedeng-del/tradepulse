@@ -9,7 +9,7 @@
 	"features": {
 		"ghcr.io/devcontainers/features/docker-in-docker:2": {}
 	},
-	// 控制台本地伺服端口(patient/skills/tp-console/SKILL.md:项目根目录起 http.server 8642)
+	// 控制台本地伺服端口（安全起见仅伺服产物子目录：python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console）
 	"forwardPorts": [8642],
 	"postStartCommand": "bash .devcontainer/bootstrap.sh",
 	"customizations": {

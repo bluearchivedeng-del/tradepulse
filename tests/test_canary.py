@@ -72,3 +72,26 @@ def test_module_without_tables_fails(tmp_path, fake_cadence):
     _mkdb(tmp_path / "snap.db", [])
     out = C.overlap_check("no-such-module", tmp_path / "snap.db", tmp_path / "prod.db")
     assert not out["ok"] and "无在册表" in out["reason"]
+
+
+def test_noop_patch_blocked_by_probe_trim(tmp_path, fake_cadence):
+    """空操作补丁（直接 return 不回写重叠窗）必须被探针回写闸拦下。"""
+    rows = [(f"2026-11-{i + 1:02d}", float(i + 1), "n") for i in range(15)]
+    prod_db = tmp_path / "prod.db"
+    snap_db = tmp_path / "snap.db"
+    _mkdb(prod_db, rows)
+    _mkdb(snap_db, rows)
+    probe_keys = C.trim_overlap_window("fakemod", snap_db, max_rows=5)
+    assert "fake_tab" in probe_keys and len(probe_keys["fake_tab"]) >= 3
+
+    # 模拟空操作补丁：什么都没写回去 → 必须失败
+    out_noop = C.overlap_check("fakemod", snap_db, prod_db, probe_keys=probe_keys)
+    assert not out_noop["ok"] and "空操作" in out_noop["reason"]
+
+    # 模拟真实补丁回写了被挖除的重叠窗行 → 通过
+    conn = sqlite3.connect(snap_db)
+    conn.executemany("INSERT OR REPLACE INTO fake_tab VALUES (?,?,?)", rows)
+    conn.commit()
+    conn.close()
+    out_ok = C.overlap_check("fakemod", snap_db, prod_db, probe_keys=probe_keys)
+    assert out_ok["ok"] and out_ok["mismatched"] == 0

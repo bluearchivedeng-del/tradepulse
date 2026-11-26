@@ -41,13 +41,16 @@ def render_sections(payload: dict) -> str:
 
     键名即标签名(payload 键须为合法标签名:字母开头的标识符);
     字符串字段原样进标签(长文本的换行/引号保留,不再被 JSON 转义压扁),
+    同时对同名的闭合标签 </key> 做防逃逸转义(阻断外部错误文本闭合标签注入);
     列表/字典字段在标签内以 JSON 保形。mock/journal 不渲染 prompt,
     此格式仅影响真模型调用。
     """
     parts = []
     for key, val in payload.items():
-        body = val if isinstance(val, str) else json.dumps(
-            val, ensure_ascii=False, indent=1)
+        if isinstance(val, str):
+            body = val.replace(f"</{key}>", f"&lt;/{key}&gt;")
+        else:
+            body = json.dumps(val, ensure_ascii=False, indent=1)
         parts.append(f"<{key}>\n{body}\n</{key}>")
     return "\n".join(parts)
 
@@ -78,8 +81,15 @@ def _format_llm_trace(
     total_elapsed_s: float,
     max_retries: int,
     started_at: str,
+    redact_extra: tuple[str, ...] = (),
 ) -> str:
-    """把单次 call_openai_json() 的完整输入输出与尝试记录渲染为易读 Markdown。"""
+    """把单次 call_openai_json() 的完整输入输出与尝试记录渲染为易读 Markdown（全量脱敏密钥）。"""
+    def _clean(s: str) -> str:
+        return config.redact_secrets(s or "", extra=redact_extra)
+
+    safe_endpoint = config.redact_url(endpoint)
+    safe_user = _clean(user_content)
+    safe_last_err = _clean(last_err)
     status_badge = "成功" if ok else "失败"
     time_short = started_at.split(" ", 1)[-1] if " " in started_at else started_at
     attempts_done = len(turns)
@@ -88,7 +98,7 @@ def _format_llm_trace(
     else:
         status_detail = (
             f"失败（尝试 {attempts_done}/{max_retries} 次，总耗时 {total_elapsed_s:.2f}s"
-            + (f"；末错：`{last_err}`" if last_err else "")
+            + (f"；末错：`{safe_last_err}`" if safe_last_err else "")
             + "）"
         )
     lines = [
@@ -97,13 +107,13 @@ def _format_llm_trace(
         f"## [{time_short}] {label} · `{model}` · {status_badge}",
         "",
         f"- **时间**: {started_at}",
-        f"- **Endpoint**: `{endpoint}`",
+        f"- **Endpoint**: `{safe_endpoint}`",
         f"- **状态**: {status_detail}",
         f"- **Token（本次调用累计）**: prompt={usage.get('prompt_tokens', 0)} / "
         f"completion={usage.get('completion_tokens', 0)} / total={usage.get('total_tokens', 0)}"
         f"（成功响应 {usage.get('calls', 0)} 次）",
-        f"- **输入规模**: system {len(system_prompt)} 字 + user {len(user_content)} 字"
-        f"（共 {len(system_prompt) + len(user_content)} 字）",
+        f"- **输入规模**: system {len(system_prompt)} 字 + user {len(safe_user)} 字"
+        f"（共 {len(system_prompt) + len(safe_user)} 字）",
         "",
         "### 发送给 AI 的内容（Prompt）",
         "",
@@ -113,7 +123,7 @@ def _format_llm_trace(
         "",
         "#### User Message",
         "",
-        _fenced_block(user_content, "xml"),
+        _fenced_block(safe_user, "xml"),
         "",
         "### AI 返回与尝试记录",
     ]
@@ -131,15 +141,15 @@ def _format_llm_trace(
                 f"completion={tu.get('completion_tokens', 0)} / total={tu.get('total_tokens', 0)}"
             )
         if t.get("error"):
-            lines.append(f"- **错误**: `{t['error']}`")
+            lines.append(f"- **错误**: `{_clean(t['error'])}`")
         if t.get("response_body"):
-            lines += ["", "##### 服务端错误响应", "", _fenced_block(t["response_body"], "text")]
+            lines += ["", "##### 服务端错误响应", "", _fenced_block(_clean(t["response_body"]), "text")]
         if t.get("reasoning"):
-            lines += ["", "##### 思考过程（reasoning_content）", "", _fenced_block(t["reasoning"], "text")]
+            lines += ["", "##### 思考过程（reasoning_content）", "", _fenced_block(_clean(t["reasoning"]), "text")]
         if t.get("raw_content"):
-            lines += ["", "##### 模型输出（content）", "", _fenced_block(t["raw_content"], "json")]
+            lines += ["", "##### 模型输出（content）", "", _fenced_block(_clean(t["raw_content"]), "json")]
         if t.get("retry_feedback"):
-            lines += ["", f"- **自愈重试反馈**: {t['retry_feedback']}"]
+            lines += ["", f"- **自愈重试反馈**: {_clean(t['retry_feedback'])}"]
     return "\n".join(lines) + "\n"
 
 
@@ -253,17 +263,20 @@ def call_openai_json(
                         time.sleep(1.5 * (attempt + 1))
                     continue
 
-                body = resp.json()
-                u = body.get("usage") or {}
-                for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
-                    usage[k] += u.get(k, 0)
-                    call_usage[k] += u.get(k, 0)
-                usage["calls"] += 1
-                call_usage["calls"] += 1
-
                 raw_content = ""
                 reasoning = ""
+                u: dict = {}
                 try:
+                    body = resp.json()
+                    if not isinstance(body, dict):
+                        raise TypeError(f"响应顶层非 JSON 对象: {type(body).__name__}")
+                    u = body.get("usage") or {}
+                    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                        usage[k] += u.get(k, 0)
+                        call_usage[k] += u.get(k, 0)
+                    usage["calls"] += 1
+                    call_usage["calls"] += 1
+
                     msg = body["choices"][0]["message"]
                     raw_content = msg["content"]
                     if isinstance(msg.get("reasoning_content"), str):
@@ -304,7 +317,7 @@ def call_openai_json(
                     "retry_feedback": retry_feedback,
                 })
 
-        raise RuntimeError(f"{label} 连续 {max_retries} 次输出不合法({last_err})")
+        raise RuntimeError(f"{label} 连续 {max_retries} 次输出不合法({config.redact_secrets(last_err, extra=(api_key,))})")
     finally:
         try:
             _write_llm_trace(
@@ -320,6 +333,7 @@ def call_openai_json(
                 total_elapsed_s=time.monotonic() - t0_total,
                 max_retries=max_retries,
                 started_at=started_at,
+                redact_extra=(api_key,) if api_key else (),
             )
         except Exception:  # noqa: BLE001——观测落盘失败绝不拖垮主链路
             pass

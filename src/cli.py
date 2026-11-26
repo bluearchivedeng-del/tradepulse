@@ -10,7 +10,6 @@
   casebook            历史病历与修复方案库(查表并导出 scratch/casebook.md)
   agent-day          日常档入口:扫描+哨兵→批诊断→病历自愈沉淀→强 bug 直修→汇总
   watchdog            新鲜度哨兵单独巡检(表节奏+采集链标记)
-  compare             金标准对照:GLM journal vs DeepSeek(需 key)
   apply               code agent:沙箱改码+验证+patch(仅容器内,手动调试/重演用)
   mark-applied        CI 闸三闸四收尾:回写病历修复状态并刷新 casebook.md
 """
@@ -23,7 +22,6 @@ import sqlite3
 import sys
 import time
 from urllib.parse import urlparse
-import uuid
 
 from . import config
 from .evals import runner
@@ -98,7 +96,7 @@ def cmd_check(_args):
                 proxy_ok = True
         except OSError:
             pass
-        print(f"  [4/5] 代理转发连通性   : {'✓ 可达' if proxy_ok else '⚠ 不可达(仅影响需代理源 live 复现)'} ({config.PROXY})")
+        print(f"  [4/5] 代理转发连通性   : {'✓ 可达' if proxy_ok else '⚠ 不可达(仅影响需代理源 live 复现)'} ({config.redact_url(config.PROXY)})")
 
     # 4. 模型与沙箱状态
     print(f"  [5/5] 运行模式与沙箱   : LLM={config.mode()} | CodeAgent={config.CODE_AGENT} | Docker沙箱={'是' if config.sandboxed() else '否'}")
@@ -358,17 +356,26 @@ def cmd_agent_day(args):
     except Exception:  # noqa: BLE001——库不可用时跳过沉淀,不拖垮主链
         pass
 
-    # 3.8 强 bug 判定 + 诊断后直接沙箱修复(DESIGN §21)
+    # 3.8 强 bug 判定 + 诊断后直接沙箱修复
     auto_repair = bool(getattr(args, "auto_repair", False) or config.auto_repair_enabled())
     repair_events: list[dict] = []
     if auto_repair and results:
         repair_events = _attempt_inline_repairs(
             results, verify_live=not getattr(args, "no_verify", False)
         )
+    # 观察中(observing)病历无论是否开启 auto_repair 均不刷 ATTENTION，避免开关导致告警行为分裂
     observing_mods = {
         e["module"] for e in repair_events
         if e.get("action") == "skipped" and e.get("observing")
     }
+    for r in results:
+        if r.get("verdict") == "needs_human":
+            try:
+                c = incident_store.lookup_case(r.get("module", ""), r.get("full_error") or r.get("error") or "")
+                if c and c.get("disposition") == "observing":
+                    observing_mods.add(r["module"])
+            except Exception:  # noqa: BLE001
+                pass
 
     attention = [
         r for r in results
@@ -483,12 +490,6 @@ def cmd_watchdog(_args):
     return 0 if alive else 1
 
 
-def cmd_compare(args):
-    """金标准对照:GLM journal vs DeepSeek 逐例并排(需 .env 已填 key)。"""
-    from .evals import compare
-    return compare.main(args.fixtures or None)
-
-
 def cmd_incidents(args):
     rows = incident_store.recent(args.limit)
     if not rows:
@@ -527,11 +528,12 @@ def cmd_casebook(args):
 
 
 def cmd_mark_applied(args):
-    """CI 闸三闸四收尾:回写自动修复的最终状态(applied/gate3_failed/limit_reached)并刷新 casebook.md。"""
+    """CI 闸三闸四收尾:回写自动修复的最终状态(applied/gate3_failed/limit_reached/patch_pending)并刷新 casebook.md。"""
     patch_diff = ""
     if args.patch:
-        p = Path(args.patch)
-        if p.exists():
+        patches_root = (config.SCRATCH / "patches").resolve()
+        p = Path(args.patch).resolve()
+        if p.is_file() and (patches_root in p.parents):
             patch_diff = p.read_text(encoding="utf-8")
     if args.status == "applied":
         incident_store.mark_repair_applied(
@@ -546,20 +548,20 @@ def cmd_mark_applied(args):
             status=args.status, trigger_source="ci-gate",
             patch_path=args.patch or "", patch_diff=patch_diff,
             note=args.note or "", commit_sha=args.commit or "",
+            increment_attempts=False,
         )
     out = incident_store.export_casebook_md()
     print(f"[casebook] 已回写 {args.module} 状态={args.status}, 病历本已刷新 → {out}")
     return 0
 
 
-def _invoke_single_graph(incident: dict, *, thread_prefix: str) -> tuple[dict, str]:
-    """单事件入图公共执行器(供 cmd_incident 与 cmd_apply 共用,消除重复样板)。"""
+def _invoke_single_graph(incident: dict) -> tuple[dict, str]:
+    """单事件入图公共执行器（供 cmd_incident 与 cmd_apply 共用）。"""
     from .graph.build import build_graph
     graph, llm_name = build_graph()
-    tid = f"{thread_prefix}-{time.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
     final = graph.invoke(
         {"incident": incident, "evidence": []},
-        config={"recursion_limit": 20, "configurable": {"thread_id": tid}},
+        config={"recursion_limit": 20},
     )
     return final, llm_name
 
@@ -588,7 +590,7 @@ def cmd_apply(args):
             print(f"fixture 不存在: {args.replay_fixture}")
             return 1
         label = args.replay_fixture
-    final, llm_name = _invoke_single_graph(incident, thread_prefix="apply")
+    final, llm_name = _invoke_single_graph(incident)
     verdict = final.get("verdict")
     print(f"—— 诊断({llm_name}): {verdict} / {final.get('hypothesis')} ——")
     if verdict != "needs_human":
@@ -687,7 +689,7 @@ def cmd_incident(args):
             return 1
         incident.update({"replay_stdout": fx_inc.get("replay_stdout"),
                          "replay_probes": fx_inc.get("replay_probes", {})})
-    final, llm_name = _invoke_single_graph(incident, thread_prefix="inc")
+    final, llm_name = _invoke_single_graph(incident)
     print(f"\n—— 事件 {incident['module']}(模型 {llm_name},模式 {config.mode()})——")
     print(final.get("report", "(无报告)"))
     return 0
@@ -776,11 +778,6 @@ def main():
 
     s = sub.add_parser("watchdog", help="新鲜度哨兵单独巡检(表节奏+链标记)")
     s.set_defaults(fn=cmd_watchdog)
-
-    s = sub.add_parser("compare",
-                       help="金标准对照:GLM journal vs DeepSeek(需 API key)")
-    s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")
-    s.set_defaults(fn=cmd_compare)
 
     s = sub.add_parser("apply", help="code agent:沙箱工作区改码+验证+patch(仅容器内)")
     s.add_argument("--replay-fixture",

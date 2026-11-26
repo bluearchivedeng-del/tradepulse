@@ -1,26 +1,26 @@
 ---
 name: src-tradenow
-description: IMF PortWatch Monthly_TradeNow 国别月度物量采集技能 → wto_monthly(TN_ 前缀 34 序列),供§三(存档层·量的裁判)与§四。当§三 数据停滞、tradenow 采集失败或 TradeNow 端点变更时使用:单跑复现 → 读 collector.py docstring → 修本文件夹代码 → 复跑验证。代码即技能,修码=自升级。
+description: IMF PortWatch Monthly_TradeNow 国别月度物量采集技能，写入 wto_monthly（TN_ 前缀 34 序列），供控制台 §三 与 §四 消费。当 §三 数据停滞或 TradeNow 端点变更时使用。
 ---
 
-# src-tradenow:IMF TradeNow 国别月度物量
+# src-tradenow：IMF TradeNow 国别月度物量
 
-**源与端点**:IMF PortWatch `Monthly_TradeNow` FeatureServer(与 src-portwatch 同组织,复用其 ArcGIS 分页/分块工具——跨技能 `import tp.portwatch`)。
-**落表**:`wto_monthly`,只写 **TN_ 前缀** 34 序列(全量覆盖式;表内历史遗留序列已清库)。
-**频率与滞后**:月度,M 月数据约 M+1 月下旬发布(实测滞后 3-4 周)。
-**config 键**:`tradenow`(iso3 × metric:imp_dry/exp_dry/imp_box/exp_box)。
-**消费节区**:§三 国别物量(国家级贸易变化的判断基准)/ §四 异常注册(矿煤混杂国降级 pri=1 排序置后)。
+- **上游接口**：IMF PortWatch `Monthly_TradeNow` FeatureServer（与 `src-portwatch` 同属一个 ArcGIS 组织，通过 `import tp.portwatch` 复用其分页与分块基础设施）。
+- **目标表**：`wto_monthly`，写入 `TN_` 前缀的 34 条国别月度进出口干散货/集装箱吨位序列。
+- **更新节奏**：月度数据，自然滞后 3–4 周（M 月数据通常于 M+1 月下旬发布）；日常采集执行全量覆盖幂等写入。
+- **配置键**：`config.json` 中的 `tradenow`（`iso3` × 指标：`imp_dry`、`exp_dry`、`imp_box`、`exp_box`）。
+- **消费节区**：控制台 §三 国别月度物量（国家级贸易量判断基准）及 §四 异常聚焦注册。
 
-## 运行与自升级闭环
+## 单跑与修复流程
 
 ```bash
 python3 skills/tp-collect/scripts/run_one.py tradenow
 ```
 
-1. 单跑复现 → 2. 读 `collector.py` docstring → 3. 改 `collector.py` → 4. 复跑至"写入 3162 行(34 序列)"量级、status 的 wto_monthly 恢复 TN_ 真值 → 5. `bash skills/tp-console/scripts/accept.sh`(§三/§四/§八 时钟随新月份变化)。
+排障步骤：单跑复现 → 阅读 `collector.py` 顶部 docstring → 修改 `collector.py` → 复跑确认写入与 `main.py status` 正常 → 必要时运行 `bash skills/tp-console/scripts/accept.sh`。
 
-## 判例速查
+## 业务约束与不变式
 
-- 全量覆盖式写入(非增量),重跑安全;数据月更,日跑多数时候是幂等刷新;
-- `status` 的 wto_monthly"最新"以 TN_ 前缀为准(遗留序列已清,但若上游出现新非 TN_ 序列仍须警惕顶高读数);
-- 新序列历史 <30 期时§三 显"⏳样本积累中"——扩国/扩指标后分位需数月积累。
+- **全量覆盖幂等**：本源为全量覆盖写入（非增量），重跑安全；在无月度上新时日跑仅做幂等刷新。
+- **前缀边界**：`wto_monthly` 的新鲜度统计与消费以 `TN_` 前缀序列为准，不可混入非 `TN_` 前缀数据干扰最新月份判断。
+- **分位门槛**：新增国别或指标历史样本少于 30 期时，控制台 §三 按约定展示「样本积累中」，不强行输出分位。

@@ -1,52 +1,42 @@
-# trade-pulse 运维技能包(程序本体也在其中)
+# trade-pulse 技能包说明
 
-按**功能**划分的技能,每个技能 = 一个自包含文件夹(SKILL.md 剧本 + 代码/速查表/脚本),标准 Agent Skills 格式——任何编码代理或人拿到即可按剧本执行,**不绑定特定工具、不依赖任何工具的自动发现**。**2026-11-07 用户裁决「代码随技能存放」:爬取类代码(最易因网站改版而坏)全部入技能文件夹,断源时 AI 定位到对应技能就地修码复跑=自升级闭环;`tp/` 仅剩一个 import 兼容装载器。**
+`patient/skills/` 按功能划分为 11 个自包含技能目录，每个技能包含业务与运维规格（`SKILL.md`）以及对应的程序源码或工具脚本。`tp/` 目录仅作为按需懒加载装载器，将各技能代码以 `tp.<装载名>` 暴露给 `main.py` 与控制台生成器。
 
-## 如何运行程序(新环境 AI 先读这里)
+## 运行入口
+
+所有代码仅依赖 Python 3.10+ 标准库：
 
 ```bash
-python3 main.py backfill   # 首次全量回填(约几分钟,免装依赖:纯 Python 3.10+ 标准库)
-python3 main.py collect    # 每日增量采集(8 个源技能)
-python3 main.py status     # 各表数据新鲜度
-python3 skills/tp-console/reality_console.py   # 生成唯一产物 reality_console/index.html(八节)
-python3 -m http.server 8642 --bind 127.0.0.1   # 项目根起服 → http://127.0.0.1:8642/reality_console/
+python3 main.py backfill                        # 首次全量回填
+python3 main.py collect                         # 每日增量采集（8 个数据源，单源故障隔离）
+python3 main.py status                          # 查看各表数据新鲜度
+python3 skills/tp-console/reality_console.py    # 生成 HTML 控制台 reality_console/index.html
+python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console    # 本地静态预览（勿伺服上级目录）
 ```
 
-- 数据落 `data/trade_pulse.db`(SQLite,不进 git;每日快照 data/backup/ 保留 14 份);
-- 自动化:由顶层 GitHub Actions(`.github/workflows/daily.yml`)或手动 `make daily` 跑 `tools/daily.sh`(采集→重生成→快照);
-- 代理:海外/云端环境直连免代理;国内本地运行时可配 `TPA_DAILY_PROXY`(如 `http://127.0.0.1:7897`)补跑 Google News 与 MI 乌债日频两腿(FRO 运价腿 2026-11-22 退役,新浪运价腿直连免 key);
-- `tp/` 包 = 装载器:把技能内代码按 `tp.<装载名>` 暴露给 main.py/生成器(import 全兼容;增删采集器=改 `_SOURCES` 一行)。
+- **数据库与备份**：数据写入 `data/trade_pulse.db`（SQLite，不入库），每日快照归档至 `data/backup/`（滚动保留 14 份）。
+- **自动化运行**：通过仓库顶层 `make daily` 或 GitHub Actions（`.github/workflows/daily.yml`）执行 `tools/daily.sh` 完成采集、控制台生成与库快照。
+- **可选代理**：海外或云端环境直连运行；受限网络环境下可配置 `TPA_DAILY_PROXY` 对 `src-newswatch` 与 `src-ukrbonds` 执行代理补跑。
 
-## 技能地图
+## 技能目录
 
-| 技能 | 内容 | 何时用 |
+| 技能 | 装载名 / 组成 | 职责 |
 |---|---|---|
-| **源技能(代码+剧本,自升级闭环的单位)** |||
-| `src-portwatch` | IMF 海峡/港口/静态属性 | §一/§二 数据停滞或 PortWatch 变更 |
-| `src-tradenow` | IMF 国别月度物量 | §三 停滞 |
-| `src-usda` | USDA PSD 供需+vintage | §六 停滞、WASDE 月度例行 |
-| `src-fgis` | FGIS 出口检验 | §五 检验腿停滞 |
-| `src-esr` | FAS ESR 签约+日度大单 | §五 签约腿停滞 |
-| `src-ukrbonds` | MI 乌债日频(须代理;EAVEX 周频 2026-11-11 停采) | §七 乌债停滞 |
-| `src-freight` | 新浪宏观库航贸运价指数(BCI/BSI/BDI/BCTI/BDTI,直连免 key) | §一 运价腿停滞 |
-| `src-newswatch` | Google News 哨兵(须代理) | §七 哨兵停滞 |
-| **产物与底件** |||
-| `tp-console` | 控制台生成器(reality_console/charts/indicators/report)+ 验收协议 | 重生成、改生成器后回归 |
-| `kernel` | db.py(连接/SCHEMA/upsert/新鲜度) | 改表结构 |
-| **运维剧本** |||
-| `tp-collect` | 断源排障总入口(定位→单跑→修复阶梯→验证)+ run_one.py | 采集失败/新鲜度停滞 |
+| `src-portwatch` | `portwatch` | IMF PortWatch 海峡通行、中国港口日度与港口静态属性采集 |
+| `src-tradenow` | `tradenow` | IMF PortWatch 国别月度物量采集 |
+| `src-usda` | `usda` | USDA PSD 年度供需、WASDE 版本快照与 FAS 官方报告发布日追踪 |
+| `src-fgis` | `context` | USDA FGIS 周度出口检验采集 |
+| `src-esr` | `exportsales` | USDA FAS ESR 周度出口销售与日度大单公告采集 |
+| `src-ukrbonds` | `ukrbonds` | Markets Insider 乌克兰主权债日频收盘价采集 |
+| `src-freight` | `freight` | 新浪财经宏观库航贸运价指数采集（BCI/BSI/BDI/BCTI/BDTI） |
+| `src-newswatch` | `newswatch` | Google News RSS 出口政策事件哨兵采集与标题翻译 |
+| `kernel` | `db` | SQLite 连接、13 张现役表 `SCHEMA`、幂等写入与新鲜度查询 |
+| `tp-console` | `reality_console` / `charts` / `indicators` / `report` | 贸易现实控制台静态页面、SVG 图表与 CSV 导出生成 |
+| `tp-collect` | `SKILL.md` / `collectors.md` / `scripts/run_one.py` | 断源排障流程、现役采集器速查表与单源复现脚本 |
 
-## 移植到其他电脑 / 给其他工具用
+## 通用工程约束
 
-- **随仓库走**:clone 或拷贝整个项目即得;全部代码纯标准库,零安装;
-- **代理使用**:无自动发现——由 `AGENTS.md` 必读清单指引,直接读 `skills/<名>/SKILL.md` 照剧本执行;
-- **换机后清单**:装 Python 3.10+ → `main.py backfill` → 重生成控制台 → `.env`(FAS key,可选);
-- **注册到宿主工具(可选)**:自行拷贝/符号链接技能文件夹;注册与否不影响剧本可用性。
-
-## 红线速查(全技能共用,违反=方案直接否决)
-
-- **东财全线禁用**(用户令);**不绕反爬**(登录墙/验证码/客户端签名是站点边界,不通就换镜像或声明盲区);
-- **psd_vintage 与 data/backup/ 勿断勿删**(历史不可回补);删数据的测试只允许内存库;
-- **config.json 含未提交改动时禁用 git checkout/reset 类命令**;
-- 采集器/生成器纯标准库,浏览器/发现型脚本只放技能 `scripts/`,不进运行链;
-- 改动生成器/配置后必跑 `skills/tp-console/scripts/accept.sh`,diff 每一段都必须能解释为意图改动。
+- **合规边界**：仅接入公开可编程数据源，不绕过登录墙、验证码或客户端签名校验；遇到站点限制时优先寻找公开镜像或声明数据盲区。
+- **零第三方依赖**：采集器与控制台生成器保持纯 Python 标准库实现。
+- **历史档案保护**：`psd_vintage` 表与 `data/backup/` 不可中断或删除；禁止直接删改生产库数据。
+- **修改验证**：调整采集器后须单跑复现并核对 `main.py status`；调整控制台生成器或配置后须执行 `skills/tp-console/scripts/accept.sh` 做基线对比验证。

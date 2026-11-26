@@ -1,8 +1,4 @@
-"""指标计算:7 日均值、2019 以来历史分位、同比、状态灯。
-
-刻意保持朴素:历史分位天然含同期/季节对比;
-显式季节调整与 ML 异常检测留给后续版本。
-"""
+"""指标计算：滚动均值、历史/同月分位、同比与状态灯。"""
 from datetime import date, timedelta
 
 WINDOW = 7
@@ -82,9 +78,7 @@ def stats(rows, window=WINDOW, seasonal=False, lookback_days=None):
                     yoy = 100.0 * (latest_value - v) / v
                     break
     else:
-        # 日度序列:近 window 日均值 vs 去年同窗均值——单日观测噪声大,
-        # 末日恰为 0/AIS 缺口会使"单日 vs 单日"同比爆出 ±100% 伪影
-        # (实测富查伊拉:月均 4.7 万吨/日健康而末日=0 → 显示 -100%)
+        # 日度序列：近 window 日均值 vs 去年同窗均值（双端平滑，避免单日零值伪影）
         target = date.fromisoformat(latest_date) - timedelta(days=365)
         prior = [v for d, v in obs
                  if abs((date.fromisoformat(d) - target).days) <= 10 and v]

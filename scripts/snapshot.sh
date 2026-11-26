@@ -1,20 +1,12 @@
 #!/usr/bin/env bash
-# 快照存取:一次性 runner / Codespace 的持久层 = GitHub Release 资产(2026-11-23
-# 用户裁决"定时权移交 GitHub Actions"的配套;workflow 见 .github/workflows/daily.yml)。
-#   restore [--force]    最新 db-YYYYMMDD.gz → patient/data/backup/ 并解压为生产库;
-#                        incidents.db → scratch/(当日去重/复发升级/经验记忆都读它)
-#   publish              当日 db-YYYYMMDD.gz + incidents.db + 控制台归档 + AI 调用记录 → 滚动
-#                        Release「snapshots」(Actions 每日档用;同日重跑覆盖;超龄清理)
-#   publish-db           只上传当日 db-YYYYMMDD.gz:本机首次播种,或本机与 CI 各跑过
-#                        daily 后以本机血缘对齐
-#   publish-trace [tag]  上传 scratch/llm-traces/llm-<tag>-YYYYMMDD.md 到 Release「snapshots」
-#                        (Actions 修复档/独立上传用;同日重跑覆盖;无调用则静默跳过)
-#   stage-console <目录> 控制台拷到 <目录>(与归档包同一份文件清单,供 Artifact 上传)
-# 依赖 gh + gzip + GNU date(runner 与 Codespace 自带;本机仅播种/对齐/拉取时需要,
-# 须先 gh auth login;开发机网络下 gh 访问 github.com 须带代理,如
-# HTTPS_PROXY=http://127.0.0.1:7897——2026-11-23 实测直连全部超时)。
-# 鉴权:GH_TOKEN(Actions 注入 github.token)→ 缺省走 gh 登录态;
-# 仓库由 GH_REPO 或 git remote 推断。
+# GitHub Release 持久层存取脚本（对应 .github/workflows/daily.yml）。
+#   restore [--force]    拉取最新 db-YYYYMMDD.gz → patient/data/backup/ 并解压为生产库，
+#                        并按需恢复 scratch/incidents.db
+#   publish              上传当日 db-YYYYMMDD.gz、incidents.db、casebook.md、
+#                        控制台归档及可选 AI 调用留档至 Release「snapshots」，并滚动清理超龄资产
+#   publish-db           仅上传当日 db-YYYYMMDD.gz（用于首次初始化或数据对齐）
+#   stage-console <目录> 将控制台产物暂存至目标目录（排除未引用的 ports_daily.csv）
+# 依赖：gh、gzip、GNU date；鉴权优先使用 GH_TOKEN，缺省回退 gh 登录态。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,7 +30,7 @@ die() {
 }
 
 usage() {
-  echo "用法: scripts/snapshot.sh restore [--force] | publish | publish-db | publish-trace [tag] | stage-console <目录>" >&2
+  echo "用法: scripts/snapshot.sh restore [--force] | publish | publish-db | stage-console <目录>" >&2
   exit 2
 }
 
@@ -54,15 +46,12 @@ ensure_release() {
   # Actions 的 checkout 是游离 HEAD,tag 须显式指向当前提交;本机默认落 main
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(滚动)" \
-    --notes "tp-agent 持久层,由 scripts/snapshot.sh 自动维护,勿手改:每日数据库快照 \
-db-YYYYMMDD.gz、诊断史与病历库 incidents.db、人类可读病历本 casebook.md、控制台归档 \
-console-YYYYMMDD.tar.gz、AI 调用输入输出 llm-<阶段>-YYYYMMDD.md。按日资产滚动保留 \
-${RETENTION_DAYS} 天(同日重跑自动覆盖;最新一份库含全部历史,逐日份仅用于对比基线与回滚)。"
+    --notes "tp-agent 自动化运行持久层（由 scripts/snapshot.sh 自动维护）：包含每日数据库快照 \
+db-YYYYMMDD.gz、控制台归档 console-YYYYMMDD.tar.gz、诊断与病历库 incidents.db、可读病历本 \
+casebook.md 及可选模型调用留档 llm-<tag>-YYYYMMDD.md。按日资产自动滚动保留 ${RETENTION_DAYS} 天（同日重跑覆盖）。"
 }
 
-# backup/ 内最新的每日快照 db-YYYYMMDD.gz(文件名日期=容器内 UTC 日期,字典序即
-# 时间序)。只认这一种格式,与 restore 的选取规则同款:同目录还有清库前的
-# db-purge-*.gz 等手工快照,按通配取会把它们误当最新(2026-11-23 播种前实测踩中)
+# 选取 backup/ 内日期最新的 db-YYYYMMDD.gz（严格匹配文件名格式）
 latest_db_gz() {
   local name
   name="$(ls "$BACKUP_DIR" 2>/dev/null | grep -E '^db-[0-9]{8}\.gz$' | sort | tail -n 1 || true)"
@@ -94,10 +83,7 @@ restore() {
     die "生产库已存在($DB_FILE);覆盖须加 --force(make restore-db FORCE=1)"
   fi
   if ! assets="$(release_assets)"; then
-    # 「Release 不存在」=合法的空库起步(首次播种前);其余失败(鉴权/网络)
-    # 硬退出——CI 上静默空库会把空库后裔发布成"最新"快照,污染次日血缘
-    # (2026-11-24 Actions 二轮实跑判例:恢复步漏配 GH_TOKEN,采集档在空库上
-    # 拉了全史,1.2MB 伪快照顶掉了播种库的"最新"位)
+    # 仅在 Release 不存在时允许空库起步；鉴权或网络异常须直接失败，防止空库覆盖最新快照
     if printf '%s' "$assets" | grep -qi 'not found'; then
       echo "[snapshot] Release「$RELEASE_TAG」不存在,生产库从空库开始"
       echo "[snapshot]   首次播种:本机 gh auth login 后 make publish-db"
@@ -112,7 +98,10 @@ restore() {
   fi
   mkdir -p "$BACKUP_DIR" scratch
   gh release download "$RELEASE_TAG" --pattern "$db_asset" --dir "$BACKUP_DIR" --clobber
-  gzip -dc "$BACKUP_DIR/$db_asset" > "$DB_FILE"
+  local tmp_db="$DB_FILE.tmp.$$"
+  trap 'rm -f "$tmp_db"' RETURN
+  gzip -dc "$BACKUP_DIR/$db_asset" > "$tmp_db"
+  mv "$tmp_db" "$DB_FILE"
   echo "[snapshot] 已恢复 $db_asset → $DB_FILE($(du -h "$DB_FILE" | cut -f1));\
 gz 留在 backup/ 作控制台〇节的对比基线"
   if printf '%s\n' "$assets" | grep -qx "incidents.db"; then
@@ -140,11 +129,13 @@ stage_console() {
 }
 
 prune() {
-  local cutoff list id name created
+  local cutoff rel_id list id name created
   cutoff="$(date -ud "-$RETENTION_DAYS days" +%s)"
-  list="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" \
-    --jq '.assets[] | "\(.id) \(.name) \(.created_at)"')"
-  while read -r id name created; do
+  rel_id="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" --jq '.id')"
+  list="$(gh api --paginate "repos/{owner}/{repo}/releases/$rel_id/assets" \
+    --jq '.[] | "\(.id)\t\(.name)\t\(.created_at)"')"
+  [ -n "$list" ] || return 0
+  while IFS=$'\t' read -r id name created; do
     # 只清理带日期的快照/归档/AI 调用记录;incidents.db 等非日期资产不动
     if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz|llm-[a-z0-9_-]+-[0-9]{8}\.md)$'; then
       continue
@@ -183,13 +174,6 @@ publish_db() {
   upload_db
 }
 
-publish_trace() {
-  upload_traces "${1:-}"
-  if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
-    prune
-  fi
-}
-
 publish() {
   local stamp
   upload_db
@@ -211,7 +195,9 @@ publish() {
     gh release upload "$RELEASE_TAG" "$TMP_CLEANUP/console-$stamp.tar.gz" --clobber
     echo "[snapshot] 已上传 console-$stamp.tar.gz(控制台归档)"
   fi
-  upload_traces ""
+  if [ "${TPA_PUBLISH_LLM_TRACES:-0}" = "1" ]; then
+    upload_traces ""
+  fi
   prune
 }
 
@@ -219,7 +205,6 @@ case "${1:-}" in
   restore)          shift; restore "$@" ;;
   publish)          publish ;;
   publish-db)       publish_db ;;
-  publish-trace)    shift; publish_trace "$@" ;;
   stage-console)    shift; stage_console "${1:-}" ;;
   *)                usage ;;
 esac

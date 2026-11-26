@@ -18,8 +18,9 @@ import time
 from .. import config, registry
 from ..graph import guardrails
 from ..tools import incident_store, read_runbook, run_one
-from . import workspace
-from .provider import PendingDecision, make_code_llm
+from . import canary as _canary
+from . import security, workspace
+from .provider import make_code_llm
 
 _REPAIRABLE_HYPOTHESES = frozenset({"A_endpoint", "B_config", "C_parser"})
 
@@ -97,6 +98,8 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     rel = registry.SKILL_FILE.get(module, "")
     if rel:
         payload["target_file"] = workspace.read_target(ws, f"skills/{rel}")
+    if "config.json" in (proposal or ""):
+        payload["config_file"] = workspace.read_target(ws, "config.json")
 
     prev_tag = os.environ.get("TPA_LLM_TRACE_TAG")
     switched_tag = False
@@ -105,9 +108,6 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         switched_tag = True
     try:
         spec = llm.decide("code_edit", payload)
-    except PendingDecision as e:
-        return {"ok": False, "stage": "decide", "error": str(e),
-                "workspace": str(ws)}
     finally:
         if switched_tag:
             if prev_tag is None:
@@ -132,35 +132,46 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         return {"ok": False, "stage": "apply", "workspace": str(ws),
                 "error": applied["error"]}
 
-    orig = (config.TP_ROOT / target).read_text(encoding="utf-8").splitlines()
-    patched = (ws / target).read_text(encoding="utf-8").splitlines()
+    orig_text = (config.TP_ROOT / target).read_text(encoding="utf-8")
+    patched_text = (ws / target).read_text(encoding="utf-8")
     diff = "\n".join(difflib.unified_diff(
-        orig, patched, fromfile=f"a/{target}", tofile=f"b/{target}", lineterm=""))
+        orig_text.splitlines(), patched_text.splitlines(),
+        fromfile=f"a/{target}", tofile=f"b/{target}", lineterm=""))
 
     hit, why = guardrails.veto(diff)
     if hit:
         return {"ok": False, "stage": "veto", "workspace": str(ws),
                 "diff": diff, "error": "diff 命中红线: " + "; ".join(why)}
 
+    sec_ok, sec_reasons = security.audit_patch(target, orig_text, patched_text)
+    if not sec_ok:
+        return {"ok": False, "stage": "security", "workspace": str(ws),
+                "diff": diff, "error": "补丁未通过静态安全审计: " + "; ".join(sec_reasons)}
+
     verify = None
     if verify_live:
-        verify = run_one.run_collector(module, tp_root=ws)
+        verify = run_one.run_collector(
+            module,
+            tp_root=ws,
+            prepare_snapshot=lambda snap: _canary.trim_overlap_window(module, snap),
+        )
 
-    # 重叠窗对拍(四闸之二,2026-11-24 用户裁决全自动):验证快照库=生产库副本+
-    # 打补丁采集器回写,与生产库同键比对即"修复对历史日期的重新读数是否一致";
-    # verify 未过则不比(闸一已拦,避免拿半程数据误判)
+    # 重叠窗对拍(四闸之二):验证前已从快照挖掉少量近期重叠窗行作探针，
+    # 打补丁采集器回写后既校验同键值一致性，又校验探针行确已回写（封堵空操作补丁）。
     canary = None
     if verify and verify.get("ok") and verify.get("snapshot"):
-        from . import canary as _canary
-        canary = _canary.overlap_check(module, verify["snapshot"],
-                                        config.live_db())
+        canary = _canary.overlap_check(
+            module, verify["snapshot"], config.live_db(),
+            probe_keys=verify.get("prepared"),
+        )
 
     ok = verify["ok"] if verify else True
     config.ensure_dirs()
     patch_dir = config.SCRATCH / "patches"
     patch_dir.mkdir(parents=True, exist_ok=True)
     prefix = "" if ok else "FAILED-VERIFY-"
-    patch_path = patch_dir / f"{prefix}{time.strftime('%Y%m%d-%H%M%S')}-{module}.patch"
+    safe_mod = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(module)) or "mod"
+    patch_path = patch_dir / f"{prefix}{time.strftime('%Y%m%d-%H%M%S')}-{safe_mod}.patch"
     patch_path.write_text(diff + "\n", encoding="utf-8")
 
     return {

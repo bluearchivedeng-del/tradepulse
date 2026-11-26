@@ -1,18 +1,28 @@
 ---
 name: src-freight
-description: 新浪财经宏观库·航贸运价指数采集技能(BCI/BSI/BDI/BCTI/BDTI 五指数日度,§一 运价参考)
+description: 新浪财经宏观库航贸运价指数采集技能（BCI/BSI/BDI/BCTI/BDTI 五指数日度），写入 freight_daily，供控制台 §一 运价参考子区消费。当运价指数停滞或源表头变化时使用。
 ---
 
-# src-freight:航贸运价指数(新浪宏观库)
+# src-freight：航贸运价指数（新浪财经宏观库）
 
-**源与端点**:①`GET http://quotes.sina.cn/mac/view/vMacExcle.php?cate=industry&event=22&from=0&num=5000&condition=`(免 key 免登录直连,GBK 编码 CSV 文本;真实拼写 `vMacExcle`——新浪少拼一个 e;**勿用同门 jsonp 接口 getMacDATA,有 Referer 防盗链**;AKShare 的 BDTI 接口走东财 datacenter,本项目禁源勿参考)。数据倒序(最新在前),首行标题、次空行、第 3 行列头,`, ` 分隔。
-**落表**:`freight_daily(index_id, date, value)`——五指数:BDTI 原油轮/BCTI 成品油轮(油运双指数,§一 与海峡油轮 AIS 并读)/BCI 好望角/BSI 超灵便/BDI 干散综合(粮食海运主力船型,接替 11-10 退役的 BDRY 维度)。2006-09-28 起;BHMI(1 点)与 HRCI(2011 断)死列不取;BCTI 约 400 点缺段属源方缺口。
-**频率与滞后**:工作日发布,当日可得;全量拉取幂等 upsert(单次约 5000 行,不做增量)。
-**config 键**:`freight.indices`(index_id/col/name;col=源表头列名精确匹配,源方改列名会显式报错不静默)。
-**沿革**:旧 freight_daily(东财 BDI 族)2026-11-12 东财禁源清库;2026-11-22 用户裁决新浪源复活(撤 AIS 失真自动判定改直接成图并读,FRO 股价代理同日退役)。
+- **上游接口**：`GET http://quotes.sina.cn/mac/view/vMacExcle.php?cate=industry&event=22&from=0&num=5000&condition=`（免 Key 免登录直连，GBK 编码 CSV 文本）。
+  - 端点真实拼写为 `vMacExcle.php`（缺少字母 `e`），参数 `cate=industry`。
+  - 数据按日期倒序排列：第 1 行为标题、第 2 行为空行、第 3 行为列头，字段以 `, ` 分隔。
+- **目标表**：`freight_daily(index_id, date, value)`，覆盖五项波罗的海运价指数：
+  - 油轮：`BDTI`（原油轮）、`BCTI`（成品油轮），用于与控制台 §一 海峡油轮通行并读。
+  - 干散货：`BCI`（好望角型）、`BSI`（超灵便型）、`BDI`（干散综合）。
+- **更新节奏**：工作日发布，当日可得；每次全量拉取并幂等 `upsert`（约 5,000 行）。
+- **配置键**：`config.json` 中的 `freight.indices`（`index_id`、`col`、`name`，其中 `col` 与源表第 3 行列名精确匹配）。
 
-## 修复闭环(排障速查)
+## 单跑与修复流程
 
-- 症状"File not found":端点拼写错(`vMaxExcel`/`vMacExcel` 均错;正确=`vMacExcle`)或 cate 拼错(正确=`industry`)。
-- 症状"列名未命中":源方调表头,对照响应第 3 行更新 config `freight.indices` 的 col。
-- 症状返回空/跳转脚本:确认没误用 jsonp 接口(getMacDATA 需 Referer 且易变);本 Excel 端点实测无防盗链(2026-11-22 判例)。
+```bash
+python3 skills/tp-collect/scripts/run_one.py freight
+```
+
+## 业务约束与排障要点
+
+- **禁止替换的接口形态**：勿切换至需 Referer 防盗链的 jsonp 接口（`getMacDATA`），且严禁引入受限商业数据源镜像。
+- **列名精确校验**：若报「列名未命中」，检查源响应第 3 行表头是否改名，并同步更新 `config.json` 中 `freight.indices` 的 `col`。
+- **路径拼写检查**：若报 `File not found`，优先核对路径是否为 `vMacExcle.php` 以及 `cate=industry`。
+- **已知源端特征**：`BHMI` 与 `HRCI` 属停更死列不予采集；`BCTI` 历史存在约 400 个交易日源端缺失，属上游数据固有特征。

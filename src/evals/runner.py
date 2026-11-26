@@ -11,7 +11,6 @@
 import json
 from pathlib import Path
 import sys
-import uuid
 
 from .. import config
 from ..llm.journal_llm import JournalLLM, PendingDecision, journal_exists
@@ -67,14 +66,10 @@ def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
     from ..graph.build import build_graph
     incident = _incident_from_fx(fx)
     try:
-        graph, llm_name = build_graph(llm_override or _llm_for(fx, provider),
-                                      checkpointer=False)  # 一次性回放不需持久化
-        # thread_id 必须每次唯一:invoke 命中已完成线程会直接返回旧终态、
-        # 不重跑任何节点(langgraph 语义,DESIGN §8 判例)——评测天然是一次性运行
+        graph, llm_name = build_graph(llm_override or _llm_for(fx, provider))
         final = graph.invoke(
             {"incident": incident, "evidence": []},
-            config={"recursion_limit": 20,
-                    "configurable": {"thread_id": f"eval-{fx['id']}-{uuid.uuid4().hex[:8]}"}},
+            config={"recursion_limit": 20},
         )
     except PendingDecision as e:
         return {"id": fx["id"], "llm": "glm5.3-journal", "ok": False,
