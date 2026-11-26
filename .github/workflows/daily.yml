@@ -234,7 +234,7 @@ jobs:
 
       - name: 上传控制台 Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: console-${{ steps.stamp.outputs.stamp }}
           path: ${{ runner.temp }}/console
@@ -243,7 +243,7 @@ jobs:
 
       - name: 上传诊断报告 Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reports-${{ steps.stamp.outputs.stamp }}
           path: scratch/reports
@@ -252,7 +252,7 @@ jobs:
 
       - name: 上传 AI 调用留档 Artifact(已脱敏)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: llm-traces-${{ steps.stamp.outputs.stamp }}
           path: scratch/llm-traces
@@ -261,7 +261,7 @@ jobs:
 
       - name: 上传补丁 Artifact(若有)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: patches-${{ steps.stamp.outputs.stamp }}
           path: scratch/patches/*.patch
