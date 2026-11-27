@@ -26,6 +26,16 @@ DEFAULT_OVERLAP_LINES = 20
 DEFAULT_MAX_OVERLAP_BYTES = 4_000
 LONG_LINE_OVERLAP_CHARS = 200
 
+# Packing: several chunks are reviewed by ONE agent to amortize the per-agent fixed
+# cost (system prompt + tool schemas). Packs keep file order for locality.
+DEFAULT_PACK_BYTES = 56_000
+DEFAULT_PACK_MAX_CHUNKS = 12
+# Rough cost model used only for the pre-flight estimate (not for correctness).
+DEFAULT_AGENT_OVERHEAD_TOKENS = 20_000
+PER_CHUNK_PROMPT_TOKENS = 150
+PACK_INSTRUCTION_TOKENS = 1_200
+BYTES_PER_TOKEN = 3.5
+
 BLOCKED_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".ico", ".bmp", ".webp", ".avif", ".tiff",
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
@@ -241,12 +251,56 @@ def chunk_file_lines(
     return chunks
 
 
+def build_packs(
+    chunks_meta: list[dict[str, Any]],
+    pack_bytes: int,
+    pack_max_chunks: int,
+) -> list[dict[str, Any]]:
+    """Greedy, order-preserving bin packing of chunks into review packs.
+
+    Every chunk lands in exactly one pack; a chunk larger than ``pack_bytes``
+    gets its own pack (never split or dropped).
+    """
+    packs: list[dict[str, Any]] = []
+    cur_ids: list[str] = []
+    cur_bytes = 0
+
+    def flush() -> None:
+        nonlocal cur_ids, cur_bytes
+        if cur_ids:
+            packs.append({
+                "pack_id": f"P{len(packs) + 1:04d}",
+                "chunk_ids": cur_ids,
+                "payload_bytes": cur_bytes,
+            })
+        cur_ids, cur_bytes = [], 0
+
+    for ch in chunks_meta:
+        size = int(ch["payload_bytes"])
+        if cur_ids and (cur_bytes + size > pack_bytes or len(cur_ids) >= pack_max_chunks):
+            flush()
+        cur_ids.append(ch["chunk_id"])
+        cur_bytes += size
+    flush()
+
+    packed = [cid for p in packs for cid in p["chunk_ids"]]
+    if packed != [c["chunk_id"] for c in chunks_meta]:
+        raise RuntimeError("Internal packing bug: pack membership does not match chunk list")
+    return packs
+
+
+def estimate_tokens(payload_bytes: int, n_chunks: int, n_agents: int, overhead: int) -> int:
+    code = payload_bytes / BYTES_PER_TOKEN
+    return int(code + n_chunks * PER_CHUNK_PROMPT_TOKENS + n_agents * (overhead + PACK_INSTRUCTION_TOKENS))
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     prefixes = [p.lstrip("./") for p in (args.prefixes or []) if p]
+    excludes = [e for e in (args.exclude or []) if e]
     discovered, discovery_mode = discover_files(repo_root, tracked_only=args.tracked_only)
 
     skipped: list[dict[str, str]] = []
@@ -260,6 +314,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
         for rel in discovered:
             if prefixes and not any(rel == pref.rstrip("/") or rel.startswith(pref.rstrip("/") + "/") or rel.startswith(pref) for pref in prefixes):
                 skipped.append({"file": rel, "reason": "outside_prefix"})
+                continue
+
+            if excludes and any(fnmatch.fnmatch(rel, pat) for pat in excludes):
+                skipped.append({"file": rel, "reason": "excluded_pattern"})
                 continue
 
             if is_secret_path(rel):
@@ -320,24 +378,48 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 meta = {k: v for k, v in ch.items() if k != "numbered_text"}
                 all_chunks_meta.append(meta)
 
+    packs = build_packs(all_chunks_meta, args.pack_bytes, args.pack_max_chunks)
+    packs_path = out_dir / "packs.json"
+    packs_path.write_text(json.dumps(packs, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    total_payload = sum(int(c["payload_bytes"]) for c in all_chunks_meta)
+    overhead = args.agent_overhead_tokens
+    estimate = {
+        "note": (
+            "Rough single-turn INPUT-token estimate (excludes model thinking/output tokens and any "
+            "extra tool-call turns, each of which re-sends the whole context)."
+        ),
+        "agents_if_unpacked": len(all_chunks_meta),
+        "agents_packed": len(packs),
+        "est_input_tokens_unpacked": estimate_tokens(total_payload, len(all_chunks_meta), len(all_chunks_meta), overhead),
+        "est_input_tokens_packed": estimate_tokens(total_payload, len(all_chunks_meta), len(packs), overhead),
+        "assumed_agent_overhead_tokens": overhead,
+        "payload_bytes": total_payload,
+    }
+
     skipped_counts = dict(sorted(Counter(s["reason"] for s in skipped).items()))
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "repo_root": str(repo_root),
         "discovery_mode": discovery_mode,
         "prefixes": prefixes,
+        "excludes": excludes,
         "limits": {
             "max_lines": args.max_lines,
             "max_bytes": args.max_bytes,
             "overlap_lines": args.overlap_lines,
+            "pack_bytes": args.pack_bytes,
+            "pack_max_chunks": args.pack_max_chunks,
         },
+        "estimate": estimate,
         "counts": {
             "total_discovered": len(discovered),
             "planned_files": len(planned_files),
             "planned_lines": sum(f["lines"] for f in planned_files),
             "planned_bytes": sum(f["bytes"] for f in planned_files),
             "planned_chunks": len(all_chunks_meta),
+            "planned_packs": len(packs),
             "skipped_total": len(skipped),
             "skipped_by_reason": skipped_counts,
         },
@@ -354,7 +436,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
     print(json.dumps({
         "manifest": str(manifest_path),
         "chunks_jsonl": str(chunks_jsonl_path),
+        "packs_json": str(packs_path),
         "counts": manifest["counts"],
+        "estimate": estimate,
     }, ensure_ascii=False, indent=2))
     return 0
 
@@ -681,6 +765,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
     p_plan.add_argument("--overlap-lines", type=int, default=DEFAULT_OVERLAP_LINES)
     p_plan.add_argument("--tracked-only", action="store_true", help="Only scan git-tracked files")
+    p_plan.add_argument("--exclude", nargs="*", default=[], help="Optional fnmatch globs on relative paths to skip (recorded as excluded_pattern)")
+    p_plan.add_argument("--pack-bytes", type=int, default=DEFAULT_PACK_BYTES, help="Max numbered-payload bytes reviewed by one agent")
+    p_plan.add_argument("--pack-max-chunks", type=int, default=DEFAULT_PACK_MAX_CHUNKS, help="Max chunks reviewed by one agent")
+    p_plan.add_argument("--agent-overhead-tokens", type=int, default=DEFAULT_AGENT_OVERHEAD_TOKENS, help="Assumed fixed tokens per agent (estimate only)")
     p_plan.set_defaults(func=cmd_plan)
 
     p_verify = sub.add_parser("verify", help="Verify 100%% chunk/line/byte coverage and write audit_report.{json,md}")
