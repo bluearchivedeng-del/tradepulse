@@ -27,7 +27,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TPA_RELEASE_TARGET: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 20              # 查近 1 日历史，避免浅克隆 1 层漏判
           persist-credentials: false   # git 凭据不落盘;推送通过 gh auth setup-git 读取 GH_TOKEN
