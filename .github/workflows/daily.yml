@@ -36,7 +36,7 @@ jobs:
         id: stamp
         run: echo "stamp=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: 构建镜像
         uses: docker/build-push-action@v6
