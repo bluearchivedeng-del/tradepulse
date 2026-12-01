@@ -1,0 +1,16 @@
+scratch/
+docs/
+patient/
+.git/
+.github/
+.devcontainer/
+.env
+.env.*
+*.key
+*.pem
+*.db
+*.sqlite
+*.sqlite3
+__pycache__/
+*.pyc
+.pytest_cache/

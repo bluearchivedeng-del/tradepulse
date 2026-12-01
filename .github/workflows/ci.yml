@@ -1,0 +1,41 @@
+# CI 单元测试与判例回放（跳过纯文档改动，保留 patient/skills/**/*.md 以校验技能文档约束）
+name: ci
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "SECURITY.md"
+      - "LICENSE"
+      - ".gitignore"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "SECURITY.md"
+      - "LICENSE"
+      - ".gitignore"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: docker/requirements.txt
+      - run: pip install -r docker/requirements.txt
+      - run: python3 -m pytest tests -q
+      - run: python3 -m src.cli replay && python3 -m src.cli replay -p mock

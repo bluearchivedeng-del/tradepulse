@@ -1,0 +1,50 @@
+# tp-agent 容器编排：agent（只读诊断与沙箱改码）与 collector（数据采集与控制台生成）。
+services:
+  agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: tp-agent:latest
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    env_file: .env
+    environment:
+      HOME: /tmp
+      TZ: UTC
+      TPA_TP_ROOT: /srv/trade-pulse
+      TPA_SCRATCH: /work/scratch
+      TPA_SANDBOX: "1"
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./scratch:/work/scratch
+      - ./patient:/srv/trade-pulse:ro
+    command: python3 -m src.cli --help
+
+  collector:
+    image: tp-agent:latest
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    working_dir: /srv/trade-pulse
+    env_file:
+      - path: ./patient/.env
+        required: false
+    volumes:
+      - ./patient:/srv/trade-pulse:ro
+      - ./patient/data:/srv/trade-pulse/data
+      - ./patient/reality_console:/srv/trade-pulse/reality_console
+    environment:
+      HOME: /tmp
+      TZ: UTC
+      TPA_DAILY_PROXY: "${TPA_DAILY_PROXY:-}"
+    command: bash tools/daily.sh

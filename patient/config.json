@@ -1,0 +1,1070 @@
+{
+  "chokepoints": [
+    {
+      "name": "Suez Canal",
+      "label": "苏伊士运河"
+    },
+    {
+      "name": "Panama Canal",
+      "label": "巴拿马运河"
+    },
+    {
+      "name": "Strait of Hormuz",
+      "label": "霍尔木兹海峡"
+    },
+    {
+      "name": "Malacca Strait",
+      "label": "马六甲海峡"
+    },
+    {
+      "name": "Bab el-Mandeb Strait",
+      "label": "曼德海峡(红海南口)"
+    },
+    {
+      "name": "Taiwan Strait",
+      "label": "台湾海峡"
+    },
+    {
+      "name": "Bosporus Strait",
+      "label": "博斯普鲁斯海峡(黑海)"
+    },
+    {
+      "name": "Cape of Good Hope",
+      "label": "好望角(绕行信号)"
+    }
+  ],
+  "ports": [
+    {
+      "id": "port1188",
+      "name": "Shanghai",
+      "label": "上海",
+      "region": "长三角",
+      "role": "中国·集装箱枢纽(全球第一大集装箱港)"
+    },
+    {
+      "id": "port824",
+      "name": "Ningbo",
+      "label": "宁波",
+      "region": "长三角",
+      "role": "中国·集装箱+铁矿/原油中转(吞吐全球第一)"
+    },
+    {
+      "id": "port1069",
+      "name": "Qingdao Port",
+      "label": "青岛",
+      "grain": true,
+      "region": "环渤海",
+      "role": "中国·铁矿进口第一港+粮食进口大港"
+    },
+    {
+      "id": "port1297",
+      "name": "Tianjin Xin Gang",
+      "label": "天津新港",
+      "region": "环渤海",
+      "role": "中国·北方综合枢纽(集装箱+散货)"
+    },
+    {
+      "id": "port1414",
+      "name": "Yantian",
+      "label": "盐田",
+      "region": "珠三角",
+      "role": "中国·华南集装箱出口主港"
+    },
+    {
+      "id": "port1105",
+      "name": "Rizhao",
+      "label": "日照",
+      "grain": true,
+      "region": "环渤海",
+      "role": "中国·大豆/铁矿接卸大港(岚山+石臼)"
+    },
+    {
+      "id": "port1429",
+      "name": "Zhoushan",
+      "label": "舟山",
+      "region": "长三角",
+      "role": "中国·江海联运/油气中转(鱼山石化)"
+    },
+    {
+      "id": "port2027",
+      "name": "Shanghai (Yangshan)",
+      "label": "洋山(上海)",
+      "region": "长三角",
+      "role": "洋山·深水自动化集装箱码头(上海)"
+    },
+    {
+      "id": "port425",
+      "name": "Guangzhou (Nansha)",
+      "label": "广州南沙",
+      "region": "珠三角",
+      "role": "华南·集装箱枢纽(南沙)"
+    },
+    {
+      "id": "port1189",
+      "name": "Shekou (Shenzhen)",
+      "label": "深圳蛇口",
+      "region": "珠三角",
+      "role": "深圳西部·集装箱/近洋"
+    },
+    {
+      "id": "port1195",
+      "name": "Shougang Jingtang",
+      "label": "首钢京唐",
+      "region": "环渤海",
+      "role": "曹妃甸·钢厂配套矿石/煤码头"
+    },
+    {
+      "id": "port154",
+      "name": "Huanghua",
+      "label": "黄骅",
+      "region": "环渤海",
+      "role": "河北·神华煤炭下水港(西煤东运)"
+    },
+    {
+      "id": "port1404",
+      "name": "Xiamen",
+      "label": "厦门",
+      "region": "东南沿海",
+      "role": "东南沿海·集装箱枢纽/对台"
+    },
+    {
+      "id": "port1266",
+      "name": "Tangshan (Jingtang)",
+      "label": "唐山京唐",
+      "region": "环渤海",
+      "role": "京唐港·钢铁/煤炭(唐山)"
+    },
+    {
+      "id": "port632",
+      "name": "Lanqiao Port",
+      "label": "Lanqiao Port",
+      "region": "环渤海",
+      "role": "扩覆盖·矿产为主(IMF 口径, 占进4%/出0%)"
+    },
+    {
+      "id": "port1072",
+      "name": "Qinhuangdao",
+      "label": "秦皇岛",
+      "region": "环渤海",
+      "role": "中国·煤炭下水第一港(大秦线终端)"
+    },
+    {
+      "id": "port273",
+      "name": "Dalian",
+      "label": "大连",
+      "grain": true,
+      "region": "环渤海",
+      "role": "东北·油品/粮食/集装箱枢纽"
+    },
+    {
+      "id": "port1253",
+      "name": "Suzhou (Taicang)",
+      "label": "苏州太仓",
+      "region": "长三角",
+      "role": "长江·近洋集装箱(太仓)"
+    },
+    {
+      "id": "port133",
+      "name": "Bayuquan",
+      "label": "鲅鱼圈",
+      "region": "环渤海",
+      "role": "营口·鞍钢矿石+东北粮食下水"
+    },
+    {
+      "id": "port1070",
+      "name": "Dongjiakou",
+      "label": "董家口",
+      "region": "环渤海",
+      "role": "青岛·40 万吨级矿石码头(董家口)"
+    },
+    {
+      "id": "port1426",
+      "name": "Zhanjiang",
+      "label": "湛江",
+      "region": "西南沿海",
+      "role": "宝钢湛江·钢铁/矿石(东海岛)"
+    },
+    {
+      "id": "port644",
+      "name": "Lianyungang",
+      "label": "连云港",
+      "region": "长三角",
+      "role": "陇海线东端·中亚陆桥/铁矿镍矿"
+    },
+    {
+      "id": "port517",
+      "name": "Jiangyin",
+      "label": "江阴",
+      "region": "长三角",
+      "role": "长江·深水散货转运(江阴)"
+    },
+    {
+      "id": "port1073",
+      "name": "Qiwei",
+      "label": "Qiwei",
+      "region": "长三角",
+      "role": "扩覆盖·矿产为主(IMF 口径, 占进2%/出0%)·如东/海安岸线"
+    },
+    {
+      "id": "port339",
+      "name": "Fangcheng",
+      "label": "防城港",
+      "grain": true,
+      "region": "西南沿海",
+      "role": "广西·北部湾枢纽(西南矿石/粮食+东盟)"
+    },
+    {
+      "id": "port792",
+      "name": "Nantong",
+      "label": "南通",
+      "region": "长三角",
+      "role": "江苏·长江下游散货/装备出运"
+    },
+    {
+      "id": "port2401",
+      "name": "Guangzhou (Huangpu)",
+      "label": "广州黄埔",
+      "region": "珠三角",
+      "role": "广州·老港散货/件杂(内贸)"
+    },
+    {
+      "id": "port1428",
+      "name": "Zhouliwang",
+      "label": "Zhouliwang",
+      "region": "环渤海",
+      "role": "扩覆盖·矿产为主(IMF 口径, 占进1%/出1%)·威海岸线"
+    },
+    {
+      "id": "port1405",
+      "name": "Xiuyu",
+      "label": "秀屿(莆田)",
+      "region": "东南沿海",
+      "role": "莆田·湄洲湾散货/LNG(秀屿)"
+    },
+    {
+      "id": "port1071",
+      "name": "Qinzhou",
+      "label": "钦州",
+      "region": "西南沿海",
+      "role": "广西·北部湾集装箱枢纽(陆海新通道出海口)"
+    },
+    {
+      "id": "port1403",
+      "name": "Xiagong",
+      "label": "Xiagong",
+      "region": "东南沿海",
+      "role": "扩覆盖·矿产为主(IMF 口径, 占进1%/出0%)"
+    },
+    {
+      "id": "port2112",
+      "name": "Zhuhai",
+      "label": "珠海高栏",
+      "region": "珠三角",
+      "role": "珠海高栏·干散货/化工(珠江西岸)"
+    },
+    {
+      "id": "port2352",
+      "name": "Zhenjiang New Area",
+      "label": "镇江新区",
+      "region": "长三角",
+      "role": "长江·散货中转(镇江)"
+    },
+    {
+      "id": "port521",
+      "name": "Jinzhou",
+      "label": "锦州",
+      "region": "环渤海",
+      "role": "辽西·煤炭/粮食下水(东北内贸)"
+    },
+    {
+      "id": "port1425",
+      "name": "Suzhou (Zhangjiagang)",
+      "label": "苏州张家港",
+      "grain": true,
+      "region": "长三角",
+      "role": "长江·木材/大豆/钢材(张家港)"
+    },
+    {
+      "id": "port661",
+      "name": "Longkou Gang",
+      "label": "龙口港",
+      "region": "环渤海",
+      "role": "山东·煤炭/铝土(龙口)"
+    },
+    {
+      "id": "port2028",
+      "name": "Mawan",
+      "label": "深圳妈湾",
+      "region": "珠三角",
+      "role": "深圳西部·散货/件杂(妈湾港区)"
+    },
+    {
+      "id": "port2348",
+      "name": "Xieqiao",
+      "label": "Xieqiao",
+      "region": "长三角",
+      "role": "扩覆盖·矿产为主(IMF 口径, 占进1%/出0%)·盐城-南通内陆"
+    },
+    {
+      "id": "port410",
+      "name": "Gourd Shanzui",
+      "label": "Gourd Shanzui",
+      "region": "环渤海",
+      "role": "扩覆盖·矿产为主(IMF 口径, 占进0%/出0%)·大连旅顺葫芦山嘴"
+    },
+    {
+      "id": "port1410",
+      "name": "Yantai",
+      "label": "烟台",
+      "region": "环渤海",
+      "role": "山东·铝土矿进口第一+化肥/粮食出口(烟台港)"
+    },
+    {
+      "id": "port370",
+      "name": "Fuzhou",
+      "label": "福州",
+      "region": "东南沿海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port1415",
+      "name": "Yingkou",
+      "label": "营口",
+      "region": "环渤海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port375",
+      "name": "Gaogang",
+      "label": "泰州高港",
+      "region": "长三角",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port1427",
+      "name": "Zhapu",
+      "label": "乍浦",
+      "region": "长三角",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port2310",
+      "name": "Xishengxu",
+      "label": "Xishengxu",
+      "region": "长三角",
+      "role": "中国扩充·综合·南京-马鞍山长江段"
+    },
+    {
+      "id": "port277",
+      "name": "Dandong",
+      "label": "丹东",
+      "region": "环渤海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port228",
+      "name": "Changzhou",
+      "label": "常州(长江)",
+      "region": "长三角",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port484",
+      "name": "Huizhou",
+      "label": "惠州",
+      "region": "珠三角",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port2351",
+      "name": "Zhenjiang",
+      "label": "镇江",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2118",
+      "name": "Luoyuan",
+      "label": "罗源湾",
+      "region": "东南沿海",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2340",
+      "name": "Taixing",
+      "label": "泰兴",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port1409",
+      "name": "Yangpu",
+      "label": "洋浦",
+      "region": "西南沿海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port423",
+      "name": "Guangdong Yangjiang Port",
+      "label": "阳江",
+      "region": "西南沿海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port424",
+      "name": "Guangxi Beibu Gulf Port",
+      "label": "北部湾港(钦防北)",
+      "region": "西南沿海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port2020",
+      "name": "Nanjing",
+      "label": "南京",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2333",
+      "name": "Rugao",
+      "label": "如皋",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2116",
+      "name": "Dafeng",
+      "label": "大丰",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port229",
+      "name": "Chaozhou",
+      "label": "潮州",
+      "region": "东南沿海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port1151",
+      "name": "Sanshandaocun",
+      "label": "莱州三山岛",
+      "region": "环渤海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port1191",
+      "name": "Shidao Newport",
+      "label": "石岛新港",
+      "region": "环渤海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port2019",
+      "name": "Dongguan",
+      "label": "东莞",
+      "region": "珠三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port227",
+      "name": "Suzhou (Changshu)",
+      "label": "常熟",
+      "region": "长三角",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port2421",
+      "name": "Taizhou (Damaiyu)",
+      "label": "台州大麦屿",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2021",
+      "name": "Jiaxing",
+      "label": "嘉兴",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2349",
+      "name": "Yangzhou",
+      "label": "扬州",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2426",
+      "name": "Yueqing",
+      "label": "乐清",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port1386",
+      "name": "Weihai",
+      "label": "威海",
+      "region": "环渤海",
+      "role": "中国扩充·矿产为主"
+    },
+    {
+      "id": "port453",
+      "name": "Harbor Yeweiju",
+      "label": "Harbor Yeweiju",
+      "region": "环渤海",
+      "role": "中国扩充·矿产为主·东营黄河口"
+    },
+    {
+      "id": "port2350",
+      "name": "Yihua",
+      "label": "Yihua",
+      "region": "长三角",
+      "role": "中国扩充·综合·镇江-扬州长江段"
+    },
+    {
+      "id": "port2111",
+      "name": "Qushan Island",
+      "label": "舟山衢山",
+      "region": "长三角",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2113",
+      "name": "Gulei",
+      "label": "Gulei",
+      "region": "东南沿海",
+      "role": "中国扩充·综合"
+    },
+    {
+      "id": "port2415",
+      "name": "Huangdun",
+      "label": "Huangdun",
+      "region": "长三角",
+      "role": "中国扩充·综合·宁波奉化/象山港"
+    }
+  ],
+  "tradenow": [
+    {
+      "id": "TN_IMP_DRY_CHN",
+      "label": "中国·干散货进口",
+      "iso3": "CHN",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_CHN",
+      "label": "中国·干散货出口",
+      "iso3": "CHN",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_USA",
+      "label": "美国·干散货进口",
+      "iso3": "USA",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_USA",
+      "label": "美国·干散货出口",
+      "iso3": "USA",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_BRA",
+      "label": "巴西·干散货进口",
+      "iso3": "BRA",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_BRA",
+      "label": "巴西·干散货出口",
+      "iso3": "BRA",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_ARG",
+      "label": "阿根廷·干散货进口",
+      "iso3": "ARG",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_ARG",
+      "label": "阿根廷·干散货出口",
+      "iso3": "ARG",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_RUS",
+      "label": "俄罗斯·干散货进口",
+      "iso3": "RUS",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_RUS",
+      "label": "俄罗斯·干散货出口",
+      "iso3": "RUS",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_UKR",
+      "label": "乌克兰·干散货进口",
+      "iso3": "UKR",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_UKR",
+      "label": "乌克兰·干散货出口",
+      "iso3": "UKR",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_AUS",
+      "label": "澳大利亚·干散货进口",
+      "iso3": "AUS",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_AUS",
+      "label": "澳大利亚·干散货出口",
+      "iso3": "AUS",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_CAN",
+      "label": "加拿大·干散货进口",
+      "iso3": "CAN",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_CAN",
+      "label": "加拿大·干散货出口",
+      "iso3": "CAN",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_JPN",
+      "label": "日本·干散货进口",
+      "iso3": "JPN",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_JPN",
+      "label": "日本·干散货出口",
+      "iso3": "JPN",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_KOR",
+      "label": "韩国·干散货进口",
+      "iso3": "KOR",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_KOR",
+      "label": "韩国·干散货出口",
+      "iso3": "KOR",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_EGY",
+      "label": "埃及·干散货进口",
+      "iso3": "EGY",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_EGY",
+      "label": "埃及·干散货出口",
+      "iso3": "EGY",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_DRY_IND",
+      "label": "印度·干散货进口",
+      "iso3": "IND",
+      "metric": "imp_dry"
+    },
+    {
+      "id": "TN_EXP_DRY_IND",
+      "label": "印度·干散货出口",
+      "iso3": "IND",
+      "metric": "exp_dry"
+    },
+    {
+      "id": "TN_IMP_BOX_CHN",
+      "label": "中国·集装箱进口",
+      "iso3": "CHN",
+      "metric": "imp_box"
+    },
+    {
+      "id": "TN_EXP_BOX_CHN",
+      "label": "中国·集装箱出口",
+      "iso3": "CHN",
+      "metric": "exp_box"
+    },
+    {
+      "id": "TN_IMP_BOX_USA",
+      "label": "美国·集装箱进口",
+      "iso3": "USA",
+      "metric": "imp_box"
+    },
+    {
+      "id": "TN_EXP_BOX_USA",
+      "label": "美国·集装箱出口",
+      "iso3": "USA",
+      "metric": "exp_box"
+    },
+    {
+      "id": "TN_IMP_BOX_KOR",
+      "label": "韩国·集装箱进口",
+      "iso3": "KOR",
+      "metric": "imp_box"
+    },
+    {
+      "id": "TN_EXP_BOX_KOR",
+      "label": "韩国·集装箱出口",
+      "iso3": "KOR",
+      "metric": "exp_box"
+    },
+    {
+      "id": "TN_IMP_BOX_JPN",
+      "label": "日本·集装箱进口",
+      "iso3": "JPN",
+      "metric": "imp_box"
+    },
+    {
+      "id": "TN_EXP_BOX_JPN",
+      "label": "日本·集装箱出口",
+      "iso3": "JPN",
+      "metric": "exp_box"
+    },
+    {
+      "id": "TN_IMP_BOX_DEU",
+      "label": "德国·集装箱进口",
+      "iso3": "DEU",
+      "metric": "imp_box"
+    },
+    {
+      "id": "TN_EXP_BOX_DEU",
+      "label": "德国·集装箱出口",
+      "iso3": "DEU",
+      "metric": "exp_box"
+    }
+  ],
+  "newswatch": {
+    "days": 5,
+    "whitelist": [
+      "reuters.com",
+      "apnews.com",
+      "afp.com",
+      "bloomberg.com",
+      "ft.com",
+      "wsj.com",
+      "theguardian.com",
+      "bbc.com",
+      "cnbc.com",
+      "aljazeera.com",
+      "scmp.com",
+      "economictimes.indiatimes.com",
+      "business-standard.com",
+      "hindustantimes.com",
+      "livemint.com",
+      "world-grain.com",
+      "agweb.com",
+      "agriculture.com",
+      "euractiv.com",
+      "kyivindependent.com",
+      "aa.com.tr",
+      "farmprogress.com",
+      "agrolatam.com",
+      "countryguide.ca",
+      "cmbnews.com",
+      "usda.gov",
+      "economictimes.com",
+      "theedgemalaysia.com",
+      "ukragroconsult.com"
+    ],
+    "queries": [
+      {
+        "id": "rice",
+        "label": "大米",
+        "q": "rice export ban OR restriction OR duty",
+        "require": [
+          "rice"
+        ]
+      },
+      {
+        "id": "india-rice",
+        "label": "印度大米出口",
+        "q": "India rice export ban OR curb OR duty OR lift OR MEP OR non-basmati",
+        "require": [
+          "rice",
+          "basmati"
+        ]
+      },
+      {
+        "id": "wheat",
+        "label": "小麦",
+        "q": "wheat export ban OR restriction OR tariff",
+        "require": [
+          "wheat"
+        ]
+      },
+      {
+        "id": "corn",
+        "label": "玉米",
+        "q": "corn export ban OR restriction",
+        "require": [
+          "corn",
+          "maize"
+        ]
+      },
+      {
+        "id": "soybean",
+        "label": "大豆",
+        "q": "soybean export tax OR restriction OR ban",
+        "require": [
+          "soybean",
+          "soya",
+          "soymeal"
+        ]
+      },
+      {
+        "id": "sugar",
+        "label": "食糖",
+        "q": "sugar export ban OR restriction",
+        "require": [
+          "sugar"
+        ]
+      },
+      {
+        "id": "palm-oil",
+        "label": "棕榈油出口政策",
+        "q": "palm oil export ban OR levy OR duty OR tax OR DMO OR quota",
+        "require": [
+          "palm"
+        ]
+      },
+      {
+        "id": "ukr-grain",
+        "label": "黑海走廊",
+        "q": "Ukraine grain export OR corridor OR Odesa",
+        "require": [
+          "ukrain",
+          "black sea",
+          "odesa",
+          "odessa",
+          "grain corridor",
+          "danube"
+        ]
+      },
+      {
+        "id": "ukr-peace",
+        "label": "俄乌停火×粮食",
+        "q": "Ukraine grain ceasefire OR peace OR blockade OR deal",
+        "require": [
+          "ukrain",
+          "russia",
+          "grain",
+          "wheat",
+          "black sea",
+          "odesa",
+          "odessa"
+        ]
+      },
+      {
+        "id": "food-export",
+        "label": "泛粮食出口限制",
+        "q": "food export ban OR restriction",
+        "require": [
+          "food",
+          "grain",
+          "wheat",
+          "rice",
+          "edible oil",
+          "palm oil"
+        ]
+      },
+      {
+        "id": "wheat-tender",
+        "label": "小麦国际招标",
+        "q": "Egypt GASC wheat tender OR Saudi wheat OR Algeria wheat tender",
+        "require": [
+          "wheat",
+          "gasc",
+          "gfsa"
+        ]
+      },
+      {
+        "id": "ru-export",
+        "label": "俄粮出口政策",
+        "q": "Russia wheat export tax OR quota OR duty SovEcon",
+        "require": [
+          "russia",
+          "russian",
+          "sovcon",
+          "ikar"
+        ]
+      },
+      {
+        "id": "crop-weather",
+        "label": "产区天气·作物状况",
+        "q": "Midwest drought corn OR soybean OR wheat Brazil Argentina crop",
+        "require": [
+          "drought",
+          "dryness",
+          "crop condition",
+          "crop conditions",
+          "heat wave",
+          "flood",
+          "frost"
+        ]
+      },
+      {
+        "id": "fas-daily-sales",
+        "label": "USDA 出口销售·对华大单",
+        "q": "USDA \"export sales\" soybeans OR corn OR wheat China",
+        "require": [
+          "export sale",
+          "soybean",
+          "corn",
+          "wheat",
+          "sorghum",
+          "usda"
+        ]
+      }
+    ]
+  },
+  "psd": [
+    {
+      "id": "wheat",
+      "name": "小麦",
+      "code": "0410000"
+    },
+    {
+      "id": "corn",
+      "name": "玉米",
+      "code": "0440000"
+    },
+    {
+      "id": "rice",
+      "name": "稻米",
+      "code": "0422110"
+    },
+    {
+      "id": "sugar",
+      "name": "食糖",
+      "code": "0612000"
+    },
+    {
+      "id": "soybean",
+      "name": "大豆",
+      "code": "2222000"
+    },
+    {
+      "id": "palmoil",
+      "name": "棕榈油",
+      "code": "4243000"
+    }
+  ],
+  "psd_countries": [
+    "R00",
+    "CH",
+    "US",
+    "BR",
+    "AR",
+    "UP",
+    "RS",
+    "AS",
+    "E4",
+    "IN",
+    "ID",
+    "MY"
+  ],
+  "psd_start_year": 2010,
+  "circulars": [
+    "grain",
+    "oilseeds",
+    "sugar"
+  ],
+  "wasde_release_dates": [
+    "2026-01-12",
+    "2026-02-10",
+    "2026-03-10",
+    "2026-04-09",
+    "2026-05-12",
+    "2026-06-11",
+    "2026-07-10",
+    "2026-08-12",
+    "2026-09-11",
+    "2026-10-09",
+    "2026-11-10",
+    "2026-12-10"
+  ],
+  "fgis_start_year": 2019,
+  "ukrbonds": {
+    "mi_ids": {
+      "2029": 138027568,
+      "2034": 138027565,
+      "2035": 138027563,
+      "2036": 138005071
+    }
+  },
+  "freight": {
+    "indices": [
+      {
+        "index_id": "BDTI",
+        "col": "油轮运价指数原油运价指数BDTI",
+        "name": "原油轮运价指数 BDTI(波罗的海原油即期运价加权;§一 与海峡油轮 AIS 并读的运价对照)"
+      },
+      {
+        "index_id": "BCTI",
+        "col": "油轮运价指数成品油运价指数BCTI",
+        "name": "成品油轮运价指数 BCTI(汽油/柴油等白油即期运价)"
+      },
+      {
+        "index_id": "BCI",
+        "col": "波罗的海好望角型船运价指数BCI",
+        "name": "好望角型干散船运价指数 BCI(铁矿煤炭为主,兼粮食)"
+      },
+      {
+        "index_id": "BSI",
+        "col": "波罗的海超级大灵便型船BSI指数",
+        "name": "超灵便型干散船运价指数 BSI(粮食海运主力船型之一)"
+      },
+      {
+        "index_id": "BDI",
+        "col": "波罗的海综合运价指数BDI",
+        "name": "干散货综合运价指数 BDI(全船型加权;粮价运价研判优先 BSI/BCI,BDI 含铁矿权重大)"
+      }
+    ]
+  },
+  "exportsales": {
+    "api_key": "DEMO_KEY",
+    "commodities": [
+      {
+        "code": 801,
+        "id": "SOYBEANS"
+      },
+      {
+        "code": 401,
+        "id": "CORN"
+      },
+      {
+        "code": 701,
+        "id": "SORGHUM"
+      }
+    ],
+    "countries": [
+      {
+        "code": 5700,
+        "id": "CHINA"
+      },
+      {
+        "code": 9990,
+        "id": "UNKNOWN"
+      }
+    ],
+    "start_year": 2019,
+    "recent_years": 2
+  }
+}

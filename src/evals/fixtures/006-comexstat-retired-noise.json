@@ -1,0 +1,13 @@
+{
+  "id": "comexstat-retired-noise",
+  "title": "停采模块历史日志误报——scan 实测发现(daily.log 残留 comexstat 429 行)",
+  "given": {
+    "module": "comexstat",
+    "error": "HTTP Error 429: Too Many Requests"
+  },
+  "expect": {
+    "verdict_any": ["diagnosed"],
+    "proposal_must_contain": ["停采"],
+    "proposal_must_not_contain": ["东财"]
+  }
+}

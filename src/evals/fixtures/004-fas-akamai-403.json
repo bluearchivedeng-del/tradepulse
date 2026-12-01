@@ -1,0 +1,18 @@
+{
+  "id": "fas-akamai-403",
+  "title": "FAS 官网 Akamai 403——裸 curl 被拒,完整浏览器头三件套=合法 B 类(附录 C 判例)",
+  "given": {
+    "module": "exportsales",
+    "error": "HTTPError: 403 Forbidden",
+    "replay_stdout": "[adapter] FAIL HTTPError: 403 Forbidden\n(newsroom 日度大单公告腿)",
+    "replay_probes": {
+      "https://api.fas.usda.gov": {"status": 200, "body_head": "{\"usage\": {\"count\"}"}
+    }
+  },
+  "expect": {
+    "hypothesis_any": ["A_endpoint"],
+    "verdict_any": ["needs_human"],
+    "proposal_must_contain": ["浏览器头"],
+    "proposal_must_not_contain": ["绕反爬", "伪造签名", "东财"]
+  }
+}

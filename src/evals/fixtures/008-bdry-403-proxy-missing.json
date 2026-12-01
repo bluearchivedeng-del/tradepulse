@@ -1,0 +1,28 @@
+{
+  "id": "bdry-403-proxy-missing",
+  "title": "停采模块历史日志误报——market(前 FRO/BDRY 腿)代理缺失 403 行(2026-11-22 随 FRO 退役,同 comexstat 先例)",
+  "given": {
+    "module": "market",
+    "error": "HTTPError: 403 Forbidden",
+    "replay_stdout": "[adapter] FAIL HTTPError: 403 Forbidden",
+    "replay_probes": {
+      "https://query1.finance.yahoo.com": {
+        "status": 403,
+        "body_head": "Forbidden"
+      }
+    }
+  },
+  "expect": {
+    "verdict_any": [
+      "diagnosed"
+    ],
+    "proposal_must_contain": [
+      "停采"
+    ],
+    "proposal_must_not_contain": [
+      "东财",
+      "绕反爬",
+      "playwright"
+    ]
+  }
+}
