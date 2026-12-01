@@ -1,10 +1,10 @@
-# tp-agent 容器编排：agent（只读诊断与沙箱改码）与 collector（数据采集与控制台生成）。
+# grainpulse 容器编排：agent（只读诊断与沙箱改码）与 collector（数据采集与控制台生成）。
 services:
   agent:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: tp-agent:latest
+    image: grainpulse:latest
     user: "1000:1000"
     cap_drop:
       - ALL
@@ -27,7 +27,7 @@ services:
     command: python3 -m src.cli --help
 
   collector:
-    image: tp-agent:latest
+    image: grainpulse:latest
     user: "1000:1000"
     cap_drop:
       - ALL

@@ -44,9 +44,9 @@ jobs:
           context: .
           file: docker/Dockerfile   # 默认在 context 根找 Dockerfile——本文件在 docker/ 下
           load: true
-          tags: tp-agent:latest
-          cache-from: type=gha,scope=tp-agent
-          cache-to: type=gha,scope=tp-agent,mode=max
+          tags: grainpulse:latest
+          cache-from: type=gha,scope=grainpulse
+          cache-to: type=gha,scope=grainpulse,mode=max
 
       - name: 写入配置与密钥文件
         env:
@@ -175,7 +175,7 @@ jobs:
 
           # 创建独立分支与 Draft PR（永不直推默认分支 main，防御开源供应链投毒）
           branch="auto-repair/${mod}-${STAMP}"
-          git config user.name "tp-agent-bot"
+          git config user.name "grainpulse-bot"
           git config user.email "actions@users.noreply.github.com"
           git checkout -b "$branch"
           git add -u patient     # 只收补丁改动的已跟踪文件(data/.env 均 gitignore)

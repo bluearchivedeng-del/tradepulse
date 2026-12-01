@@ -1,10 +1,10 @@
 # AGENTS.md
 
-本文件为 AI 编程助手与自动化 Agent 提供 `tp-agent` 仓库的架构导览、工程规范、安全红线与验证入口。
+本文件为 AI 编程助手与自动化 Agent 提供 `grainpulse` 仓库的架构导览、工程规范、安全红线与验证入口。
 
 ## 1. 项目定位与模块边界
 
-`tp-agent` 是面向全球粮食与海运贸易观测系统（`patient/`）的 **AI 断源诊断与沙箱自愈 Agent**。仓库严格划分两层职责：
+`grainpulse` 是面向全球粮食与海运贸易观测系统（`patient/`）的 **AI 断源诊断与沙箱自愈 Agent**。仓库严格划分两层职责：
 
 - **`src/`（诊断与自愈 Agent）**：
   - `src/graph/`：LangGraph 单事件六节点诊断图、Supervisor 并行编排与代码级红线护栏（`guardrails.py`）。

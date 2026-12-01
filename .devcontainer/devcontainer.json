@@ -1,10 +1,10 @@
-// Codespace 开发环境(tp-agent):"一切经 Docker"不变,compose 栈照旧。
+// Codespace 开发环境(grainpulse):"一切经 Docker"不变,compose 栈照旧。
 // GitHub 托管的 Codespace 默认没有 Docker 守护进程 → docker-in-docker 特性补上;
 // Codespace 默认用户 uid 1000 = compose 容器用户,bind mount 天然可写(Actions runner
 // 是 uid 1001,那边要 chown,见 .github/workflows/daily.yml)。
 // 每次启动的自举(密钥落盘/首建镜像/拉快照/自检)见 bootstrap.sh。
 {
-	"name": "tp-agent",
+	"name": "grainpulse",
 	"image": "mcr.microsoft.com/devcontainers/python:3.12",
 	"features": {
 		"ghcr.io/devcontainers/features/docker-in-docker:2": {}
