@@ -52,6 +52,11 @@ def test_investigate_valid_and_invalid_contracts():
 
     assert "action 非法" in validate_decision("investigate", {"action": "shell", "args": {}, "reason": "r"})
     assert "缺 reason" in validate_decision("investigate", {"action": "done", "args": {}, "reason": ""})
+    nested_err = validate_decision(
+        "investigate",
+        {"action": "done", "args": {"summary": "ok", "reason": "误放内层"}},
+    )
+    assert "缺 reason" in nested_err and "勿放入 args 内" in nested_err
     assert "url" in validate_decision("investigate", {"action": "http_probe", "args": {"url": "file:///etc/passwd"}, "reason": "r"})
     assert "sql" in validate_decision("investigate", {"action": "query_db", "args": {}, "reason": "r"})
     assert "db 非法" in validate_decision(

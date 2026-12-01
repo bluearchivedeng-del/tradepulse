@@ -29,6 +29,9 @@ def test_detail_probe_urls_stay_within_whitelist():
     tn_urls = N._detail_probe_urls("tradenow", "HTTPError: 400")
     assert len(tn_urls) == 2
     assert all("Monthly_TradeNow" in u and http_probe._allowed(u) for _, u in tn_urls)
+    assert not any(u.endswith("Monthly_TradeNow/FeatureServer?f=json") for _, u in tn_urls)
+    assert any("Monthly_TradeNow/FeatureServer/0?f=json" in u for _, u in tn_urls)
+    assert any("Monthly_TradeNow/FeatureServer/0/query" in u for _, u in tn_urls)
 
 
 def test_summarize_probe_body_extracts_arcgis_error_tables_and_truncated_status():
@@ -666,5 +669,80 @@ def test_current_time_root_404_neutral_and_investigate_input_hygiene(monkeypatch
     replay_inc = {**live_inc, "source": "fixture:no-clock", "replay_stdout": "[adapter] FAIL 403"}
     nodes["classify"]({"incident": replay_inc, "reproduce": rep_fail})
     assert "current_time" not in seen["classify"]
+
+
+def test_tradenow_probe_real_org_and_codeagent_refuse_prompt_contract(monkeypatch):
+    """回归 2026-12-01 tradenow 事故链：
+    1) _summarize_probe_body 摘要 query features；
+    2) tradenow investigate 显式注入真实 endpoint_base，元数据探针证据带真实 URL；
+    3) 全部系统提示词统一为 grainpulse，codeagent 显式声明 refuse 协议防止模型盲猜常量。
+    """
+    from src.codeagent import provider as code_provider
+    from src.llm import deepseek
+
+    feat_summary = N._summarize_probe_body(json.dumps({
+        "features": [{"attributes": {"ISO3": "CHN", "ais_import_dry_bulk": 123.4}}],
+    }))
+    assert "features=1条" in feat_summary and "ISO3" in feat_summary
+
+    local_patient = Path(__file__).resolve().parents[1] / "patient"
+    tp_root = local_patient if local_patient.exists() else config.TP_ROOT
+    monkeypatch.setattr(config, "TP_ROOT", tp_root)
+    monkeypatch.setenv("TPA_REACT_INVESTIGATE", "1")
+    monkeypatch.setattr(
+        http_probe,
+        "probe",
+        lambda url, timeout=15.0, replay=None, *, max_body=600: {
+            "url": url,
+            "replayed": False,
+            "status": 200,
+            "body_head": json.dumps({"features": [{"attributes": {"ISO3": "USA"}}]})
+            if "/query" in url
+            else json.dumps({"name": "Monthly_TradeNow"}),
+        },
+    )
+
+    seen_inv = {}
+
+    class CaptureLLM:
+        name = "deepseek"
+        supports_investigate = True
+        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
+
+        def decide(self, node, payload):
+            seen_inv.update(payload)
+            return {"action": "done", "args": {"summary": "端点已恢复"}, "reason": "ok"}
+
+    nodes = N.make_nodes(CaptureLLM())
+    out = nodes["investigate"]({
+        "incident": {
+            "module": "tradenow",
+            "kind": "error",
+            "source": "scan",
+            "error": "PortWatch API 错误: {'code': 400, 'message': 'Object reference not set to an instance of an object.'}",
+        },
+        "reproduce": {"ok": False, "exit_code": 2, "tail": "[adapter] FAIL"},
+        "hypothesis": "A_endpoint",
+        "steps": 0,
+        "max_steps": 3,
+        "evidence": [],
+    })
+    assert seen_inv["endpoint_base"] == N._PORTWATCH_ARCGIS_BASE
+    assert any("weJ1QsnbMYJlCHdG" in e for e in out["evidence"])
+    assert any("features=1条" in e for e in out["evidence"])
+
+    # 品牌名与契约检查
+    for key, text in deepseek.PROMPTS.items():
+        assert "grainpulse" in text, f"{key} prompt 应使用 grainpulse 品牌名"
+        assert "trade-pulse" not in text
+    assert "Object reference not set" in deepseek.PROMPTS["classify"]
+    assert "严禁凭记忆编造" in deepseek.PROMPTS["investigate"]
+    assert "grainpulse" in code_provider._PROMPT and "trade-pulse" not in code_provider._PROMPT
+    assert '"refuse": true' in code_provider._PROMPT
+    assert "严禁凭猜测编造" in code_provider._PROMPT
+    err = code_provider._validate({"target": "skills/src-tradenow/collector.py", "edits": []})
+    assert '"refuse": true' in err
+    assert code_provider._validate({"refuse": True, "reason": "方案未提供实证新服务名"}) == ""
+
 
 

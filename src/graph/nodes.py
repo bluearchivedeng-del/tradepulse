@@ -152,17 +152,20 @@ def _detail_probe_urls(module: str, error: str) -> list[tuple[str, str]]:
              f"{_PORTWATCH_ARCGIS_BASE}/Daily_Ports_Data/FeatureServer/0?f=json"),
         ]
     if module == "tradenow":
+        # 注：Monthly_TradeNow 为 ArcGIS Table，服务根 FeatureServer?f=json 恒返 400 Invalid URL，
+        # 有效元数据与最小只读查询端点均在 /FeatureServer/0 下（2026-12-01 实测确认）。
         return [
-            ("Monthly_TradeNow 服务目录",
-             f"{_PORTWATCH_ARCGIS_BASE}/Monthly_TradeNow/FeatureServer?f=json"),
             ("Monthly_TradeNow 图层0",
              f"{_PORTWATCH_ARCGIS_BASE}/Monthly_TradeNow/FeatureServer/0?f=json"),
+            ("Monthly_TradeNow 最小查询",
+             f"{_PORTWATCH_ARCGIS_BASE}/Monthly_TradeNow/FeatureServer/0/query"
+             "?where=1%3D1&outFields=ISO3&resultRecordCount=1&f=json"),
         ]
     return []
 
 
 def _summarize_probe_body(body: str) -> str:
-    """将探针响应体提炼为紧凑的单行结构化证据(优先提取 ArcGIS error / tables / 更新状态)。"""
+    """将探针响应体提炼为紧凑的单行结构化证据(优先提取 ArcGIS error / tables / features / 更新状态)。"""
     text = config.redact_secrets(body or "").strip()
     if not text:
         return ""
@@ -187,6 +190,13 @@ def _summarize_probe_body(body: str) -> str:
         parts: list[str] = []
         if isinstance(data.get("name"), str) and data["name"]:
             parts.append(f"name={data['name']}")
+        if isinstance(data.get("features"), list):
+            feats = data["features"]
+            parts.append(f"features={len(feats)}条")
+            if feats and isinstance(feats[0], dict) and isinstance(feats[0].get("attributes"), dict):
+                sample_keys = list(feats[0]["attributes"].keys())[:4]
+                if sample_keys:
+                    parts.append(f"sample_fields={sample_keys}")
         for key in ("tables", "layers"):
             items = data.get(key)
             if isinstance(items, list) and items:
@@ -507,15 +517,16 @@ def make_nodes(llm=None):
                             durl, replay=probes.get(durl), max_body=16384
                         )
                         detail_ran = True
+                        safe_du = config.redact_url(durl)
                         if dr.get("status") is not None:
                             summary = _summarize_probe_body(dr.get("body_head", ""))
                             ev.append(
-                                f"[探针·元数据] {label} → HTTP {dr['status']}"
+                                f"[探针·元数据] {label} ({safe_du}) → HTTP {dr['status']}"
                                 + (f" | {summary}" if summary else "")
                             )
                         else:
                             ev.append(
-                                f"[探针·元数据] {label} → {dr.get('error', '无响应')}"
+                                f"[探针·元数据] {label} ({safe_du}) → {dr.get('error', '无响应')}"
                             )
                     if not detail_ran:
                         ev.append("[探针] 根主机可达(仅证实域名存活,"
@@ -641,6 +652,9 @@ def make_nodes(llm=None):
         now_ctx = _current_time_context(inc)
         if now_ctx:
             inv_payload["current_time"] = now_ctx
+        if mod in ("portwatch", "tradenow"):
+            # tradenow 跨模块复用 portwatch.BASE，显式提供真实 ArcGIS 组织基址防止模型凭记忆编造 Org ID
+            inv_payload["endpoint_base"] = _PORTWATCH_ARCGIS_BASE
         # 仅对可改码或待定分级(A/B/C/unknown)注入带行号源码;E_dead/D_spa 聚焦外部边界取证,避免每轮重复传 14KB 源码
         if hyp in _INVESTIGATE_SOURCE_HYPOTHESES:
             src_text = read_runbook.collector_source(mod)

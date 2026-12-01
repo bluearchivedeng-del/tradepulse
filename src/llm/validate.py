@@ -23,7 +23,10 @@ def validate_decision(node: str, out) -> str:
             return f"action 非法: {action!r}"
         reason = out.get("reason")
         if not isinstance(reason, str) or not reason.strip():
-            return "缺 reason"
+            args_raw = out.get("args")
+            if isinstance(args_raw, dict) and args_raw.get("reason"):
+                return "缺 reason(reason 须为顶层字段,勿放入 args 内)"
+            return "缺 reason(须为顶层非空字符串)"
         args = out.get("args")
         if args is None:
             args = {}
