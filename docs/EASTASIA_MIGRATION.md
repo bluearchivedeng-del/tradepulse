@@ -30,7 +30,7 @@
 - **公共支撑**：
   - `patient/skills/kernel/`：`db.py`、`biffread.py`（纯标准库 BIFF8 `.xls` 读取器）、`net.py`、`parse.py`（ODS/数值/年月工具）、`news_verify.py`（Google News RSS 交叉验证公共引擎）。
   - `patient/skills/tp-console/`：`eastasia_section.py` 渲染 §九 东亚外贸晴雨表（复用统一图表模块 `charts.py` 与翻译/词典层 `krzh.py`，DB 边界 `_EscapedConn` 全字段 HTML 转义与故障隔离）。
-- **Agent 侧对齐**：`src/registry.py` 登记次级官方主机（`service.mof.gov.tw`）、长耗时复现超时（`koreakcs` 900s / `vietnam` 600s）与共享表国别分区（`partner_monthly:TW`/`VN`）；`src/codeagent/canary.py` 对共享表与收缩表执行行级过滤对拍；回归测试覆盖见 `tests/test_eastasia_migration.py` 与 `tests/test_registry.py`。
+- **Agent 侧对齐**：`src/registry.py` 登记次级官方主机（`service.mof.gov.tw`）、长耗时复现超时（`koreakcs` 900s / `vietnam` 600s）与共享表国别分区（`partner_monthly:TW`/`VN`）；回归测试覆盖见 `tests/test_eastasia_migration.py` 与 `tests/test_registry.py`。
 
 ## 4. 退役与精简记录（2026-12-02）
 

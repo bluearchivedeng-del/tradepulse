@@ -84,12 +84,6 @@ PROBE_EXTRA_HOSTS = [
     h.strip() for h in _clean_env("TPA_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()
 ]
 
-# —— Code Agent（沙箱自动改码）——
-CODE_AGENT = _clean_env("TPA_CODE_AGENT", "off").lower()  # api|off
-CODE_API_KEY = _raw_env("TPA_CODE_API_KEY", "")
-CODE_BASE_URL = _raw_env("TPA_CODE_BASE_URL", "")
-CODE_MODEL = _raw_env("TPA_CODE_MODEL", "")
-
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&]api_key=)[^&\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
@@ -128,7 +122,6 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
     out = text
     candidates = [
         API_KEY,
-        CODE_API_KEY,
         os.environ.get("DEEPSEEK_API_KEY", "").strip(),
         os.environ.get("TPA_CODE_API_KEY", "").strip(),
         os.environ.get("FAS_API_KEY", "").strip(),
@@ -146,24 +139,9 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
     return out
 
 
-def auto_repair_enabled() -> bool:
-    """诊断后遇到强 bug 是否直接触发自动修复(默认关闭;daily.yml 配齐 key 时置 1 开启)。"""
-    return _clean_env("TPA_AUTO_REPAIR", "0").lower() in ("1", "true", "on", "yes")
-
-
 def react_investigate_enabled() -> bool:
-    """v1.5 受限只读 ReAct 自主取证开关(默认开启;TPA_REACT_INVESTIGATE=0/off 关闭回退静态探针)。"""
+    """受限只读 ReAct 自主取证开关(默认开启;TPA_REACT_INVESTIGATE=0/off 关闭回退静态探针)。"""
     return _clean_env("TPA_REACT_INVESTIGATE", "1").lower() not in ("0", "false", "off", "no")
-
-
-def casebook_md() -> Path:
-    """人类可读的历史病历本 Markdown(随 SCRATCH 动态解析,便于单测隔离)。"""
-    return SCRATCH / "casebook.md"
-
-
-def ready_patch_manifest() -> Path:
-    """闸① verify + 闸②对拍通过后落盘的待应用补丁清单(供 CI 闸③闸④消费)。"""
-    return SCRATCH / "patches" / "READY-AUTO-APPLY.json"
 
 
 def reports_dir() -> Path:

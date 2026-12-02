@@ -2,7 +2,7 @@
 # GitHub Release 持久层存取脚本（对应 .github/workflows/daily.yml）。
 #   restore [--force]    拉取最新 db-YYYYMMDD.gz → patient/data/backup/ 并解压为生产库，
 #                        并按需恢复 scratch/incidents.db
-#   publish              上传当日 db-YYYYMMDD.gz、incidents.db、casebook.md 与
+#   publish              上传当日 db-YYYYMMDD.gz、incidents.db 与
 #                        控制台归档至 Release「snapshots」，并滚动清理超龄资产
 #   publish-db           仅上传当日 db-YYYYMMDD.gz（用于首次初始化或数据对齐）
 #   stage-console <目录> 将控制台产物暂存至目标目录（排除未引用的 ports_daily.csv）
@@ -16,7 +16,6 @@ BACKUP_DIR="$DB_DIR/backup"
 DB_FILE="$DB_DIR/trade_pulse.db"
 CONSOLE_DIR="patient/reality_console"
 INCIDENTS_DB="scratch/incidents.db"
-CASEBOOK_MD="scratch/casebook.md"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-30}"
 CONSOLE_MEMBERS=(index.html charts data)
 # ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
@@ -46,8 +45,8 @@ ensure_release() {
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(滚动)" \
     --notes "tradepulse 自动化运行持久层（由 scripts/snapshot.sh 自动维护）：包含每日数据库快照 \
-db-YYYYMMDD.gz、控制台归档 console-YYYYMMDD.tar.gz、诊断与病历库 incidents.db 与可读病历本 \
-casebook.md。按日资产自动滚动保留 ${RETENTION_DAYS} 天（同日重跑覆盖）。"
+db-YYYYMMDD.gz、控制台归档 console-YYYYMMDD.tar.gz 与诊断史 incidents.db。\
+按日资产自动滚动保留 ${RETENTION_DAYS} 天（同日重跑覆盖）。"
 }
 
 # 选取 backup/ 内日期最新的 db-YYYYMMDD.gz（严格匹配文件名格式）
@@ -85,7 +84,7 @@ restore() {
     # 仅在 Release 不存在时允许空库起步；鉴权或网络异常须直接失败，防止空库覆盖最新快照
     if printf '%s' "$assets" | grep -qi 'not found'; then
       echo "[snapshot] Release「$RELEASE_TAG」不存在,生产库从空库开始"
-      echo "[snapshot]   首次播种:本机 gh auth login 后 make publish-db"
+      echo "[snapshot]   首次播种:本机 gh auth login 后 bash scripts/snapshot.sh publish-db"
       return 0
     fi
     die "取 Release 资产清单失败(鉴权/网络?): $(printf '%s' "$assets" | head -n 1)"
@@ -157,11 +156,7 @@ publish() {
   stamp="${stamp#db-}"
   if [ -f "$INCIDENTS_DB" ]; then
     gh release upload "$RELEASE_TAG" "$INCIDENTS_DB" --clobber
-    echo "[snapshot] 已上传 incidents.db(诊断史+结构化病历库)"
-  fi
-  if [ -s "$CASEBOOK_MD" ]; then
-    gh release upload "$RELEASE_TAG" "$CASEBOOK_MD" --clobber
-    echo "[snapshot] 已上传 casebook.md(历史病历与修复方案本)"
+    echo "[snapshot] 已上传 incidents.db(诊断史)"
   fi
   if [ -f "$CONSOLE_DIR/index.html" ]; then
     local staged="${1:-}"

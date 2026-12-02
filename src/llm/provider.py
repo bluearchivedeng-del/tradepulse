@@ -1,13 +1,12 @@
 """模型工厂与统一协议:按 .env 有无 key 选择实现,三模式完全可互换。
 
 接口刻意窄到只有一个核心方法 decide(node, payload) -> dict:
-  - node     决策点名("classify" / "investigate" / "propose" / "code_edit")
+  - node     决策点名("classify" / "investigate" / "propose")
   - payload  该决策点的全部上下文
   - 返回     结构化结果 dict
 
 图(langgraph)负责编排,模型 I/O 在此收口——不引 langchain 模型层,
-同时提供 call_openai_json() 公共重试引擎(支持 SSE 流式保活与自愈校验),
-供 DeepSeekLLM 与 CodeAPILLM 共用。
+同时提供 call_openai_json() 公共重试引擎(支持 SSE 流式保活与自愈校验)。
 """
 import json
 from pathlib import Path
@@ -23,7 +22,7 @@ _md_fence = config.md_fence
 
 
 class LLMProvider(Protocol):
-    """所有 LLM 实现(Mock/Journal/DeepSeek/CodeAgent)的显式契约。"""
+    """所有 LLM 实现(Mock/Journal/DeepSeek)的显式契约。"""
     name: str
     usage: dict[str, int]
 

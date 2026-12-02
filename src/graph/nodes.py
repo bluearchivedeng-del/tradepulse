@@ -6,7 +6,7 @@
   classify        第 2 步 修复阶梯分级（LLM 决策点 ①）
   investigate     分级定向取证（确定性基线探针 + 受限只读 ReAct 循环）
   propose         起草修复方案（LLM 决策点 ② + 红线否决重写循环）
-  step_report     第 3 步 结案报告落盘 + 诊断史/病历库记账
+  step_report     第 3 步 结案报告落盘 + 诊断史记账
 """
 import datetime
 import json
@@ -15,20 +15,18 @@ import time
 
 from .. import config
 from ..llm.provider import make_llm
-from ..registry import LEG_ENDPOINTS
 from ..tools import http_probe, incident_store, query_db, read_runbook, run_one
 from . import guardrails, shortcuts
 from .state import HYPOTHESES
 
 MAX_PROPOSE_RETRIES = 2   # 方案被护栏打回后的重写预算（共最多 3 稿）
 
-# 兼容导出（探针工具与瞬时规则已分别收口至 http_probe.py 与 shortcuts.py）
+# 兼容导出（探针工具与瞬时规则收口于 http_probe.py / shortcuts.py）
 _PORTWATCH_ARCGIS_BASE = http_probe.PORTWATCH_ARCGIS_BASE
 _detail_probe_urls = http_probe.detail_probe_urls
 _summarize_probe_body = http_probe.summarize_probe_body
 _probe_status_note = http_probe.probe_status_note
 transient_close = shortcuts.transient_close
-casebook_transient_close = shortcuts.casebook_transient_close
 post_reproduce_transient_close = shortcuts.post_reproduce_transient_close
 _module_fresh_enough = shortcuts.module_fresh_enough
 
@@ -80,9 +78,8 @@ def _has_silent_degradation(tail: str) -> str | None:
 def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[str]:
     """第 0 步确定性基线取证（零模型成本）：白名单探针 / 元数据摘要 / 现役表清单。"""
     mod = inc["module"]
-    leg = inc.get("leg") or ""
     probes = inc.get("replay_probes", {})
-    url = LEG_ENDPOINTS.get(leg) or http_probe.ENDPOINTS.get(mod)
+    url = http_probe.ENDPOINTS.get(mod)
     ev: list[str] = []
 
     if hyp in ("A_endpoint", "E_dead", "D_spa") and url:
@@ -119,8 +116,7 @@ def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[st
     elif hyp == "B_config" and url:
         r = http_probe.probe(url, replay=probes.get(url))
         if r.get("status") == 403:
-            ev.append(f"[探针] {url} 直连 403——符合『同意墙』判例形态"
-                      "(market FRO/ukrbonds MI:直连 403、代理下偶发 429),支持代理腿未生效判断")
+            ev.append(f"[探针] {url} 直连 403——符合『同意墙』判例形态，支持代理腿未生效判断")
         else:
             ev.append("[取证] 配置级:对照 config.json 对应节与 docstring 声明的"
                       " id/行号/列名(只读比对,修改需人审)")
@@ -242,9 +238,7 @@ def make_nodes(llm=None):
 
     def reproduce(state):
         inc = state["incident"]
-        r = run_one.run_collector(
-            inc["module"], replay_stdout=inc.get("replay_stdout"), leg=inc.get("leg"),
-        )
+        r = run_one.run_collector(inc["module"], replay_stdout=inc.get("replay_stdout"))
         dur = f", {r['duration_s']}s" if r.get("duration_s") else ""
         ev = [f"[复现·{'replay' if r['replayed'] else 'live'}] "
               f"{_reproduce_status_line(r, include_exit=False)}(exit={r['exit_code']}{dur})"]
@@ -265,11 +259,10 @@ def make_nodes(llm=None):
 
     def classify(state):
         inc, rep = state["incident"], state.get("reproduce", {})
-        past, cases = [], []
+        past = []
         if not incident_store.is_replay_incident(inc):
             try:
                 past = incident_store.similar(inc["module"])
-                cases = incident_store.casebook_for_module(inc["module"])
             except Exception:  # noqa: BLE001——经验记忆是增益不是依赖
                 pass
         rep_ok = bool(rep.get("ok", False))
@@ -284,7 +277,6 @@ def make_nodes(llm=None):
             "runbook_row": read_runbook.collectors_row(inc["module"]),
             "docstring": read_runbook.docstring(inc["module"], max_chars=1200),
             "past_incidents": past,
-            "casebook_matches": cases,
         }
         if now_ctx := _current_time_context(inc):
             payload["current_time"] = now_ctx
@@ -375,51 +367,13 @@ def make_nodes(llm=None):
     def propose(state):
         inc = state["incident"]
         hyp = state.get("hypothesis", "unknown")
-        rep = state.get("reproduce") or {}
-        is_replay = incident_store.is_replay_incident(inc)
-
-        # P2 降本提速：活事件 + error + 单跑通过 + classify 定性 T_transient → 确定性模板结案
-        if (
-            not is_replay
-            and inc.get("kind", "error") == "error"
-            and hyp == "T_transient"
-            and bool(rep.get("ok"))
-        ):
-            mod = inc["module"]
-            dur = f", {rep['duration_s']}s" if rep.get("duration_s") else ""
-            cls_reason = next(
-                (e for e in reversed(state.get("evidence", [])) if e.startswith("[分级] ")), "",
-            )
-            proposal = (
-                f"瞬时故障已自愈，无需修改代码：{mod} 单跑采集已通过(exit=0{dur})，"
-                "原报错未复现。维持现状，由日常增量重叠窗兜底；"
-                "事件已记入诊断史，若 7 日内同类故障复发 ≥3 次或对应表超出新鲜度容忍窗，"
-                "将自动触发复发/哨兵升级排查。"
-            )
-            if cls_reason and not guardrails.veto(cls_reason)[0]:
-                proposal += f"\n分级依据：{cls_reason}"
-            return {
-                "fix_proposal": proposal,
-                "verdict": "diagnosed",
-                "propose_regen": False,
-                "evidence": [f"[方案·确定性结案] {proposal[:500]}"],
-                "usage": dict(llm.usage),
-            }
-
         attempts = state.get("propose_attempts", 0)
-        cases = []
-        if not is_replay:
-            try:
-                cases = incident_store.casebook_for_module(inc["module"])
-            except Exception:  # noqa: BLE001
-                pass
         payload = {
             "module": inc["module"],
             "error": inc.get("error", ""),
             "hypothesis": hyp,
             "evidence": state.get("evidence", [])[-14:],
             "runbook_row": read_runbook.collectors_row(inc["module"]),
-            "casebook_matches": cases,
             "veto_feedback": state.get("veto_feedback", []),
         }
         if now_ctx := _current_time_context(inc):

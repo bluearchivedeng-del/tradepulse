@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .. import config
-from ..registry import ENDPOINTS, EXTRA_HOSTS, HOSTS, LEG_HOSTS, PROXY_HOSTS  # noqa: F401
+from ..registry import ENDPOINTS, EXTRA_HOSTS, HOSTS, PROXY_HOSTS  # noqa: F401
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -28,12 +28,7 @@ PORTWATCH_ARCGIS_BASE = (
 
 def allowed_hosts() -> set[str]:
     """返回 GET 探针允许的全部出站主机白名单。"""
-    return (
-        set(HOSTS.values())
-        | set(LEG_HOSTS.values())
-        | set(EXTRA_HOSTS)
-        | set(config.PROBE_EXTRA_HOSTS)
-    )
+    return set(HOSTS.values()) | set(EXTRA_HOSTS) | set(config.PROBE_EXTRA_HOSTS)
 
 
 def _allowed(url: str) -> bool:

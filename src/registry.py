@@ -131,16 +131,16 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
 
 # —— 派生视图(供 config / run_one / read_log / http_probe / freshness / read_runbook 直接引用)——
 ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
-# 子腿专属复现入口与源主机覆盖（多子腿采集器精准复现与探针路由）
-LEG_ENTRIES: dict[str, tuple[str, ...]] = {
-    "ukrbonds-mi": ("run_mi",),
-}
-LEG_ENDPOINTS: dict[str, str] = {}
 HOSTS: dict[str, str] = {m: urlparse(u).hostname or "" for m, u in ENDPOINTS.items()}
-LEG_HOSTS: dict[str, str] = {
-    leg: urlparse(u).hostname or "" for leg, u in LEG_ENDPOINTS.items()
-}
 EXTRA_HOSTS: frozenset[str] = frozenset(h for c in COLLECTORS for h in c.extra_hosts)
+# 现役采集器合法访问的全部次级官方主机（含 FAS 报告/API、翻译接口与各采集器 extra_hosts）
+COLLECTOR_SECONDARY_HOSTS: frozenset[str] = frozenset({
+    "www.fas.usda.gov",
+    "apps.fas.usda.gov",
+    "api.fas.usda.gov",
+    "clients5.google.com",
+    "api.mymemory.translated.net",
+}) | EXTRA_HOSTS
 NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
 PROXY_HOSTS: frozenset[str] = frozenset(
     {HOSTS[c.module] for c in COLLECTORS if c.need_proxy and c.module in HOSTS}
@@ -168,7 +168,7 @@ TABLE_PARTITIONS: dict[str, tuple[tuple[str, str, int], ...]] = {
 SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
 }
-# 单跑复现(nodes.reproduce)与沙箱验证(codeagent.runner)的子进程超时(秒)。
+# 单跑复现(nodes.reproduce)的子进程超时(秒)。
 # 默认 300;东亚重腿按 2026-12-01 增量实测放宽——逼近默认值的腿在网络稍慢时会被
 # 误判为「[adapter] 超时」进而错走「故障稳定复现」
 REPLAY_TIMEOUT: dict[str, int] = {c.module: c.replay_timeout for c in COLLECTORS}

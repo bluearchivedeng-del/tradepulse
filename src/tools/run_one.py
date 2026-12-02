@@ -16,7 +16,7 @@ import time
 import uuid
 
 from .. import config
-from ..registry import ENTRIES, LEG_ENTRIES, REPLAY_TIMEOUT  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import ENTRIES, REPLAY_TIMEOUT  # noqa: F401  单一事实源在 registry.py,保持导出兼容
 
 _FRESHNESS_SPLIT_RE = re.compile(r"\[(?:adapter|run_one)\]\s*各表新鲜度:")
 _ZERO_WRITE_RE = re.compile(r"写入\s*0\s*[行条组]")
@@ -129,22 +129,16 @@ def _build_subprocess_env(module: str) -> dict[str, str]:
 
 
 def run_collector(module: str, replay_stdout: str | None = None,
-                  timeout: int | None = None, tp_root=None,
-                  prepare_snapshot=None,
-                  leg: str | None = None) -> dict:
-    """tp_root 默认生产挂载;code agent 传工作区根以验证"改过的"采集器。
-    leg 非空且在 LEG_ENTRIES 注册时,仅单跑该报错子腿入口(如 ukrbonds-mi → run_mi)。
-    timeout 缺省取 registry.REPLAY_TIMEOUT[module](未登记 300s):重采集器须给出
-    足以跑完一次增量的窗口,否则超时会被误读为「故障稳定复现」。"""
+                  timeout: int | None = None) -> dict:
+    """在隔离数据快照上单跑采集器复现；replay_stdout 非空时离线直返。"""
     if timeout is None:
         timeout = REPLAY_TIMEOUT.get(module, 300)
-    tp_root = Path(tp_root) if tp_root else config.TP_ROOT
     if replay_stdout is not None:
         ok = "[adapter] FAIL" not in replay_stdout
         return {"ok": ok, "replayed": True, "exit_code": 0 if ok else 2,
                 "tail": replay_stdout[-3000:], "snapshot": None}
 
-    src_db = config.live_db()   # 数据永远取生产快照
+    src_db = config.live_db()
     if not src_db.exists():
         return {"ok": False, "replayed": False, "exit_code": -1,
                 "tail": f"生产库不存在: {src_db}(检查 TPA_TP_ROOT 挂载)", "snapshot": None}
@@ -156,17 +150,11 @@ def run_collector(module: str, replay_stdout: str | None = None,
     snap = config.SCRATCH / f"snap-{safe_mod}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}.db"
     shutil.copy(src_db, snap)
 
-    prepared = None
-    if prepare_snapshot is not None:
-        prepared = prepare_snapshot(snap)
-
     env = _build_subprocess_env(module)
-    entries = (LEG_ENTRIES.get(leg) if leg else None) or ENTRIES.get(module, ("run",))
+    entries = ENTRIES.get(module, ("run",))
 
     t0 = time.time()
-    # 直接通过 python3 -c 执行适配逻辑,消除并行 worker 覆写 adapter-{module}.py 的文件竞态
-    cmd = [sys.executable, "-c", _ADAPTER, str(tp_root), module, str(snap),
-           *entries]
+    cmd = [sys.executable, "-c", _ADAPTER, str(config.TP_ROOT), module, str(snap), *entries]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout, env=env)
@@ -176,12 +164,7 @@ def run_collector(module: str, replay_stdout: str | None = None,
         out, code = f"{partial}\n[adapter] 超时 {timeout}s", -9
 
     out = config.redact_secrets(out)
-    # 退出码之外还看采集器静默失败标记:含 run_mi「拉取失败」及东亚采集器吞异常后
-    # 退出码 0 的腿级失败措辞——避免复现/沙箱验证(闸①)把局部失败误报为通过。
     ok = code == 0 and detect_silent_failure(out, include_zero_write=False) is None
-    res = {"ok": ok, "replayed": False, "exit_code": code,
-           "tail": out[-4500:], "snapshot": str(snap),
-           "duration_s": round(time.time() - t0, 1)}
-    if prepared is not None:
-        res["prepared"] = prepared
-    return res
+    return {"ok": ok, "replayed": False, "exit_code": code,
+            "tail": out[-4500:], "snapshot": str(snap),
+            "duration_s": round(time.time() - t0, 1)}

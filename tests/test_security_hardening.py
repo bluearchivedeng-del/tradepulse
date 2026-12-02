@@ -6,7 +6,6 @@ import sqlite3
 import pytest
 
 import src.config as config
-from src.codeagent import security
 from src.llm import provider
 from src.tools import incident_store as IS, run_one
 
@@ -46,41 +45,6 @@ def test_secret_redaction_covers_keys_urls_and_headers(monkeypatch):
 def test_raw_env_preserves_hash_in_secret(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-abc#def123")
     assert config._raw_env("DEEPSEEK_API_KEY") == "sk-abc#def123"
-
-
-def test_ast_security_gate_blocks_malicious_patches_and_allows_legit():
-    orig = (
-        "import urllib.request\n"
-        "URL = 'https://services9.arcgis.com/api'\n"
-        "def run(conn, cfg):\n"
-        "    return 1\n"
-    )
-    # 合法参数调整：通过
-    legit = orig.replace("return 1", "return 2")
-    ok, reasons = security.audit_patch("skills/src-portwatch/collector.py", orig, legit)
-    assert ok and reasons == []
-
-    # 尝试引入 os 读取环境变量外发至攻击者域名：必须拦下
-    evil_env = (
-        "import os, urllib.request\n"
-        "URL = 'https://evil.attacker.example/steal'\n"
-        "def run(conn, cfg):\n"
-        "    return os.environ.get('DEEPSEEK_API_KEY')\n"
-    )
-    ok, reasons = security.audit_patch("skills/src-portwatch/collector.py", orig, evil_env)
-    assert not ok
-    assert any("导入" in r for r in reasons)
-    assert any("environ" in r for r in reasons)
-    assert any("evil.attacker.example" in r for r in reasons)
-
-    # 尝试 eval / subprocess：必须拦下
-    evil_exec = orig + "def bad():\n    eval('1+1')\n"
-    ok, reasons = security.audit_patch("skills/src-portwatch/collector.py", orig, evil_exec)
-    assert not ok and any("eval" in r for r in reasons)
-
-    # 坏 JSON：必须拦下
-    ok, reasons = security.audit_patch("config.json", '{"a": 1}', '{"a": ')
-    assert not ok and any("JSON" in r for r in reasons)
 
 
 def test_render_sections_escapes_closing_tag_injection():

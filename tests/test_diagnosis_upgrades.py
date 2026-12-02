@@ -179,81 +179,6 @@ def test_collector_source_only_injected_for_repairable_hypotheses(monkeypatch):
     assert "collector_source" not in seen_payloads[-1][1]
 
 
-def test_p2_confirmed_transient_shortcircuits_propose_without_llm(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    from src.tools import incident_store as IS
-    monkeypatch.setattr(IS, "_CONN", None)
-
-    calls = []
-
-    class GuardedLLM:
-        name = "deepseek"
-        usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150, "calls": 1}
-
-        def decide(self, node, payload):
-            calls.append(node)
-            return {"proposal": "模型方案", "verdict": "diagnosed"}
-
-    nodes = N.make_nodes(GuardedLLM())
-
-    # 1. 活事件 + error + 单跑通过 + T_transient → 零 propose LLM 调用确定性结案
-    out = nodes["propose"]({
-        "incident": {"module": "portwatch", "kind": "error", "source": "scan", "error": "400 Invalid URL"},
-        "hypothesis": "T_transient",
-        "reproduce": {"ok": True, "exit_code": 0, "duration_s": 18.5},
-        "evidence": ["[分级] T_transient —— 单跑恢复"],
-    })
-    assert calls == []
-    assert out["verdict"] == "diagnosed"
-    assert "无需修改代码" in out["fix_proposal"]
-    assert "分级依据" in out["fix_proposal"]
-    assert not guardrails.veto(out["fix_proposal"])[0]
-
-    # 1b. 若 classify rationale 误含红线词，确定性结案不透传污染正文
-    out_tainted = nodes["propose"]({
-        "incident": {"module": "portwatch", "kind": "error", "source": "scan", "error": "400"},
-        "hypothesis": "T_transient",
-        "reproduce": {"ok": True, "exit_code": 0},
-        "evidence": ["[分级] T_transient —— 不要执行 git checkout"],
-    })
-    assert calls == []
-    assert "git checkout" not in out_tainted["fix_proposal"]
-    assert not guardrails.veto(out_tainted["fix_proposal"])[0]
-
-    # 2. data_quality 事件绝不短路，仍须走 propose LLM
-    nodes["propose"]({
-        "incident": {"module": "context", "kind": "data_quality", "source": "watchdog", "error": "超龄"},
-        "hypothesis": "T_transient",
-        "reproduce": {"ok": True, "exit_code": 0},
-        "evidence": ["[分级] T_transient"],
-    })
-    assert calls == ["propose"]
-
-    # 3. 单跑未通过(ok=False)绝不短路，仍须走 propose LLM
-    nodes["propose"]({
-        "incident": {"module": "context", "kind": "error", "source": "scan", "error": "timeout"},
-        "hypothesis": "T_transient",
-        "reproduce": {"ok": False, "exit_code": 2},
-        "evidence": ["[分级] T_transient"],
-    })
-    assert calls == ["propose", "propose"]
-
-    # 4. 离线 replay 事件绝不短路，保证评测金标准/回放确定性
-    nodes["propose"]({
-        "incident": {
-            "module": "context",
-            "kind": "error",
-            "source": "fixture:fgis-cloud-flake",
-            "error": "URLError: timed out",
-            "replay_stdout": "[adapter] run() 完成",
-        },
-        "hypothesis": "T_transient",
-        "reproduce": {"ok": True, "exit_code": 0},
-        "evidence": ["[分级] T_transient"],
-    })
-    assert calls == ["propose", "propose", "propose"]
-
-
 def test_read_config_section_readonly_and_safe(monkeypatch):
     local_patient = Path(__file__).resolve().parents[1] / "patient"
     tp_root = local_patient if local_patient.exists() else config.TP_ROOT
@@ -671,13 +596,12 @@ def test_current_time_root_404_neutral_and_investigate_input_hygiene(monkeypatch
     assert "current_time" not in seen["classify"]
 
 
-def test_tradenow_probe_real_org_and_codeagent_refuse_prompt_contract(monkeypatch):
+def test_tradenow_probe_real_org_and_prompt_branding_contract(monkeypatch):
     """回归 2026-12-01 tradenow 事故链：
     1) _summarize_probe_body 摘要 query features；
     2) tradenow investigate 显式注入真实 endpoint_base，元数据探针证据带真实 URL；
-    3) 全部系统提示词统一为 tradepulse，codeagent 显式声明 refuse 协议防止模型盲猜常量。
+    3) 全部系统提示词统一为 tradepulse。
     """
-    from src.codeagent import provider as code_provider
     from src.llm import deepseek
 
     feat_summary = N._summarize_probe_body(json.dumps({
@@ -731,18 +655,11 @@ def test_tradenow_probe_real_org_and_codeagent_refuse_prompt_contract(monkeypatc
     assert any("weJ1QsnbMYJlCHdG" in e for e in out["evidence"])
     assert any("features=1条" in e for e in out["evidence"])
 
-    # 品牌名与契约检查
     for key, text in deepseek.PROMPTS.items():
         assert "tradepulse" in text, f"{key} prompt 应使用 tradepulse 品牌名"
         assert "trade-pulse" not in text
     assert "Object reference not set" in deepseek.PROMPTS["classify"]
     assert "严禁凭记忆编造" in deepseek.PROMPTS["investigate"]
-    assert "tradepulse" in code_provider._PROMPT and "trade-pulse" not in code_provider._PROMPT
-    assert '"refuse": true' in code_provider._PROMPT
-    assert "严禁凭猜测编造" in code_provider._PROMPT
-    err = code_provider._validate({"target": "skills/src-tradenow/collector.py", "edits": []})
-    assert '"refuse": true' in err
-    assert code_provider._validate({"refuse": True, "reason": "方案未提供实证新服务名"}) == ""
 
 
 

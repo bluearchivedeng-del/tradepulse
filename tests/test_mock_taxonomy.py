@@ -11,12 +11,6 @@ def test_reproduce_ok_is_transient():
                       "reproduce_ok": True}) == "T_transient"
 
 
-def test_market_403_is_config_not_dead():
-    """判例特异度先于通用 4xx:market 直连 403=代理腿,非站点死亡。"""
-    assert _classify({"module": "market", "error": "HTTPError: 403 Forbidden",
-                      "reproduce_ok": False}) == "B_config"
-
-
 def test_fas_403_is_request_shape():
     assert _classify({"module": "exportsales", "error": "HTTPError: 403 Forbidden",
                       "reproduce_ok": False}) == "A_endpoint"

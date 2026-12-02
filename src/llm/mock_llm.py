@@ -34,8 +34,8 @@ _PROPOSAL_TEMPLATES: dict[str, tuple[str, str]] = {
     "B_config": (
         "needs_human",
         "配置/环境级:{mod} 按判例核对环境与 config——"
-        "需代理的腿(newswatch/market FRO/ukrbonds MI)依赖 "
-        "https_proxy(daily.sh ②②b②c 补跑段负责);"
+        "需代理的腿(newswatch/ukrbonds/taiwan/taiwanitem)依赖 "
+        "https_proxy(daily.sh 代理补跑段负责);"
         "确认代理进程在位、run_one --proxy 等价环境变量已套;"
         "config.json 只用编辑器改(禁 checkout/reset 判例)。需人审。",
     ),
@@ -100,13 +100,6 @@ class MockLLM:
                              "(判例:USDA/FGIS 端点对云机房时通时断,失败先重跑再判死,附录 C)",
             }
         if "403" in blob or "x-security" in blob or "access denied" in blob:
-            if mod == "market":
-                return {
-                    "hypothesis": "B_config",
-                    "rationale": "market(Yahoo FRO)专属判例:直连 403=区域同意墙,"
-                                 "代理下仅偶发 429 且重试即过——403 复现说明代理腿"
-                                 "未生效(环境/配置级,非站点死亡,附录 C)",
-                }
             if mod == "exportsales":
                 return {
                     "hypothesis": "A_endpoint",

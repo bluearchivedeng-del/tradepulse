@@ -71,27 +71,20 @@ _HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+)")
 @pytest.mark.skipif(not (config.TP_ROOT / "tp" / "__init__.py").exists(),
                     reason="挂载不在场(独立运行/CI):sync 用例跳过")
 def test_collector_outbound_hosts_registered():
-    """采集器源码里的每个出站主机都必须在诊断可达白名单内(registry 主/子腿
-    主机 ∪ Code Agent 次级官方主机),否则 http_probe 判「不在出站白名单」、
-    补丁审计拦截合法 URL、同源关联失效(2026-12-01 迁移判例:台湾端点曾按
-    手册登记为 moffinance.gov.tw,代码实访 www/service.mof.gov.tw)。"""
-    from src.codeagent import security
-
-    allowed = (set(registry.HOSTS.values()) | set(registry.LEG_HOSTS.values())
-               | set(security._EXTRA_COLLECTOR_HOSTS))
+    """采集器源码里的每个出站主机都必须在诊断可达白名单内(registry 主主机 ∪ 次级官方主机),
+    否则 http_probe 判「不在出站白名单」、同源关联失效。"""
+    allowed = set(registry.HOSTS.values()) | set(registry.COLLECTOR_SECONDARY_HOSTS)
     seen = set()
     for col in registry.COLLECTORS:
         path = config.TP_ROOT / "skills" / registry.SKILL_FILE[col.module]
         assert path.exists(), f"{col.module} 采集器文件缺失: {path}"
-        # 源码内 URL 可能写在正则里(如 r"https://www\.nso\.gov\.vn/…"),先去转义再取主机
         text = re.sub(r"\\(.)", r"\1", path.read_text(encoding="utf-8"))
         for host in _HOST_RE.findall(text):
             host = host.lower()
-            if host in ("127.0.0.1", "localhost"):   # 代码内代理示例/默认值,非出站目标
+            if host in ("127.0.0.1", "localhost"):
                 continue
             seen.add(host)
             assert host in allowed, (
-                f"{col.module}: 出站主机 {host} 未在 registry/security 白名单登记")
-    # 台湾月表静态域是次级官方主机,须始终有人认领;已退役 koreaten 的 web.archive.org 不得残留白名单
+                f"{col.module}: 出站主机 {host} 未在 registry 白名单登记")
     assert {"www.mof.gov.tw", "service.mof.gov.tw"} <= seen
     assert "web.archive.org" not in allowed

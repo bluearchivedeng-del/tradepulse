@@ -2,21 +2,19 @@
 
 ## 密钥与敏感信息边界
 
-- 根目录 `.env`（全部密钥的唯一真源）与历史遗留路径 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY` 等）。
-- `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递（不拼入 URL 查询参数、不写入 `patient/config.json`）；`FAS_API_KEY` 以及已退役源/功能遗留的 `COMTRADE_KEY`、`KOREA_AI_API_KEY` 均保留在 `src/config.py` 的脱敏候选与子进程环境剥离范围内。
-- **两个容器的密钥来源**：全部密钥统一维护在根目录 `.env`；`collector` 容器仅经 `compose.yaml` 显式透传 `FAS_API_KEY` 与代理环境变量，模型密钥不会进入采集容器；`agent` 容器经 `env_file` 读取根目录 `.env`，但其通过 `run_one.py` 启动采集器子进程时只透传最小白名单环境变量，日志与 LLM 留档对全部密钥值一律脱敏，补丁审计禁止新增 `os.environ` 访问。
-- 运行时数据库与产物（`patient/data/`、`scratch/`）默认不入库；AI 调用输入输出留档（`llm-*-YYYYMMDD.md`）经过纵深脱敏（擦除运行期密钥值、Bearer/API Key/代理账密模式），在 Actions 中默认上传至短期 Artifact（`llm-traces-*`）而不发布到匿名公开 Release；如仍需彻底关闭落盘，可设 `TPA_LLM_TRACE=0`。
-- **密钥轮换**：根目录 `.env` 是唯一真源，`make secrets-sync`（[scripts/sync-secrets.sh](scripts/sync-secrets.sh)）把它单向写入 GitHub Actions 与 Codespaces 两处仓库级密钥库；脚本只写不读、值经标准输入传给 `gh`，不进命令行参数也不落日志。
+- 根目录 `.env`（全部密钥的唯一真源）与历史遗留路径 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`FAS_API_KEY` 等）。
+- `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递（不拼入 URL 查询参数、不写入 `patient/config.json`）；`FAS_API_KEY` 以及已退役功能/源遗留的 `TPA_CODE_API_KEY`、`COMTRADE_KEY`、`KOREA_AI_API_KEY` 均保留在 `src/config.py` 的脱敏候选与子进程环境剥离范围内。
+- **两个容器的密钥来源**：全部密钥统一维护在根目录 `.env`；`collector` 容器仅经 `compose.yaml` 显式透传 `FAS_API_KEY` 与代理环境变量，模型密钥不会进入采集容器；`agent` 容器经 `env_file` 读取根目录 `.env`，但其通过 `run_one.py` 启动采集器子进程时只透传最小白名单环境变量，日志与 LLM 留档对全部密钥值一律脱敏。
+- 运行时数据库与产物（`patient/data/`、`scratch/`）默认不入库；AI 调用输入输出留档（`llm-*-YYYYMMDD.md`）经过纵深脱敏，在 Actions 中默认上传至短期 Artifact（`llm-traces-*`）而不发布到公开 Release；如仍需关闭落盘，可设 `TPA_LLM_TRACE=0`。
 
 ## 运行时安全边界
 
-本项目对被诊目标（`patient/`）与自治代理（`src/`）实施多层纵深隔离（详见 [docs/DESIGN.md](docs/DESIGN.md)）：
+本项目对被诊目标（`patient/`）与只读诊断代理（`src/`）实施多层纵深隔离：
 
-1. **Docker 最小权限容器**：`cap_drop: ALL`、`no-new-privileges:true`、非 root（uid `1000`）运行；Code Agent 强制校验 `TPA_SANDBOX=1`。
-2. **只读挂载与密钥隔离**：诊断容器内 `./patient` 与 `./src` 均为 `:ro` 只读挂载；`run_one.py` 启动采集器子进程时仅传入最小白名单环境变量，彻底剥离 `DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`GH_TOKEN` 等私有密钥。
-3. **补丁静态安全审计与快照隔离**：Code Agent 生成的补丁在执行验证前须通过 [src/codeagent/security.py](src/codeagent/security.py) 的 AST 安全审计（禁止新增 `os`/`subprocess`/`socket`/`eval`/`exec` 等高危导入调用及非白名单出站域名），随后在隔离数据快照与工作区副本上验证。
-4. **工具白名单、红线否决与 PR 人工审合**：仅允许只读 SQL（`SELECT`/`WITH`）与白名单 `GET` 探针，输出方案与 diff 经过代码级红线检查（[src/graph/guardrails.py](src/graph/guardrails.py)）；自动修复流水线永不直推 `main`，仅创建 Draft PR 或 `.patch` Artifact 供人工复核。
-5. **控制台 XSS 防护与本地预览隔离**：`reality_console/index.html` 对全部外部字段做 HTML 转义、校验 `http/https` 外链并附加严格禁止脚本执行的 CSP 头；本地/Codespaces 预览时请始终加 `--directory patient/reality_console`，切勿伺服仓库根目录。
+1. **Docker 最小权限容器**：`cap_drop: ALL`、`no-new-privileges:true`、非 root（uid `1000`）运行。
+2. **只读挂载与密钥隔离**：诊断容器内 `./patient` 与 `./src` 均为 `:ro` 只读挂载（Agent 仅输出只读诊断报告，不修改代码也不写入生产库）；`run_one.py` 启动采集器子进程时仅传入最小白名单环境变量，彻底剥离 `DEEPSEEK_API_KEY`、`GH_TOKEN` 等私有密钥。
+3. **工具白名单与红线护栏**：仅允许只读 SQL（`SELECT`/`WITH`）与白名单 `GET` 探针（禁重定向），Prompt 采用 XML 分节防闭合标签注入转义，诊断方案经过代码级红线检查（[src/graph/guardrails.py](src/graph/guardrails.py)）。
+4. **控制台 XSS 防护与本地预览隔离**：`reality_console/index.html` 对全部外部字段做 HTML 转义、校验 `http/https` 外链并附加严格禁止脚本执行的 CSP 头；本地/Codespaces 预览时请始终加 `--directory patient/reality_console`，切勿伺服仓库根目录。
 
 ## GitHub Codespaces 使用注意事项
 

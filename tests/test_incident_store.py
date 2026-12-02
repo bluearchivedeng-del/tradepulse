@@ -70,3 +70,24 @@ def test_seen_recent_dedup_window():
     assert incident_store.seen_recent("portwatch", "HTTPError: 400")  # 前缀匹配
     assert not incident_store.seen_recent("portwatch", "timeout")      # 同模块不同错
     assert not incident_store.seen_recent("usda", "HTTPError: 400")    # 不同模块
+
+
+def test_agent_day_report_and_chain_alert(tmp_path, monkeypatch):
+    import types
+    from src.cli import cmd_agent_day
+    from src.tools import freshness as fw, read_log
+
+    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
+    monkeypatch.setattr(read_log, "scan", lambda **kw: [])
+    monkeypatch.setattr(fw, "watchdog_incidents", lambda: [])
+    monkeypatch.setattr(fw, "chain_alive", lambda: (False, "mtime=非今日,尾部无开始标记"))
+
+    incident_store.record({"module": "portwatch", "source": "scan", "error": "HTTPError: 400"},
+                          _final(), "")
+    rc = cmd_agent_day(types.SimpleNamespace())
+    assert rc == 0
+    daily_reports = list((tmp_path / "reports").glob("daily-*.md"))
+    att_reports = list((tmp_path / "reports").glob("ATTENTION-*.md"))
+    assert len(daily_reports) == 1 and len(att_reports) == 1
+    assert "哨兵 0 项 + 采集链断链" in daily_reports[0].read_text(encoding="utf-8")
+    assert "采集链" in att_reports[0].read_text(encoding="utf-8")

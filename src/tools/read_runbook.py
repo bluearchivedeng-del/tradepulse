@@ -6,8 +6,6 @@
 
   collectors_row(module)  速查表一行(源/端点/落表/特殊注意)——classify 必备
   docstring(module)       采集器模块 docstring(端点结构/解析坑/判例)——分级与提案依据
-  skill_md(module)        该源技能 SKILL.md 全文(业务规则/判例)——code_edit 专用
-                           (§5 2026-11-18 修订:修复阶段开放取用;诊断侧全剧本仍待 HITL 门)
 """
 import ast
 import json
@@ -125,23 +123,6 @@ def collectors_row(module: str) -> str:
         if f"({module})" in line or f"({module}|" in line:
             return line.strip()
     return ""
-
-
-def skill_md(module: str, max_chars: int = 6000) -> str:
-    """该源技能的 SKILL.md 全文(code_edit 阶段作 business_rules 喂入)。
-
-    文件夹取 SKILL_FILE 的父目录(src-fgis 这类不规则名同样成立);
-    模块不在册/挂载缺失/文件不存在时优雅降级为空串,不影响独立回放。
-    各源 SKILL.md 实测 1.7-3KB,6000 字上限留增长余量。
-    """
-    rel = SKILL_FILE.get(module)
-    if not rel:
-        return ""
-    p = config.TP_ROOT / "skills" / Path(rel).parent / "SKILL.md"
-    try:
-        return p.read_text(encoding="utf-8")[:max_chars].strip()
-    except OSError:
-        return ""
 
 
 def _retired_from_runbook() -> list[str]:

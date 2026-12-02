@@ -31,20 +31,13 @@ def test_snapshots_ordered_by_mtime_across_modules(tmp_path, monkeypatch):
     assert new_a.exists() and not old_z.exists()
 
 
-def test_leg_specific_entry_and_probe_host_routing(tmp_path, monkeypatch):
-    """注册了子腿入口与专属端点时,复现仅跑报错子腿且探针精准路由到子腿主机。"""
+def test_custom_entry_dispatch_and_probe_routing(tmp_path, monkeypatch):
+    """ukrbonds 等非 run 入口按 ENTRIES 调度，探针按 ENDPOINTS 路由。"""
     import subprocess
     from src.graph import nodes as N
     from src.llm.mock_llm import MockLLM
-    from src.tools import http_probe
 
-    assert run_one.LEG_ENTRIES["ukrbonds-mi"] == ("run_mi",)
-    monkeypatch.setitem(run_one.LEG_ENTRIES, "esr-alt", ("run_alt",))
-    monkeypatch.setitem(N.LEG_ENDPOINTS, "esr-alt", "https://alt.fas.usda.gov")
-    monkeypatch.setitem(http_probe.LEG_HOSTS, "esr-alt", "alt.fas.usda.gov")
-
-    assert http_probe._allowed("https://alt.fas.usda.gov")
-
+    assert run_one.ENTRIES["ukrbonds"] == ("run_mi",)
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     fake_db = tmp_path / "live.db"
     fake_db.write_bytes(b"sqlite")
@@ -55,28 +48,26 @@ def test_leg_specific_entry_and_probe_host_routing(tmp_path, monkeypatch):
     def fake_run(cmd, **kw):
         captured_cmd.extend(cmd)
         class P:
-            stdout = "[adapter] run_alt() 完成"
+            stdout = "[adapter] run_mi() 完成"
             stderr = ""
             returncode = 0
         return P()
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    res = run_collector("exportsales", leg="esr-alt")
+    res = run_collector("ukrbonds")
     assert res["ok"]
-    assert captured_cmd[-1] == "run_alt" and "run" not in captured_cmd[4:]
+    assert captured_cmd[-1] == "run_mi" and "run" not in captured_cmd[4:]
 
-    # investigate 节点对 leg=esr-alt 探测 https://alt.fas.usda.gov
     nodes = N.make_nodes(MockLLM())
     inv_out = nodes["investigate"]({
         "incident": {
-            "module": "exportsales",
-            "leg": "esr-alt",
+            "module": "ukrbonds",
             "error": "HTTP Error 403: Forbidden",
-            "replay_probes": {"https://alt.fas.usda.gov": {"status": 403}},
+            "replay_probes": {"https://markets.businessinsider.com": {"status": 403}},
         },
         "hypothesis": "E_dead",
     })
-    assert any("https://alt.fas.usda.gov → HTTP 403" in e for e in inv_out["evidence"])
+    assert any("https://markets.businessinsider.com → HTTP 403" in e for e in inv_out["evidence"])
 
 
 def test_portwatch_page_size_fallback_without_poisoning_cache(monkeypatch):

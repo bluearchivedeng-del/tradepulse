@@ -115,7 +115,7 @@ def write_llm_trace(**kwargs) -> Path | None:
             if need_header:
                 f.write(
                     f"# LLM 调用输入输出记录 · {day_iso} ({tag})\n\n"
-                    "> 记录每次真实 API 调用（含诊断 AI 与修复 AI，含校验重试与超时失败）"
+                    "> 记录每次真实 API 调用（含校验重试与超时失败）"
                     "的完整输入与原始输出；不含 API Key 与请求头。同日重跑覆盖 Release 资产。\n"
                 )
             f.write("\n" + entry)
