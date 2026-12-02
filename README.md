@@ -83,7 +83,7 @@ cp patient/.env.example patient/.env
 按需编辑配置文件：
 
 - `.env`：填入 `DEEPSEEK_API_KEY`（任意 OpenAI 兼容模型 Key；留空则以确定性规则模式运行）、`TPA_BASE_URL`、`TPA_MODEL`；如需开启自动改码，配置 `TPA_CODE_AGENT=api` 与 `TPA_CODE_API_KEY`；受限网络环境可配置 `TPA_PROXY`。
-- `patient/.env`：填入 `FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）。
+- `patient/.env`：填入 `FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）；可选 `COMTRADE_KEY`（UN Comtrade 订阅 Key，供 `src-koreahs` 韩国 HS 月度分解；未配置时该腿跳过）。
 
 常用命令：
 
@@ -109,6 +109,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 
 1. 在仓库 **Settings → Secrets and variables → Actions** 配置密钥：
    - `FAS_API_KEY`（建议）：USDA FAS 个人免费 Key（通过 `X-Api-Key` 请求头传递）。
+   - `COMTRADE_KEY`（可选）：UN Comtrade 订阅 Key（通过 `Ocp-Apim-Subscription-Key` 请求头传递，供韩国 HS 月度分解）；未配置时该腿跳过，由新鲜度哨兵如实报告。
    - `DEEPSEEK_API_KEY`（可选）：诊断模型 API Key；未配置则使用确定性规则模式。
    - `TPA_CODE_API_KEY`（可选）：Code Agent 模型 Key；配置后在诊断发现强 Bug 时自动触发沙箱修复与四闸校验，通过后自动创建 Draft PR 供人工审核（需在 **Settings → Actions → General → Workflow permissions** 勾选 *Allow GitHub Actions to create and approve pull requests*；未勾选时自动降级为 `.patch` Artifact）。
 2. 建议在仓库 **Settings → Branches** 开启 `main` 分支保护，确保一切代码合入均经人工复核。
@@ -116,6 +117,13 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 4. 运行产物自动归档至：
    - **Actions Artifacts**：HTML 控制台（`console-*`）、诊断报告（`reports-*`）、已脱敏 AI 调用留档（`llm-traces-*`）、待人审补丁（`patches-*`）。
    - **GitHub Release `snapshots`**：每日数据库快照（滚动保留 30 天）、诊断与病历库（`incidents.db`）、可读病历本（`casebook.md`）与控制台归档。
+
+### 3. GitHub Codespaces
+
+在 Codespace 内运行同一套 `make` 命令时，compose 栈照旧（`.devcontainer/` 以 docker-in-docker 补齐 Docker，容器用户 uid 1000 与 compose 一致）。两点与本地不同：
+
+- **密钥库相互独立**：Codespaces 使用的密钥配置在仓库 **Settings → Secrets and variables → Codespaces**，与 Actions 密钥库不共享，需按同样的四个名称再配一遍（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`、`COMTRADE_KEY`）。
+- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把前两者写入 `.env`、后两者写入 `patient/.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
 
 ## 文档导航
 

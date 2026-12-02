@@ -2,7 +2,8 @@
 # Codespace 自举(devcontainer postStartCommand:创建时与每次启动都跑,幂等)。
 # compose 栈不变,只把本机靠人工做的四件事做掉:
 #   ① 密钥落成文件:Codespaces secrets 以环境变量进来,而 compose 靠 env_file、
-#      采集器读 patient/.env 文件(src-esr collector._resolve_key 不读环境变量)
+#      采集器读 patient/.env 文件(src-esr collector._resolve_key 不读环境变量;
+#      src-koreahs 环境变量优先、回退 patient/.env——走 env_file 两条路都通)
 #   ② 首次构建镜像(make check/test/daily 都依赖 tradepulse:latest)
 #   ③ 生产库不存在则尽力拉最新快照(全新 Codespace 是空库,而 daily 只做增量)
 #   ④ 环境自检
@@ -42,12 +43,13 @@ fi
 if [ ! -f patient/.env ]; then
   cp patient/.env.example patient/.env
   chmod 600 patient/.env
-  say "已生成 patient/.env(FAS_API_KEY 待填或由 Codespaces secret 注入)"
+  say "已生成 patient/.env(FAS_API_KEY / COMTRADE_KEY 待填或由 Codespaces secret 注入)"
 else
   chmod 600 patient/.env
 fi
 # secret 以环境变量为准、每次启动同步(.env 留在磁盘上,轮换 secret 后重启即生效)
-for kv in "DEEPSEEK_API_KEY:.env" "TPA_CODE_API_KEY:.env" "FAS_API_KEY:patient/.env"; do
+for kv in "DEEPSEEK_API_KEY:.env" "TPA_CODE_API_KEY:.env" "FAS_API_KEY:patient/.env" \
+          "COMTRADE_KEY:patient/.env"; do
   key="${kv%%:*}"
   file="${kv#*:}"
   if [ -n "${!key:-}" ]; then
