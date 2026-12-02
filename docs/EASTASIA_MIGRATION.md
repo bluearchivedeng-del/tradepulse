@@ -6,15 +6,15 @@
 
 ## 1. 密钥（Key）清单与安全规范
 
-> **安全红线**：所有密钥均不得硬编码进 `patient/config.json` 或提交到 Git；统一通过环境变量或 `patient/.env`（受 `.gitignore` 保护）注入，并在 `src/config.py` 中纳入脱敏清单与子进程环境剥离范围。
+> **安全红线**：所有密钥均不得硬编码进 `patient/config.json` 或提交到 Git；统一写入根目录 `.env`（全部密钥的唯一真源，受 `.gitignore` 保护）；采集容器读取由 `make env-split` 从它生成的 `patient/.env`，并在 `src/config.py` 中纳入脱敏清单与子进程环境剥离范围。
 
 | 环境变量名 | 所属采集器 | 用途 | 传递方式 | 配置位置 | 是否必填 |
 |---|---|---|---|---|---|
-| `COMTRADE_KEY` | `src-koreahs` | UN Comtrade v1 订阅 API（韩国 HS 月度分解裁判腿） | HTTP 请求头 `Ocp-Apim-Subscription-Key`（严禁拼入 URL） | 环境变量优先，其次 `patient/.env`（已从 `ship-pulse/.env` 静默迁入）；容器形态由 `compose.yaml` 的 `env_file` 注入 | `koreahs` 必填；缺省时打印「缺 COMTRADE_KEY,跳过」不报错 |
-| `KOREA_AI_BASE_URL` | `src-koreacustoms` | 韩国旬报 AI 双轨互验 OpenAI 兼容端点 | HTTPS POST `/chat/completions` | 环境变量（可写入 `patient/.env`） | 可选（三项均非空才启用，默认关闭） |
+| `COMTRADE_KEY` | `src-koreahs` | UN Comtrade v1 订阅 API（韩国 HS 月度分解裁判腿） | HTTP 请求头 `Ocp-Apim-Subscription-Key`（严禁拼入 URL） | 根目录 `.env`（已从 `ship-pulse/.env` 静默迁入）→ `make env-split` 生成 `patient/.env` → `compose.yaml` 的 `env_file` 注入采集容器（采集器取值环境变量优先） | `koreahs` 必填；缺省时打印「缺 COMTRADE_KEY,跳过」不报错 |
+| `KOREA_AI_BASE_URL` | `src-koreacustoms` | 韩国旬报 AI 双轨互验 OpenAI 兼容端点 | HTTPS POST `/chat/completions` | 根目录 `.env`（可选） | 可选（三项均非空才启用，默认关闭） |
 | `KOREA_AI_API_KEY` | `src-koreacustoms` | 韩国旬报 AI 双轨互验 API Key | HTTP 请求头 `Authorization: Bearer ...` | 环境变量 | 可选 |
 | `KOREA_AI_MODEL` | `src-koreacustoms` | 韩国旬报 AI 双轨互验模型名 | 请求体 `model` 字段 | 环境变量 | 可选 |
-| `FAS_API_KEY`（原有） | `src-esr` | USDA FAS 周度出口销售 API | HTTP 请求头 `X-Api-Key` | `patient/.env` 或环境变量 | 原有（缺省回退 `DEMO_KEY`） |
+| `FAS_API_KEY`（原有） | `src-esr` | USDA FAS 周度出口销售 API | HTTP 请求头 `X-Api-Key` | 根目录 `.env`（经 `patient/.env` 注入采集容器） | 原有（缺省回退 `DEMO_KEY`） |
 
 原 `ship-pulse/config.json` 的 `korea_ai` 节（`base_url`/`api_key`/`model`）**未迁入** `patient/config.json`——`read_runbook` 会把 config 节区暴露给 LLM，凭据一律走环境变量。
 
@@ -64,7 +64,7 @@
 
 ## 5. CI（`.github/workflows/daily.yml`）接入事项
 
-1. **仓库 Secret**：`COMTRADE_KEY` 需在 GitHub 仓库 *Settings → Secrets and variables → Actions* 中添加；`daily.yml` 会把它与 `FAS_API_KEY` 一并写入 `patient/.env`，经 `compose.yaml` 的 `env_file` 注入 `collector` 容器。未配置时 `koreahs` 腿自动跳过，`korea_hs_monthly` 由新鲜度哨兵按真实滞后报告。
+1. **仓库 Secret**：`COMTRADE_KEY` 需在 GitHub 仓库 *Settings → Secrets and variables → Actions* 中添加；`daily.yml` 会把它与 `FAS_API_KEY` 一并写入根目录 `.env`，再拆出 `patient/.env`，经 `compose.yaml` 的 `env_file` 注入 `collector` 容器。未配置时 `koreahs` 腿自动跳过，`korea_hs_monthly` 由新鲜度哨兵按真实滞后报告。
 2. **历史数据播种**：CI 的数据库来自 Release「snapshots」的 `db-YYYYMMDD.gz`。本地迁入的东亚历史需随一次迁移后的快照发布才会进入 CI：本地 `make daily`（生成 `patient/data/backup/db-YYYYMMDD.gz`）→ `make publish-db`。在此之前 CI 库内东亚各表为空，`collect` 只会增量取最近数月。
 3. **附件盘不随快照走**：`patient/data/korea/attach/` 不在 Release 快照内，CI 每日 runner 为冷档案；`koreaten.run` 只追 `attach_recent_days`（默认 180 天）窗口内的缺档附件，全史补档由 `main.py backfill` 完成。
 4. **回归测试**：`tests/test_eastasia_migration.py`（东亚板块 XSS 转义 / 半份数据 / 故障隔离 / Agent 侧约定）与 `tests/test_registry.py::test_collector_outbound_hosts_registered`（采集器出站主机必须登记在白名单）随 `ci.yml` 的 `pytest tests -q` 执行。

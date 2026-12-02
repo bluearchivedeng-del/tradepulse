@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: build check test unit eval eval-mock batch watchdog casebook agent-day agent-apply daily restore-db publish-db
+.PHONY: build check test unit eval eval-mock batch watchdog casebook agent-day agent-apply daily restore-db publish-db env-split secrets-check secrets-sync
 
 build:            ## 构建容器镜像
 	docker compose build
@@ -39,7 +39,10 @@ agent-apply:      ## 手动沙箱修复调试（LATEST=1 选取最新真事件 /
 	  $(if $(LATEST),--latest,--replay-fixture $(FIXTURE)) \
 	  $(if $(filter-out true,$(VERIFY)),--no-verify,)
 
-daily:            ## 每日采集、生成 HTML 控制台与本地库备份
+env-split:        ## 以根目录 .env（全部密钥的唯一真源）生成采集容器用的 patient/.env
+	bash scripts/split-env.sh
+
+daily: env-split  ## 每日采集、生成 HTML 控制台与本地库备份（先按根目录 .env 刷新 patient/.env）
 	mkdir -p patient/data/logs
 	set -o pipefail; docker compose run --rm collector 2>&1 | tee -a patient/data/logs/daily.log
 
@@ -48,3 +51,9 @@ restore-db:       ## 从 Release「snapshots」拉取最新数据库快照（覆
 
 publish-db:       ## 将当日数据库快照上传至 Release「snapshots」
 	bash scripts/snapshot.sh publish-db
+
+secrets-check:    ## 只读对照：根目录 .env 里的密钥 vs GitHub Actions 与 Codespaces 密钥库（仅名称）
+	bash scripts/sync-secrets.sh --check
+
+secrets-sync:     ## 密钥轮换：以根目录 .env 为准，一键同步到 GitHub 两处密钥库（不打印值）
+	bash scripts/sync-secrets.sh

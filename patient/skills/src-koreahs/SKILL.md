@@ -8,7 +8,7 @@ description: 韩国 UN Comtrade HS 月度分解采集技能（korea_hs_monthly�
 - **上游接口**：`https://comtradeapi.un.org`（UN Comtrade v1 订阅 API，需代理与 `COMTRADE_KEY`）
 - **目标表**：`korea_hs_monthly`
 - **更新节奏**：月度（T+2~3 周）
-- **配置键**：`koreahs` + 环境变量 `COMTRADE_KEY`（`patient/.env`）
+- **配置键**：`koreahs` + `COMTRADE_KEY`（写在根目录 `.env`，经 `make env-split` 进入 `patient/.env`，由 compose `env_file` 注入）
 - **消费节区**：§九 东亚外贸晴雨表（韩国 HS 分解裁判腿）
 
 ## 单跑与修复流程

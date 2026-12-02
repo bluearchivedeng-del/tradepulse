@@ -1079,7 +1079,7 @@
   },
   "koreahs": {
     "start": "2019-01",
-    "desc": "韩国 HS 月度分解(UN Comtrade 订阅 API,key 走环境变量或 patient/.env 的 COMTRADE_KEY;报告方=410)"
+    "desc": "韩国 HS 月度分解(UN Comtrade 订阅 API,key 走环境变量或根目录 .env 的 COMTRADE_KEY;报告方=410)"
   },
   "koreakcs": {
     "start": "2019-01",

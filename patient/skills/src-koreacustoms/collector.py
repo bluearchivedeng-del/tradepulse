@@ -869,7 +869,8 @@ _AI_SYS = (
 
 
 def _korea_ai_cfg(cfg):
-    """AI 双轨互验凭据:仅环境变量注入(compose env_file 读 patient/.env),
+    """AI 双轨互验凭据:仅环境变量注入(根目录 .env 经 make env-split 进入 patient/.env,
+    再由 compose env_file 注入),
     不入 config.json(read_runbook 会把 config 节区暴露给 LLM)。"""
     c = dict((cfg or {}).get("korea_ai") or {})
     return {

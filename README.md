@@ -77,23 +77,27 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 
 ```bash
 cp .env.example .env
-cp patient/.env.example patient/.env
 ```
 
-按需编辑配置文件：
+按需编辑 `.env`——它是全部密钥与运行配置的唯一真源：
 
-- `.env`：填入 `DEEPSEEK_API_KEY`（任意 OpenAI 兼容模型 Key；留空则以确定性规则模式运行）、`TPA_BASE_URL`、`TPA_MODEL`；如需开启自动改码，配置 `TPA_CODE_AGENT=api` 与 `TPA_CODE_API_KEY`；受限网络环境可配置 `TPA_PROXY`。
-- `patient/.env`：填入 `FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）；可选 `COMTRADE_KEY`（UN Comtrade 订阅 Key，供 `src-koreahs` 韩国 HS 月度分解；未配置时该腿跳过）。
+- **诊断模型**：`DEEPSEEK_API_KEY`（任意 OpenAI 兼容模型 Key；留空则以确定性规则模式运行）、`TPA_BASE_URL`、`TPA_MODEL`；如需开启自动改码，配置 `TPA_CODE_AGENT=api` 与 `TPA_CODE_API_KEY`；受限网络环境可配置 `TPA_PROXY`。
+- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）；可选 `COMTRADE_KEY`（UN Comtrade 订阅 Key，供 `src-koreahs` 韩国 HS 月度分解；未配置时该腿跳过）。
+
+采集容器读的 `patient/.env` 是**生成物**：`scripts/split-env.sh` 从根目录 `.env` 挑出采集密钥生成它（`make daily` 会自动先执行；也可手动 `make env-split`），不要手工编辑。若根目录 `.env` 缺了 `patient/.env` 里已有的键，脚本会拒绝覆盖，避免误清空。
 
 常用命令：
 
 ```bash
 make build          # 构建容器镜像
 make check          # 环境自检（挂载、数据库、权限、代理、模型模式）
-make daily          # 执行每日采集、生成 HTML 控制台与本地库备份
+make daily          # 执行每日采集、生成 HTML 控制台与本地库备份（先按根目录 .env 刷新 patient/.env）
+make env-split      # 仅重新生成 patient/.env（改完根目录 .env 的采集密钥后可手动执行）
 make agent-day      # 执行故障扫描、哨兵巡检、批诊断与病历沉淀（AUTO_REPAIR=1 开启强 Bug 直修）
 make watchdog       # 单独运行表级新鲜度与采集链哨兵检查
 make casebook       # 查看结构化历史病历并导出 scratch/casebook.md
+make secrets-check  # 只读对照根目录 .env 的密钥与 GitHub 两处密钥库（仅名称）
+make secrets-sync   # 密钥轮换：把根目录 .env 的密钥一键同步到 GitHub 两处密钥库
 ```
 
 控制台生成于 `patient/reality_console/index.html`，预览时请**仅伺服产物子目录**（切勿伺服项目根目录，以免暴露 `.env`）：
@@ -123,7 +127,21 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 在 Codespace 内运行同一套 `make` 命令时，compose 栈照旧（`.devcontainer/` 以 docker-in-docker 补齐 Docker，容器用户 uid 1000 与 compose 一致）。两点与本地不同：
 
 - **密钥库相互独立**：Codespaces 使用的密钥配置在仓库 **Settings → Secrets and variables → Codespaces**，与 Actions 密钥库不共享，需按同样的四个名称再配一遍（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`、`COMTRADE_KEY`）。
-- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把前两者写入 `.env`、后两者写入 `patient/.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
+- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把上述四个密钥统一同步进根目录 `.env`，再用 `scripts/split-env.sh` 生成 `patient/.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
+
+### 4. 密钥轮换（以根目录 `.env` 为唯一真源）
+
+GitHub 的 Secret 只写不读，Actions 与 Codespaces 两处密钥库又相互独立，所以密钥只在根目录 `.env` 里维护，GitHub 侧用一条命令镜像过去：
+
+```bash
+# 1) 在各提供方作废旧 Key、签发新 Key
+# 2) 只改根目录 .env（DEEPSEEK_API_KEY / TPA_CODE_API_KEY / FAS_API_KEY / COMTRADE_KEY，可选 KOREA_AI_API_KEY）
+make secrets-check   # 可选：只读对照 .env 与 GitHub 两处密钥库（仅名称）
+make secrets-sync    # 逐个写入 Actions 与 Codespaces 仓库级密钥库；全程不打印密钥值
+# 3) 本地 patient/.env 会在下次 make daily 时自动刷新；已有 Codespace 重启一次；Actions 自下一次运行起使用新值
+```
+
+`make secrets-sync` 需要 `gh` 已登录且对仓库有管理密钥的权限；仓库缺省取 `git remote origin`，可用 `SYNC_SECRETS_REPO=OWNER/REPO` 覆盖。
 
 ## 文档导航
 

@@ -56,10 +56,12 @@ jobs:
           TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
         run: |
           # 未配 secret 时自动回退：诊断走规则模式，采集回退 DEMO_KEY，自动修复关闭。
+          # 全部密钥统一写进根目录 .env（唯一真源），采集容器用的 patient/.env 由 scripts/split-env.sh 拆出。
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
                   -e '^TPA_CODE_AGENT=' -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
                   -e '^TPA_CODE_MODEL=' -e '^TPA_AUTO_REPAIR=' \
                   -e '^TPA_LLM_TRACE=' -e '^TPA_LLM_TRACE_TAG=' \
+                  -e '^FAS_API_KEY=' -e '^COMTRADE_KEY=' \
                   .env.example \
             | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env      # CI 直连形态
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
@@ -77,17 +79,16 @@ jobs:
             printf 'TPA_CODE_AGENT=off\n' >> .env
             printf 'TPA_AUTO_REPAIR=0\n' >> .env
           fi
-          # patient/.env 保持 runner 属主(1001) + 0600：
-          # collector 通过 docker compose env_file(宿主机侧读取)获得 FAS_API_KEY，
-          # agent 容器(uid 1000)无法直接读取 /srv/trade-pulse/.env，物理隔离采集密钥。
-          printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" > patient/.env
-          # UN Comtrade(src-koreahs,2026-12-01 迁自 ship-pulse):与 FAS_API_KEY 同一 env_file 通道注入
-          # collector 容器(Ocp-Apim-Subscription-Key 请求头);未配 secret 时不写该行,采集器打印
-          # 「缺 COMTRADE_KEY,跳过」不报错,korea_hs_monthly 由新鲜度哨兵按真实滞后报告
+          # 采集密钥：FAS（USDA 出口销售，未配 secret 则回退 DEMO_KEY）；
+          # COMTRADE（src-koreahs，2026-12-01 迁自 ship-pulse；未配 secret 时不写该行，
+          # 采集器打印「缺 COMTRADE_KEY,跳过」不报错，korea_hs_monthly 由新鲜度哨兵按真实滞后报告）
+          printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
           if [ -n "$COMTRADE_KEY" ]; then
-            printf 'COMTRADE_KEY=%s\n' "$COMTRADE_KEY" >> patient/.env
+            printf 'COMTRADE_KEY=%s\n' "$COMTRADE_KEY" >> .env
           fi
-          chmod 600 .env patient/.env
+          chmod 600 .env
+          rm -f patient/.env
+          bash scripts/split-env.sh
 
       - name: 恢复数据库快照与诊断史(含病历库)
         env:
@@ -98,7 +99,7 @@ jobs:
         run: |
           mkdir -p patient/data/logs patient/data/backup scratch
           # patient/data/logs 不动:make daily 的 tee 以 runner 身份写 daily.log
-          # patient/.env 不改属主:由 collector 的 compose env_file 注入，防止 agent 容器(1000)读取
+          # patient/.env 不动:由 scripts/split-env.sh 生成(0600、runner 属主),collector 的 compose env_file 在宿主机侧读入
           sudo chown 1000:1000 patient/data
           sudo chown -R 1000:1000 patient/data/backup patient/reality_console scratch
           # scratch/logs 同理归 runner:make agent-day 的 tee 写 agent-day.log

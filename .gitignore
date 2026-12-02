@@ -8,7 +8,6 @@ __pycache__/
 .pytest_cache/
 patient/.env
 patient/.env.*
-!patient/.env.example
 patient/data/*
 !patient/data/.gitkeep
 patient/reality_console/*
