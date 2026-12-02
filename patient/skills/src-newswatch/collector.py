@@ -7,12 +7,11 @@ import hashlib
 import json
 import time
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date as _date, timedelta as _td
 from email.utils import parsedate_to_datetime
 
-from . import db
+from . import db, net
 
 RSS_URL = ("https://news.google.com/rss/search?"
            "q={q}&hl=en&gl=US&ceid=US:en")
@@ -26,16 +25,15 @@ _MAX_BYTES = 10 * 1024 * 1024
 
 
 def _translate(text):
-    for url, parse in (
+    for url, parse_fn in (
             (TR_PRIMARY, lambda d: d[0] if isinstance(d, list) and d else None),
             (TR_FALLBACK, lambda d: (d.get("responseData") or {}).get(
                 "translatedText"))):
         try:
-            req = urllib.request.Request(
-                url.format(q=urllib.parse.quote(text)), headers=_HEADERS)
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                out = json.loads(resp.read(_MAX_BYTES))
-            cn = parse(out)
+            raw = net.fetch(url.format(q=urllib.parse.quote(text)),
+                            headers=_HEADERS, binary=True, timeout=20,
+                            retries=1, max_bytes=_MAX_BYTES)
+            cn = parse_fn(json.loads(raw))
             if cn and not str(cn).upper().startswith(
                     ("MYMEMORY WARNING", "INVALID", "QUERY LENGTH")):
                 return str(cn).strip()
@@ -69,9 +67,8 @@ def _safe_http_link(raw):
 
 def _fetch_items(query, timeout=40):
     url = RSS_URL.format(q=urllib.parse.quote(query))
-    req = urllib.request.Request(url, headers=_HEADERS)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = resp.read(_MAX_BYTES)
+    body = net.fetch(url, headers=_HEADERS, binary=True, timeout=timeout,
+                     retries=1, max_bytes=_MAX_BYTES)
     out = []
     for it in ET.fromstring(body).findall(".//item"):
         src = it.find("source")
@@ -101,11 +98,6 @@ def run(conn, cfg):
     days = int(nw.get("days", 30))
     win_since = (_date.today() - _td(days=days)).isoformat()
     keep_since = (_date.today() - _td(days=days + 60)).isoformat()
-    # 兼容老库自动补齐 title_cn 列
-    try:
-        conn.execute("ALTER TABLE news_event ADD COLUMN title_cn TEXT")
-    except Exception:  # noqa: BLE001 列已存在
-        pass
     _done_cn = dict(conn.execute(
         "SELECT eventid, title_cn FROM news_event WHERE title_cn IS NOT NULL"))
     results = {}

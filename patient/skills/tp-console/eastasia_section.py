@@ -14,12 +14,10 @@ from pathlib import Path
 
 _CONSOLE_DIR = Path(__file__).resolve().parent
 _PATIENT_ROOT = _CONSOLE_DIR.parent.parent
-for _p in (str(_PATIENT_ROOT), str(_CONSOLE_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if str(_PATIENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PATIENT_ROOT))
 
-import ea_charts as charts  # noqa: E402
-from tp import db, indicators, koreakcs, krzh, vietnam  # noqa: E402
+from tp import charts, db, indicators, krzh  # noqa: E402
 
 CHARTS = db.REPO_ROOT / "reality_console" / "charts"
 
@@ -358,7 +356,7 @@ def _tw_name(k):
 
 def _vn_cn(g):
     """vn_item_monthly 品名 → 中文(先 unescape 还原 '&' 查表,命中后转义输出)。"""
-    cn = vietnam.GOODS_CN.get(_html.unescape(g))
+    cn = krzh.VN_GOODS_CN.get(_html.unescape(g))
     return _html.escape(cn, quote=True) if cn is not None else g
 
 
@@ -732,15 +730,6 @@ def render_section(conn, cfg, charts_dir=None):
         H.extend(_mx_html)
         _momw = _meta_x["momw"]
 
-        # 8486 族在성질별归 43A00 半导体制造设备桶,故从 43300 通用机械剔除
-        _si2hs = {}
-        for _kr, _cn2, _sung, _hs in koreakcs.ITEMS:
-            if _hs:
-                for _sc in _sung:
-                    _si2hs[_sc] = (
-                        [h for h in _hs if not h.startswith("8486")]
-                        if _sc == "43300" else list(_hs))
-
         _kmv2, _kmv2i = {}, {}
         for _h, _m2, _e2, _i2 in conn.execute(
                 "SELECT hs, month, exp_usd, imp_usd FROM korea_kcs_monthly "
@@ -780,7 +769,7 @@ def render_section(conn, cfg, charts_dir=None):
                            key=lambda c: -abs(momw[c][-1]))
             if not _rank:
                 return
-            _vals, _cmap = (_kmv2i, koreakcs.M_SI2HS) if imp else (_kmv2, _si2hs)
+            _vals, _cmap = (_kmv2i, krzh.M_SI2HS) if imp else (_kmv2, krzh.X_SI2HS)
             _top = _rank[0]
             _cls = "tag-top" if momw[_top][-1] >= 0 else "tag-topn"
             _tag = f"<span class='{_cls}'>贡献第1</span>"
@@ -799,7 +788,7 @@ def render_section(conn, cfg, charts_dir=None):
                             f"<td rowspan='{len(_mv)}' style='text-align:left'>"
                             f"<b>{nm_fn(_top)}</b> {_tag}</td>")
                     _rows.append(
-                        f"<tr>{_cat}<td style='text-align:left'>{koreakcs.HS_CN.get(_h, _h)}</td>"
+                        f"<tr>{_cat}<td style='text-align:left'>{krzh.HS_CN.get(_h, _h)}</td>"
                         f"<td class='note'>{_h}</td><td>{_d2 / 1e8:+.1f}</td>"
                         f"<td>{_a2 / 1e8:.1f}</td>"
                         f"<td style='text-align:left'>{_dest(_h, imp)}</td></tr>")
@@ -831,7 +820,7 @@ def render_section(conn, cfg, charts_dir=None):
             def _syrow(y, h4, cv, dv, lab):
                 _t3 = (f" <span class='{'tag-top' if y > 0 else 'tag-topn'}'>{lab}</span>"
                        if lab else "")
-                return (f"<tr><td style='text-align:left'>{koreakcs.HS_CN.get(h4, h4)}{_t3}</td>"
+                return (f"<tr><td style='text-align:left'>{krzh.HS_CN.get(h4, h4)}{_t3}</td>"
                         f"<td class='note'>{h4}</td>"
                         f"<td><span class='{'RED' if y > 0 else 'neg'}'>{y:+.0f}%</span></td>"
                         f"<td>{cv / 1e8:.1f}</td><td>{dv / 1e8:+.1f}</td></tr>")
@@ -880,7 +869,7 @@ def render_section(conn, cfg, charts_dir=None):
                     _tot_h = f"<span class='{_tcls}'>{_tv:+.0f}%</span>"
                 else:
                     _tot_h = "—"
-                return (f"<tr><td style='text-align:left'>{koreakcs.HS_CN.get(h4, h4)}{_t4}</td>"
+                return (f"<tr><td style='text-align:left'>{krzh.HS_CN.get(h4, h4)}{_t4}</td>"
                         f"<td class='note'>{h4}</td>"
                         f"<td style='text-align:left'>{krzh.item_cn(cy)}</td>"
                         f"<td><span class='neg'>{y:+.0f}%</span></td>"

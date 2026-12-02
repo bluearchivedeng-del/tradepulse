@@ -9,12 +9,10 @@
 import re
 import time
 import urllib.parse
-import urllib.request
 
-from . import db
+from . import db, net, parse
 
 BOARD = "https://www.motir.go.kr/kor/article/ATCL3f49a5a8c"
-_HEADERS = {"User-Agent": "Mozilla/5.0"}
 _RETRIES = 3
 _SLEEP = 0.8
 
@@ -25,23 +23,11 @@ _ITEMS = ["반도체", "디스플레이", "무선통신기기", "컴퓨터", "�
 
 
 def _fetch(url):
-    last_err = None
-    for attempt in range(1, _RETRIES + 1):
-        try:
-            req = urllib.request.Request(url, headers=_HEADERS)
-            with urllib.request.urlopen(req, timeout=40) as resp:
-                return resp.read().decode("utf-8", "ignore")
-        except Exception as e:  # noqa: BLE001
-            last_err = e
-            if attempt < _RETRIES:
-                time.sleep(attempt * 3)
-    raise last_err
+    return net.fetch(url, timeout=40, retries=_RETRIES, backoff=3)
 
 
 def _text(html):
-    t = re.sub(r"<[^>]+>", " ", html)
-    t = t.replace("&nbsp;", " ").replace("&middot;", "·")
-    return re.sub(r"\s+", " ", t)
+    return parse.strip_html(html, unescape=False)
 
 
 def _sgn(v, neg=False):

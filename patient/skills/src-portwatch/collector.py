@@ -66,17 +66,21 @@ def _fetch_page(service, where, offset, retries=5, waits=None):
     attempt = 0
     while attempt < retries:
         attempt += 1
-        gateway = False
+        gw_wait = None
         try:
             req = urllib.request.Request(url, headers=_HEADERS)
             with urllib.request.urlopen(req, timeout=90) as resp:
+                retry_after = resp.headers.get("Retry-After") if resp.headers else None
                 payload = json.loads(resp.read().decode("utf-8"))
             if "error" in payload:
                 err = payload["error"]
                 if isinstance(err, dict) and err.get("code") in GATEWAY_CODES:
-                    # 网关硬错:预算收缩(总尝试 ≤2,间隔取服务端 Retry-After)
+                    # 网关硬错:预算收缩(总尝试 ≤2,间隔优先取服务端 Retry-After)
                     retries = min(retries, GATEWAY_RETRIES)
-                    gateway = True
+                    try:
+                        gw_wait = max(5, min(120, int(retry_after)))
+                    except (TypeError, ValueError):
+                        gw_wait = GATEWAY_WAIT
                 last_err = RuntimeError(f"PortWatch API 错误: {err}")
             else:
                 return payload.get("features", []), \
@@ -85,7 +89,7 @@ def _fetch_page(service, where, offset, retries=5, waits=None):
             last_err = e
         if attempt < retries:
             # 默认线性 3*attempt(回填);增量传指数序列跨坏节点窗
-            time.sleep(GATEWAY_WAIT if gateway
+            time.sleep(gw_wait if gw_wait is not None
                        else waits[attempt - 1] if waits else attempt * 3)
     raise last_err
 
@@ -219,6 +223,19 @@ def collect_ports_meta(conn):
     return n
 
 
+def _run_layer(conn, label, table, key_col, all_keys, since, merged, collect_fn):
+    """单层增量/新项回填公共路径（已有目标走增量，新配目标自 2019 回填）。"""
+    existing = {r[0] for r in conn.execute(f"SELECT DISTINCT {key_col} FROM {table}")}
+    old_keys = [k for k in all_keys if k in existing]
+    new_keys = [k for k in all_keys if k not in existing]
+    n = collect_fn(conn, old_keys, since, merged=merged) if old_keys else 0
+    if new_keys:
+        print(f"[portwatch] 新{label}回填({len(new_keys)} 个,自 {HISTORY_START})")
+        n += collect_fn(conn, new_keys, HISTORY_START)
+    print(f"[portwatch] {label}写入 {n} 行")
+    return n
+
+
 def run(conn, cfg, backfill=False):
     """增量或回填采集,返回各表新增行数。层内已提交片保留;任一层失败
     在收尾聚合抛出(main._safe 记日志)——失败必为尾形,次日 since=MAX-12
@@ -230,10 +247,8 @@ def run(conn, cfg, backfill=False):
     ports_last = conn.execute(
         "SELECT MAX(date) FROM ports_daily").fetchone()[0]
 
-    cp_since = HISTORY_START if backfill or not cp_last else \
-        _overlap_since(cp_last)
-    port_since = HISTORY_START if backfill or not ports_last else \
-        _overlap_since(ports_last)
+    cp_since = HISTORY_START if backfill or not cp_last else _overlap_since(cp_last)
+    port_since = HISTORY_START if backfill or not ports_last else _overlap_since(ports_last)
 
     names = [c["name"] for c in cfg["chokepoints"]]
     ids = [p["id"] for p in cfg["ports"]]
@@ -241,49 +256,23 @@ def run(conn, cfg, backfill=False):
           + ("(合并增量)" if not backfill else "(回填小块)"))
     merged = not backfill
 
-    # 海峡层(层隔离:失败只留本层尾形缺口,不拖累港口层)
-    try:
-        # 已有海峡走增量;新加入配置的海峡需从 2019 回填(与港口同逻辑,
-        # 否则新海峡只有一天历史,分位要积累数月才可用)
-        existing_cp = {r[0] for r in conn.execute(
-            "SELECT DISTINCT portname FROM chokepoints_daily")}
-        old_cp = [nm for nm in names if nm in existing_cp]
-        new_cp = [nm for nm in names if nm not in existing_cp]
-        if old_cp:
-            results["chokepoints"] = collect_chokepoints(
-                conn, old_cp, cp_since, merged=merged)
-        if new_cp:
-            print(f"[portwatch] 新海峡回填({len(new_cp)} 个,自 {HISTORY_START})")
-            results["chokepoints"] += collect_chokepoints(
-                conn, new_cp, HISTORY_START)
-        print(f"[portwatch] 海峡写入 {results['chokepoints']} 行")
-    except Exception as e:  # noqa: BLE001
-        errs.append(f"海峡层: {e}")
-        print(f"[portwatch] 海峡层失败(已提交片保留,次日自愈): {e}")
+    for res_key, label, table, key_col, keys, since, fn in (
+        ("chokepoints", "海峡", "chokepoints_daily", "portname", names, cp_since, collect_chokepoints),
+        ("ports", "港口", "ports_daily", "portid", ids, port_since, collect_ports),
+    ):
+        try:
+            results[res_key] = _run_layer(conn, label, table, key_col, keys, since, merged, fn)
+        except Exception as e:  # noqa: BLE001 层隔离：单层失败不拖累另一层
+            errs.append(f"{label}层: {e}")
+            print(f"[portwatch] {label}层失败(已提交片保留,次日自愈): {e}")
 
-    # 港口层(同)
-    try:
-        # 已有港口走增量;新加入配置的港口需从 2019 回填
-        existing = {r[0] for r in conn.execute(
-            "SELECT DISTINCT portid FROM ports_daily")}
-        old_ids = [i for i in ids if i in existing]
-        new_ids = [i for i in ids if i not in existing]
-        if old_ids:
-            results["ports"] = collect_ports(
-                conn, old_ids, port_since, merged=merged)
-        if new_ids:
-            print(f"[portwatch] 新港口回填({len(new_ids)} 个,自 {HISTORY_START})")
-            results["ports"] += collect_ports(conn, new_ids, HISTORY_START)
-        print(f"[portwatch] 港口写入 {results['ports']} 行")
-    except Exception as e:  # noqa: BLE001
-        errs.append(f"港口层: {e}")
-        print(f"[portwatch] 港口层失败(已提交片保留,次日自愈): {e}")
-
-    try:
-        collect_ports_meta(conn)  # 静态属性全量刷新(约 2 千行,3 页)
-    except Exception as e:  # noqa: BLE001
-        errs.append(f"静态表: {e}")
-        print(f"[portwatch] 静态表刷新失败: {e}")
+    has_meta = bool(conn.execute("SELECT 1 FROM ports_meta LIMIT 1").fetchone())
+    if backfill or not has_meta:
+        try:
+            collect_ports_meta(conn)  # 空表或回填时全量刷新（约 2 千行,3 页）
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"静态表: {e}")
+            print(f"[portwatch] 静态表刷新失败: {e}")
 
     if errs:
         raise RuntimeError("; ".join(errs))

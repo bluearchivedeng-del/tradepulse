@@ -2,12 +2,11 @@
 # Codespace 自举(devcontainer postStartCommand:创建时与每次启动都跑,幂等)。
 # compose 栈不变,只把本机靠人工做的四件事做掉:
 #   ① 密钥落成文件:Codespaces secrets 以环境变量进来,统一同步进根目录 .env(全部密钥的
-#      唯一真源),再由 scripts/split-env.sh 拆出采集容器用的 patient/.env(compose 靠 env_file;
-#      src-esr 环境变量/文件双路均通)
+#      唯一真源;compose.yaml 直接向 collector 透传 FAS_API_KEY 与代理,不透传模型密钥)
 #   ② 首次构建镜像(make check/test/daily 都依赖 tradepulse:latest)
 #   ③ 生产库不存在则尽力拉最新快照(全新 Codespace 是空库,而 daily 只做增量)
 #   ④ 环境自检
-# Codespace = 免代理环境:TPA_PROXY 置空(直连形态),见 README「新机器部署」第③条。
+# Codespace = 免代理环境:TPA_PROXY 置空(直连形态)。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,15 +40,13 @@ else
   chmod 600 .env
 fi
 # 全部密钥以根目录 .env 为唯一真源:Codespaces secret 以环境变量进来,每次启动同步进 .env
-# (轮换 secret 后重启即生效);patient/.env 是生成物——先删旧的,再按 .env 重新拆出
+# (轮换 secret 后重启即生效)
 for key in DEEPSEEK_API_KEY TPA_CODE_API_KEY FAS_API_KEY; do
   if [ -n "${!key:-}" ]; then
     upsert .env "$key" "${!key}"
     say "已同步 $key → .env"
   fi
 done
-rm -f patient/.env
-bash scripts/split-env.sh
 
 # docker-in-docker 特性的 dockerd 与 postStart 并发启动,等它就绪
 docker_ready=0

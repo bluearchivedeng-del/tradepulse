@@ -30,15 +30,13 @@ def status_light(pct):
     return "🟢 正常"
 
 
-def stats(rows, window=WINDOW, seasonal=False, lookback_days=None):
+def stats(rows, window=WINDOW, seasonal=False):
     """rows: [(date:str, value), ...] 任意顺序;window 按频率选(日度 7 / 月度 3)。
 
     seasonal=True 时分位只与"同月历史"比较(粮食贸易南北半球季节性强,
     全史分位会在每年淡季误报;同月分位天然含季节对照)。
     日度序列的同比为"近 window 日均值 vs 去年同窗均值"(双端平滑,
     免疫单日 0 值/AIS 缺口伪影);月度序列仍为最新月 vs 去年同月。
-    lookback_days=N 时对照分布仅取最近 N 天(运价等跨世纪序列用:
-    2003-10 超级周期会稀释当前体制下的极端判定;对照样本 <30 回退全历史)。
     """
     obs = sorted((d, v) for d, v in rows if v is not None)
     if not obs:
@@ -50,16 +48,6 @@ def stats(rows, window=WINDOW, seasonal=False, lookback_days=None):
         window = max(1, len(values))
     cur = _mean(values[-window:])
     dist = rolling_means(values, window)
-    if lookback_days:
-        try:
-            cut = (date.fromisoformat(latest_date[:10])
-                   - timedelta(days=lookback_days)).isoformat()
-            recent = [m for j, m in enumerate(dist)
-                      if dates[j + window - 1] >= cut]
-            if len(recent) >= 30:
-                dist = recent
-        except ValueError:  # 月度日期无法做天级回溯,保持全历史
-            pass
     if seasonal:
         lm = latest_date[5:7]
         dist = [m for j, m in enumerate(dist)

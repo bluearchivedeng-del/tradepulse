@@ -12,9 +12,9 @@
 import math
 import sqlite3
 from pathlib import Path
-from urllib.parse import quote
 
-from ..registry import CADENCE
+from ..registry import CADENCE, TABLE_PARTITIONS
+from ..tools.query_db import ro_connect
 
 # 仅追加的历史快照表不可挖除历史行；usda 改以每日全量覆写的 psd_annual 承担回写探针
 _SKIP_TRIM_TABLES: frozenset[str] = frozenset({"psd_vintage"})
@@ -39,11 +39,11 @@ _TABLE_MAX_TRIM: dict[str, int] = {
 
 
 def _module_tables(module: str) -> list[str]:
-    return sorted(t for t, (m, _) in CADENCE.items() if m == module)
-
-
-def _ro_uri(path) -> str:
-    return f"file:{quote(str(Path(path)), safe='/:')}?mode=ro"
+    tables = {t for t, (m, _) in CADENCE.items() if m == module}
+    for tbl, parts in TABLE_PARTITIONS.items():
+        if any(m == module for _, m, _ in parts):
+            tables.add(tbl)
+    return sorted(tables)
 
 
 def _pk_cols(conn: sqlite3.Connection, table: str) -> list[str]:
@@ -142,8 +142,8 @@ def overlap_check(
         return {"ok": False, "compared": 0, "mismatched": 0,
                 "reason": f"模块 {module} 无在册表,无法对拍", "tables": {}}
     try:
-        prod = sqlite3.connect(_ro_uri(prod_db), uri=True)
-        snap = sqlite3.connect(_ro_uri(snapshot_db), uri=True)
+        prod = ro_connect(prod_db)
+        snap = ro_connect(snapshot_db)
     except sqlite3.Error as e:
         return {"ok": False, "compared": 0, "mismatched": 0,
                 "reason": f"打开库失败: {e}", "tables": {}}

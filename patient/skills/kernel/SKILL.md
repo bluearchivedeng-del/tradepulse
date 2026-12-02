@@ -1,17 +1,17 @@
 ---
 name: kernel
-description: trade-pulse SQLite 数据层技能（db.py：数据库连接、24 张现役表 SCHEMA、幂等写入 upsert_many 与表级新鲜度查询 table_freshness；biffread.py 零依赖 BIFF8 读取器）。调整表结构或排查数据层问题时使用。
+description: tradepulse 纯标准库公共内核（db.py 数据层与 24 张现役表 SCHEMA、biffread.py BIFF8 读取器、net.py HTTP 重试原语、parse.py ODS/数值/年月工具、news_verify.py Google News RSS 交叉验证引擎）。调整表结构或排查公共解析/采集内核问题时使用。
 ---
 
-# kernel：SQLite 数据层（`db.py`）
+# kernel：纯标准库数据与采集内核
 
-本技能提供全系统唯一的数据访问层，通过 `tp/` 装载器以 `tp.db` 暴露给全部采集器与控制台生成器：
+本技能提供全系统公共内核，通过 `tp/` 装载器以 `tp.<name>` 暴露给全部采集器与控制台生成器：
 
-- `connect()`：打开 `data/trade_pulse.db` 并自动初始化建表。
-- `SCHEMA`：24 张现役表的建表定义（23 张由 `table_freshness()` 追踪新鲜度 + 静态表 `ports_meta`）：原粮食/海运 12 张 + 东亚外贸快源 12 张（`korea_*`/`partner_monthly`/`tw_*`/`vn_*`，2026-12-01 迁自 ship-pulse；`korea_hs_monthly` 与 `korea_tenraw` 于 2026-12-02 退役）。
-- `biffread.py`：纯标准库 BIFF8（`.xls`）读取器，供 `src-vietnam`（NSO 月度表）使用。
-- `upsert_many()`：基于 `INSERT OR REPLACE` 的幂等批量写入入口。
-- `table_freshness()`：统计各现役表的最新记录日期与行数，供 `main.py status` 与新鲜度哨兵调用。
+- `db.py`：`connect(init_schema=True)`、`SCHEMA`（24 张现役表：原粮食/海运 12 张 + 东亚外贸快源 12 张）、`upsert_many()`、`table_freshness()`。
+- `biffread.py`：纯标准库 BIFF8（`.xls`）读取器，供 `src-vietnam` 使用。
+- `net.py`：统一 HTTP 重试退避与代理 opener 缓存（无自定义代理时直调 `urllib.request.urlopen`）。
+- `parse.py`：ODS 表格解析（支持 `covered-table-cell` 与重复列上限守卫）、数值清洗、HTML 去标签与年月运算。
+- `news_verify.py`：Google News RSS 外部交叉验证公共引擎（供 `src-koreacustoms` 与 `src-taiwan` 共用）。
 
 ## 表结构变更规范
 

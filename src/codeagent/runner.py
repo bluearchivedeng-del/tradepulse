@@ -75,7 +75,7 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         return {"ok": False, "stage": "gate",
                 "error": "code agent 拒绝运行:非 Docker 沙箱环境"
                          "(TPA_SANDBOX≠1;改码能力仅容器内存在)"}
-    llm = make_code_llm(case_id)
+    llm = make_code_llm()
     if llm is None:
         return {"ok": False, "stage": "gate",
                 "error": f"code agent 未启用或未配置(TPA_CODE_AGENT={config.CODE_AGENT})"}
@@ -170,7 +170,7 @@ def run_code_agent(module: str, proposal: str, case_id: str,
     patch_dir = config.SCRATCH / "patches"
     patch_dir.mkdir(parents=True, exist_ok=True)
     prefix = "" if ok else "FAILED-VERIFY-"
-    safe_mod = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(module)) or "mod"
+    safe_mod = config.safe_slug(module, "mod")
     patch_path = patch_dir / f"{prefix}{time.strftime('%Y%m%d-%H%M%S')}-{safe_mod}.patch"
     patch_path.write_text(diff + "\n", encoding="utf-8")
 
@@ -183,3 +183,48 @@ def run_code_agent(module: str, proposal: str, case_id: str,
         "error_sig": sig,
         "llm": llm.name, "usage": dict(llm.usage),
     }
+
+
+def record_repair_outcome(
+    res: dict,
+    *,
+    module: str,
+    error: str,
+    trigger_source: str,
+    record_db: bool = True,
+) -> tuple[str, str]:
+    """统一归类 run_code_agent() 产出并按需写入 repairs/casebook，返回 (status, reason)。"""
+    tok = (res.get("usage") or {}).get("total_tokens", 0)
+    canary = res.get("canary")
+    if res.get("stage") == "refused":
+        status = "refused"
+        reason = res.get("refusal", "")
+        db_note = reason
+    elif not res.get("ok"):
+        status = "verify_failed" if res.get("stage") == "done" else "error"
+        reason = res.get("error") or "沙箱验证未过"
+        db_note = res.get("error") or res.get("note", "") or reason
+    elif canary is not None and not canary["ok"]:
+        status = "canary_failed"
+        reason = f"重叠窗对拍未过: {canary['reason']}"
+        db_note = f"{reason} | {res.get('note', '')}"
+    else:
+        status = "patch_pending"
+        reason = res.get("note", "")
+        db_note = reason
+
+    if record_db:
+        incident_store.record_repair(
+            module=module,
+            error=error,
+            error_sig=res.get("error_sig") or None,
+            status=status,
+            trigger_source=trigger_source,
+            target="" if status == "refused" else res.get("target", ""),
+            patch_path="" if status == "refused" else res.get("patch", ""),
+            patch_diff="" if status == "refused" else res.get("diff", ""),
+            note=db_note,
+            llm=res.get("llm", ""),
+            total_tokens=tok,
+        )
+    return status, reason

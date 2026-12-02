@@ -6,36 +6,20 @@
 import csv
 import io
 import time
-import urllib.error
-import urllib.request
 from datetime import date
 
-from . import db
+from . import db, net
 
 FGIS_URL = "https://fgisonline.ams.usda.gov/ExportGrainReport/CY{year}.csv"
-_HEADERS = {"User-Agent": "trade-pulse/0.1 (personal research)"}
-
+_HEADERS = {"User-Agent": net.TP_UA}
 
 # 传输级退避等待（秒），4xx 不重试
 _WAITS = (5, 15, 30, 60)
 
 
 def _get(url, timeout=120, retries=5):
-    last_err = None
-    for attempt in range(1, retries + 1):
-        try:
-            req = urllib.request.Request(url, headers=_HEADERS)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            if e.code < 500:
-                raise
-            last_err = e
-        except Exception as e:  # noqa: BLE001 传输中断(IncompleteRead/超时)
-            last_err = e
-        if attempt < retries:
-            time.sleep(_WAITS[attempt - 1])
-    raise last_err
+    return net.fetch(url, headers=_HEADERS, timeout=timeout, retries=retries,
+                     waits=_WAITS, errors="replace", skip_4xx=True)
 
 
 def collect_fgiss(conn, years):

@@ -152,7 +152,7 @@ def run_collector(module: str, replay_stdout: str | None = None,
     config.ensure_dirs()
     _prune_snapshots()
     uid = uuid.uuid4().hex[:6]
-    safe_mod = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(module))
+    safe_mod = config.safe_slug(module, "mod")
     snap = config.SCRATCH / f"snap-{safe_mod}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}.db"
     shutil.copy(src_db, snap)
 

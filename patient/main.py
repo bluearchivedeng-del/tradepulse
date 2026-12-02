@@ -1,18 +1,48 @@
 #!/usr/bin/env python3
-"""trade-pulse 数据采集命令行入口（backfill / collect / status）。"""
+"""tradepulse 数据采集命令行入口（backfill / collect / run / backup / status）。"""
 import argparse
+import gzip
+import inspect
 import json
+import os
+import shutil
+import sqlite3
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from tp import (context, db, exportsales, freight, koreacustoms, koreakcs,
-                koreamotie, newswatch, portwatch, taiwan,
-                taiwanitem, tradenow, ukrbonds, usda, vietnam,
-                vnfast)  # noqa: E402
+import tp  # noqa: E402
+from tp import db  # noqa: E402
+
+# 声明式采集分组清单：同主机同组串行、不同主机并行；collect 与 backfill 同源派生
+# 每组: (组名, ((日志名, 装载名, 入口函数名, 是否支持 backfill), ...))
+_GROUPS = (
+    ("portwatch+tradenow", (
+        ("portwatch", "portwatch", "run", True),
+        ("tradenow", "tradenow", "run", False),
+    )),
+    ("usda", (("usda", "usda", "run", False),)),
+    ("context", (("context", "context", "run", False),)),
+    ("exportsales", (("exportsales", "exportsales", "run", True),)),
+    ("ukrbonds-mi", (("ukrbonds-mi", "ukrbonds", "run_mi", False),)),
+    ("freight", (("freight", "freight", "run", False),)),
+    ("newswatch", (("newswatch", "newswatch", "run", False),)),
+    ("koreacustoms", (("koreacustoms", "koreacustoms", "run", True),)),
+    ("koreamotie", (("koreamotie", "koreamotie", "run", True),)),
+    ("koreakcs", (("koreakcs", "koreakcs", "run", True),)),
+    ("taiwan", (
+        ("taiwan", "taiwan", "run", True),
+        ("taiwanitem", "taiwanitem", "run", True),
+    )),
+    ("vietnam", (
+        ("vietnam", "vietnam", "run", True),
+        ("vnfast", "vnfast", "run", True),
+    )),
+)
 
 
 def _safe(name, fn, *args, **kwargs):
@@ -47,40 +77,22 @@ class _LaneStdout:
         self._real.flush()
 
 
-def _collect_groups():
-    """按源主机分组：同主机同组串行，不同主机并行。"""
-    return [
-        ("portwatch+tradenow",       # services9.arcgis.com
-         (("portwatch", portwatch.run), ("tradenow", tradenow.run))),
-        ("usda", (("usda", usda.run),)),
-        ("context", (("context", context.run),)),
-        ("exportsales", (("exportsales", exportsales.run),)),
-        ("ukrbonds-mi", (("ukrbonds-mi", ukrbonds.run_mi),)),
-        ("freight", (("freight", freight.run),)),
-        ("newswatch", (("newswatch", newswatch.run),)),
-        ("koreacustoms", (("koreacustoms", koreacustoms.run),)),
-        ("koreamotie", (("koreamotie", koreamotie.run),)),
-        ("koreakcs", (("koreakcs", koreakcs.run),)),
-        ("taiwan",                   # www.mof.gov.tw / service.mof.gov.tw
-         (("taiwan", taiwan.run), ("taiwanitem", taiwanitem.run))),
-        ("vietnam",                  # nso.gov.vn
-         (("vietnam", vietnam.run), ("vnfast", vnfast.run))),
-    ]
+def _resolve_fn(module_name, entry_name):
+    return getattr(getattr(tp, module_name), entry_name)
 
 
 def _run_collect_group(lane, legs, cfg):
     """工作线程执行单组采集，持有独立 SQLite 连接与输出缓冲。"""
     lane.register()
     try:
-        conn = db.connect()
+        conn = db.connect(init_schema=False)
         try:
-            conn.execute("PRAGMA busy_timeout = 30000")
-            for name, fn in legs:
-                _safe(name, fn, conn, cfg)
+            for name, mod_name, entry, _bf in legs:
+                _safe(name, _resolve_fn(mod_name, entry), conn, cfg)
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001
-        for name, _ in legs:
+        for name, *_ in legs:
             print(f"[ERROR] {name} 采集失败,跳过: {e}")
     return lane.drain()
 
@@ -90,51 +102,31 @@ def load_config():
         return json.load(f)
 
 
-def cmd_backfill(args):
+def cmd_backfill(_args):
     cfg = load_config()
     conn = db.connect()
-    print("== 回填海峡/港口历史(约 2019 至今)==")
-    _safe("portwatch", portwatch.run, conn, cfg, backfill=True)
-    print("== USDA PSD 供需平衡(全史+vintage)==")
-    _safe("usda", usda.run, conn, cfg)
-    print("== FGIS 周度出口检验(2019 起,缺年自动补)==")
-    _safe("context", context.run, conn, cfg)
-    print("== IMF TradeNow 国别月度物量 ==")
-    _safe("tradenow", tradenow.run, conn, cfg)
-    print("== 乌克兰主权债(MI 日频全史)==")
-    _safe("ukrbonds-mi", ukrbonds.run_mi, conn, cfg)
-    print("== 航贸运价指数(新浪财经宏观库)==")
-    _safe("freight", freight.run, conn, cfg)
-    print("== 事件哨兵(newswatch)==")
-    _safe("newswatch", newswatch.run, conn, cfg)
-    print("== 美国周度出口销售(FAS ESR)==")
-    _safe("exportsales", exportsales.run, conn, cfg, backfill=True)
-    print("== 韩国外贸(旬报/MOTIE/KCS)==")
-    _safe("koreacustoms", koreacustoms.run, conn, cfg, backfill=True)
-    _safe("koreamotie", koreamotie.run, conn, cfg, backfill=True)
-    _safe("koreakcs", koreakcs.run, conn, cfg, backfill=True)
-    print("== 台湾外贸(MOF 总量+品目)==")
-    _safe("taiwan", taiwan.run, conn, cfg, backfill=True)
-    _safe("taiwanitem", taiwanitem.run, conn, cfg, backfill=True)
-    print("== 越南外贸(NSO E01-E07+快报)==")
-    _safe("vietnam", vietnam.run, conn, cfg, backfill=True)
-    _safe("vnfast", vnfast.run, conn, cfg, backfill=True)
-    conn.close()
+    try:
+        for group_label, legs in _GROUPS:
+            print(f"== {group_label} ==")
+            for name, mod_name, entry, has_bf in legs:
+                kw = {"backfill": True} if has_bf else {}
+                _safe(name, _resolve_fn(mod_name, entry), conn, cfg, **kw)
+    finally:
+        conn.close()
 
 
-def cmd_collect(args):
+def cmd_collect(_args):
     cfg = load_config()
-    # 主线程预先初始化库与表结构，避免 7 个采集线程首次并发建表争锁
+    # 主线程预先初始化库与表结构，避免并行采集线程首次并发建表争锁
     db.connect().close()
-    groups = _collect_groups()
     real = sys.stdout
     lane = _LaneStdout(real)
     sys.stdout = lane
-    print(f"== 并行采集开始:{len(groups)} 组(同主机同组串行,日志按组完成序落盘)==")
+    print(f"== 并行采集开始:{len(_GROUPS)} 组(同主机同组串行,日志按组完成序落盘)==")
     try:
-        with ThreadPoolExecutor(max_workers=len(groups)) as ex:
+        with ThreadPoolExecutor(max_workers=len(_GROUPS)) as ex:
             futs = {ex.submit(_run_collect_group, lane, legs, cfg): label
-                    for label, legs in groups}
+                    for label, legs in _GROUPS}
             for fut in as_completed(futs):
                 text = fut.result()
                 if not text:
@@ -147,22 +139,72 @@ def cmd_collect(args):
         sys.stdout = real
 
 
-def cmd_status(args):
+def cmd_run(args):
+    """执行单个采集器入口（供 daily.sh 代理补跑与排障复用）。"""
+    cfg = load_config()
+    fn = _resolve_fn(args.module, args.entry)
+    kw = {}
+    if args.backfill and "backfill" in inspect.signature(fn).parameters:
+        kw["backfill"] = True
     conn = db.connect()
-    for table, info in db.table_freshness(conn).items():
-        print(f"{table:<22} 最新 {info['latest']}  共 {info['rows']} 行")
-    conn.close()
+    try:
+        fn(conn, cfg, **kw)
+    finally:
+        conn.close()
+
+
+def cmd_backup(_args):
+    """在线 SQLite 快照备份（原子写入 .gz 并滚动保留最近 14 份）。"""
+    bak = db.REPO_ROOT / "data" / "backup"
+    bak.mkdir(parents=True, exist_ok=True)
+    dst = bak / f"db-{time.strftime('%Y%m%d')}.gz"
+    pid = os.getpid()
+    tmp_db = bak / f"db-tmp-{pid}"
+    tmp_gz = bak / f"{dst.name}.tmp-{pid}"
+    try:
+        src_conn = sqlite3.connect(db.DB_PATH)
+        dst_conn = sqlite3.connect(tmp_db)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+        with open(tmp_db, "rb") as fi, gzip.open(tmp_gz, "wb") as fo:
+            shutil.copyfileobj(fi, fo)
+        tmp_gz.replace(dst)
+    finally:
+        for p in (tmp_db, tmp_gz):
+            if p.exists():
+                p.unlink()
+    for p in sorted(bak.glob("db-*.gz"))[:-14]:
+        p.unlink()
+    kept = len(list(bak.glob("db-*.gz")))
+    print(f"[backup] {dst.name}({dst.stat().st_size // 1024} KB);目录共保留 {kept} 份")
+
+
+def cmd_status(_args):
+    conn = db.connect()
+    try:
+        for table, info in db.table_freshness(conn).items():
+            print(f"{table:<22} 最新 {info['latest']}  共 {info['rows']} 行")
+    finally:
+        conn.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="trade-pulse")
+    parser = argparse.ArgumentParser(description="tradepulse")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("backfill", help="首次全量回填")
     sub.add_parser("collect", help="每日增量采集")
+    p_run = sub.add_parser("run", help="执行单个采集器入口")
+    p_run.add_argument("module", help="采集器装载名")
+    p_run.add_argument("--entry", default="run", help="入口函数名（默认 run）")
+    p_run.add_argument("--backfill", action="store_true", help="开启回填模式")
+    sub.add_parser("backup", help="在线数据库快照备份")
     sub.add_parser("status", help="数据新鲜度")
     args = parser.parse_args()
-    {"backfill": cmd_backfill, "collect": cmd_collect,
-     "status": cmd_status}[args.cmd](args)
+    {"backfill": cmd_backfill, "collect": cmd_collect, "run": cmd_run,
+     "backup": cmd_backup, "status": cmd_status}[args.cmd](args)
 
 
 if __name__ == "__main__":

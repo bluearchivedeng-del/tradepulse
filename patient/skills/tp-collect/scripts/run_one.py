@@ -13,8 +13,6 @@ sys.path.insert(0, str(ROOT))
 
 import tp  # noqa: E402
 
-# 非采集器装载名(kernel 数据层/读取器与 tp-console 公共件)
-COMMON = {"db", "biffread", "indicators", "charts", "report", "krzh"}
 PROXY = (os.environ.get("TPA_DAILY_PROXY") or os.environ.get("HTTPS_PROXY") or "").strip()
 ENTRY = {"ukrbonds": "run_mi"}
 
@@ -30,15 +28,7 @@ def _redact_proxy(url):
 
 
 def candidates():
-    out = []
-    for name in tp._SOURCES:
-        if name in COMMON:
-            continue
-        mod = getattr(tp, name)
-        entry = ENTRY.get(name, "run")
-        if hasattr(mod, entry):
-            out.append(name)
-    return sorted(out)
+    return sorted(tp._COLLECTORS)
 
 
 def main():

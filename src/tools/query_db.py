@@ -23,8 +23,7 @@ def _latest_snapshot(module: str | None = None) -> Path | None:
     if not config.SCRATCH.exists():
         return None
     if module:
-        safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in module)
-        pattern = f"snap-{safe}-*.db"
+        pattern = f"snap-{config.safe_slug(module, 'mod')}-*.db"
     else:
         pattern = "snap-*.db"
     snaps = sorted(config.SCRATCH.glob(pattern), key=config.mtime_of)

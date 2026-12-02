@@ -55,7 +55,7 @@ jobs:
           TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
         run: |
           # 未配 secret 时自动回退：诊断走规则模式，采集回退 DEMO_KEY，自动修复关闭。
-          # 全部密钥统一写进根目录 .env（唯一真源），采集容器用的 patient/.env 由 scripts/split-env.sh 拆出。
+          # 全部密钥统一写进根目录 .env（唯一真源）；compose.yaml 仅向 collector 透传 FAS_API_KEY 与代理。
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
                   -e '^TPA_CODE_AGENT=' -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
                   -e '^TPA_CODE_MODEL=' -e '^TPA_AUTO_REPAIR=' \
@@ -81,8 +81,6 @@ jobs:
           # 采集密钥：FAS（USDA 出口销售，未配 secret 则回退 DEMO_KEY）
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
           chmod 600 .env
-          rm -f patient/.env
-          bash scripts/split-env.sh
 
       - name: 恢复数据库快照与诊断史(含病历库)
         env:
@@ -93,7 +91,6 @@ jobs:
         run: |
           mkdir -p patient/data/logs patient/data/backup scratch
           # patient/data/logs 不动:make daily 的 tee 以 runner 身份写 daily.log
-          # patient/.env 不动:由 scripts/split-env.sh 生成(0600、runner 属主),collector 的 compose env_file 在宿主机侧读入
           sudo chown 1000:1000 patient/data
           sudo chown -R 1000:1000 patient/data/backup patient/reality_console scratch
           # scratch/logs 同理归 runner:make agent-day 的 tee 写 agent-day.log
@@ -215,24 +212,24 @@ jobs:
               --patch "$container_patch" --note "四闸通过(未建 PR，留 Artifact 人审) | $note"
           fi
 
-      - name: 发布快照与病历库到 Release
-        if: always()            # 诊断或修复失败也要把当天的库与病历保住
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TPA_PUBLISH_LLM_TRACES: "0"   # AI 调用留档改由下方 Artifact 保存，不默认发至匿名公开 Release
-        run: bash scripts/snapshot.sh publish
-
       - name: 暂存控制台
         if: always()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
-          # 只在控制台确实没生成时跳过;暂存本身出错则如实失败(不吞错产出空 Artifact)
+          # 仅暂存一次，供下方 Release 归档与 Artifact 复用；控制台未生成时跳过
           if [ -f patient/reality_console/index.html ]; then
             bash scripts/snapshot.sh stage-console "$RUNNER_TEMP/console"
           else
-            echo "[daily] 控制台未生成(采集档未走到生成步),跳过 Artifact"
+            echo "[daily] 控制台未生成(采集档未走到生成步),跳过暂存"
           fi
+
+      - name: 发布快照与病历库到 Release
+        if: always()            # 诊断或修复失败也要把当天的库与病历保住
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: bash scripts/snapshot.sh publish "$RUNNER_TEMP/console"
 
       - name: 上传控制台 Artifact
         if: always()

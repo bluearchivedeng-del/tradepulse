@@ -15,7 +15,6 @@ key 到位后:journal 不删——同一 fixture 上 DeepSeek 的表现与 GLM �
 """
 import json
 from pathlib import Path
-from typing import Callable
 
 from .. import config
 from .provider import new_usage
@@ -28,37 +27,25 @@ class PendingDecision(RuntimeError):
     """journal 缺该决策点——payload 已落盘,等模型填决策。"""
 
 
-def journal_path(case_id: str, base_dir: Path | None = None) -> Path:
-    return (base_dir or JOURNAL_DIR) / f"{case_id}.json"
+def journal_path(case_id: str) -> Path:
+    return JOURNAL_DIR / f"{case_id}.json"
 
 
-def journal_exists(case_id: str, base_dir: Path | None = None) -> bool:
-    return journal_path(case_id, base_dir).exists()
+def journal_exists(case_id: str) -> bool:
+    return journal_path(case_id).exists()
 
 
 class JournalLLM:
     name = "glm5.3-journal"
 
-    def __init__(
-        self,
-        case_id: str,
-        *,
-        journal_dir: Path | None = None,
-        pending_subdir: str = "journal-pending",
-        validator: Callable[[str, dict], str] = validate_decision,
-        case_prefix: str = "",
-    ):
+    def __init__(self, case_id: str):
         self.case_id = case_id
-        self._journal_dir = journal_dir
-        self._pending_subdir = pending_subdir
-        self._validator = validator
-        self._case_prefix = case_prefix
         self.usage = new_usage()   # 回放不耗 token,只计决策数
         self._queues: dict[str, list] = {}   # 列表型条目 = 决策队列(打回循环逐稿弹出)
         self._cached_journal: dict | None = None
 
     def _load_journal(self) -> tuple[Path, dict]:
-        p = journal_path(self.case_id, self._journal_dir)
+        p = journal_path(self.case_id)
         if self._cached_journal is None:
             self._cached_journal = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
         return p, self._cached_journal
@@ -66,11 +53,10 @@ class JournalLLM:
     def decide(self, node: str, payload: dict) -> dict:
         self.usage["calls"] += 1
         p, journal = self._load_journal()
-        tag = f"{self._case_prefix}{self.case_id}"
         if node not in journal:
             pending = self._dump_pending(node, payload)
             raise PendingDecision(
-                f"[{tag}] journal 缺决策点 {node}:payload 已写入 "
+                f"[{self.case_id}] journal 缺决策点 {node}:payload 已写入 "
                 f"{pending};"
                 f"把决策填入 {p} 的 \"{node}\" 键后重跑"
             )
@@ -80,15 +66,15 @@ class JournalLLM:
                 self._queues[node] = list(entry)
             q = self._queues[node]
             if not q:
-                raise ValueError(f"[{tag}] journal 决策队列已空({node})")
+                raise ValueError(f"[{self.case_id}] journal 决策队列已空({node})")
             entry = q.pop(0)
-        err = self._validator(node, entry)
+        err = validate_decision(node, entry)
         if err:
-            raise ValueError(f"[{tag}] journal 决策不合法({node}):{err}")
+            raise ValueError(f"[{self.case_id}] journal 决策不合法({node}):{err}")
         return entry
 
     def _dump_pending(self, node: str, payload: dict) -> Path:
-        d = config.SCRATCH / self._pending_subdir
+        d = config.SCRATCH / "journal-pending"
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"{self.case_id}-{node}.json"
         f.write_text(

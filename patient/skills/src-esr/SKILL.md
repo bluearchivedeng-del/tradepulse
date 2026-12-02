@@ -5,7 +5,7 @@ description: USDA FAS 出口销售采集技能（ESR 周度签约 API），写�
 
 # src-esr：USDA FAS 出口销售（周度签约）
 
-- **上游接口**：`GET https://api.fas.usda.gov/api/esr/exports/commodityCode/{cc}/countryCode/{pc}/marketYear/{my}`（`api.data.gov` 体系，通过 `X-Api-Key` 请求头传参，不拼入 URL）。Key 解析优先级：环境变量 `FAS_API_KEY` → `patient/.env` → `config.json` → 公共 `DEMO_KEY`（限速约 20–30 次/小时，仅适用于小流量增量，全史回填需配置个人免费 Key）。
+- **上游接口**：`GET https://api.fas.usda.gov/api/esr/exports/commodityCode/{cc}/countryCode/{pc}/marketYear/{my}`（`api.data.gov` 体系，通过 `X-Api-Key` 请求头传参，不拼入 URL）。Key 解析优先级：环境变量 `FAS_API_KEY` → 仓库根 `.env` → `config.json` → 公共 `DEMO_KEY`（限速约 20–30 次/小时，仅适用于小流量增量，全史回填需配置个人免费 Key）。
 - **目标表**：`esr_weekly`：周度毛/净签约（负净签约代表洗船/解约）、装船、在手未装与新季预售；`country_code` 5700 为中国、9990 为未知目的地。
 - **更新节奏**：周报于每周四 08:30 ET 发布（当日可得），按营销年（以结束年标注）返回全周记录。
 - **配置键**：`config.json` 中的 `exportsales`。

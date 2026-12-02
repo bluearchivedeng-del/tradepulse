@@ -57,13 +57,12 @@ def test_retired_sync_with_runbook():
 @pytest.mark.skipif(not (config.TP_ROOT / "tp" / "__init__.py").exists(),
                     reason="挂载不在场(独立运行/CI):sync 用例跳过")
 def test_known_modules_sync_with_tp_loader():
-    """挂载在场:registry 现役清单必须与装载器 _SOURCES(剔除非采集件)同步。"""
+    """挂载在场:registry 现役清单必须与装载器 _COLLECTORS 同步。"""
     root = str(config.TP_ROOT)
     if root not in sys.path:
         sys.path.insert(0, root)
     import tp
-    legacy = sorted(set(tp._SOURCES) - {"db", "biffread", "indicators", "charts", "report", "krzh"})
-    assert read_runbook.known_modules() == legacy
+    assert read_runbook.known_modules() == sorted(tp._COLLECTORS)
 
 
 _HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+)")

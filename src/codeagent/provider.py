@@ -52,7 +52,7 @@ class CodeAPILLM:
         )
 
 
-def make_code_llm(_case_id: str = ""):
+def make_code_llm():
     """仅在 TPA_CODE_AGENT=api 且三件套配齐时返回 CodeAPILLM，否则返回 None。"""
     if config.CODE_AGENT != "api":
         return None

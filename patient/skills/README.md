@@ -37,8 +37,8 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console    # �
 | `src-taiwanitem` | `taiwanitem` | 台湾财政部（MOF）Table 6–9 品目及伙伴国（CHN/USA）月度表（`tw_item*`） |
 | `src-vietnam` | `vietnam` | 越南统计总局（NSO）E01/E02/E04–E07 月度进出口与品目表（`partner_monthly` VN、`vn_item_monthly`） |
 | `src-vnfast` | `vnfast` | 越南统计总局越语站 M+6 社会经济月度快报（`vn_fast_monthly` 与 `partner_monthly` 补位） |
-| `kernel` | `db` / `biffread` | SQLite 连接、24 张现役表 `SCHEMA`、幂等写入、新鲜度查询与纯标准库 BIFF8 `.xls` 读取器 |
-| `tp-console` | `reality_console` / `eastasia_section` / `charts` / `ea_charts` / `indicators` / `report` / `krzh` | 贸易现实控制台（九节）静态页面、SVG 图表、韩→中翻译层与 CSV 导出生成 |
+| `kernel` | `db` / `biffread` / `net` / `parse` / `news_verify` | SQLite 数据层（24 张现役表）、纯标准库 HTTP/ODS/BIFF8 解析与 Google News 核验内核 |
+| `tp-console` | `reality_console` / `eastasia_section` / `charts` / `indicators` / `krzh` | 贸易现实控制台（九节）静态页面、统一 SVG 图表、中译词典与 CSV 导出生成 |
 | `tp-collect` | `SKILL.md` / `collectors.md` / `scripts/run_one.py` | 断源排障流程、15 个现役采集器速查表与单源复现脚本 |
 
 ## 通用工程约束

@@ -5,14 +5,12 @@
 """
 import json
 import time
-import urllib.request
 from datetime import date as _date
 
-from . import db
+from . import db, net
 
 MI_URL = ("https://markets.businessinsider.com/Ajax/Chart_GetChartData"
           "?instrumentType=Bond&tkData=1,{valor},16,333&from=19700201&to={to}")
-_HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 
 def run_mi(conn, cfg):
@@ -27,9 +25,7 @@ def run_mi(conn, cfg):
         url = MI_URL.format(valor=valor, to=to)
         try:
             # 短超时且首错即停，受限网络下交由代理补跑
-            req = urllib.request.Request(url, headers=_HEADERS)
-            with urllib.request.urlopen(req, timeout=15) as r:
-                bars = json.loads(r.read())
+            bars = json.loads(net.fetch(url, binary=True, timeout=15, retries=1))
         except Exception as exc:  # noqa: BLE001
             print(f"[ukrbonds-mi] {suffix} 拉取失败(受限网络需代理): "
                   f"{type(exc).__name__}: {exc}")

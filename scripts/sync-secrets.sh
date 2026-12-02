@@ -10,7 +10,7 @@
 #   bash scripts/sync-secrets.sh           同步:逐个写入 Actions 与 Codespaces 仓库级密钥库
 #
 # 仓库缺省取 git remote origin;可用 SYNC_SECRETS_REPO=OWNER/REPO 覆盖。
-# 非密钥配置(TPA_* 等)不在同步范围;采集容器用的 patient/.env 由 scripts/split-env.sh 另行生成。
+# 非密钥配置(TPA_* 等)不在同步范围;collector 容器的 FAS_API_KEY 由 compose.yaml 直接透传。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

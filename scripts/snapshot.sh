@@ -2,8 +2,8 @@
 # GitHub Release 持久层存取脚本（对应 .github/workflows/daily.yml）。
 #   restore [--force]    拉取最新 db-YYYYMMDD.gz → patient/data/backup/ 并解压为生产库，
 #                        并按需恢复 scratch/incidents.db
-#   publish              上传当日 db-YYYYMMDD.gz、incidents.db、casebook.md、
-#                        控制台归档及可选 AI 调用留档至 Release「snapshots」，并滚动清理超龄资产
+#   publish              上传当日 db-YYYYMMDD.gz、incidents.db、casebook.md 与
+#                        控制台归档至 Release「snapshots」，并滚动清理超龄资产
 #   publish-db           仅上传当日 db-YYYYMMDD.gz（用于首次初始化或数据对齐）
 #   stage-console <目录> 将控制台产物暂存至目标目录（排除未引用的 ports_daily.csv）
 # 依赖：gh、gzip、GNU date；鉴权优先使用 GH_TOKEN，缺省回退 gh 登录态。
@@ -17,7 +17,6 @@ DB_FILE="$DB_DIR/trade_pulse.db"
 CONSOLE_DIR="patient/reality_console"
 INCIDENTS_DB="scratch/incidents.db"
 CASEBOOK_MD="scratch/casebook.md"
-LLM_TRACE_DIR="scratch/llm-traces"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-30}"
 CONSOLE_MEMBERS=(index.html charts data)
 # ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
@@ -47,8 +46,8 @@ ensure_release() {
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(滚动)" \
     --notes "tradepulse 自动化运行持久层（由 scripts/snapshot.sh 自动维护）：包含每日数据库快照 \
-db-YYYYMMDD.gz、控制台归档 console-YYYYMMDD.tar.gz、诊断与病历库 incidents.db、可读病历本 \
-casebook.md 及可选模型调用留档 llm-<tag>-YYYYMMDD.md。按日资产自动滚动保留 ${RETENTION_DAYS} 天（同日重跑覆盖）。"
+db-YYYYMMDD.gz、控制台归档 console-YYYYMMDD.tar.gz、诊断与病历库 incidents.db 与可读病历本 \
+casebook.md。按日资产自动滚动保留 ${RETENTION_DAYS} 天（同日重跑覆盖）。"
 }
 
 # 选取 backup/ 内日期最新的 db-YYYYMMDD.gz（严格匹配文件名格式）
@@ -136,7 +135,7 @@ prune() {
     --jq '.[] | "\(.id)\t\(.name)\t\(.created_at)"')"
   [ -n "$list" ] || return 0
   while IFS=$'\t' read -r id name created; do
-    # 只清理带日期的快照/归档/AI 调用记录;incidents.db 等非日期资产不动
+    # 只清理带日期的快照/归档(含历史遗留的 llm-*.md);incidents.db 等非日期资产不动
     if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz|llm-[a-z0-9_-]+-[0-9]{8}\.md)$'; then
       continue
     fi
@@ -145,29 +144,6 @@ prune() {
       echo "[snapshot] 已清理超龄资产 $name(${created%%T*},保留 ${RETENTION_DAYS} 天)"
     fi
   done <<< "$list"
-}
-
-upload_traces() {
-  local tag="${1:-}" pattern files=() f
-  if [ -n "$tag" ]; then
-    pattern="llm-${tag}-*.md"
-  else
-    pattern="llm-*.md"
-  fi
-  if [ -d "$LLM_TRACE_DIR" ]; then
-    while IFS= read -r f; do
-      [ -s "$f" ] && files+=("$f")
-    done < <(find "$LLM_TRACE_DIR" -maxdepth 1 -type f -name "$pattern" | sort)
-  fi
-  if [ "${#files[@]}" -eq 0 ]; then
-    echo "[snapshot] 本轮无 AI 调用记录($LLM_TRACE_DIR/$pattern),跳过上传"
-    return 0
-  fi
-  ensure_release
-  for f in "${files[@]}"; do
-    gh release upload "$RELEASE_TAG" "$f" --clobber
-    echo "[snapshot] 已上传 $(basename "$f") → Release「$RELEASE_TAG」(AI 调用输入输出)"
-  done
 }
 
 publish_db() {
@@ -188,22 +164,24 @@ publish() {
     echo "[snapshot] 已上传 casebook.md(历史病历与修复方案本)"
   fi
   if [ -f "$CONSOLE_DIR/index.html" ]; then
+    local staged="${1:-}"
     TMP_CLEANUP="$(mktemp -d)"
     trap 'rm -rf "$TMP_CLEANUP"' EXIT    # 全局名:EXIT 时函数局部变量已不存在
-    stage_console "$TMP_CLEANUP/console" >/dev/null
-    tar -czf "$TMP_CLEANUP/console-$stamp.tar.gz" -C "$TMP_CLEANUP/console" .
+    if [ -n "$staged" ] && [ -f "$staged/index.html" ]; then
+      tar -czf "$TMP_CLEANUP/console-$stamp.tar.gz" -C "$staged" .
+    else
+      stage_console "$TMP_CLEANUP/console" >/dev/null
+      tar -czf "$TMP_CLEANUP/console-$stamp.tar.gz" -C "$TMP_CLEANUP/console" .
+    fi
     gh release upload "$RELEASE_TAG" "$TMP_CLEANUP/console-$stamp.tar.gz" --clobber
     echo "[snapshot] 已上传 console-$stamp.tar.gz(控制台归档)"
-  fi
-  if [ "${TPA_PUBLISH_LLM_TRACES:-0}" = "1" ]; then
-    upload_traces ""
   fi
   prune
 }
 
 case "${1:-}" in
   restore)          shift; restore "$@" ;;
-  publish)          publish ;;
+  publish)          shift; publish "${1:-}" ;;
   publish-db)       publish_db ;;
   stage-console)    shift; stage_console "${1:-}" ;;
   *)                usage ;;

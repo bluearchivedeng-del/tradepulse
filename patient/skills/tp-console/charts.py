@@ -1,6 +1,7 @@
-"""纯标准库 SVG 图表生成器，输出至 reality_console/charts/*.svg。"""
+"""纯标准库 SVG 图表生成器（控制台 §一–§七 与 §九 东亚板块共用，零第三方依赖）。"""
 import html
 from datetime import date as _date, timedelta as _td
+from pathlib import Path
 
 from . import db
 
@@ -26,57 +27,86 @@ def _fmt(v):
 
 
 def _short_date(d):
-    """格式化右端最新点日期标签：日度省略年份（YYYY-MM-DD → MM-DD），月度保留 YYYY-MM。"""
+    """格式化右端/最新点日期标签：日度省略年份（YYYY-MM-DD → MM-DD），月度保留 YYYY-MM。"""
     return d[5:10] if len(d) > 7 else d
 
 
+def _edge_label(d):
+    """轴左缘日期标签：1 日起只标年-月，其余日度标全日期，月度串原样。"""
+    if len(d) <= 7:
+        return d
+    return d[:7] if d[8:10] == "01" else d[:10]
+
+
+def _dord(d, month_day="01"):
+    """日期串 → ordinal：日度 YYYY-MM-DD；月度 YYYY-MM 补 month_day 日。"""
+    return _date.fromisoformat(
+        d[:10] if len(d) > 7 else f"{d}-{month_day}").toordinal()
+
+
+def _text_w(s, fs=12.5, latin=0.62):
+    """估算标签渲染宽度（CJK 全角 ≈1em，拉丁/数字按比例），用于图例排位与避让。"""
+    return sum(fs * (1.0 if ord(c) > 0x2E80 else latin) for c in s)
+
+
+def _numw(lab, fs=12.5):
+    """数字类轴标签实宽（Helvetica 数字 0.556em、连字符 0.333em），用于缘标签避让。"""
+    return fs * sum(0.556 if c.isdigit() else 0.333 if c == "-" else 0.62
+                    for c in lab)
+
+
 def _ma(values, window):
-    out = []
-    for i in range(len(values)):
-        lo = max(0, i - window + 1)
-        seg = values[lo:i + 1]
-        out.append(sum(seg) / len(seg))
-    return out
+    return [sum(values[max(0, i - window + 1):i + 1])
+            / (i - max(0, i - window + 1) + 1)
+            for i in range(len(values))]
 
 
-def _svg_head(title):
+def _svg_head(title, w=W, h=H, title_fs=13):
     return [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
-        f'viewBox="0 0 {W} {H}" font-family="Helvetica,Arial,sans-serif">',
-        f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
-        f'<text x="{PAD["l"]}" y="17" font-size="13" font-weight="bold" '
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+        f'viewBox="0 0 {w} {h}" font-family="Helvetica,Arial,sans-serif">',
+        f'<rect width="{w}" height="{h}" fill="#ffffff"/>',
+        f'<text x="{PAD["l"]}" y="17" font-size="{title_fs}" font-weight="bold" '
         f'fill="#111">{html.escape(title)}</text>',
     ]
 
 
-def _y_grid(ylo, yhi, Y):
+def _y_grid(ylo, yhi, Y, *, w=W, r_pad=PAD["r"], fs=10):
     out = []
     for i in range(4):
         yv = ylo + (yhi - ylo) * i / 3
         gy = Y(yv)
         out.append(f'<line x1="{PAD["l"]}" y1="{gy:.1f}" '
-                   f'x2="{W - PAD["r"]}" y2="{gy:.1f}" '
+                   f'x2="{w - r_pad}" y2="{gy:.1f}" '
                    f'stroke="#e5e7eb" stroke-width="1"/>')
-        out.append(f'<text x="{W - PAD["r"] + 6}" y="{gy + 4:.1f}" '
-                   f'font-size="10" fill="#6b7280">{_fmt(yv)}</text>')
+        out.append(f'<text x="{w - r_pad + 6}" y="{gy + 4:.1f}" '
+                   f'font-size="{fs}" fill="#6b7280">{_fmt(yv)}</text>')
     return out
 
 
-def _x_endpoints(x0, x1, first_date, last_date, X):
-    out = []
-    for xv, lab in [(x0, first_date[:10]), (x1, _short_date(last_date))]:
-        anchor = "start" if xv == x0 else "end"
-        out.append(f'<text x="{X(xv):.1f}" y="{H - 6}" font-size="10" '
-                   f'fill="#6b7280" text-anchor="{anchor}">{lab}</text>')
-    return out
+def _x_endpoints(x0, x1, first_lab, last_lab, X, *, h=H, fs=10):
+    return [
+        f'<text x="{X(xv):.1f}" y="{h - 6}" font-size="{fs}" '
+        f'fill="#6b7280" text-anchor="{anchor}">{lab}</text>'
+        for xv, lab, anchor in ((x0, first_lab, "start"), (x1, last_lab, "end"))
+    ]
 
 
-def _x_ticks(x0, x1, top_y, X, allow_years=True):
-    lo_px, hi_px = PAD["l"] + 40, W - PAD["r"] - 40
+def _x_ticks(x0, x1, top_y, X, *, w=W, h=H, r_pad=PAD["r"], fs=10,
+             allow_years=True, edge_l=None, edge_r=None):
+    """时间轴刻度：跨度长按 1/2/5/10/20 年自适应抽稀，短区间标月份。"""
+    span_days = max(1, x1 - x0)
+    plot_w = w - PAD["l"] - r_pad
+    lo_b = (PAD["l"] + 40) if edge_l is None else edge_l
+    hi_b = (w - r_pad - 40) if edge_r is None else edge_r
     ticks = []
-    if allow_years and (x1 - x0) >= 450:
+    if allow_years and span_days / 30.4 > plot_w / 40:
         y0, y1 = _date.fromordinal(x0).year, _date.fromordinal(x1).year
+        step = next((s for s in (1, 2, 5, 10, 20)
+                     if plot_w * 365.25 * s / span_days >= 44), 20)
         for yr in range(y0, y1 + 1):
+            if yr % step:
+                continue
             xo = _date(yr, 1, 1).toordinal()
             if x0 < xo < x1:
                 ticks.append((xo, str(yr)))
@@ -85,7 +115,7 @@ def _x_ticks(x0, x1, top_y, X, allow_years=True):
         while cur.toordinal() < x1:
             xo = cur.toordinal()
             if xo > x0:
-                lab = (f"{cur.year}-%02d" % cur.month if cur.month == 1
+                lab = (f"{cur.year}-{cur.month:02d}" if cur.month == 1
                        else f"{cur.month:02d}")
                 ticks.append((xo, lab))
             cur = _date(cur.year + (cur.month == 12),
@@ -93,30 +123,60 @@ def _x_ticks(x0, x1, top_y, X, allow_years=True):
     out = []
     for xo, lab in ticks:
         px = X(xo)
-        if not lo_px < px < hi_px:
+        half = _numw(lab, fs) / 2 if edge_l is not None else 0.0
+        if px - half < lo_b or px + half > hi_b:
             continue
         out.append(f'<line x1="{px:.1f}" y1="{top_y}" '
-                   f'x2="{px:.1f}" y2="{H - PAD["b"]}" '
+                   f'x2="{px:.1f}" y2="{h - PAD["b"]}" '
                    f'stroke="#f3f4f6" stroke-width="1"/>')
-        out.append(f'<text x="{px:.1f}" y="{H - 6}" font-size="10" '
+        out.append(f'<text x="{px:.1f}" y="{h - 6}" font-size="{fs}" '
                    f'fill="#9ca3af" text-anchor="middle">{lab}</text>')
     return out
 
 
 def _write_svg(parts, out_path):
     parts.append("</svg>")
+    out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(parts), encoding="utf-8")
     return out_path
 
 
+def _tick_slots(h):
+    """右轴四个刻度值的纵向占位区间，用于末端期次标注纵向避让。"""
+    return [(PAD["t"] + (h - PAD["t"] - PAD["b"]) * i / 3 - 7.5,
+             PAD["t"] + (h - PAD["t"] - PAD["b"]) * i / 3 + 8.5)
+            for i in range(4)]
+
+
+def _dodge(b, occ, up, dn, top, bot):
+    """标注纵向避让：基准线 b 的标签盒 [b-up, b+dn] 与占位区间相交时单向推出。"""
+    def hits(c):
+        return [o for o in occ if o[0] < c + dn and c - up < o[1]]
+
+    h_ = hits(b)
+    if not h_:
+        return b
+    down = max(o[1] for o in h_) + up + 0.01
+    above = min(o[0] for o in h_) - dn - 0.01
+    if above - up >= top and (down + dn > bot or abs(above - b) <= abs(down - b)):
+        b, go_up = above, True
+    else:
+        b, go_up = down, False
+    while True:
+        h_ = hits(b)
+        if not h_:
+            return b
+        b = (min(o[0] for o in h_) - dn - 0.01 if go_up
+             else max(o[1] for o in h_) + up + 0.01)
+
+
 def line_chart(series, title, out_path, ma_window=7, unit=""):
-    """series: [(date_str, value)] 任意顺序;生成折线+均线 SVG。"""
+    """series: [(date_str, value)] 任意顺序；生成折线 + 均线 SVG。"""
     pts = sorted((d, v) for d, v in series if v is not None)
     if len(pts) < 2:
         return None
-    xs = [_date.fromisoformat(d[:10] if len(d) > 7 else f"{d}-01").toordinal()
-          for d, _ in pts]
+    xs = [_dord(d, "01") for d, _ in pts]
     ys = [v for _, v in pts]
     ma = _ma(ys, ma_window)
 
@@ -140,50 +200,36 @@ def line_chart(series, title, out_path, ma_window=7, unit=""):
 
     parts = _svg_head(title)
     parts.extend(_y_grid(ylo, yhi, Y))
-    # x 轴首末日期:左端带完整日期(年份锚点),右端去年份
-    parts.extend(_x_endpoints(x0, x1, pts[0][0], pts[-1][0], X))
-    # 中间时间刻度:长区间标年份,短区间(<450 天)标月份
+    parts.extend(_x_endpoints(x0, x1, pts[0][0][:10], _short_date(pts[-1][0]), X))
     parts.extend(_x_ticks(x0, x1, PAD["t"], X, allow_years=True))
-    # 主线 + 均线
-    parts.append(f'<polyline points="{path}" fill="none" stroke="#93c5fd" '
-                 f'stroke-width="1"/>')
-    parts.append(f'<polyline points="{ma_path}" fill="none" stroke="#2563eb" '
-                 f'stroke-width="1.6"/>')
-    # 最新点标注
+    parts.append(f'<polyline points="{path}" fill="none" stroke="#93c5fd" stroke-width="1"/>')
+    parts.append(f'<polyline points="{ma_path}" fill="none" stroke="#2563eb" stroke-width="1.6"/>')
     lx, ly = X(xs[-1]), Y(ys[-1])
     parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="3" fill="#dc2626"/>')
     parts.append(f'<text x="{lx + 6:.1f}" y="{ly - 6:.1f}" font-size="11" '
                  f'fill="#dc2626" font-weight="bold">'
-                 f'{_fmt(ys[-1])}{html.escape(unit)} ({_short_date(pts[-1][0])})'
-                 f'</text>')
+                 f'{_fmt(ys[-1])}{html.escape(unit)} ({_short_date(pts[-1][0])})</text>')
     return _write_svg(parts, out_path)
 
 
-def _text_w(s, fs):
-    """粗略文本宽度(CJK≈1em,其余≈0.55em)——仅用于行内图例排位,不苛求精确。"""
-    return sum(fs * (1.0 if ord(c) > 0x2E80 else 0.55) for c in s)
-
-
-def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
-    """双序列对比折线图（主标题与源注/图例分行排布，dots 控制是否绘制逐点圆点）。"""
-    pa = [(d, _date.fromisoformat(d[:10]).toordinal(), v)
+def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
+    """双序列对比折线图（主标题与源注/图例分行排布）。"""
+    pa = [(d, _dord(d, "01"), v)
           for d, v in sorted((d, v) for d, v in sa if v is not None)]
-    pb = [(d, _date.fromisoformat(d[:10]).toordinal(), v)
+    pb = [(d, _dord(d, "01"), v)
           for d, v in sorted((d, v) for d, v in sb if v is not None)]
     if len(pa) < 2 or len(pb) < 2:
         return None
     all_pts = pa + pb
-    x0 = min(x for _, x, _ in all_pts)
-    x1 = max(x for _, x, _ in all_pts)
+    x0, x1 = min(x for _, x, _ in all_pts), max(x for _, x, _ in all_pts)
     if x1 == x0:
         x1 = x0 + 1
-    ylo = min(v for _, _, v in all_pts)
-    yhi = max(v for _, _, v in all_pts)
+    ylo, yhi = min(v for _, _, v in all_pts), max(v for _, _, v in all_pts)
     if yhi == ylo:
         yhi = ylo + 1
     pad = (yhi - ylo) * 0.06
     ylo, yhi = ylo - pad, yhi + pad
-    t0 = 46  # 顶部留白=两行头部(主标题 17 + 源注/图例 32),绘图区自 t0 起
+    t0 = 46
 
     def X(x):
         return PAD["l"] + (x - x0) / (x1 - x0) * (W - PAD["l"] - PAD["r"])
@@ -195,35 +241,23 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
     parts = _svg_head(title)
     parts.append(f'<text x="{PAD["l"]}" y="32" font-size="10" fill="#6b7280">'
                  f'{html.escape(note)}</text>')
-    # 图例:源注同一行、其右侧依次排开(与主标题分行,避免重叠)
-    xcur = PAD["l"] + _text_w(note, 10) + 22
+    xcur = PAD["l"] + _text_w(note, 10, 0.55) + 22
     for lab, col in zip(labels, cols):
         parts.append(f'<circle cx="{xcur:.0f}" cy="28.5" r="4" fill="{col}"/>'
                      f'<text x="{xcur + 8:.0f}" y="32" font-size="11" '
                      f'fill="#374151">{html.escape(lab)}</text>')
-        xcur += 8 + _text_w(lab, 11) + 24
+        xcur += 8 + _text_w(lab, 11, 0.55) + 24
     parts.extend(_y_grid(ylo, yhi, Y))
-    # x 轴首末日期(左端带年份锚点)
     first_d = min(pa[0][0], pb[0][0])
     last_d = max(pa[-1][0], pb[-1][0])
-    parts.extend(_x_endpoints(x0, x1, first_d, last_d, X))
-    # 月刻度
+    parts.extend(_x_endpoints(x0, x1, first_d[:10], _short_date(last_d), X))
     parts.extend(_x_ticks(x0, x1, t0, X, allow_years=False))
-    # 双线 + 逐点圆点(周频节奏可见;日频 dots=False)
     for pts, col in ((pa, cols[0]), (pb, cols[1])):
         path = " ".join(f"{X(xo):.1f},{Y(v):.1f}" for _, xo, v in pts)
-        parts.append(f'<polyline points="{path}" fill="none" stroke="{col}" '
-                     f'stroke-width="1.6"/>')
-        if dots:
-            for _, xo, v in pts:
-                parts.append(f'<circle cx="{X(xo):.1f}" '
-                             f'cy="{Y(v):.1f}" r="2.2" fill="{col}"/>')
-    # 最新点标注(两标签过近时下移避让)
-    marks = []
-    for pts, col in ((pa, cols[0]), (pb, cols[1])):
-        d, xo, v = pts[-1]
-        marks.append([X(xo), Y(v), col,
-                      f"{v:.1f}{html.escape(unit)} ({_short_date(d)})"])
+        parts.append(f'<polyline points="{path}" fill="none" stroke="{col}" stroke-width="1.6"/>')
+    marks = [[X(pts[-1][1]), Y(pts[-1][2]), col,
+              f"{pts[-1][2]:.1f}{html.escape(unit)} ({_short_date(pts[-1][0])})"]
+             for pts, col in ((pa, cols[0]), (pb, cols[1]))]
     if abs(marks[0][1] - marks[1][1]) < 13:
         marks[1 if marks[0][1] < marks[1][1] else 0][1] += 15
     for mx_, my_, col, txt in marks:
@@ -233,33 +267,109 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit="", dots=True):
     return _write_svg(parts, out_path)
 
 
-def _query(conn, sql, params=()):
-    return [(r[0], r[1]) for r in conn.execute(sql, params).fetchall()]
+def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
+                       shade=None, legend=True, color=None):
+    """多序列时间比例折线图（§九 东亚板块暂/确双线、月度单线通用）。"""
+    allp = [(d, v) for s in series_map.values() for d, v in s if v is not None]
+    if len(allp) < 4:
+        return None
+    r_pad = PAD["r"] if w >= 700 else 56
+    xs = [_dord(d, "15") for d, _ in allp]
+    ys = [v for _, v in allp]
+    x0, x1 = min(xs), max(xs)
+    if x1 == x0:
+        x1 = x0 + 1
+    ylo, yhi = min(ys), max(ys)
+    if yhi == ylo:
+        yhi = ylo + 1
+    pad = (yhi - ylo) * 0.06
+    ylo, yhi = ylo - pad, yhi + pad
+
+    def X(x):
+        return PAD["l"] + (x - x0) / (x1 - x0) * (w - PAD["l"] - r_pad)
+
+    def Y(y):
+        return PAD["t"] + (yhi - y) / (yhi - ylo) * (h - PAD["t"] - PAD["b"])
+
+    parts = _svg_head(title, w=w, h=h, title_fs=14)
+    parts.extend(_y_grid(ylo, yhi, Y, w=w, r_pad=r_pad, fs=12.5))
+    lab0 = _edge_label(min(allp, key=lambda p: p[0])[0])
+    lab1 = _short_date(max(allp, key=lambda p: p[0])[0])
+    parts.extend(_x_endpoints(x0, x1, lab0, lab1, X, h=h, fs=12.5))
+    parts.extend(_x_ticks(
+        x0, x1, PAD["t"], X, w=w, h=h, r_pad=r_pad, fs=12.5,
+        edge_l=X(x0) + _numw(lab0) + 6, edge_r=X(x1) - _numw(lab1) - 6))
+    if shade:
+        sf, st, sl = shade
+        xa, xb = X(_dord(sf, "15")), X(_dord(st, "15"))
+        if xb > xa:
+            parts.append(f'<rect x="{xa:.1f}" y="24" width="{xb - xa:.1f}"'
+                         f' height="{h - 34}" fill="rgba(37,99,235,0.07)"/>')
+            parts.append(f'<line x1="{xa:.1f}" y1="24" x2="{xa:.1f}"'
+                         f' y2="{h - 10}" stroke="#93c5fd"'
+                         ' stroke-width="1" stroke-dasharray="4,3"/>')
+            if sl:
+                parts.append(f'<text x="{xa - 4:.1f}" y="36"'
+                             ' font-size="11.5" fill="#2563eb" text-anchor="end">'
+                             f'{html.escape(sl)}</text>')
+    pal = ("#93c5fd", "#2563eb", "#1e3a8a", "#f59e0b", "#10b981")
+    lx = PAD["l"] + 4
+    ends = []
+    for i, (label, s) in enumerate(series_map.items()):
+        pts = sorted((d, v) for d, v in s if v is not None)
+        if not pts:
+            continue
+        c = color or pal[i % len(pal)]
+        path = " ".join(f"{X(_dord(d, '15')):.1f},{Y(v):.1f}" for d, v in pts)
+        parts.append(f'<polyline points="{path}" fill="none" stroke="{c}" stroke-width="1.3"/>')
+        parts.append(f'<circle cx="{X(_dord(pts[-1][0], "15")):.1f}"'
+                     f' cy="{Y(pts[-1][1]):.1f}" r="2.6" fill="{c}"/>')
+        ends.append((Y(pts[-1][1]), X(_dord(pts[-1][0], "15")), pts[-1][0][:7], c))
+        if legend:
+            parts.append(f'<rect x="{lx}" y="24" width="12" height="5" fill="{c}"/>')
+            parts.append(f'<text x="{lx + 16}" y="33" font-size="12.5" '
+                         f'fill="#374151">{html.escape(label)}</text>')
+            lx += 16 + _text_w(label) + 16
+    ends.sort(key=lambda e: e[0])
+    occ, py = _tick_slots(h), None
+    for ey, ex, txt, c in ends:
+        if py is not None and ey < py + 12:
+            ey = py + 12
+        py = ey
+        by = ey + 4
+        if ex + _text_w(txt, 11.5) > w - r_pad:
+            by = _dodge(by, occ, 10, 2.5, PAD["t"] + 4, h - PAD["b"] - 2.5)
+            occ.append((by - 10, by + 2.5))
+        parts.append(f'<text x="{ex + 6:.1f}" y="{by:.1f}" '
+                     f'font-size="11.5" font-weight="600" fill="{c}">{txt}</text>')
+    return _write_svg(parts, out_path)
 
 
-def generate(conn, cfg):
+def generate(conn, charts_dir=None):
     """生成控制台 §七 乌主权债日频双线图（ukr_bond_full.svg / ukr_bond_6m.svg）。"""
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(charts_dir) if charts_dir is not None else CHARTS_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
     mx = conn.execute("SELECT MAX(date) FROM bond_daily").fetchone()
     if not (mx and mx[0]):
         return None
-    latest = _date.fromisoformat(mx[0][:10])
-    cut = (latest - _td(days=183)).isoformat()
+    cut = (_date.fromisoformat(mx[0][:10]) - _td(days=183)).isoformat()
     labels = ("2029 动量闸", "2035 长端弹性")
-    duo_d = {sid: _query(conn, "SELECT date, price FROM bond_daily "
-                               "WHERE series_id=? AND price IS NOT NULL "
-                               "ORDER BY date", (sid,))
-             for sid in ("UKRBOND_2029D", "UKRBOND_2035D")}
-    if not any(pts for pts in duo_d.values()):
+    duo = {
+        sid: [(r[0], r[1]) for r in conn.execute(
+            "SELECT date, price FROM bond_daily "
+            "WHERE series_id=? AND price IS NOT NULL ORDER BY date", (sid,))]
+        for sid in ("UKRBOND_2029D", "UKRBOND_2035D")
+    }
+    if not any(duo.values()):
         return None
-    note_d = "交易所日收盘"
+    note = "交易所日收盘"
     out = dual_line_chart(
-        duo_d["UKRBOND_2029D"], duo_d["UKRBOND_2035D"], labels,
+        duo["UKRBOND_2029D"], duo["UKRBOND_2035D"], labels,
         "乌主权债·日频全史:2029 vs 2035(美分/美元面值)",
-        note_d, CHARTS_DIR / "ukr_bond_full.svg", unit="¢", dots=False)
+        note, out_dir / "ukr_bond_full.svg", unit="¢")
     dual_line_chart(
-        [p for p in duo_d["UKRBOND_2029D"] if p[0] >= cut],
-        [p for p in duo_d["UKRBOND_2035D"] if p[0] >= cut], labels,
+        [p for p in duo["UKRBOND_2029D"] if p[0] >= cut],
+        [p for p in duo["UKRBOND_2035D"] if p[0] >= cut], labels,
         "乌主权债·日频近6月:2029 vs 2035(美分/美元面值)",
-        note_d, CHARTS_DIR / "ukr_bond_6m.svg", unit="¢", dots=False)
+        note, out_dir / "ukr_bond_6m.svg", unit="¢")
     return out

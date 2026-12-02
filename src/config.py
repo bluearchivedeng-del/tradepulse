@@ -63,8 +63,6 @@ def _resolve_tp_root() -> Path:
 
 TP_ROOT = _resolve_tp_root()
 SCRATCH = Path(_clean_env("TPA_SCRATCH", str(PROJECT_ROOT / "scratch")))
-REPORTS = SCRATCH / "reports"
-_DEFAULT_REPORTS = REPORTS   # 导入期快照:reports_dir() 据此判断 REPORTS 是否被显式改写
 
 API_KEY = _raw_env("DEEPSEEK_API_KEY", "")
 BASE_URL = _raw_env("TPA_BASE_URL", "https://api.deepseek.com")
@@ -169,9 +167,8 @@ def ready_patch_manifest() -> Path:
 
 
 def reports_dir() -> Path:
-    """动态解析报告目录:单测 monkeypatch SCRATCH 时无需同步 patch REPORTS 亦不串目录;
-    REPORTS 被显式改写时以其为准。"""
-    return SCRATCH / "reports" if REPORTS == _DEFAULT_REPORTS else REPORTS
+    """动态解析报告目录:随 SCRATCH 动态解析,便于单测隔离。"""
+    return SCRATCH / "reports"
 
 
 def llm_traces_dir() -> Path:
@@ -218,6 +215,18 @@ def sandboxed() -> bool:
 def mode() -> str:
     """deepseek(真实模型) | mock(规则剧本,开发/评测基线)。"""
     return "deepseek" if API_KEY else "mock"
+
+
+def safe_slug(raw: str, default: str = "item") -> str:
+    """将任意标识清洗为安全文件名片段（仅保留字母数字与 -_）。"""
+    cleaned = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(raw or ""))
+    return cleaned or default
+
+
+def md_fence(text: str) -> str:
+    """选用比正文最长连续反引号多 1 个的围栏，防源码/Markdown 破坏代码块。"""
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text or "")), default=0)
+    return "`" * max(3, longest + 1)
 
 
 def mtime_of(path: Path) -> float:

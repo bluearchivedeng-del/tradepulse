@@ -25,11 +25,11 @@ _COLS = ["commodity_code", "country_code", "week_end", "market_year",
 
 
 def _resolve_key(cfg_key):
-    """按环境变量 FAS_API_KEY → .env FAS_API_KEY → config api_key → DEMO_KEY 顺序解析 API Key。"""
+    """按环境变量 FAS_API_KEY → 仓根 .env → config api_key → DEMO_KEY 顺序解析 API Key。"""
     env_k = (os.environ.get("FAS_API_KEY") or "").strip()
     if env_k:
         return env_k, "环境变量个人 key"
-    env = db.REPO_ROOT / ".env"
+    env = db.REPO_ROOT.parent / ".env"
     if env.exists():
         try:
             for line in env.read_text(encoding="utf-8").splitlines():

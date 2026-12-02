@@ -10,13 +10,13 @@
 
 ```text
 patient/
-├── main.py                  # 采集 CLI（backfill / collect / status），按源主机分组并行采集
+├── main.py                  # 采集 CLI（backfill / collect / run / backup / status），按源主机分组并行采集
 ├── tp/__init__.py           # 懒加载装载器（skills/ 内代码映射为 tp.<装载名>）
 ├── config.json              # 监控海峡、中国港口、品种、国别、WASDE 日历、哨兵规则与东亚快源配置
 ├── skills/
 │   ├── src-*/               # 15 个数据源技能（SKILL.md + collector.py）：粮食/海运 8 个 + 东亚外贸快源 7 个
-│   ├── kernel/              # db.py：SQLite 连接、24 张现役表 SCHEMA、幂等写入与新鲜度查询；biffread.py：BIFF8 读取器
-│   ├── tp-console/          # 控制台生成器（reality_console / eastasia_section / charts / ea_charts / indicators / report / krzh）
+│   ├── kernel/              # db / biffread / net / parse / news_verify：数据层、HTTP/ODS/BIFF8 解析与 RSS 核验公共内核
+│   ├── tp-console/          # 控制台生成器（reality_console / eastasia_section / charts / indicators / krzh）
 │   └── tp-collect/          # 断源排障指南、采集器速查表与单源复现脚本
 ├── tools/daily.sh           # 每日采集、可选代理补跑、控制台生成与库快照编排
 ├── data/                    # 运行时 SQLite 库、每日快照与日志（不入库）
@@ -39,7 +39,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 
 ## 二、分析框架与公共口径
 
-### 三层观测方法论
+### 四层观测方法论
 
 | 层次 | 核心问题 | 对应模块 |
 |---|---|---|

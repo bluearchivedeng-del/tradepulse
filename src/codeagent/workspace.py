@@ -24,7 +24,7 @@ def materialize(tag: str) -> Path:
     config.ensure_dirs()
     _prune_workspaces()
     uid = uuid.uuid4().hex[:6]
-    safe_tag = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(tag)) or "ws"
+    safe_tag = config.safe_slug(tag, "ws")
     ws = config.SCRATCH / f"ws-{safe_tag}-{time.strftime('%Y%m%d-%H%M%S')}-{uid}"
     ws.mkdir(parents=True, exist_ok=True)
     shutil.copytree(config.TP_ROOT / "skills", ws / "skills",

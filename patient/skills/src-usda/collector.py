@@ -9,6 +9,7 @@
 """
 
 import csv
+import email.utils
 import json
 import re
 import time
@@ -16,11 +17,11 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from . import db
+from . import db, net
 
 URL = "https://apps.fas.usda.gov/PSDOnlineApi/api/query/RunQuery"
 _HEADERS = {
-    "User-Agent": "trade-pulse/0.1 (personal research)",
+    "User-Agent": net.TP_UA,
     "Content-Type": "application/json",
 }
 _YEAR_KEY = re.compile(r"^(\d{4})/(\d{4})$")
@@ -55,21 +56,10 @@ def _payload(commodity_code, attr_ids, country_codes, years):
 
 
 def fetch_psd(commodity_code, attr_ids, country_codes, years, retries=3):
-    last_err = None
-    for attempt in range(1, retries + 1):
-        try:
-            req = urllib.request.Request(
-                URL, data=json.dumps(_payload(
-                    commodity_code, attr_ids, country_codes, years)
-                ).encode("utf-8"), headers=_HEADERS, method="POST")
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-            return payload.get("queryResult") or []
-        except Exception as e:  # noqa: BLE001
-            last_err = e
-        if attempt < retries:
-            time.sleep(attempt * 3)
-    raise last_err
+    body = json.dumps(_payload(commodity_code, attr_ids, country_codes, years)).encode("utf-8")
+    raw = net.fetch(URL, data=body, method="POST", headers=_HEADERS,
+                    timeout=120, retries=retries, backoff=3)
+    return json.loads(raw).get("queryResult") or []
 
 
 def _parse_rows(commodity, rows):
@@ -99,7 +89,6 @@ CIRC_URL = "https://apps.fas.usda.gov/psdonline/circulars/{}.pdf"
 
 
 def collect_circulars(conn, cfg):
-    import email.utils
     series = cfg.get("circulars") or ["grain", "oilseeds", "sugar"]
     n_new = 0
     for s in series:
@@ -128,25 +117,6 @@ def collect_circulars(conn, cfg):
         except Exception as e:  # noqa: BLE001 单系列隔离,不拖 PSD 腿
             print(f"[usda] circular {s} 采集失败:{e}")
     return n_new
-
-_STATE_FILE = db.REPO_ROOT / "data" / ".psd_fetch_state"
-
-
-def _last_fetch(conn=None):
-    try:
-        return _STATE_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        pass
-    if conn is not None:
-        try:
-            latest = conn.execute(
-                "SELECT MAX(snapshot_date) FROM psd_vintage"
-            ).fetchone()[0]
-            if latest:
-                return f"快照 {latest}"
-        except Exception:  # noqa: BLE001
-            pass
-    return "从未"
 
 
 def _backup_csvs(conn):
@@ -195,7 +165,7 @@ def _monthly_snapshot(conn):
 
 
 def _is_live_db(conn):
-    """判断连接是否指向生产库（快照复现/只读挂载下禁止写入生产 data/ 状态与 CSV）。"""
+    """判断连接是否指向生产库（快照复现/只读挂载下禁止写入生产 data/ CSV）。"""
     try:
         rows = conn.execute("PRAGMA database_list").fetchall()
         main_file = next((r[2] for r in rows if r[1] == "main"), "")
@@ -207,8 +177,8 @@ def _is_live_db(conn):
 
 
 def run(conn, cfg):
-    print(f"[usda] 上次拉取:{_last_fetch(conn)};本次拉取(每次运行都请求,"
-          "幂等覆盖)")
+    latest_snap = conn.execute("SELECT MAX(snapshot_date) FROM psd_vintage").fetchone()[0]
+    print(f"[usda] 上次快照:{latest_snap or '从未'};本次拉取(每次运行都请求,幂等覆盖)")
     start_year = cfg.get("psd_start_year", 2015)
     years = list(range(start_year, datetime.now().year + 2))
     countries = cfg.get("psd_countries", ["R00"])
@@ -233,11 +203,8 @@ def run(conn, cfg):
         _monthly_snapshot(conn)
         if _is_live_db(conn):
             try:
-                _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-                _STATE_FILE.write_text(datetime.now().strftime("%Y-%m-%d %H:%M"),
-                                       encoding="utf-8")
                 _backup_csvs(conn)
             except OSError as exc:
-                print(f"[usda] 状态/CSV 旁路备份跳过(目录不可写): {exc}")
+                print(f"[usda] CSV 旁路备份跳过(目录不可写): {exc}")
     collect_circulars(conn, cfg)
     return results

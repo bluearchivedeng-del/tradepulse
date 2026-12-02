@@ -44,7 +44,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 | 模型接入层 | 极窄抽象接口（`httpx` 直连任意 OpenAI 兼容 API），支持结构化 JSON 校验自愈重试与脱敏调用留档；未配置 API Key 时自动回退确定性规则引擎 |
 | 上下文工程 | 诊断阶段按需注入最小片段（速查行 + 模块 docstring + 历史病历）；改码阶段注入对应源 `SKILL.md` 业务约束，采用 XML 分节渲染与防闭合标签注入转义 |
 | 技能化采集目标 | `patient/skills/` 自包含结构，每个数据源由 `SKILL.md` 业务规格与 `collector.py` 组成，通过 `tp/` 懒加载器统一接入 |
-| 安全隔离模型 | 五层防御：Docker 最小权限容器 → `./patient` 与 `./src` 只读挂载（`collector` 仅读采样子集 `patient/.env`，`agent` 读根目录 `.env` 但通过最小白名单子进程环境变量彻底剥离全部密钥） → 日志/LLM 留档纵深脱敏 + AST 静态安全审计 → 数据快照库与工作区覆盖层 → 白名单工具 + 代码级红线否决 + PR 人工审合 |
+| 安全隔离模型 | 五层防御：Docker 最小权限容器 → `./patient` 与 `./src` 只读挂载（`collector` 仅由 `compose.yaml` 透传 `FAS_API_KEY` 与代理，`agent` 读根目录 `.env` 但通过最小白名单子进程环境变量彻底剥离全部密钥） → 日志/LLM 留档纵深脱敏 + AST 静态安全审计 → 数据快照库与工作区覆盖层 → 白名单工具 + 代码级红线否决 + PR 人工审合 |
 | 运行与持久化 | Docker Compose 统一编排；支持 GitHub Actions 无服务器每日运行，通过滚动 Release `snapshots` 持久化数据库快照、病历库与控制台归档 |
 
 ## 目录结构
@@ -64,7 +64,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 │   ├── tools/daily.sh  # 每日采集与控制台生成编排脚本
 │   ├── config.json     # 监控海峡、港口、品种、国别与哨兵规则配置
 │   └── docs/           # 控制台口径说明与上游接口参考手册
-├── scripts/            # Release 快照（snapshot.sh）、密钥拆分（split-env.sh）与远端同步（sync-secrets.sh）
+├── scripts/            # Release 快照（snapshot.sh）与远端密钥同步（sync-secrets.sh）
 ├── .github/workflows/  # CI 校验（ci.yml）与每日采集自愈流水线（daily.yml）
 ├── compose.yaml        # agent（只读沙箱）与 collector（采集）服务编排
 └── Makefile            # 常用运行入口封装
@@ -83,22 +83,20 @@ cp .env.example .env
 按需编辑 `.env`——它是全部密钥与运行配置的唯一真源：
 
 - **诊断模型**：`DEEPSEEK_API_KEY`（任意 OpenAI 兼容模型 Key；留空则以确定性规则模式运行）、`TPA_BASE_URL`、`TPA_MODEL`；如需开启自动改码，配置 `TPA_CODE_AGENT=api` 与 `TPA_CODE_API_KEY`；受限网络环境可配置 `TPA_PROXY`。
-- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）。东亚 7 个现役公开数据源均免 API Key。
-
-采集容器读的 `patient/.env` 是**生成物**：`scripts/split-env.sh` 从根目录 `.env` 挑出采集密钥生成它（`make daily` 会自动先执行；也可手动 `make env-split`），不要手工编辑。若根目录 `.env` 缺了 `patient/.env` 里已有的键，脚本会拒绝覆盖，避免误清空。
+- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）。东亚 7 个现役公开数据源均免 API Key。`compose.yaml` 仅向 `collector` 容器显式透传 `FAS_API_KEY` 与代理（`TPA_DAILY_PROXY` 默认复用 `TPA_PROXY`），模型密钥不会进入采集容器。
 
 常用命令：
 
 ```bash
 make build          # 构建容器镜像
 make check          # 环境自检（挂载、数据库、权限、代理、模型模式）
-make daily          # 执行每日采集、生成 HTML 控制台与本地库备份（先按根目录 .env 刷新 patient/.env）
-make env-split      # 仅重新生成 patient/.env（改完根目录 .env 的采集密钥后可手动执行）
+make daily          # 执行每日采集、生成 HTML 控制台与本地库备份
 make agent-day      # 执行故障扫描、哨兵巡检、批诊断与病历沉淀（AUTO_REPAIR=1 开启强 Bug 直修）
 make watchdog       # 单独运行表级新鲜度与采集链哨兵检查
 make casebook       # 查看结构化历史病历并导出 scratch/casebook.md
 make secrets-check  # 只读对照根目录 .env 的密钥与 GitHub 两处密钥库（仅名称）
 make secrets-sync   # 密钥轮换：把根目录 .env 的密钥一键同步到 GitHub 两处密钥库
+make help           # 查看全部可用目标
 ```
 
 控制台生成于 `patient/reality_console/index.html`，预览时请**仅伺服产物子目录**（切勿伺服项目根目录，以免暴露 `.env`）：
@@ -127,7 +125,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 在 Codespace 内运行同一套 `make` 命令时，compose 栈照旧（`.devcontainer/` 以 docker-in-docker 补齐 Docker，容器用户 uid 1000 与 compose 一致）。两点与本地不同：
 
 - **密钥库相互独立**：Codespaces 使用的密钥配置在仓库 **Settings → Secrets and variables → Codespaces**，与 Actions 密钥库不共享，需按同样的三个名称再配一遍（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`）。
-- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把上述密钥统一同步进根目录 `.env`，再用 `scripts/split-env.sh` 生成 `patient/.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
+- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把上述密钥统一同步进根目录 `.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
 
 ### 4. 密钥轮换（以根目录 `.env` 为唯一真源）
 
@@ -138,7 +136,7 @@ GitHub 的 Secret 只写不读，Actions 与 Codespaces 两处密钥库又相互
 # 2) 只改根目录 .env（DEEPSEEK_API_KEY / TPA_CODE_API_KEY / FAS_API_KEY）
 make secrets-check   # 可选：只读对照 .env 与 GitHub 两处密钥库（仅名称）
 make secrets-sync    # 逐个写入 Actions 与 Codespaces 仓库级密钥库；全程不打印密钥值
-# 3) 本地 patient/.env 会在下次 make daily 时自动刷新；已有 Codespace 重启一次；Actions 自下一次运行起使用新值
+# 3) 本地修改即时生效；已有 Codespace 重启一次；Actions 自下一次运行起使用新值
 ```
 
 `make secrets-sync` 需要 `gh` 已登录且对仓库有管理密钥的权限；仓库缺省取 `git remote origin`，可用 `SYNC_SECRETS_REPO=OWNER/REPO` 覆盖。

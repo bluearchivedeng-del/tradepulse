@@ -4,10 +4,7 @@
 返回 GBK 编码 CSV 文本（日期倒序），采集 BCI/BSI/BDI/BCTI/BDTI 五项波罗的海运价指数，
 全量幂等写入 freight_daily。
 """
-import time
-import urllib.request
-
-from . import db
+from . import db, net
 
 URL = ("http://quotes.sina.cn/mac/view/vMacExcle.php"
        "?cate=industry&event=22&from=0&num=5000&condition=")
@@ -16,17 +13,9 @@ _MAX_BYTES = 16 * 1024 * 1024
 
 
 def _fetch_text(retries=3):
-    last_err = None
-    for attempt in range(1, retries + 1):
-        try:
-            req = urllib.request.Request(URL, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return resp.read(_MAX_BYTES).decode("gbk", errors="replace")
-        except Exception as e:  # noqa: BLE001
-            last_err = e
-            if attempt < retries:
-                time.sleep(attempt * 3)
-    raise last_err
+    return net.fetch(URL, headers={"User-Agent": UA}, encoding="gbk",
+                     errors="replace", timeout=60, retries=retries,
+                     backoff=3, max_bytes=_MAX_BYTES)
 
 
 def run(conn, cfg):

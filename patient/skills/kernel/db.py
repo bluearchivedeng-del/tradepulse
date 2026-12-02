@@ -147,11 +147,12 @@ CREATE TABLE IF NOT EXISTS tw_item_partner(
 """
 
 
-def connect():
+def connect(init_schema=True):
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.execute("PRAGMA busy_timeout = 30000")
-    conn.executescript(SCHEMA)
+    if init_schema:
+        conn.executescript(SCHEMA)
     return conn
 
 
