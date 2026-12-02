@@ -97,14 +97,14 @@ def chain_alive() -> tuple[bool, str]:
     today = _dt.date.today()
     today_str = today.isoformat()
     mtime_today = _dt.date.fromtimestamp(p.stat().st_mtime) == today
-    tail = read_tail_lines(p, max_bytes=65536)[-100:]
+    tail = read_tail_lines(p, max_bytes=131_072)
     marked = False
-    for line in tail:
+    for line in reversed(tail):
         if "本地日常采集开始" in line:
             m = _MARK_RE.search(line)
             if m is None or m.group(1) == today_str:
                 marked = True
-                break
+            break
     if mtime_today and marked:
         return True, "今日有开始标记(mtime=今日)"
     return False, (f"mtime={'今日' if mtime_today else '非今日'},"

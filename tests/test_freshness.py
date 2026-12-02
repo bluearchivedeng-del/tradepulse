@@ -78,6 +78,47 @@ def test_chain_alive_marker_and_mtime(tmp_path, monkeypatch):
     assert not alive and "无开始标记" in evidence
 
 
+def test_chain_alive_long_daily_log_over_100_lines_and_stale_marker(tmp_path, monkeypatch):
+    """回归:东亚快源迁入后单次 daily.log >100 行,不应因 100 行截尾误报断链;
+    但昨日带日期戳标记+今日 touch 仍须准确判为断链。"""
+    import src.config as config
+    logs = tmp_path / "data" / "logs"
+    logs.mkdir(parents=True)
+    log = logs / "daily.log"
+    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
+
+    today = dt.date.today()
+    yesterday = today - dt.timedelta(days=1)
+
+    # 1. 今日开始标记后有 150 行正常采集与状态表输出 → 必须判为存活
+    body_lines = [f"[collector] line {i}" for i in range(150)]
+    log.write_text(
+        "\n".join([
+            f"===== {yesterday.isoformat()} 08:45:00 本地日常采集开始 =====",
+            "[yesterday] ok",
+            f"===== {today.isoformat()} 08:45:54 本地日常采集开始 =====",
+            *body_lines,
+            f"===== {today.isoformat()} 08:48:53 完成 =====",
+        ]) + "\n",
+        "utf-8",
+    )
+    alive, _ = fw.chain_alive()
+    assert alive
+
+    # 2. 仅有昨日带日期戳标记 + 今日文件被 touch → 必须判为断链(即使前面曾有旧无日期行)
+    log.write_text(
+        "\n".join([
+            "本地日常采集开始",
+            f"===== {yesterday.isoformat()} 08:45:00 本地日常采集开始 =====",
+            *body_lines[:20],
+        ]) + "\n",
+        "utf-8",
+    )
+    log.touch()
+    alive, evidence = fw.chain_alive()
+    assert not alive and "无开始标记" in evidence
+
+
 def test_parse_date_timestamps_and_non_calendar():
     assert fw._parse_date("2026-11-08T14:30") == dt.date(2026, 11, 8)
     assert fw._parse_date("2026-11-08 14:30:59") == dt.date(2026, 11, 8)

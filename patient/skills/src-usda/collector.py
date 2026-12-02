@@ -132,11 +132,21 @@ def collect_circulars(conn, cfg):
 _STATE_FILE = db.REPO_ROOT / "data" / ".psd_fetch_state"
 
 
-def _last_fetch():
+def _last_fetch(conn=None):
     try:
         return _STATE_FILE.read_text(encoding="utf-8").strip()
     except OSError:
-        return "从未"
+        pass
+    if conn is not None:
+        try:
+            latest = conn.execute(
+                "SELECT MAX(snapshot_date) FROM psd_vintage"
+            ).fetchone()[0]
+            if latest:
+                return f"快照 {latest}"
+        except Exception:  # noqa: BLE001
+            pass
+    return "从未"
 
 
 def _backup_csvs(conn):
@@ -197,7 +207,7 @@ def _is_live_db(conn):
 
 
 def run(conn, cfg):
-    print(f"[usda] 上次拉取:{_last_fetch()};本次拉取(每次运行都请求,"
+    print(f"[usda] 上次拉取:{_last_fetch(conn)};本次拉取(每次运行都请求,"
           "幂等覆盖)")
     start_year = cfg.get("psd_start_year", 2015)
     years = list(range(start_year, datetime.now().year + 2))

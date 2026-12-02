@@ -457,7 +457,7 @@ def record_repair(
         "applied": "auto_fixed",
         "patch_pending": "patch_pending",
         "refused": "refused",
-        "verify_failed": "patch_pending",
+        "verify_failed": "needs_human",
         "canary_failed": "patch_pending",
         "gate3_failed": "patch_pending",
         "limit_reached": "patch_pending",

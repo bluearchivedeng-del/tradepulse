@@ -320,3 +320,50 @@ def test_inline_repairs_downgrades_on_canary_failure(monkeypatch, tmp_path):
     case = IS.lookup_case("portwatch", strong_err)
     assert case["last_repair_status"] == "canary_failed"
     assert case["disposition"] == "patch_pending"
+
+
+def test_verify_failed_maps_to_needs_human_not_patch_pending():
+    err = "PortWatch API 错误: {'code': 400, 'message': 'Object reference not set'}"
+    IS.record(
+        {"module": "tradenow", "source": "scan", "error": err},
+        {"verdict": "needs_human", "hypothesis": "A_endpoint",
+         "fix_proposal": "核对服务名", "llm": "deepseek", "usage": {}, "evidence": ["e"]},
+        "",
+    )
+    IS.record_repair(
+        module="tradenow", error=err, status="verify_failed",
+        target="skills/src-tradenow/collector.py", patch_diff="diff", note="沙箱验证未过",
+    )
+    case = IS.lookup_case("tradenow", err)
+    assert case["last_repair_status"] == "verify_failed"
+    assert case["disposition"] == "needs_human"
+    assert IS.in_repair_cooldown(case)
+
+
+def test_agent_day_report_includes_all_dispositions_and_chain_alert(tmp_path, monkeypatch):
+    import types
+    from src.cli import cmd_agent_day
+    from src.tools import freshness as fw, read_log
+
+    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
+    monkeypatch.setattr(read_log, "scan", lambda **kw: [])
+    monkeypatch.setattr(fw, "watchdog_incidents", lambda: [])
+    monkeypatch.setattr(fw, "collect", lambda: {})
+    monkeypatch.setattr(fw, "chain_alive", lambda: (False, "mtime=非今日,尾部无开始标记"))
+
+    IS.record({"module": "exportsales", "source": "scan", "error": "HTTP Error 403: Forbidden"},
+              {"verdict": "blind_spot", "hypothesis": "E_dead", "fix_proposal": "", "llm": "mock", "usage": {}, "evidence": []}, "")
+    IS.record({"module": "portwatch", "source": "scan", "error": "HTTPError: 400 Bad Request"},
+              {"verdict": "needs_human", "hypothesis": "A_endpoint", "fix_proposal": "", "llm": "mock", "usage": {}, "evidence": []}, "")
+    IS.record_repair(module="tradenow", error="refused err", status="refused", note="环境问题")
+
+    rc = cmd_agent_day(types.SimpleNamespace(auto_repair=False, no_verify=True))
+    assert rc == 0
+    daily_reports = list((tmp_path / "reports").glob("daily-*.md"))
+    assert len(daily_reports) == 1
+    body = daily_reports[0].read_text(encoding="utf-8")
+    assert "哨兵 0 项 + 采集链断链" in body
+    assert "共 3 份" in body
+    assert "待人工 1" in body
+    assert "盲区 1" in body
+    assert "拒绝改码 1" in body

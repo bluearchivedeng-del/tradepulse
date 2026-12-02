@@ -425,13 +425,15 @@ def cmd_agent_day(args):
         f"- #{r['id']} {r['ts']} {r['module']} → {r['verdict']}({r['hypothesis']})"
         for r in recent_rows
     ]
+    chain_tag = "" if alive else " + 采集链断链"
     lines = [
         f"# tradepulse 日常汇总 · {today_str}",
-        f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项 | 今日批 {len(results)} 例"
+        f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项{chain_tag} | 今日批 {len(results)} 例"
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
         f"- 病历库: 共 {cb_st['total']} 份(已自动修复 {cb_bd.get('auto_fixed', 0)} / "
         f"瞬时无需改码 {cb_bd.get('transient_no_fix', 0)} / 观察中 {cb_bd.get('observing', 0)} / "
-        f"待人审或人工 {cb_bd.get('patch_pending', 0) + cb_bd.get('needs_human', 0)})",
+        f"补丁待人审 {cb_bd.get('patch_pending', 0)} / 待人工 {cb_bd.get('needs_human', 0)} / "
+        f"盲区 {cb_bd.get('blind_spot', 0)} / 拒绝改码 {cb_bd.get('refused', 0)})",
         "",
         "## 今日断源(daily.log,同模块取最新)",
         *([f"- {h['module']}: {h['error'][:100]}" for h in hits] or ["- 无"]),

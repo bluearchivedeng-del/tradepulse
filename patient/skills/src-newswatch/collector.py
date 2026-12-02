@@ -118,22 +118,23 @@ def run(conn, cfg):
             print(f"[newswatch] {e['id']} 拉取失败,跳过: {err}")
             errs.append(f"{e['id']}: {err}")
             continue
-        rows, skipped = [], 0
+        rows = []
+        skip_old = skip_kw = skip_wl = 0
         for it in items:
             # 按代码内时间窗过滤，避免混入旧闻
             if it["published"][:10] < win_since:
-                skipped += 1
+                skip_old += 1
                 continue
             # 标题须命中本组品种关键词
             require = [w.lower() for w in e.get("require", []) if w]
             if require and not any(
                     w in it["title"].lower() for w in require):
-                skipped += 1
+                skip_kw += 1
                 continue
             if whitelist and not any(
                     it["domain"] == d or it["domain"].endswith("." + d)
                     for d in whitelist):
-                skipped += 1
+                skip_wl += 1
                 continue
             eid = hashlib.sha1(it["link"].encode()).hexdigest()[:20]
             if eid in _done_cn:
@@ -153,8 +154,9 @@ def run(conn, cfg):
             rows)
         conn.commit()
         results[e["id"]] = len(rows)
+        skipped = skip_old + skip_kw + skip_wl
         print(f"[newswatch] {e['label']} 命中 {len(rows)} 条"
-              f"(白名单拦 {skipped}/{len(items)})")
+              f"(滤除 {skipped}/{len(items)}: 过期 {skip_old} / 词 {skip_kw} / 域 {skip_wl})")
         time.sleep(1.5)
     # 清理:哨兵只留滚动窗口,不是长期档案(归档职责不在本表)
     conn.execute("DELETE FROM news_event WHERE published < ?", (keep_since,))
