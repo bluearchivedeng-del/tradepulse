@@ -584,7 +584,7 @@ def export_casebook_md(path: Path | None = None) -> Path:
     st = casebook_stats()
     bd = st["by_disposition"]
     lines = [
-        "# grainpulse 历史病历与修复方案库（Casebook）",
+        "# tradepulse 历史病历与修复方案库（Casebook）",
         "",
         f"- 更新时间: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
         f"- 病历总数: **{st['total']}** 份（累计事件 {st['occurrences']} 次 | "

@@ -13,7 +13,8 @@ sys.path.insert(0, str(ROOT))
 
 import tp  # noqa: E402
 
-COMMON = {"db", "indicators", "charts", "report"}
+# 非采集器装载名(kernel 数据层/读取器与 tp-console 公共件)
+COMMON = {"db", "biffread", "indicators", "charts", "report", "krzh"}
 PROXY = (os.environ.get("TPA_DAILY_PROXY") or os.environ.get("HTTPS_PROXY") or "").strip()
 ENTRY = {"ukrbonds": "run_mi"}
 
@@ -46,7 +47,7 @@ def main():
     ap.add_argument("module", nargs="?", help="采集器装载名（见 --list）")
     ap.add_argument("--list", action="store_true", help="列出可用采集器")
     ap.add_argument("--proxy", action="store_true",
-                    help="启用代理环境变量（受限网络下 newswatch / ukrbonds 可选）")
+                    help="启用代理环境变量（受限网络下 newswatch / ukrbonds / taiwan / taiwanitem / koreahs 可选）")
     ap.add_argument("--backfill", action="store_true", help="传入 backfill=True（支持该参数的采集器）")
     args = ap.parse_args()
 
@@ -54,7 +55,7 @@ def main():
     if args.list or not args.module:
         print("可跑模块:", " ".join(mods))
         if not args.module:
-            print("可选代理: newswatch ukrbonds")
+            print("可选代理: newswatch ukrbonds taiwan taiwanitem koreahs")
         return
     if args.module not in mods:
         sys.exit(f"未知采集器 {args.module}(可跑: {' '.join(mods)})")

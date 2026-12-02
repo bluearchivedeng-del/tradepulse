@@ -25,6 +25,8 @@ class CollectorSpec:
     need_proxy: bool = False
     tables: dict[str, int] = field(default_factory=dict)
     skill: str = ""   # 空 = f"src-{module}/collector.py"
+    # 单跑复现/沙箱验证的子进程超时(秒);重采集器按增量实测放宽,见 REPLAY_TIMEOUT
+    replay_timeout: int = 300
 
 
 COLLECTORS: tuple[CollectorSpec, ...] = (
@@ -77,6 +79,63 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         need_proxy=True,
         tables={"news_event": 4},
     ),
+    # —— 东亚外贸快源（2026-12-01 迁自 ship-pulse）——
+    # 月度键(YYYY-MM)的 max_age 以月首日起算(freshness._parse_date),须盖住
+    # 「月首→发布日」的天然滞后:次月初发布取 90、T+6 周取 120(阈值宁宽勿严)
+    CollectorSpec(
+        module="koreacustoms",
+        endpoint="https://www.customs.go.kr",   # 外部交叉验证另用 news.google.com(newswatch 已登记)
+        # 旬报:每月 1-10/1-20/全月,段后 1-2 天;容忍跨两个旬期
+        tables={"korea_flash": 20},
+    ),
+    CollectorSpec(
+        module="koreaten",
+        # run=attach_pass(关税厅官方附件,直连);wayback 深回填仅 backfill 挂载且需代理,
+        # 属次级主机(codeagent/security.py _EXTRA_COLLECTOR_HOSTS)
+        endpoint="https://www.customs.go.kr",
+        tables={"korea_tenraw": 45},
+    ),
+    CollectorSpec(
+        module="koreamotie",
+        endpoint="https://www.motir.go.kr",
+        tables={"korea_motie": 90},           # 月度:次月 1-2 日发布
+    ),
+    CollectorSpec(
+        module="koreahs",
+        endpoint="https://comtradeapi.un.org",
+        need_proxy=True,
+        tables={"korea_hs_monthly": 100},      # 月度:T+2~3 周(2026-12 判例:源侧停在 2025-12 属真实滞后)
+    ),
+    CollectorSpec(
+        module="koreakcs",
+        endpoint="https://tradedata.go.kr",    # 显式直连(ProxyHandler({}))
+        tables={"korea_kcs_monthly": 120, "korea_kcs_item": 120,
+                "korea_kcs_partner": 120},     # 月度:T+6 周;2-3 月回刷上年年度修订
+        replay_timeout=900,                    # 增量实测 ≈4 分钟(3 腿×4 个月×分批+限速)
+    ),
+    CollectorSpec(
+        module="taiwan",
+        endpoint="https://www.mof.gov.tw",    # 枢纽页;月表另走 service.mof.gov.tw(次级主机)
+        need_proxy=True,
+        tables={"partner_monthly": 90},        # 月度:7-8 日发布上月
+    ),
+    CollectorSpec(
+        module="taiwanitem",
+        endpoint="https://www.mof.gov.tw",
+        need_proxy=True,
+        tables={"tw_item": 90, "tw_item_partner": 90},
+    ),
+    CollectorSpec(
+        module="vietnam",
+        endpoint="https://www.nso.gov.vn",
+        tables={"vn_item_monthly": 120},      # 月度:E04-E07 品目表较总量表滞后约 1 个月
+        replay_timeout=600,                    # 增量实测 ≈3.5 分钟(2 年帖×7 张 .xls+限速)
+    ),
+    CollectorSpec(
+        module="vnfast",
+        endpoint="https://www.nso.gov.vn",
+        tables={"vn_fast_monthly": 90},        # 月度:M+6 天快报
+    ),
 )
 
 # —— 派生视图(供 config / run_one / read_log / http_probe / freshness / read_runbook 直接引用)——
@@ -105,6 +164,10 @@ CADENCE: dict[str, tuple[str, int]] = {
 SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
 }
+# 单跑复现(nodes.reproduce)与沙箱验证(codeagent.runner)的子进程超时(秒)。
+# 默认 300;东亚重腿按 2026-12-01 增量实测放宽——逼近默认值的腿在网络稍慢时会被
+# 误判为「[adapter] 超时」进而错走「故障稳定复现」
+REPLAY_TIMEOUT: dict[str, int] = {c.module: c.replay_timeout for c in COLLECTORS}
 
 # 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役;
 # freight 2026-11-22 新浪源复活出册、market/FRO 股价代理同日退役入册)。

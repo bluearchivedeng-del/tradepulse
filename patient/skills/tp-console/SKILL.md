@@ -1,17 +1,17 @@
 ---
 name: tp-console
-description: trade-pulse 贸易现实控制台（reality_console/index.html，八节）生成与基线验证技能。当需要重新生成控制台、排查页面缺数或显示异常、或修改 reality_console.py / charts.py / config.json 后回归核对时使用。
+description: trade-pulse 贸易现实控制台（reality_console/index.html，九节）生成与基线验证技能。当需要重新生成控制台、排查页面缺数或显示异常、或修改 reality_console.py / eastasia_section.py / charts.py / config.json 后回归核对时使用。
 ---
 
 # tp-console：控制台生成与验收
 
-本技能负责生成静态产物 `reality_console/index.html`（含 `charts/*.svg` 图表与 `data/*.csv` 原始数据导出，目录默认不入库）。核心生成器 `reality_console.py` 及公共件 `charts.py`、`indicators.py`、`report.py` 均位于本目录，底层数据库访问由 `skills/kernel/db.py` 提供。
+本技能负责生成静态产物 `reality_console/index.html`（含 `charts/*.svg` 图表与 `data/*.csv` 原始数据导出，目录默认不入库）。核心生成器 `reality_console.py` 及公共件 `charts.py`、`indicators.py`、`report.py` 均位于本目录，底层数据库访问由 `skills/kernel/db.py` 提供。§九 东亚外贸晴雨表由独立渲染模块 `eastasia_section.py`（图表件 `ea_charts.py`、韩→中翻译层 `krzh.py`，2026-12-01 迁自 ship-pulse）生成，对外仅暴露 `EASTASIA_CSS` 与 `render_section(conn, cfg, charts_dir)`。
 
 ## 第 1 步：生成与预览
 
 ```bash
 python3 skills/tp-console/reality_console.py
-# 输出 reality_console/index.html + charts/*.svg + data/*.csv（10 张表导出）
+# 输出 reality_console/index.html + charts/*.svg + data/*.csv（11 张表导出）
 ```
 
 本地预览：
@@ -47,10 +47,12 @@ bash skills/tp-console/scripts/accept.sh
 | 六 | 全球粮食供需与库存时钟（PSD 6 品种 + WASDE 修订考古 + 滚动修订 + 官方报告） | `psd_annual`, `psd_vintage`, `circular_issue` | `usda` |
 | 七 | 事件守望哨兵与乌克兰主权债 | `news_event`, `bond_daily` | `newswatch`, `ukrbonds` |
 | 八 | 生成时钟与数据源发布状态表 | 各现役表 `MAX(date)` | 全体采集器 |
+| 九 | 东亚外贸晴雨表（韩国·台湾·越南） | `korea_flash`, `korea_motie`, `korea_kcs_*`, `korea_hs_monthly`, `partner_monthly`, `tw_item*`, `vn_item_monthly`, `vn_fast_monthly` | `koreacustoms`, `koreaten`, `koreamotie`, `koreahs`, `koreakcs`, `taiwan`, `taiwanitem`, `vietnam`, `vnfast` |
 
 ## 维护约定
 
 - **数据时钟分工**：§一、§二、§四、§五、§七、§八 展示自然最新；§三 按月度物量时钟对齐；§六 按营销年时钟展示。
 - **品种列序**：`config.json` 中 `psd` 数组顺序即 §六 矩阵与总表的列序。
-- **图表命名**：全部 SVG 统一输出至 `reality_console/charts/`，命名规范为 `{节区码}_{主体}[_变体].svg`（如 `cp`/`cn`/`tn`/`esr`/`fgis`/`ukr`，变体 `zoom`/`full`/`6m`）。
+- **图表命名**：全部 SVG 统一输出至 `reality_console/charts/`，命名规范为 `{节区码}_{主体}[_变体].svg`（如 `cp`/`cn`/`tn`/`esr`/`fgis`/`ukr`/`ea`，变体 `zoom`/`full`/`6m`）。
+- **§九 安全与健壮性约定**：`eastasia_section.py` 内所有查询结果的文本列经 `_EscapedConn` 在 DB 边界统一 HTML 转义（JSON 列逐叶子转义后再序列化），新增查询须走该连接、不得另开原生 `conn`；`reality_console.py` 对 `render_section` 做了故障隔离（§九 异常只降级为提示，不拖垮其余八节）。回归用例见 `tests/test_eastasia_migration.py`（全字段 XSS 探针、半份数据、故障隔离）。
 - **自动化调用**：日常生成由 `tools/daily.sh`（经顶层 `make daily` 或 GitHub Actions `daily.yml`）在采集完成后自动触发。

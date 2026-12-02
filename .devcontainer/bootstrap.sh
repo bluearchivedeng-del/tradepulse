@@ -3,7 +3,7 @@
 # compose 栈不变,只把本机靠人工做的四件事做掉:
 #   ① 密钥落成文件:Codespaces secrets 以环境变量进来,而 compose 靠 env_file、
 #      采集器读 patient/.env 文件(src-esr collector._resolve_key 不读环境变量)
-#   ② 首次构建镜像(make check/test/daily 都依赖 grainpulse:latest)
+#   ② 首次构建镜像(make check/test/daily 都依赖 tradepulse:latest)
 #   ③ 生产库不存在则尽力拉最新快照(全新 Codespace 是空库,而 daily 只做增量)
 #   ④ 环境自检
 # Codespace = 免代理环境:TPA_PROXY 置空(直连形态),见 README「新机器部署」第③条。
@@ -69,7 +69,7 @@ if [ "$docker_ready" -ne 1 ]; then
   say "警告: dockerd 在 60 秒内未就绪，跳过镜像构建与环境自检（稍后可手动 make build && make check）"
   exit 0
 fi
-if ! docker image inspect grainpulse:latest >/dev/null 2>&1; then
+if ! docker image inspect tradepulse:latest >/dev/null 2>&1; then
   say "构建镜像(首次约 3–5 分钟)…"
   make build
 fi

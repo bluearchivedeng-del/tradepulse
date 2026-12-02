@@ -1066,5 +1066,42 @@
     ],
     "start_year": 2019,
     "recent_years": 2
+  },
+  "koreacustoms": {
+    "start": "2019-01-01",
+    "pages_per_increment": 3,
+    "verify_days": 130,
+    "desc": "韩国关税厅旬报(verify_days=外部交叉验证滚动窗口天数;可选 AI 双轨互验走环境变量 KOREA_AI_BASE_URL/KOREA_AI_API_KEY/KOREA_AI_MODEL)"
+  },
+  "koreamotie": {
+    "start": "2019-01",
+    "pages_per_increment": 3
+  },
+  "koreahs": {
+    "start": "2019-01",
+    "desc": "韩国 HS 月度分解(UN Comtrade 订阅 API,key 走环境变量或 patient/.env 的 COMTRADE_KEY;报告方=410)"
+  },
+  "koreakcs": {
+    "start": "2019-01",
+    "desc": "韩国 KCS 门户快月腿三腿(tradedata.go.kr 匿名直连,T+6 周)"
+  },
+  "koreaten": {
+    "start": "2019-01-01",
+    "proxy": "",
+    "snapshot_sleep": 3.0,
+    "cdx_pages": 12,
+    "attach_sleep": 1.5,
+    "attach_recent_days": 180,
+    "skip_wayback": false,
+    "desc": "proxy 仅 wayback 回填段(web.archive.org)使用:留空=跟随环境变量 http(s)_proxy(tools/daily.sh 经 TPA_DAILY_PROXY 注入),可显式填写代理 URL 覆盖;run 挂载点=关税厅附件直连不用代理;attach_recent_days=collect 只追该窗口内期号的缺档附件(CI 冷档案不重下全史),全史补档走 backfill"
+  },
+  "taiwan": {
+    "start": "2019-01",
+    "proxy": "",
+    "desc": "台湾 MOF 月度出进口 Table 2 + 品目级 Table 6-9(ODS);受限网络需代理:proxy 留空=跟随环境变量 http(s)_proxy(tools/daily.sh 经 TPA_DAILY_PROXY 注入),可显式填写代理 URL 覆盖"
+  },
+  "vietnam": {
+    "start": 2019,
+    "desc": "越南 NSO 月度表(E01-E07 .xls)与越语站快报(vnfast)"
   }
 }

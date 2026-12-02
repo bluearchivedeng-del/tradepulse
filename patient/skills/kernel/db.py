@@ -76,6 +76,86 @@ CREATE TABLE IF NOT EXISTS ports_meta(
 CREATE TABLE IF NOT EXISTS circular_issue(
   series TEXT NOT NULL, published TEXT NOT NULL, fetched_at TEXT,
   PRIMARY KEY(series, published));
+
+-- ===== 东亚外贸快源（韩国·台湾·越南，迁自 ship-pulse）=====
+CREATE TABLE IF NOT EXISTS korea_flash(
+  period TEXT NOT NULL, seg TEXT NOT NULL, basis TEXT NOT NULL,
+  start_day INTEGER, end_day INTEGER,
+  exp_usd REAL, exp_yoy REAL, imp_usd REAL, imp_yoy REAL,
+  balance_usd REAL, dayavg_exp_yoy REAL, semis_usd REAL,
+  title TEXT, url TEXT, content TEXT,
+  PRIMARY KEY(period, seg, basis));
+
+CREATE TABLE IF NOT EXISTS korea_motie(
+  month TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+  value_usd REAL, yoy REAL,
+  PRIMARY KEY(month, kind, name));
+
+CREATE TABLE IF NOT EXISTS korea_tenraw(
+  channel TEXT NOT NULL, period TEXT NOT NULL, seg TEXT NOT NULL,
+  basis TEXT NOT NULL,
+  title TEXT, pub_date TEXT, url TEXT, fmt TEXT, raw TEXT, extra TEXT,
+  fetched_at TEXT,
+  PRIMARY KEY(channel, period, seg, basis));
+
+CREATE TABLE IF NOT EXISTS korea_verify(
+  period TEXT NOT NULL, seg TEXT NOT NULL, basis TEXT NOT NULL,
+  verdict TEXT, evidence TEXT, dom TEXT, checked_at TEXT,
+  ai TEXT,
+  PRIMARY KEY(period, seg, basis));
+
+CREATE TABLE IF NOT EXISTS tw_verify(
+  date TEXT NOT NULL,
+  verdict TEXT, evidence TEXT, dom TEXT, checked_at TEXT,
+  PRIMARY KEY(date));
+
+CREATE TABLE IF NOT EXISTS partner_monthly(
+  country TEXT NOT NULL, date TEXT NOT NULL,
+  exp_total REAL, imp_total REAL,
+  exp_to_chn REAL, imp_from_chn REAL,
+  extra TEXT,
+  PRIMARY KEY(country, date));
+
+CREATE TABLE IF NOT EXISTS korea_hs_monthly(
+  month TEXT NOT NULL, hs TEXT NOT NULL, flow TEXT NOT NULL,
+  partner INTEGER NOT NULL, value_usd REAL,
+  PRIMARY KEY(month, hs, flow, partner));
+
+CREATE TABLE IF NOT EXISTS korea_kcs_monthly(
+  month TEXT NOT NULL, hs TEXT NOT NULL,
+  exp_usd REAL, imp_usd REAL,
+  PRIMARY KEY(month, hs));
+
+CREATE TABLE IF NOT EXISTS korea_kcs_item(
+  month TEXT NOT NULL, flow TEXT NOT NULL, code TEXT NOT NULL,
+  lvl INTEGER, name TEXT, usd REAL,
+  PRIMARY KEY(month, flow, code));
+
+CREATE TABLE IF NOT EXISTS korea_kcs_partner(
+  month TEXT NOT NULL, hs TEXT NOT NULL, cnty TEXT NOT NULL,
+  cnty_nm TEXT, exp_usd REAL, imp_usd REAL,
+  PRIMARY KEY(month, hs, cnty));
+
+CREATE TABLE IF NOT EXISTS vn_item_monthly(
+  flow TEXT NOT NULL, goods TEXT NOT NULL, dest TEXT NOT NULL,
+  month TEXT NOT NULL, value_usd_m REAL, qty_t REAL,
+  PRIMARY KEY(flow, goods, dest, month));
+
+CREATE TABLE IF NOT EXISTS vn_fast_monthly(
+  month TEXT NOT NULL, exp_b REAL, imp_b REAL,
+  cum_exp_us_b REAL, cum_imp_cn_b REAL,
+  url TEXT, fetched_at TEXT,
+  PRIMARY KEY(month));
+
+CREATE TABLE IF NOT EXISTS tw_item(
+  month TEXT NOT NULL, flow TEXT NOT NULL, item TEXT NOT NULL,
+  value_usd REAL,
+  PRIMARY KEY(month, flow, item));
+
+CREATE TABLE IF NOT EXISTS tw_item_partner(
+  month TEXT NOT NULL, flow TEXT NOT NULL, item TEXT NOT NULL,
+  partner TEXT NOT NULL, value_usd REAL,
+  PRIMARY KEY(month, flow, item, partner));
 """
 
 
@@ -110,7 +190,21 @@ def table_freshness(conn):
                             ("circular_issue", "published"),
                             ("fgis_weekly", "week_end"),
                             ("esr_weekly", "week_end"),
-                            ("bond_daily", "date")]:
+                            ("bond_daily", "date"),
+                            ("korea_flash", "period"),
+                            ("korea_motie", "month"),
+                            ("korea_hs_monthly", "month"),
+                            ("korea_kcs_monthly", "month"),
+                            ("korea_kcs_item", "month"),
+                            ("korea_kcs_partner", "month"),
+                            ("korea_tenraw", "period"),
+                            ("korea_verify", "period"),
+                            ("partner_monthly", "date"),
+                            ("tw_verify", "date"),
+                            ("tw_item", "month"),
+                            ("tw_item_partner", "month"),
+                            ("vn_item_monthly", "month"),
+                            ("vn_fast_monthly", "month")]:
         row = conn.execute(
             f"SELECT MAX({date_col}), COUNT(*) FROM {table}").fetchone()
         out[table] = {"latest": row[0], "rows": row[1]}

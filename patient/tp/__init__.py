@@ -10,6 +10,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 _SOURCES = {
     "db":          "kernel/db.py",
+    "biffread":    "kernel/biffread.py",
     "portwatch":   "src-portwatch/collector.py",
     "tradenow":    "src-tradenow/collector.py",
     "usda":        "src-usda/collector.py",
@@ -18,9 +19,19 @@ _SOURCES = {
     "ukrbonds":    "src-ukrbonds/collector.py",
     "freight":     "src-freight/collector.py",
     "newswatch":   "src-newswatch/collector.py",
+    "koreacustoms": "src-koreacustoms/collector.py",
+    "koreaten":     "src-koreaten/collector.py",
+    "koreamotie":   "src-koreamotie/collector.py",
+    "koreahs":      "src-koreahs/collector.py",
+    "koreakcs":     "src-koreakcs/collector.py",
+    "taiwan":       "src-taiwan/collector.py",
+    "taiwanitem":   "src-taiwanitem/collector.py",
+    "vietnam":      "src-vietnam/collector.py",
+    "vnfast":       "src-vnfast/collector.py",
     "indicators":  "tp-console/indicators.py",
     "charts":      "tp-console/charts.py",
     "report":      "tp-console/report.py",
+    "krzh":        "tp-console/krzh.py",
 }
 
 __all__ = list(_SOURCES)

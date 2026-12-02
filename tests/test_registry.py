@@ -1,4 +1,5 @@
 """采集器统一注册表(src/registry.py)一致性单测:确保各模块派生视图同源对齐。"""
+import re
 import sys
 
 import pytest
@@ -8,11 +9,14 @@ from src.tools import freshness, http_probe, read_log, read_runbook, run_one
 
 
 def test_registry_views_match_consumer_exports():
-    assert config.NEED_PROXY == registry.NEED_PROXY == {"newswatch", "ukrbonds"}
+    assert config.NEED_PROXY == registry.NEED_PROXY == {
+        "newswatch", "ukrbonds", "koreahs", "taiwan", "taiwanitem",
+    }
     assert http_probe.ENDPOINTS == registry.ENDPOINTS
     assert run_one.ENTRIES == registry.ENTRIES
     assert read_log._LEG_ALIAS == registry.LEG_ALIASES
     assert freshness.CADENCE == registry.CADENCE
+    assert run_one.REPLAY_TIMEOUT == registry.REPLAY_TIMEOUT
 
 
 def test_all_cadence_modules_have_endpoints():
@@ -56,5 +60,36 @@ def test_known_modules_sync_with_tp_loader():
     if root not in sys.path:
         sys.path.insert(0, root)
     import tp
-    legacy = sorted(set(tp._SOURCES) - {"db", "indicators", "charts", "report"})
+    legacy = sorted(set(tp._SOURCES) - {"db", "biffread", "indicators", "charts", "report", "krzh"})
     assert read_runbook.known_modules() == legacy
+
+
+_HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+)")
+
+
+@pytest.mark.skipif(not (config.TP_ROOT / "tp" / "__init__.py").exists(),
+                    reason="挂载不在场(独立运行/CI):sync 用例跳过")
+def test_collector_outbound_hosts_registered():
+    """采集器源码里的每个出站主机都必须在诊断可达白名单内(registry 主/子腿
+    主机 ∪ Code Agent 次级官方主机),否则 http_probe 判「不在出站白名单」、
+    补丁审计拦截合法 URL、同源关联失效(2026-12-01 迁移判例:台湾端点曾按
+    手册登记为 moffinance.gov.tw,代码实访 www/service.mof.gov.tw)。"""
+    from src.codeagent import security
+
+    allowed = (set(registry.HOSTS.values()) | set(registry.LEG_HOSTS.values())
+               | set(security._EXTRA_COLLECTOR_HOSTS))
+    seen = set()
+    for col in registry.COLLECTORS:
+        path = config.TP_ROOT / "skills" / registry.SKILL_FILE[col.module]
+        assert path.exists(), f"{col.module} 采集器文件缺失: {path}"
+        # 源码内 URL 可能写在正则里(如 r"https://www\.nso\.gov\.vn/…"),先去转义再取主机
+        text = re.sub(r"\\(.)", r"\1", path.read_text(encoding="utf-8"))
+        for host in _HOST_RE.findall(text):
+            host = host.lower()
+            if host in ("127.0.0.1", "localhost"):   # 代码内代理示例/默认值,非出站目标
+                continue
+            seen.add(host)
+            assert host in allowed, (
+                f"{col.module}: 出站主机 {host} 未在 registry/security 白名单登记")
+    # 台湾月表静态域与 wayback 回填段是次级主机,须始终有人认领
+    assert {"www.mof.gov.tw", "service.mof.gov.tw", "web.archive.org"} <= seen

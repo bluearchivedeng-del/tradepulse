@@ -1,4 +1,4 @@
-"""grainpulse CLI(全部入口;速查 `python3 -m src.cli --help`)。
+"""tradepulse CLI(全部入口;速查 `python3 -m src.cli --help`)。
 
   check               环境自检(新人上手第一命令:检查挂载/数据库/代理/目录/模型配置)
   scan                扫描 daily.log 断源(第 0 步自动化;--run 逐个入图)
@@ -57,7 +57,7 @@ def _filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict
 
 def cmd_check(_args):
     """新人上手环境自检:一键核查挂载、数据库、写权限、代理连通性与模型配置。"""
-    print("=== grainpulse 环境自检 ===")
+    print("=== tradepulse 环境自检 ===")
     ok_all = True
 
     # 1. 被诊目标(patient 子树,容器内 ro 挂载为 /srv/trade-pulse)与生产库
@@ -321,7 +321,7 @@ def cmd_agent_day(args):
     _default_trace_tag("daily")
     from .tools import freshness as fw
     from .tools import read_runbook
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] grainpulse 日常档开始")
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tradepulse 日常档开始")
     today_str = time.strftime("%Y-%m-%d")
     stamp = today_str.replace("-", "")   # 报告文件名日期戳(与 today_str 同源,跨零点不分裂)
 
@@ -426,7 +426,7 @@ def cmd_agent_day(args):
         for r in recent_rows
     ]
     lines = [
-        f"# grainpulse 日常汇总 · {today_str}",
+        f"# tradepulse 日常汇总 · {today_str}",
         f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项 | 今日批 {len(results)} 例"
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
         f"- 病历库: 共 {cb_st['total']} 份(已自动修复 {cb_bd.get('auto_fixed', 0)} / "
@@ -714,7 +714,7 @@ def cmd_tools(_args):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="grainpulse",
+    ap = argparse.ArgumentParser(prog="tradepulse",
                                  description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

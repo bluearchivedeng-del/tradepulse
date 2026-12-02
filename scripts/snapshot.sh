@@ -46,7 +46,7 @@ ensure_release() {
   # Actions 的 checkout 是游离 HEAD,tag 须显式指向当前提交;本机默认落 main
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(滚动)" \
-    --notes "grainpulse 自动化运行持久层（由 scripts/snapshot.sh 自动维护）：包含每日数据库快照 \
+    --notes "tradepulse 自动化运行持久层（由 scripts/snapshot.sh 自动维护）：包含每日数据库快照 \
 db-YYYYMMDD.gz、控制台归档 console-YYYYMMDD.tar.gz、诊断与病历库 incidents.db、可读病历本 \
 casebook.md 及可选模型调用留档 llm-<tag>-YYYYMMDD.md。按日资产自动滚动保留 ${RETENTION_DAYS} 天（同日重跑覆盖）。"
 }

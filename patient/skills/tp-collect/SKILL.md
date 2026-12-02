@@ -5,7 +5,7 @@ description: trade-pulse 数据采集与断源排障指南。当采集任务报�
 
 # tp-collect：数据采集与断源排障
 
-系统包含 8 个独立数据源技能（`skills/src-*/collector.py`，经 `tp/` 装载器按 `tp.<装载名>` 调用）。日常采集由 `main.py _safe` 实施单源故障隔离，排障与修复始终以单个源技能为最小单元推进。
+系统包含 17 个独立数据源技能（`skills/src-*/collector.py`，经 `tp/` 装载器按 `tp.<装载名>` 调用）：粮食/海运源 8 个 + 东亚外贸快源 9 个（`src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，2026-12-01 迁自 ship-pulse，密钥与代理约定见仓库 `docs/EASTASIA_MIGRATION.md`）。日常采集由 `main.py _safe` 实施单源故障隔离，排障与修复始终以单个源技能为最小单元推进。
 
 ## 核心原则
 
@@ -28,7 +28,7 @@ python3 skills/tp-collect/scripts/run_one.py <module>              # 标准单�
 python3 skills/tp-collect/scripts/run_one.py newswatch --proxy     # 受限网络走代理
 ```
 
-`run_one.py` 以幂等方式单跑指定采集器并自动回显各表最新日期。在受限网络环境下，`newswatch` 与 `ukrbonds` 需配合 `--proxy`（或 `https_proxy` 环境变量）运行；海外或云端环境可直接运行。
+`run_one.py` 以幂等方式单跑指定采集器并自动回显各表最新日期。在受限网络环境下，`newswatch`、`ukrbonds` 以及东亚腿 `taiwan`、`taiwanitem`、`koreahs`（另含 `koreaten` 的 wayback 回填段、`koreacustoms`/`taiwan` 的 Google News 外部验证）需配合 `--proxy`（或 `https_proxy` 环境变量，`tools/daily.sh` 经 `TPA_DAILY_PROXY` 注入）运行；海外或云端环境可直接运行。`koreakcs` 在代码内显式直连，不受代理影响。
 
 ## 第 2 步：修复阶梯（按序排查）
 
@@ -48,7 +48,7 @@ python3 skills/tp-collect/scripts/run_one.py newswatch --proxy     # 受限网�
 - **重试与退避**：区分间歇性网络/服务端错误（指数退避）与网关硬拒绝（避免盲目重试）。
 - **增量重叠窗**：增量拉取与全史回填分道，保持尾形缺口可次日自动自愈。
 - **结构守卫**：保留表头列位、完整性与量纲校验，防止上游静默变更污染历史分位。
-- **异常上抛**：采集器内部不吞掉关键失败异常，交由外层 `_safe` 统一捕获与告警。
+- **异常上抛**：采集器内部不吞掉关键失败异常，交由外层 `_safe` 统一捕获与告警。例外：东亚快源采集器沿用 ship-pulse 的「单项失败不拖垮整腿」策略（单月/单表/单附件失败时打印 `失败:`/`失败(`/`页失败` 后继续，退出码仍为 0），Agent 侧依赖 `src/graph/nodes.py` 的静默失败标记识别这类输出——修改这些采集器的失败日志措辞时须同步该标记表。
 
 ## 第 3 步：验证闭环
 
@@ -65,4 +65,4 @@ python3 skills/tp-collect/scripts/run_one.py newswatch --proxy     # 受限网�
 
 ## 速查索引
 
-全部 8 个现役采集器的端点、落表与注意事项见同目录 [collectors.md](collectors.md)。
+全部 17 个现役采集器的端点、落表与注意事项见同目录 [collectors.md](collectors.md)。

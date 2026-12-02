@@ -2,8 +2,8 @@
 
 ## 密钥与敏感信息边界
 
-- `.env` 与 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY` 等）。
-- `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递（不拼入 URL 查询参数），且在 `collector` 容器内由 `env_file` 注入，`agent` 容器在 Actions 中物理不可读取 `patient/.env`。
+- `.env` 与 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`、`COMTRADE_KEY`、`KOREA_AI_API_KEY` 等）。
+- `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递，`COMTRADE_KEY`（UN Comtrade）仅通过 `Ocp-Apim-Subscription-Key` 请求头传递（均不拼入 URL 查询参数、不写入 `patient/config.json`），且在 `collector` 容器内由 `env_file` 注入，`agent` 容器在 Actions 中物理不可读取 `patient/.env`；两者均在 `src/config.py` 的脱敏候选与子进程环境剥离范围内。
 - 运行时数据库与产物（`patient/data/`、`scratch/`）默认不入库；AI 调用输入输出留档（`llm-*-YYYYMMDD.md`）经过纵深脱敏（擦除运行期密钥值、Bearer/API Key/代理账密模式），在 Actions 中默认上传至短期 Artifact（`llm-traces-*`）而不发布到匿名公开 Release；如仍需彻底关闭落盘，可设 `TPA_LLM_TRACE=0`。
 
 ## 运行时安全边界

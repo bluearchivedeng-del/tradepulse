@@ -1,10 +1,12 @@
-# grainpulse 容器编排：agent（只读诊断与沙箱改码）与 collector（数据采集与控制台生成）。
+# tradepulse 容器编排：agent（只读诊断与沙箱改码）与 collector（数据采集与控制台生成）。
+# 项目名固定为品牌名,不再随仓库目录名(历史遗留 tp-agent)变化
+name: tradepulse
 services:
   agent:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: grainpulse:latest
+    image: tradepulse:latest
     user: "1000:1000"
     cap_drop:
       - ALL
@@ -27,7 +29,7 @@ services:
     command: python3 -m src.cli --help
 
   collector:
-    image: grainpulse:latest
+    image: tradepulse:latest
     user: "1000:1000"
     cap_drop:
       - ALL

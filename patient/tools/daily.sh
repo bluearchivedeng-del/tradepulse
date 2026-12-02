@@ -34,6 +34,11 @@ EOF
 if [ -n "$PROXY" ]; then
   _proxy_leg newswatch run "[daily] newswatch 代理补跑失败(代理不可达?),跳过"
   _proxy_leg ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过"
+  _proxy_leg koreahs run "[daily] koreahs 代理补跑失败(代理不可达?),跳过"
+  _proxy_leg taiwan run "[daily] taiwan 代理补跑失败(代理不可达?),跳过"
+  _proxy_leg taiwanitem run "[daily] taiwanitem 代理补跑失败(代理不可达?),跳过"
+  # 韩国旬报外部交叉验证(Google News 韩文检索):仅重跑验证段,不重复刮关税厅列表
+  _proxy_leg koreacustoms verify_pending "[daily] koreacustoms 代理补跑失败(代理不可达?),跳过"
 fi
 
 # 3. 生成 HTML 控制台与图表

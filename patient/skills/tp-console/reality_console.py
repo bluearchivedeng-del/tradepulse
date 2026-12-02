@@ -11,7 +11,9 @@ from pathlib import Path
 from urllib.parse import urlparse as _urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import eastasia_section as _eastasia  # noqa: E402
 from tp import charts, db, indicators, portwatch, report as _report  # noqa: E402
 
 ROOT = db.REPO_ROOT / "reality_console"
@@ -187,6 +189,15 @@ def _delta_section(conn):
         ("fgis_weekly", "week_end", "五", "对华粮食装船", "FGIS 出口检验"),
         ("esr_weekly", "week_end", "五", "对华粮食装船", "ESR 周度签约"),
         ("bond_daily", "date", "七", "事件守望与乌主权债", "乌主权债收盘价"),
+        # §九 东亚快源(2026-12-01 迁自 ship-pulse;老备份无这些表时按"新增"列出)
+        ("korea_flash", "period", "九", "东亚外贸晴雨表", "韩国旬报"),
+        ("korea_motie", "month", "九", "东亚外贸晴雨表", "韩国 MOTIE 月报"),
+        ("korea_kcs_monthly", "month", "九", "东亚外贸晴雨表", "韩国 KCS 月度"),
+        ("korea_hs_monthly", "month", "九", "东亚外贸晴雨表", "韩国 Comtrade HS"),
+        ("partner_monthly", "date", "九", "东亚外贸晴雨表", "台/越月度进出口"),
+        ("tw_item", "month", "九", "东亚外贸晴雨表", "台湾品目级"),
+        ("vn_item_monthly", "month", "九", "东亚外贸晴雨表", "越南品目表"),
+        ("vn_fast_monthly", "month", "九", "东亚外贸晴雨表", "越南快报"),
     ]
 
     import gzip as _gz
@@ -454,7 +465,7 @@ def build(conn, cfg):
             ".s7-spark svg{width:100%;height:22px;display:block}"
             "table.s7 th:first-child,table.s7 td.s7-cty{position:sticky;"
             "left:0;z-index:2}"
-            "</style></head><body>"
+            + _eastasia.EASTASIA_CSS + "</style></head><body>"
             "<h1>贸易现实控制台</h1>",
             f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>"]
 
@@ -2125,6 +2136,14 @@ def build(conn, cfg):
     _bd_d_max = _mx2("SELECT MAX(date) FROM bond_daily "
                      "WHERE series_id LIKE '%D'")
     _fr_max = _mx2("SELECT MAX(date) FROM freight_daily")
+    # §九 东亚快源(2026-12-01 迁自 ship-pulse);月度键按月首日起算走 _monthly_stat
+    _kf_max = _mx2("SELECT MAX(period) FROM korea_flash")
+    _mt_max = _mx2("SELECT MAX(month) FROM korea_motie")
+    _kc_max = _mx2("SELECT MAX(month) FROM korea_kcs_monthly")
+    _kh_max = _mx2("SELECT MAX(month) FROM korea_hs_monthly")
+    _tw_max = _mx2("SELECT MAX(date) FROM partner_monthly WHERE country='TW'")
+    _vn_max = _mx2("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
+    _vi_max = _mx2("SELECT MAX(month) FROM vn_item_monthly")
     src_rows = [
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天",
          _cp_max, _lag_stat(_cp_max, 11, 15), "§一"),
@@ -2148,6 +2167,20 @@ def build(conn, cfg):
          _bd_d_max, _lag_stat(_bd_d_max, 1, 4, "周末/假日窗"), "§七"),
         ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
          _fr_max, _lag_stat(_fr_max, 1, 4, "周末/假日窗"), "§一"),
+        ("韩国关税厅 · 旬报快报", "旬度:1-10/1-20/全月,段后 1-2 天(直连)",
+         _kf_max, _lag_stat(_kf_max, 12, 22), "§九"),
+        ("韩国 MOTIE · 月报结构", "月度:次月 1-2 日发布上月(直连)",
+         _mt_max, _monthly_stat(_mt_max, 1), "§九"),
+        ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)",
+         _kc_max, _monthly_stat(_kc_max, 2), "§九"),
+        ("UN Comtrade · 韩国 HS 月度", "月度:T+2~3 周(需 COMTRADE_KEY;受限网络需代理)",
+         _kh_max, _monthly_stat(_kh_max, 1), "§九"),
+        ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)",
+         _tw_max, _monthly_stat(_tw_max, 1), "§九"),
+        ("越南 NSO · 月度进出口(E 表)", "月度:月末发初步值,次月修订覆盖(直连)",
+         _vn_max, _monthly_stat(_vn_max, 1), "§九"),
+        ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)",
+         _vi_max, _monthly_stat(_vi_max, 2), "§九"),
     ]
     html.append(
         "<h2>八、生成时钟与数据源发布状态</h2>"
@@ -2163,6 +2196,17 @@ def build(conn, cfg):
         " WASDE 窗口);⚠️ 滞后=超出节奏窗口——采集失败或上游断流,按"
         " tp-collect 排查。发布节奏为 USDA/IMF 长年惯例而非官方实时"
         "日程,节假日挪期会使 ⏳ 偶现,连续 ⚠️ 才是故障。</p>")
+
+    try:
+        html.append(_eastasia.render_section(conn, cfg, CHARTS))
+    except Exception as e:  # noqa: BLE001
+        # §九 为迁入的大体量渲染模块:半份数据/上游改版不得拖垮其余八节
+        print("[reality-console][WARN] §九 东亚板块渲染异常,已降级为提示: "
+              f"{type(e).__name__}: {e}")
+        html.append(
+            "<h2 id='eastasia'>九、东亚外贸晴雨表（韩国·台湾·越南）</h2>"
+            f"<p class='warnline'>⚠️ 东亚板块本次渲染失败({type(e).__name__}),"
+            "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
 
     html.append("</body></html>")
     html.insert(idx_after_overview,

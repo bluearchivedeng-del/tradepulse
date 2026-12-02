@@ -675,7 +675,7 @@ def test_tradenow_probe_real_org_and_codeagent_refuse_prompt_contract(monkeypatc
     """回归 2026-12-01 tradenow 事故链：
     1) _summarize_probe_body 摘要 query features；
     2) tradenow investigate 显式注入真实 endpoint_base，元数据探针证据带真实 URL；
-    3) 全部系统提示词统一为 grainpulse，codeagent 显式声明 refuse 协议防止模型盲猜常量。
+    3) 全部系统提示词统一为 tradepulse，codeagent 显式声明 refuse 协议防止模型盲猜常量。
     """
     from src.codeagent import provider as code_provider
     from src.llm import deepseek
@@ -733,11 +733,11 @@ def test_tradenow_probe_real_org_and_codeagent_refuse_prompt_contract(monkeypatc
 
     # 品牌名与契约检查
     for key, text in deepseek.PROMPTS.items():
-        assert "grainpulse" in text, f"{key} prompt 应使用 grainpulse 品牌名"
+        assert "tradepulse" in text, f"{key} prompt 应使用 tradepulse 品牌名"
         assert "trade-pulse" not in text
     assert "Object reference not set" in deepseek.PROMPTS["classify"]
     assert "严禁凭记忆编造" in deepseek.PROMPTS["investigate"]
-    assert "grainpulse" in code_provider._PROMPT and "trade-pulse" not in code_provider._PROMPT
+    assert "tradepulse" in code_provider._PROMPT and "trade-pulse" not in code_provider._PROMPT
     assert '"refuse": true' in code_provider._PROMPT
     assert "严禁凭猜测编造" in code_provider._PROMPT
     err = code_provider._validate({"target": "skills/src-tradenow/collector.py", "edits": []})

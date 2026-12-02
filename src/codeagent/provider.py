@@ -10,7 +10,7 @@ from .. import config
 from ..graph import guardrails
 from ..llm.provider import call_openai_json, new_usage
 
-_PROMPT = """你是 grainpulse(全球粮食与海运贸易观测系统)的改码执行人,在沙箱工作区内工作。
+_PROMPT = """你是 tradepulse(粮食·海运·东亚外贸观测系统)的改码执行人,在沙箱工作区内工作。
 只允许"精确查找-替换"编辑(确定性应用):find 必须在目标文件中恰好出现一次,否则编辑被拒。
 payload 的 <business_rules> 是该源技能剧本全文(操作约束与判例),编辑不得违背;
 若带 <casebook_history>(历史病历),参考过往修复方案、拒绝理由与失败记录,避免重复无效修改。

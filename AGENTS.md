@@ -1,10 +1,10 @@
 # AGENTS.md
 
-本文件为 AI 编程助手与自动化 Agent 提供 `grainpulse` 仓库的架构导览、工程规范、安全红线与验证入口。
+本文件为 AI 编程助手与自动化 Agent 提供 `tradepulse` 仓库的架构导览、工程规范、安全红线与验证入口。
 
 ## 1. 项目定位与模块边界
 
-`grainpulse` 是面向全球粮食与海运贸易观测系统（`patient/`）的 **AI 断源诊断与沙箱自愈 Agent**。仓库严格划分两层职责：
+`tradepulse` 是面向贸易流观测系统（`patient/`：粮食·海运·东亚伙伴侧外贸快源）的 **AI 断源诊断与沙箱自愈 Agent**。仓库严格划分两层职责：
 
 - **`src/`（诊断与自愈 Agent）**：
   - `src/graph/`：LangGraph 单事件六节点诊断图、Supervisor 并行编排与代码级红线护栏（`guardrails.py`）。
@@ -15,7 +15,7 @@
   - `src/evals/`：离线判例回归夹具（`fixtures/`）与回放日志（`journals/`）。
   - `src/cli.py`：统一命令行入口。
 - **`patient/`（被观测与采集的目标系统）**：
-  - `patient/skills/`：8 个公开数据源采集技能（`src-*`）、`kernel/` 数据层、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器。
+  - `patient/skills/`：17 个公开数据源采集技能（`src-*`：原 8 个粮食/海运源 + 2026-12-01 迁自 ship-pulse 的 9 个东亚外贸快源 `src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，迁移记录见 `docs/EASTASIA_MIGRATION.md`）、`kernel/` 数据层、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器。
   - `patient/tp/__init__.py`：采集器与核心模块的懒加载桥接层。
   - `patient/config.json`：监控海峡、港口、品种、国别与哨兵配置。
   - `patient/tools/daily.sh`：每日采集与控制台构建脚本。

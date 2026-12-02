@@ -1,10 +1,10 @@
-# grainpulse
+# tradepulse
 
-面向全球粮食与海运贸易观测系统（`patient/`）的 **AI 断源诊断与自愈 Agent**。系统将日常数据采集、异常检测、多 Agent 根因诊断、历史病历沉淀与沙箱代码修复整合为一条全容器化闭环流水线。
+面向贸易流观测系统（`patient/`：粮食·海运·东亚伙伴侧外贸快源）的 **AI 断源诊断与自愈 Agent**。系统将日常数据采集、异常检测、多 Agent 根因诊断、历史病历沉淀与沙箱代码修复整合为一条全容器化闭环流水线。
 
 ## 核心功能
 
-- **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 8 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
+- **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 17 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵，以及韩国关税厅/MOTIE/KCS/UN Comtrade、台湾 MOF、越南 NSO 的东亚外贸快源），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
 - **双通道故障感知**：结合采集日志错误扫描（`daily.log`）与表级新鲜度哨兵（覆盖更新节奏与采集链存活检查），同时捕获显性报错与无声数据停滞。
 - **多 Agent 根因诊断（`src/graph/`）**：基于 LangGraph 的双层编排——Supervisor 并行分发单事件六节点诊断图，并在汇聚阶段执行确定性跨事件关联（识别同上游限流风暴、多源瞬时波动与共同根因）。
 - **历史病历库与分层自愈（Casebook + Code Agent）**：按 `(module, error_signature)` 沉淀结构化病历（`incidents.db` / `casebook.md`）。对疑似瞬时波动先观察、次日恢复后自动归档为规则短路；仅对确认的确定性接口/配置/解析故障启动 Docker 沙箱改码，经静态安全审计与四道自动闸门校验后自动提交 Draft PR（或降级输出补丁 Artifact）供人工审核合入。
@@ -59,7 +59,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 │   ├── registry.py     # 采集器元数据单一事实源（端点、代理、表节奏、技能路径）
 │   └── cli.py          # 命令行统一入口
 ├── patient/
-│   ├── skills/         # 8 个数据源技能 + kernel 数据层 + tp-collect 排障 + tp-console 控制台
+│   ├── skills/         # 17 个数据源技能 + kernel 数据层 + tp-collect 排障 + tp-console 控制台
 │   ├── tools/daily.sh  # 每日采集与控制台生成编排脚本
 │   ├── config.json     # 监控海峡、港口、品种、国别与哨兵规则配置
 │   └── docs/           # 控制台口径说明与上游接口参考手册

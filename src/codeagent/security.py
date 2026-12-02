@@ -49,6 +49,9 @@ _EXTRA_COLLECTOR_HOSTS: frozenset[str] = frozenset({
     "api.fas.usda.gov",
     "clients5.google.com",
     "api.mymemory.translated.net",
+    # 东亚外贸快源(taiwan/taiwanitem 月表静态域;koreaten wayback 回填段)
+    "service.mof.gov.tw",
+    "web.archive.org",
 })
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>`]+")

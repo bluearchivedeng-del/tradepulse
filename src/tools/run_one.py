@@ -15,7 +15,7 @@ import time
 import uuid
 
 from .. import config
-from ..registry import ENTRIES, LEG_ENTRIES  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import ENTRIES, LEG_ENTRIES, REPLAY_TIMEOUT  # noqa: F401  单一事实源在 registry.py,保持导出兼容
 
 _ADAPTER = """\
 import json, sqlite3, sys
@@ -97,11 +97,15 @@ def _build_subprocess_env(module: str) -> dict[str, str]:
 
 
 def run_collector(module: str, replay_stdout: str | None = None,
-                  timeout: int = 300, tp_root=None,
+                  timeout: int | None = None, tp_root=None,
                   prepare_snapshot=None,
                   leg: str | None = None) -> dict:
     """tp_root 默认生产挂载;code agent 传工作区根以验证"改过的"采集器。
-    leg 非空且在 LEG_ENTRIES 注册时,仅单跑该报错子腿入口(如 ukrbonds-mi → run_mi)。"""
+    leg 非空且在 LEG_ENTRIES 注册时,仅单跑该报错子腿入口(如 ukrbonds-mi → run_mi)。
+    timeout 缺省取 registry.REPLAY_TIMEOUT[module](未登记 300s):重采集器须给出
+    足以跑完一次增量的窗口,否则超时会被误读为「故障稳定复现」。"""
+    if timeout is None:
+        timeout = REPLAY_TIMEOUT.get(module, 300)
     tp_root = Path(tp_root) if tp_root else config.TP_ROOT
     if replay_stdout is not None:
         ok = "[adapter] FAIL" not in replay_stdout

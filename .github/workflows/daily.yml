@@ -44,13 +44,14 @@ jobs:
           context: .
           file: docker/Dockerfile   # 默认在 context 根找 Dockerfile——本文件在 docker/ 下
           load: true
-          tags: grainpulse:latest
-          cache-from: type=gha,scope=grainpulse
-          cache-to: type=gha,scope=grainpulse,mode=max
+          tags: tradepulse:latest
+          cache-from: type=gha,scope=tradepulse
+          cache-to: type=gha,scope=tradepulse,mode=max
 
       - name: 写入配置与密钥文件
         env:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}           # 经 env 传入,不写内联表达式(防注入/防进日志)
+          COMTRADE_KEY: ${{ secrets.COMTRADE_KEY }}         # UN Comtrade 订阅 Key(src-koreahs;未配 secret 则该腿跳过)
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
         run: |
@@ -80,6 +81,12 @@ jobs:
           # collector 通过 docker compose env_file(宿主机侧读取)获得 FAS_API_KEY，
           # agent 容器(uid 1000)无法直接读取 /srv/trade-pulse/.env，物理隔离采集密钥。
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" > patient/.env
+          # UN Comtrade(src-koreahs,2026-12-01 迁自 ship-pulse):与 FAS_API_KEY 同一 env_file 通道注入
+          # collector 容器(Ocp-Apim-Subscription-Key 请求头);未配 secret 时不写该行,采集器打印
+          # 「缺 COMTRADE_KEY,跳过」不报错,korea_hs_monthly 由新鲜度哨兵按真实滞后报告
+          if [ -n "$COMTRADE_KEY" ]; then
+            printf 'COMTRADE_KEY=%s\n' "$COMTRADE_KEY" >> patient/.env
+          fi
           chmod 600 .env patient/.env
 
       - name: 恢复数据库快照与诊断史(含病历库)
@@ -175,7 +182,7 @@ jobs:
 
           # 创建独立分支与 Draft PR（永不直推默认分支 main，防御开源供应链投毒）
           branch="auto-repair/${mod}-${STAMP}"
-          git config user.name "grainpulse-bot"
+          git config user.name "tradepulse-bot"
           git config user.email "actions@users.noreply.github.com"
           git checkout -b "$branch"
           git add -u patient     # 只收补丁改动的已跟踪文件(data/.env 均 gitignore)

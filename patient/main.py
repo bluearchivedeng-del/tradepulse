@@ -9,14 +9,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from tp import (context, db, exportsales, freight, newswatch,
-                portwatch, tradenow, ukrbonds, usda)  # noqa: E402
+from tp import (context, db, exportsales, freight, koreacustoms, koreahs,
+                koreakcs, koreamotie, koreaten, newswatch, portwatch, taiwan,
+                taiwanitem, tradenow, ukrbonds, usda, vietnam,
+                vnfast)  # noqa: E402
 
 
-def _safe(name, fn, *args):
+def _safe(name, fn, *args, **kwargs):
     """单数据源故障隔离，避免单腿异常中断整次采集。"""
     try:
-        fn(*args)
+        fn(*args, **kwargs)
     except Exception as e:  # noqa: BLE001
         print(f"[ERROR] {name} 采集失败,跳过: {e}")
 
@@ -56,6 +58,15 @@ def _collect_groups():
         ("ukrbonds-mi", (("ukrbonds-mi", ukrbonds.run_mi),)),
         ("freight", (("freight", freight.run),)),
         ("newswatch", (("newswatch", newswatch.run),)),
+        ("koreacustoms+koreaten",     # customs.go.kr(附件通道同主机串行)
+         (("koreacustoms", koreacustoms.run), ("koreaten", koreaten.run))),
+        ("koreamotie", (("koreamotie", koreamotie.run),)),
+        ("koreahs", (("koreahs", koreahs.run),)),
+        ("koreakcs", (("koreakcs", koreakcs.run),)),
+        ("taiwan",                   # moffinance.gov.tw
+         (("taiwan", taiwan.run), ("taiwanitem", taiwanitem.run))),
+        ("vietnam",                  # nso.gov.vn
+         (("vietnam", vietnam.run), ("vnfast", vnfast.run))),
     ]
 
 
@@ -100,6 +111,19 @@ def cmd_backfill(args):
     _safe("newswatch", newswatch.run, conn, cfg)
     print("== 美国周度出口销售(FAS ESR)==")
     _safe("exportsales", exportsales.run, conn, cfg, backfill=True)
+    print("== 韩国外贸(旬报/附件档案/MOTIE/Comtrade HS/KCS)==")
+    _safe("koreacustoms", koreacustoms.run, conn, cfg, backfill=True)
+    _safe("koreaten", koreaten.wayback_backfill, conn, cfg)
+    _safe("koreaten", koreaten.attach_pass, conn, cfg)
+    _safe("koreamotie", koreamotie.run, conn, cfg, backfill=True)
+    _safe("koreahs", koreahs.run, conn, cfg, backfill=True)
+    _safe("koreakcs", koreakcs.run, conn, cfg, backfill=True)
+    print("== 台湾外贸(MOF 总量+品目)==")
+    _safe("taiwan", taiwan.run, conn, cfg, backfill=True)
+    _safe("taiwanitem", taiwanitem.run, conn, cfg, backfill=True)
+    print("== 越南外贸(NSO E01-E07+快报)==")
+    _safe("vietnam", vietnam.run, conn, cfg, backfill=True)
+    _safe("vnfast", vnfast.run, conn, cfg)
     conn.close()
 
 
