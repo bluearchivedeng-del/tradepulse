@@ -1,6 +1,6 @@
 # 东亚外贸快源（`ship-pulse`）迁移说明
 
-本文档记录将独立项目 `ship-pulse`（韩国·台湾·越南官方月度/旬度进出口）并入 `tradepulse`（`patient/` + 控制台 §九）后的密钥清单、代理约定、历史数据迁移与 CI 接入事项。迁移日期：2026-12-01；复查修订：同日（见 §6）。
+本文档记录将独立项目 `ship-pulse`（韩国·台湾·越南官方月度/旬度进出口）并入 `tradepulse`（`patient/` + 控制台 §九）后的密钥清单、代理约定、历史数据迁移与 CI 接入事项。迁移日期：2026-12-01；后续复查、退役精简与统一 DB 对齐见 §6–§9。
 
 ---
 
@@ -38,23 +38,22 @@
 
 ## 3. 历史数据与运行产物迁移清单
 
-已从 `../ship-pulse/data/` 无损迁入 `patient/data/`（均为运行期产物，不入库）：
+初始于 2026-12-01 从 `../ship-pulse/data/` 无损迁入 `patient/data/`（均为运行期产物，不入库）；2026-12-02 退役 `src-koreahs` 与 `src-koreaten` 后已统一收敛为 **SQLite 单库 12 张现役东亚表**（不再依赖本地附件/缓存目录）：
 
-1. **SQLite 14 张业务表**（`ATTACH DATABASE` + `INSERT OR REPLACE` 并入 `patient/data/trade_pulse.db`，合计约 30.9 万行）：
-   - 韩国：`korea_flash`、`korea_tenraw`、`korea_verify`、`korea_motie`、`korea_hs_monthly`、`korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`
+1. **现役 SQLite 12 张业务表**（已并入 `patient/data/trade_pulse.db` 并随 Release `snapshots` 的 `db-YYYYMMDD.gz` 跨次持久传递）：
+   - 韩国：`korea_flash`、`korea_verify`、`korea_motie`、`korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`
    - 台湾/越南共用：`partner_monthly`
    - 台湾：`tw_verify`、`tw_item`、`tw_item_partner`
    - 越南：`vn_item_monthly`、`vn_fast_monthly`
-2. **附件与缓存**：
-   - `patient/data/korea/attach/`：韩国关税厅旬报官方历史附件 544 份（`.hwp`/`.hwpx`/`.pdf`/图片）。
-   - `patient/data/cache/wayback_cdx.json`：Wayback Machine CDX 缓存。
-3. **路径位置无关化**：`korea_tenraw.extra.files[].path` 登记的是旧仓库的绝对路径，`src-koreaten` 现按文件名解析到当前 `ATTACH_DIR`（`_local_attach`），迁移/容器挂载后均能识别已归档附件。
+2. **已随退役清理的初期迁移产物（2026-12-02）**：
+   - `korea_hs_monthly`（原 `src-koreahs`）与 `korea_tenraw`（原 `src-koreaten`）两张表已连同更早期退役表（`esr_daily`、`grain_daily`）从本地生产库与 Release `snapshots`（`db-20261202.gz` 起）彻底移除并 `VACUUM`。
+   - 原 `src-koreaten` 对应的 `patient/data/korea/attach/`（544 份附件）与 `patient/data/cache/wayback_cdx.json`（CDX 缓存）已从本地磁盘清理，现役采集器不再往 SQLite 之外写入数据文件。
 
 ---
 
 ## 4. 新增 Skill 与控制台入口
 
-- **采集器 Skill**：`patient/skills/src-{koreacustoms,koreaten,koreamotie,koreahs,koreakcs,taiwan,taiwanitem,vietnam,vnfast}/`（各含 `collector.py` + `SKILL.md`）。
+- **现役采集器 Skill（7 个）**：`patient/skills/src-{koreacustoms,koreamotie,koreakcs,taiwan,taiwanitem,vietnam,vnfast}/`（各含 `collector.py` + `SKILL.md`；初期一同迁入的 `src-koreahs` 与 `src-koreaten` 已于 2026-12-02 退役移除，见 §7、§9）。
 - **公共支撑**：`patient/skills/kernel/biffread.py`（纯标准库 BIFF8 `.xls` 解析器）、`patient/skills/tp-console/krzh.py`（韩→中翻译层，确保控制台零韩文）。
 - **控制台章节**：`patient/skills/tp-console/eastasia_section.py`（图表件 `ea_charts.py`）渲染为 `reality_console/index.html` 最后一节 **§九、东亚外贸晴雨表（韩国·台湾·越南）**，6 张 SVG 图表输出至 `reality_console/charts/ea_*.svg`；§八 发布状态表与「〇、本次运行动态」已纳入东亚各表。
 
@@ -127,4 +126,4 @@
    - `src-taiwan` / `src-taiwanitem`：`taiwan` 复用 `koreacustoms._verify_titles`；`taiwanitem` 仅入库控制台消费的 `CHN`/`USA` 两方伙伴（写入量减 75%）。
    - `src-vietnam`：跳过未消费的 `E03` 表下载并仅入库 `WORLD` / `China, PR` / `United States` 三目标（写入量减约 80%），合并重复月列扫描逻辑。
    - `src/codeagent/canary.py`：在 `_TABLE_FILTERS` 同步登记上述四张表的行级过滤条件，确保重跑对拍与既有生产库历史全量行完全兼容。
-4. **最终口径**：全仓现役采集器 **15 个**（原 8 + 东亚 7），现役技能目录 **18 个**，现役 SQLite 表 **24 张**（原 12 + 东亚 12；23 张纳入 `table_freshness` + 静态 `ports_meta`），停采档案 **16 个**。
+4. **最终口径与生产库对齐**：全仓现役采集器 **15 个**（原 8 + 东亚 7），现役技能目录 **18 个**，现役 SQLite 表 **24 张**（原 12 + 东亚 12；23 张纳入 `table_freshness` + 静态 `ports_meta`），停采档案 **16 个**。同日已在备份留档后对生产库与 Release `snapshots`（`db-20261202.gz` 起）执行 `DROP TABLE` + `VACUUM`，彻底清除 `esr_daily`、`grain_daily`、`korea_hs_monthly`、`korea_tenraw` 四张已退役旧表，使本地与云端持久层严格对齐至 24 张现役表。

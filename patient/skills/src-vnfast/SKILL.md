@@ -15,6 +15,7 @@ description: 越南统计总局（nso.gov.vn）越语站月度社会经济报告
 
 ```bash
 python3 skills/tp-collect/scripts/run_one.py vnfast
+python3 skills/tp-collect/scripts/run_one.py vnfast --backfill
 ```
 
 ## 业务约束与不变式

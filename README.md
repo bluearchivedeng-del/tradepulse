@@ -55,7 +55,8 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 │   ├── graph/          # LangGraph 单事件状态机、Supervisor 并行编排、红线护栏
 │   ├── tools/          # 白名单工具集（日志扫描、快照复现、只读 SQL、GET 探针、哨兵、病历库）
 │   ├── llm/            # OpenAI 兼容调用引擎、校验器、规则引擎与调用留档
-│   ├── codeagent/      # 沙箱工作区、受限编辑应用器、重叠窗对拍、强 Bug 准入
+│   ├── codeagent/      # 沙箱工作区、AST 静态安全审计、受限编辑应用器、重叠窗对拍、强 Bug 准入
+│   ├── evals/          # 离线判例夹具（fixtures/）与回放日志（journals/）
 │   ├── registry.py     # 采集器元数据单一事实源（端点、代理、表节奏、技能路径）
 │   └── cli.py          # 命令行统一入口
 ├── patient/
@@ -63,7 +64,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 │   ├── tools/daily.sh  # 每日采集与控制台生成编排脚本
 │   ├── config.json     # 监控海峡、港口、品种、国别与哨兵规则配置
 │   └── docs/           # 控制台口径说明与上游接口参考手册
-├── scripts/snapshot.sh # GitHub Release 快照恢复与滚动发布脚本
+├── scripts/            # Release 快照（snapshot.sh）、密钥拆分（split-env.sh）与远端同步（sync-secrets.sh）
 ├── .github/workflows/  # CI 校验（ci.yml）与每日采集自愈流水线（daily.yml）
 ├── compose.yaml        # agent（只读沙箱）与 collector（采集）服务编排
 └── Makefile            # 常用运行入口封装
