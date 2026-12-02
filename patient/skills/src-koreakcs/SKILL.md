@@ -21,4 +21,3 @@ python3 skills/tp-collect/scripts/run_one.py koreakcs --backfill
 ## 业务约束与不变式
 
 - 必须先 GET `/cts/index.do` 获取会话 cookie 再 POST；显式直连不走代理。
-- 与 `korea_hs_monthly`（Comtrade）刻意分表存储以保留同月对数互验能力。

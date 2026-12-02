@@ -3,7 +3,7 @@
 # compose 栈不变,只把本机靠人工做的四件事做掉:
 #   ① 密钥落成文件:Codespaces secrets 以环境变量进来,统一同步进根目录 .env(全部密钥的
 #      唯一真源),再由 scripts/split-env.sh 拆出采集容器用的 patient/.env(compose 靠 env_file;
-#      src-esr 只读文件、src-koreahs 环境变量优先回退文件——走 env_file 两条路都通)
+#      src-esr 环境变量/文件双路均通)
 #   ② 首次构建镜像(make check/test/daily 都依赖 tradepulse:latest)
 #   ③ 生产库不存在则尽力拉最新快照(全新 Codespace 是空库,而 daily 只做增量)
 #   ④ 环境自检
@@ -42,7 +42,7 @@ else
 fi
 # 全部密钥以根目录 .env 为唯一真源:Codespaces secret 以环境变量进来,每次启动同步进 .env
 # (轮换 secret 后重启即生效);patient/.env 是生成物——先删旧的,再按 .env 重新拆出
-for key in DEEPSEEK_API_KEY TPA_CODE_API_KEY FAS_API_KEY COMTRADE_KEY \
+for key in DEEPSEEK_API_KEY TPA_CODE_API_KEY FAS_API_KEY \
            KOREA_AI_BASE_URL KOREA_AI_API_KEY KOREA_AI_MODEL; do
   if [ -n "${!key:-}" ]; then
     upsert .env "$key" "${!key}"

@@ -89,3 +89,15 @@
 实跑记录（2026-12-01，本机增量模式，退出码均为 0）：koreacustoms 34s · koreaten 0s（544 份附件全部识别为已归档）· koreamotie 8s · koreakcs 232s · vietnam 194s · vnfast 76s · taiwan 21s · taiwanitem 53s · koreahs 15s（经代理；见下）。
 
 **已知遗留（非迁移所致）**：`korea_hs_monthly` 停在 2025-12。探测结果：`COMTRADE_KEY` 有效（2025-12 返回 HTTP 200 / 52 行），但 2026-06、2026-10 返回 HTTP 200 / 0 行——上游在该 Key/该查询形态下无韩国 2026 年月度数据，采集器如实写入 0 行，新鲜度哨兵会持续报告该表滞后，需到 UN Comtrade 侧核实订阅档位或韩国 2026 年申报情况。
+
+---
+
+## 7. 后续退役记录（2026-12-02）
+
+- **`src-koreahs`（UN Comtrade 韩国 HS 月度分解）下线退役**：核查 `patient/skills/tp-console/eastasia_section.py` 后确认 §九 控制台主页面已完全不再消费 `korea_hs_monthly`（全部商品/品目/去向矩阵均由 `src-koreakcs` 的 `korea_kcs_*` 三表驱动），且 UN Comtrade 上游自 2026 年起返回 0 行导致每日产生无效滞后告警。
+- **处置**：
+  1. `src-koreakcs/collector.py` 内联原借用自 `koreahs.CODES` 的 9 个 6 位核心码（`_LEGACY_HS6`），彻底解耦依赖；
+  2. 删除 `patient/skills/src-koreahs/`，将 `koreahs` 移入 `src/registry.py::RETIRED` 与 `patient/skills/tp-collect/collectors.md` 停采档案；
+  3. 从 `patient/main.py`、`patient/tools/daily.sh`、`patient/config.json`、`patient/tp/__init__.py`、`patient/skills/kernel/db.py`、`patient/skills/tp-console/reality_console.py`、`.github/workflows/daily.yml`、`.devcontainer/bootstrap.sh`、`scripts/split-env.sh`、`scripts/sync-secrets.sh`、`.env.example` 中移除 `koreahs` / `korea_hs_monthly` / `COMTRADE_KEY` 现役接入；
+  4. `src/config.py::redact_secrets` 与 `src/tools/run_one.py` 子进程白名单继续保留对遗留 `COMTRADE_KEY` 的脱敏与剥离防线；既有生产库中的历史 `korea_hs_monthly` 表不主动删表，仅不再采集与展示。
+- 退役后东亚现役技能为 **8 个**（全仓 16 个），现役东亚表为 **13 张**（全仓 25 张）。

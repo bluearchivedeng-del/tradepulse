@@ -15,8 +15,8 @@ cd "$(dirname "$0")/.."
 
 SRC=".env"
 DST="patient/.env"
-# 采集容器需要的键:两个采集 API Key + 可选的韩国旬报 AI 互验凭据(三项均非空才启用)
-KEYS=(FAS_API_KEY COMTRADE_KEY KOREA_AI_BASE_URL KOREA_AI_API_KEY KOREA_AI_MODEL)
+# 采集容器需要的键:USDA FAS API Key + 可选的韩国旬报 AI 互验凭据(三项均非空才启用)
+KEYS=(FAS_API_KEY KOREA_AI_BASE_URL KOREA_AI_API_KEY KOREA_AI_MODEL)
 
 say() { printf '[env-split] %s\n' "$*"; }
 
@@ -84,7 +84,7 @@ tmp="$(mktemp)"
 chmod 600 "$tmp"
 {
   printf '# 自动生成,勿手改:真源为仓库根目录的 .env(make env-split 重新生成)\n'
-  printf '# 采集容器经 compose env_file 读取;src-esr / src-koreahs 也会直接读取本文件作回退\n'
+  printf '# 采集容器经 compose env_file 读取;src-esr 也会直接读取本文件作回退\n'
   for line in ${lines[@]+"${lines[@]}"}; do
     printf '%s\n' "$line"
   done

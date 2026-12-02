@@ -22,7 +22,6 @@ _SOURCES = {
     "koreacustoms": "src-koreacustoms/collector.py",
     "koreaten":     "src-koreaten/collector.py",
     "koreamotie":   "src-koreamotie/collector.py",
-    "koreahs":      "src-koreahs/collector.py",
     "koreakcs":     "src-koreakcs/collector.py",
     "taiwan":       "src-taiwan/collector.py",
     "taiwanitem":   "src-taiwanitem/collector.py",

@@ -47,7 +47,7 @@ bash skills/tp-console/scripts/accept.sh
 | 六 | 全球粮食供需与库存时钟（PSD 6 品种 + WASDE 修订考古 + 滚动修订 + 官方报告） | `psd_annual`, `psd_vintage`, `circular_issue` | `usda` |
 | 七 | 事件守望哨兵与乌克兰主权债 | `news_event`, `bond_daily` | `newswatch`, `ukrbonds` |
 | 八 | 生成时钟与数据源发布状态表 | 各现役表 `MAX(date)` | 全体采集器 |
-| 九 | 东亚外贸晴雨表（韩国·台湾·越南） | `korea_flash`, `korea_motie`, `korea_kcs_*`, `korea_hs_monthly`, `partner_monthly`, `tw_item*`, `vn_item_monthly`, `vn_fast_monthly` | `koreacustoms`, `koreaten`, `koreamotie`, `koreahs`, `koreakcs`, `taiwan`, `taiwanitem`, `vietnam`, `vnfast` |
+| 九 | 东亚外贸晴雨表（韩国·台湾·越南） | `korea_flash`, `korea_motie`, `korea_kcs_*`, `partner_monthly`, `tw_item*`, `vn_item_monthly`, `vn_fast_monthly` | `koreacustoms`, `koreaten`, `koreamotie`, `koreakcs`, `taiwan`, `taiwanitem`, `vietnam`, `vnfast` |
 
 ## 维护约定
 

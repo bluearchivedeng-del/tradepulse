@@ -21,7 +21,7 @@ _LOCAL = Path(__file__).resolve().parents[1] / "patient"
 _PATIENT = _LOCAL if _LOCAL.exists() else config.TP_ROOT
 _has_mount = (_PATIENT / "skills" / "tp-console" / "eastasia_section.py").exists()
 
-EASTASIA = ("koreacustoms", "koreaten", "koreamotie", "koreahs", "koreakcs",
+EASTASIA = ("koreacustoms", "koreaten", "koreamotie", "koreakcs",
             "taiwan", "taiwanitem", "vietnam", "vnfast")
 
 XSS = "<script>alert(1)</script><img src=x onerror=fetch('/.env')>"
@@ -92,7 +92,6 @@ def _seed_eastasia(conn):
             for j, m in enumerate(ms):
                 _ins(cur, "korea_kcs_item", month=m, flow=flow, code=code, lvl=3,
                      name=f"품목{code}{XSS}", usd=1e9 * (k + 1) + j * 1e7)
-    _ins(cur, "korea_hs_monthly", month=last, hs="8542", flow="X", partner=0, value_usd=1e9)
     _ins(cur, "korea_tenraw", channel="kcs_news", period=last, seg="M", basis="final",
          title=f"title{XSS}", pub_date="2099-12-31", url=f"url{XSS}", fmt="prose",
          raw=f"raw{XSS}", extra=json.dumps({"attachments": [{"name": XSS}]}),
@@ -143,7 +142,7 @@ _RAWS = ("<script>alert(1)</script>", "<img src=x onerror=", "\"' onmouseover='a
 
 @pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
 def test_eastasia_external_fields_are_html_escaped(tmp_path):
-    """14 张东亚表的全部外部文本字段(含 JSON 叶子)注入探针后:页面与 SVG
+    """13 张现役东亚表的全部外部文本字段(含 JSON 叶子)注入探针后:页面与 SVG
     不得出现原样载荷;探针必须确实流到了页面(以转义形态)——证明走的是
     边界转义而非数据没渲染。"""
     db, _ = _load_console()
@@ -255,7 +254,7 @@ def test_silent_fail_markers_cover_eastasia_phrasings():
 
 def test_freshness_thresholds_fit_eastasia_cadence():
     """月度键按月首日起算:按期发布的东亚月度表不得被判超龄(误报狼来了),
-    真实断流(Comtrade 停在一年前)必须报出。"""
+    真实断流(月度表停在一年前)必须报出。"""
     from src.tools import freshness
     today = _dt.date(2026, 12, 1)
     healthy = {
@@ -263,7 +262,6 @@ def test_freshness_thresholds_fit_eastasia_cadence():
         "korea_motie": "2026-11",                       # 12-01 当天已发 11 月
         "korea_kcs_monthly": "2026-09", "korea_kcs_item": "2026-09",
         "korea_kcs_partner": "2026-09",                 # T+6 周:10 月表约 12-12 到
-        "korea_hs_monthly": "2026-10",
         "partner_monthly": "2026-11", "tw_item": "2026-11", "tw_item_partner": "2026-11",
         "vn_item_monthly": "2026-10", "vn_fast_monthly": "2026-11",
     }
@@ -271,17 +269,17 @@ def test_freshness_thresholds_fit_eastasia_cadence():
     assert ea <= {c.module for c in registry.COLLECTORS}
     found = {f["module"] for f in freshness.evaluate(healthy, today)} & ea
     assert found == set(), found
-    stale = freshness.evaluate({**healthy, "korea_hs_monthly": "2025-12"}, today)
-    assert [f["table"] for f in stale if f["module"] == "koreahs"] == ["korea_hs_monthly"]
+    stale = freshness.evaluate({**healthy, "korea_motie": "2025-12"}, today)
+    assert [f["table"] for f in stale if f["module"] == "koreamotie"] == ["korea_motie"]
 
 
 def test_subprocess_env_strips_eastasia_keys_and_redacts(monkeypatch):
-    """COMTRADE_KEY / KOREA_AI_API_KEY 同受子进程白名单与日志脱敏保护。"""
+    """COMTRADE_KEY(遗留防泄漏) / KOREA_AI_API_KEY 同受子进程白名单与日志脱敏保护。"""
     from src.tools import run_one
     monkeypatch.setenv("COMTRADE_KEY", "comtrade-secret-abcdef123456")
     monkeypatch.setenv("KOREA_AI_API_KEY", "sk-" + "k" * 24)
     monkeypatch.setattr(config, "PROXY", "")
-    env = run_one._build_subprocess_env("koreahs")
+    env = run_one._build_subprocess_env("koreacustoms")
     assert "COMTRADE_KEY" not in env and "KOREA_AI_API_KEY" not in env
     out = config.redact_secrets(
         "Ocp-Apim-Subscription-Key: header-secret-998877 "

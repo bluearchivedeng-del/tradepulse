@@ -116,11 +116,6 @@ CREATE TABLE IF NOT EXISTS partner_monthly(
   extra TEXT,
   PRIMARY KEY(country, date));
 
-CREATE TABLE IF NOT EXISTS korea_hs_monthly(
-  month TEXT NOT NULL, hs TEXT NOT NULL, flow TEXT NOT NULL,
-  partner INTEGER NOT NULL, value_usd REAL,
-  PRIMARY KEY(month, hs, flow, partner));
-
 CREATE TABLE IF NOT EXISTS korea_kcs_monthly(
   month TEXT NOT NULL, hs TEXT NOT NULL,
   exp_usd REAL, imp_usd REAL,
@@ -193,7 +188,6 @@ def table_freshness(conn):
                             ("bond_daily", "date"),
                             ("korea_flash", "period"),
                             ("korea_motie", "month"),
-                            ("korea_hs_monthly", "month"),
                             ("korea_kcs_monthly", "month"),
                             ("korea_kcs_item", "month"),
                             ("korea_kcs_partner", "month"),

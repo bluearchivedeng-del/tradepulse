@@ -51,7 +51,6 @@ jobs:
       - name: 写入配置与密钥文件
         env:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}           # 经 env 传入,不写内联表达式(防注入/防进日志)
-          COMTRADE_KEY: ${{ secrets.COMTRADE_KEY }}         # UN Comtrade 订阅 Key(src-koreahs;未配 secret 则该腿跳过)
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TPA_CODE_API_KEY: ${{ secrets.TPA_CODE_API_KEY }}
         run: |
@@ -61,7 +60,7 @@ jobs:
                   -e '^TPA_CODE_AGENT=' -e '^TPA_CODE_API_KEY=' -e '^TPA_CODE_BASE_URL=' \
                   -e '^TPA_CODE_MODEL=' -e '^TPA_AUTO_REPAIR=' \
                   -e '^TPA_LLM_TRACE=' -e '^TPA_LLM_TRACE_TAG=' \
-                  -e '^FAS_API_KEY=' -e '^COMTRADE_KEY=' \
+                  -e '^FAS_API_KEY=' \
                   .env.example \
             | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env      # CI 直连形态
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
@@ -79,13 +78,8 @@ jobs:
             printf 'TPA_CODE_AGENT=off\n' >> .env
             printf 'TPA_AUTO_REPAIR=0\n' >> .env
           fi
-          # 采集密钥：FAS（USDA 出口销售，未配 secret 则回退 DEMO_KEY）；
-          # COMTRADE（src-koreahs，2026-12-01 迁自 ship-pulse；未配 secret 时不写该行，
-          # 采集器打印「缺 COMTRADE_KEY,跳过」不报错，korea_hs_monthly 由新鲜度哨兵按真实滞后报告）
+          # 采集密钥：FAS（USDA 出口销售，未配 secret 则回退 DEMO_KEY）
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
-          if [ -n "$COMTRADE_KEY" ]; then
-            printf 'COMTRADE_KEY=%s\n' "$COMTRADE_KEY" >> .env
-          fi
           chmod 600 .env
           rm -f patient/.env
           bash scripts/split-env.sh

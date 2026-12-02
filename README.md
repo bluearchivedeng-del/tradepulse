@@ -4,7 +4,7 @@
 
 ## 核心功能
 
-- **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 17 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵，以及韩国关税厅/MOTIE/KCS/UN Comtrade、台湾 MOF、越南 NSO 的东亚外贸快源），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
+- **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 16 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵，以及韩国关税厅/MOTIE/KCS、台湾 MOF、越南 NSO 的东亚外贸快源），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
 - **双通道故障感知**：结合采集日志错误扫描（`daily.log`）与表级新鲜度哨兵（覆盖更新节奏与采集链存活检查），同时捕获显性报错与无声数据停滞。
 - **多 Agent 根因诊断（`src/graph/`）**：基于 LangGraph 的双层编排——Supervisor 并行分发单事件六节点诊断图，并在汇聚阶段执行确定性跨事件关联（识别同上游限流风暴、多源瞬时波动与共同根因）。
 - **历史病历库与分层自愈（Casebook + Code Agent）**：按 `(module, error_signature)` 沉淀结构化病历（`incidents.db` / `casebook.md`）。对疑似瞬时波动先观察、次日恢复后自动归档为规则短路；仅对确认的确定性接口/配置/解析故障启动 Docker 沙箱改码，经静态安全审计与四道自动闸门校验后自动提交 Draft PR（或降级输出补丁 Artifact）供人工审核合入。
@@ -59,7 +59,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 │   ├── registry.py     # 采集器元数据单一事实源（端点、代理、表节奏、技能路径）
 │   └── cli.py          # 命令行统一入口
 ├── patient/
-│   ├── skills/         # 17 个数据源技能 + kernel 数据层 + tp-collect 排障 + tp-console 控制台
+│   ├── skills/         # 16 个数据源技能 + kernel 数据层 + tp-collect 排障 + tp-console 控制台
 │   ├── tools/daily.sh  # 每日采集与控制台生成编排脚本
 │   ├── config.json     # 监控海峡、港口、品种、国别与哨兵规则配置
 │   └── docs/           # 控制台口径说明与上游接口参考手册
@@ -82,7 +82,7 @@ cp .env.example .env
 按需编辑 `.env`——它是全部密钥与运行配置的唯一真源：
 
 - **诊断模型**：`DEEPSEEK_API_KEY`（任意 OpenAI 兼容模型 Key；留空则以确定性规则模式运行）、`TPA_BASE_URL`、`TPA_MODEL`；如需开启自动改码，配置 `TPA_CODE_AGENT=api` 与 `TPA_CODE_API_KEY`；受限网络环境可配置 `TPA_PROXY`。
-- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）；可选 `COMTRADE_KEY`（UN Comtrade 订阅 Key，供 `src-koreahs` 韩国 HS 月度分解；未配置时该腿跳过）。
+- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）；可选 `KOREA_AI_BASE_URL` / `KOREA_AI_API_KEY` / `KOREA_AI_MODEL`（韩国旬报 AI 双轨互验，留空则不启用）。
 
 采集容器读的 `patient/.env` 是**生成物**：`scripts/split-env.sh` 从根目录 `.env` 挑出采集密钥生成它（`make daily` 会自动先执行；也可手动 `make env-split`），不要手工编辑。若根目录 `.env` 缺了 `patient/.env` 里已有的键，脚本会拒绝覆盖，避免误清空。
 
@@ -113,7 +113,6 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 
 1. 在仓库 **Settings → Secrets and variables → Actions** 配置密钥：
    - `FAS_API_KEY`（建议）：USDA FAS 个人免费 Key（通过 `X-Api-Key` 请求头传递）。
-   - `COMTRADE_KEY`（可选）：UN Comtrade 订阅 Key（通过 `Ocp-Apim-Subscription-Key` 请求头传递，供韩国 HS 月度分解）；未配置时该腿跳过，由新鲜度哨兵如实报告。
    - `DEEPSEEK_API_KEY`（可选）：诊断模型 API Key；未配置则使用确定性规则模式。
    - `TPA_CODE_API_KEY`（可选）：Code Agent 模型 Key；配置后在诊断发现强 Bug 时自动触发沙箱修复与四闸校验，通过后自动创建 Draft PR 供人工审核（需在 **Settings → Actions → General → Workflow permissions** 勾选 *Allow GitHub Actions to create and approve pull requests*；未勾选时自动降级为 `.patch` Artifact）。
 2. 建议在仓库 **Settings → Branches** 开启 `main` 分支保护，确保一切代码合入均经人工复核。
@@ -126,8 +125,8 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 
 在 Codespace 内运行同一套 `make` 命令时，compose 栈照旧（`.devcontainer/` 以 docker-in-docker 补齐 Docker，容器用户 uid 1000 与 compose 一致）。两点与本地不同：
 
-- **密钥库相互独立**：Codespaces 使用的密钥配置在仓库 **Settings → Secrets and variables → Codespaces**，与 Actions 密钥库不共享，需按同样的四个名称再配一遍（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`、`COMTRADE_KEY`）。
-- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把上述四个密钥统一同步进根目录 `.env`，再用 `scripts/split-env.sh` 生成 `patient/.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
+- **密钥库相互独立**：Codespaces 使用的密钥配置在仓库 **Settings → Secrets and variables → Codespaces**，与 Actions 密钥库不共享，需按同样的三个名称再配一遍（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`）。
+- **启动自举**：`.devcontainer/bootstrap.sh` 在每次启动时把上述密钥统一同步进根目录 `.env`，再用 `scripts/split-env.sh` 生成 `patient/.env`，随后首建镜像、拉取最新数据库快照并自检；新增或轮换密钥后重启 Codespace 即生效。
 
 ### 4. 密钥轮换（以根目录 `.env` 为唯一真源）
 
@@ -135,7 +134,7 @@ GitHub 的 Secret 只写不读，Actions 与 Codespaces 两处密钥库又相互
 
 ```bash
 # 1) 在各提供方作废旧 Key、签发新 Key
-# 2) 只改根目录 .env（DEEPSEEK_API_KEY / TPA_CODE_API_KEY / FAS_API_KEY / COMTRADE_KEY，可选 KOREA_AI_API_KEY）
+# 2) 只改根目录 .env（DEEPSEEK_API_KEY / TPA_CODE_API_KEY / FAS_API_KEY，可选 KOREA_AI_API_KEY）
 make secrets-check   # 可选：只读对照 .env 与 GitHub 两处密钥库（仅名称）
 make secrets-sync    # 逐个写入 Actions 与 Codespaces 仓库级密钥库；全程不打印密钥值
 # 3) 本地 patient/.env 会在下次 make daily 时自动刷新；已有 Codespace 重启一次；Actions 自下一次运行起使用新值

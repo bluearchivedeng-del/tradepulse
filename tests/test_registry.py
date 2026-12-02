@@ -10,7 +10,7 @@ from src.tools import freshness, http_probe, read_log, read_runbook, run_one
 
 def test_registry_views_match_consumer_exports():
     assert config.NEED_PROXY == registry.NEED_PROXY == {
-        "newswatch", "ukrbonds", "koreahs", "taiwan", "taiwanitem",
+        "newswatch", "ukrbonds", "taiwan", "taiwanitem",
     }
     assert http_probe.ENDPOINTS == registry.ENDPOINTS
     assert run_one.ENTRIES == registry.ENTRIES
@@ -40,6 +40,7 @@ def test_retired_snapshot_mount_free():
     """停采档案走 registry.RETIRED 快照;仅 ONI 腿停的 context 不在册。"""
     assert read_runbook.retired_modules() == sorted(registry.RETIRED)
     assert "comexstat" in registry.RETIRED
+    assert "koreahs" in registry.RETIRED
     assert "context" not in registry.RETIRED
 
 

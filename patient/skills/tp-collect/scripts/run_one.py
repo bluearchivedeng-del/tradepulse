@@ -47,7 +47,7 @@ def main():
     ap.add_argument("module", nargs="?", help="采集器装载名（见 --list）")
     ap.add_argument("--list", action="store_true", help="列出可用采集器")
     ap.add_argument("--proxy", action="store_true",
-                    help="启用代理环境变量（受限网络下 newswatch / ukrbonds / taiwan / taiwanitem / koreahs 可选）")
+                    help="启用代理环境变量（受限网络下 newswatch / ukrbonds / taiwan / taiwanitem 可选）")
     ap.add_argument("--backfill", action="store_true", help="传入 backfill=True（支持该参数的采集器）")
     args = ap.parse_args()
 
@@ -55,7 +55,7 @@ def main():
     if args.list or not args.module:
         print("可跑模块:", " ".join(mods))
         if not args.module:
-            print("可选代理: newswatch ukrbonds taiwan taiwanitem koreahs")
+            print("可选代理: newswatch ukrbonds taiwan taiwanitem")
         return
     if args.module not in mods:
         sys.exit(f"未知采集器 {args.module}(可跑: {' '.join(mods)})")

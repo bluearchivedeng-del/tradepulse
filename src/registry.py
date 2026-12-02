@@ -101,12 +101,6 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         tables={"korea_motie": 90},           # 月度:次月 1-2 日发布
     ),
     CollectorSpec(
-        module="koreahs",
-        endpoint="https://comtradeapi.un.org",
-        need_proxy=True,
-        tables={"korea_hs_monthly": 100},      # 月度:T+2~3 周(2026-12 判例:源侧停在 2025-12 属真实滞后)
-    ),
-    CollectorSpec(
         module="koreakcs",
         endpoint="https://tradedata.go.kr",    # 显式直连(ProxyHandler({}))
         tables={"korea_kcs_monthly": 120, "korea_kcs_item": 120,
@@ -170,10 +164,11 @@ SKILL_FILE: dict[str, str] = {
 REPLAY_TIMEOUT: dict[str, int] = {c.module: c.replay_timeout for c in COLLECTORS}
 
 # 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役;
-# freight 2026-11-22 新浪源复活出册、market/FRO 股价代理同日退役入册)。
+# freight 2026-11-22 新浪源复活出册、market/FRO 股价代理同日退役入册;
+# koreahs/UN Comtrade 韩国 HS 腿 2026-12-02 退役入册——§九 控制台已零消费且上游 2026 无数)。
 # read_runbook.retired_modules() 由此派生;挂载在场时 sync 单测保证与档案同步。
 RETIRED: tuple[str, ...] = (
     "comexstat", "comtrade", "cot", "dbnomics", "disruptions", "eucereals",
-    "fao", "fx", "giews", "grainprices", "intlprices", "market", "sovrates",
-    "weather",
+    "fao", "fx", "giews", "grainprices", "intlprices", "koreahs", "market",
+    "sovrates", "weather",
 )

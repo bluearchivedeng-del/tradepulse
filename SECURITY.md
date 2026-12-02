@@ -2,8 +2,8 @@
 
 ## 密钥与敏感信息边界
 
-- 根目录 `.env`（全部密钥的唯一真源）与生成物 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`、`COMTRADE_KEY`、`KOREA_AI_API_KEY` 等）。
-- `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递，`COMTRADE_KEY`（UN Comtrade）仅通过 `Ocp-Apim-Subscription-Key` 请求头传递（均不拼入 URL 查询参数、不写入 `patient/config.json`）；两者均在 `src/config.py` 的脱敏候选与子进程环境剥离范围内。
+- 根目录 `.env`（全部密钥的唯一真源）与生成物 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`TPA_CODE_API_KEY`、`FAS_API_KEY`、`KOREA_AI_API_KEY` 等）。
+- `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递（不拼入 URL 查询参数、不写入 `patient/config.json`）；`FAS_API_KEY`、`KOREA_AI_API_KEY` 以及已退役源遗留的 `COMTRADE_KEY` 均保留在 `src/config.py` 的脱敏候选与子进程环境剥离范围内。
 - **两个容器的密钥来源**（2026-12-02 起单文件化）：`collector` 容器经 `compose.yaml` 的 `env_file` 读取 `patient/.env`——由 [scripts/split-env.sh](scripts/split-env.sh) 从根目录 `.env` 挑出的采集密钥子集，因此模型密钥不会进入采集容器；`agent` 容器经 `env_file` 整体读取根目录 `.env`，其进程环境中同时持有诊断与采集两类密钥（取舍：单文件维护优先于两容器密钥隔离）。纵深防线不变：`run_one.py` 对采集器子进程仍只透传最小白名单环境变量，日志与 LLM 留档对两类密钥值一律脱敏，补丁审计禁止新增 `os.environ` 访问。
 - 运行时数据库与产物（`patient/data/`、`scratch/`）默认不入库；AI 调用输入输出留档（`llm-*-YYYYMMDD.md`）经过纵深脱敏（擦除运行期密钥值、Bearer/API Key/代理账密模式），在 Actions 中默认上传至短期 Artifact（`llm-traces-*`）而不发布到匿名公开 Release；如仍需彻底关闭落盘，可设 `TPA_LLM_TRACE=0`。
 - **密钥轮换**：根目录 `.env` 是唯一真源，`make secrets-sync`（[scripts/sync-secrets.sh](scripts/sync-secrets.sh)）把它单向写入 GitHub Actions 与 Codespaces 两处仓库级密钥库；脚本只写不读、值经标准输入传给 `gh`，不进命令行参数也不落日志。`patient/.env` 只由 `make env-split` 生成（`make daily` 自动先执行），源文件缺键时脚本拒绝覆盖已有密钥。

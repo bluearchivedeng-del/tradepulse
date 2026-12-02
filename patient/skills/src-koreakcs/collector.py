@@ -2,9 +2,7 @@
 
 架构定位(HANDOFF §0.6 C):旬报=扳机(T+1~2 天,品目级)→ MOTIE 月报=
 品目排行 → **本模块=主力商品级归因(T+6 周,HS6+성질별,2026 当年有数)**
-→ UN Comtrade(koreahs,滞后≥10 月)=裁判+备胎。与 Comtrade 刻意分表:
-同月同码比值(2025 年 854232 出口=1.0000)本身是对数判据,并表会互相
-覆盖毁掉互验。
+(早期 UN Comtrade 裁判腿 koreahs 已于 2026-12-02 退役)。
 
 两条腿(2026-11-12 二期,全部 urllib 免浏览器,匿名):
 1. **HS6 月度**(tradeKind=ETS_MNK_1020000A,表 korea_kcs_monthly):
@@ -43,7 +41,7 @@ import urllib.parse
 import urllib.request
 from datetime import date
 
-from . import db, koreahs
+from . import db
 
 BASE = "https://tradedata.go.kr"
 _QUERY = "/cts/hmpg/retrieveTrade.do"
@@ -51,7 +49,7 @@ _ENTRY = "/cts/index.do"
 _SLEEP = 1.2          # 政府站礼貌间隔(判例 ≥1s)
 _RETRIES = 3
 _COOLDOWN = 45.0      # 失败冷却(政府站判例)
-_CHUNK = 12           # 每次请求月数(与 koreahs 批量判例同款)
+_CHUNK = 12           # 每次请求月数(批量判例实测)
 _LINE_HS = 1000       # 2026-11-12 评审 Q9:30 码×12 月+1=361,余量 64%
 _LINE_SJ = 3000       # 同上(117 码×12+1≈1406,防未来码数增长)
 _LINE_E = 2000        # E 腿:47 国×12 月+총계≈565
@@ -194,9 +192,14 @@ HIDDEN_ITEMS = frozenset({
     "바이오헬스", "무선통신기기", "자동차부품", "자동차",
 })
 
+# 一期 Comtrade 退役前保留的 9 个 6 位核心码(兼容旧回填)
+_LEGACY_HS6 = (
+    "854231", "854232", "854239",
+    "847330", "847130", "847141", "847150", "847160", "847170",
+)
+
 # HS 码表=ITEMS 并集 ∪ 一期 9 码(兼容旧回填),只含 6 位码
-HS6 = sorted({c for _, _, _, hs in ITEMS for c in hs}
-             | {c for c in koreahs.CODES if len(c) == 6})
+HS6 = sorted({c for _, _, _, hs in ITEMS for c in hs} | set(_LEGACY_HS6))
 
 # 성질별码中文名(锚/组件展示;不在表内的 L3 组件回退韩文官方名)
 SUNGJIL_CN = {
@@ -377,7 +380,7 @@ HS_CN = {
     "8458": "车床(HS4)", "8479": "工业专用机械(HS4)", "8480": "铸模(HS4)",
     "8481": "阀门(HS4)",
     # 2026-11-27 三批补译:剩余全库 HS4 缺译清零(封闭宇宙穷举——采集码表
-    # =ITEMS∪koreahs.CODES,新码只随人为扩容进入,届时补译即可;本批均为
+    # =ITEMS∪_LEGACY_HS6,新码只随人为扩容进入,届时补译即可;本批均为
     # 当前 <1亿$/月 小码,未来某月过门槛也不裸码)
     "2842": "正极材料(HS4)", "2905": "无环醇/乙二醇(HS4)",
     "2926": "腈类(HS4)", "2931": "有机无机化合物(HS4)",

@@ -1,6 +1,6 @@
 # tradepulse 观测台（`patient/`）说明文档
 
-`patient/` 是贸易流的物理现实观测系统（粮食·海运·东亚伙伴侧外贸快源），零第三方依赖（纯 Python 3.10+ 标准库），定时采集 17 个公开数据源写入 SQLite（26 张现役表），并生成静态 HTML 观测台 `reality_console/index.html`（含 9 个分析章节、SVG 趋势图与 11 张 CSV 数据导出）。上游各接口的手工验证命令见 [接口复现手册.md](接口复现手册.md)。
+`patient/` 是贸易流的物理现实观测系统（粮食·海运·东亚伙伴侧外贸快源），零第三方依赖（纯 Python 3.10+ 标准库），定时采集 16 个公开数据源写入 SQLite（25 张现役表），并生成静态 HTML 观测台 `reality_console/index.html`（含 9 个分析章节、SVG 趋势图与 11 张 CSV 数据导出）。上游各接口的手工验证命令见 [接口复现手册.md](接口复现手册.md)。
 
 ---
 
@@ -14,8 +14,8 @@ patient/
 ├── tp/__init__.py           # 懒加载装载器（skills/ 内代码映射为 tp.<装载名>）
 ├── config.json              # 监控海峡、中国港口、品种、国别、WASDE 日历、哨兵规则与东亚快源配置
 ├── skills/
-│   ├── src-*/               # 17 个数据源技能（SKILL.md + collector.py）：粮食/海运 8 个 + 东亚外贸快源 9 个
-│   ├── kernel/              # db.py：SQLite 连接、26 张现役表 SCHEMA、幂等写入与新鲜度查询；biffread.py：BIFF8 读取器
+│   ├── src-*/               # 16 个数据源技能（SKILL.md + collector.py）：粮食/海运 8 个 + 东亚外贸快源 8 个
+│   ├── kernel/              # db.py：SQLite 连接、25 张现役表 SCHEMA、幂等写入与新鲜度查询；biffread.py：BIFF8 读取器
 │   ├── tp-console/          # 控制台生成器（reality_console / eastasia_section / charts / ea_charts / indicators / report / krzh）
 │   └── tp-collect/          # 断源排障指南、采集器速查表与单源复现脚本
 ├── tools/daily.sh           # 每日采集、可选代理补跑、控制台生成与库快照编排
@@ -133,14 +133,14 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 - **功能**：以伙伴侧官方快源观察中国外贸——韩国关税厅旬报（当月内最快，滞后 1–2 天）、韩国 MOTIE 月报与 KCS 关税统计门户的 HS/品目/国别分解、台湾 MOF 与越南 NSO 的月度进出口；三国规格同构：总量表与暂/确月度图 → 环比增量矩阵（谁在推动/拖累，行门槛 |Δ|≥3 亿$）→ 本月贡献第一 → 品类自同比榜。
 - **定位**：中国海关月度快讯次月 7 日才发布，韩（旬报 T+1~2 天）、越（月末当天 + 快报 M+6 天）、台（每月 7–8 号）构成当月先行代理，并覆盖「韩→中→美 + 台→中」芯片转口链的伙伴侧读数。只陈述事实与分位，不做外推。
 - **数据源与落表**：
-  - 韩国：关税厅旬报（`src-koreacustoms` → `korea_flash`、`korea_verify`，外部媒体交叉验证）；多通道原始档案（`src-koreaten` → `korea_tenraw`）；MOTIE 月报（`src-koreamotie` → `korea_motie`）；UN Comtrade HS 月度（`src-koreahs` → `korea_hs_monthly`，需 `COMTRADE_KEY`）；KCS 门户快月腿（`src-koreakcs` → `korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`，T+6 周）。
+  - 韩国：关税厅旬报（`src-koreacustoms` → `korea_flash`、`korea_verify`，外部媒体交叉验证）；多通道原始档案（`src-koreaten` → `korea_tenraw`）；MOTIE 月报（`src-koreamotie` → `korea_motie`）；KCS 门户快月腿（`src-koreakcs` → `korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`，T+6 周）。
   - 台湾：MOF 月度总量与品目级（`src-taiwan` / `src-taiwanitem` → `partner_monthly`、`tw_item`、`tw_item_partner`、`tw_verify`）。
   - 越南：NSO 月度表与快报（`src-vietnam` / `src-vnfast` → `partner_monthly`、`vn_item_monthly`、`vn_fast_monthly`，快报以 `extra.basis='fast'` 补位、终值到达即覆盖）。
 - **读法与内建约束**：
   - 控制台零韩文：库内保留韩文原名，渲染时经 `skills/tp-console/krzh.py` 译中文。
   - 暂/确并存仅展确报；台湾最新月恒为初步值；越南快报补位行口径列标「初」。
-  - Comtrade 与 KCS 刻意分表，同月比值即对数判据；KCS 采集自带的三个对数锚（年值、半导体行、HS 覆盖比）见采集日志。
-- **维护**：`config.json` 中 `koreacustoms`、`koreaten`、`koreamotie`、`koreahs`、`koreakcs`、`taiwan`、`vietnam`；密钥与代理约定见仓库根 `docs/EASTASIA_MIGRATION.md`。
+  - KCS 采集自带的三个对数锚（年值、半导体行、HS 覆盖比）见采集日志。
+- **维护**：`config.json` 中 `koreacustoms`、`koreaten`、`koreamotie`、`koreakcs`、`taiwan`、`vietnam`；密钥与代理约定见仓库根 `docs/EASTASIA_MIGRATION.md`。
 
 ---
 
@@ -152,4 +152,4 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 - 中国国储拍卖逐笔明细、非公开机构付费基差（美巴 FOB 升贴水、俄罗斯小麦 FOB/出口税阶梯）；
 - 付费墙或强反爬保护源（如 Baltic 官方付费指数、BMD 期货、MOEX/受限债券终端、GAIN 报告页面）；
 - 不可回补的档案类历史：全新数据库从零回填时，§六 `psd_vintage` 修订轨迹与 §七 政策哨兵历史均自首次运行日起逐步累积。
-- §九 东亚快源的边界：中国海关自身月度数据不直接采集（滞后 M+7，由伙伴侧数据作先行代理）；UN Comtrade 韩国 HS 月度（`korea_hs_monthly`）自 2026 年起在该订阅 Key 下上游无数据返回，表停在 2025-12，由 §八 时钟表与新鲜度哨兵如实报告；韩国旬报 Wayback 深回填依赖 `web.archive.org`，受限网络需代理。
+- §九 东亚快源的边界：中国海关自身月度数据不直接采集（滞后 M+7，由伙伴侧数据作先行代理）；韩国旬报 Wayback 深回填依赖 `web.archive.org`，受限网络需代理。

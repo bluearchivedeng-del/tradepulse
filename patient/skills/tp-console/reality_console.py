@@ -193,7 +193,6 @@ def _delta_section(conn):
         ("korea_flash", "period", "九", "东亚外贸晴雨表", "韩国旬报"),
         ("korea_motie", "month", "九", "东亚外贸晴雨表", "韩国 MOTIE 月报"),
         ("korea_kcs_monthly", "month", "九", "东亚外贸晴雨表", "韩国 KCS 月度"),
-        ("korea_hs_monthly", "month", "九", "东亚外贸晴雨表", "韩国 Comtrade HS"),
         ("partner_monthly", "date", "九", "东亚外贸晴雨表", "台/越月度进出口"),
         ("tw_item", "month", "九", "东亚外贸晴雨表", "台湾品目级"),
         ("vn_item_monthly", "month", "九", "东亚外贸晴雨表", "越南品目表"),
@@ -2140,7 +2139,6 @@ def build(conn, cfg):
     _kf_max = _mx2("SELECT MAX(period) FROM korea_flash")
     _mt_max = _mx2("SELECT MAX(month) FROM korea_motie")
     _kc_max = _mx2("SELECT MAX(month) FROM korea_kcs_monthly")
-    _kh_max = _mx2("SELECT MAX(month) FROM korea_hs_monthly")
     _tw_max = _mx2("SELECT MAX(date) FROM partner_monthly WHERE country='TW'")
     _vn_max = _mx2("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
     _vi_max = _mx2("SELECT MAX(month) FROM vn_item_monthly")
@@ -2173,8 +2171,6 @@ def build(conn, cfg):
          _mt_max, _monthly_stat(_mt_max, 1), "§九"),
         ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)",
          _kc_max, _monthly_stat(_kc_max, 2), "§九"),
-        ("UN Comtrade · 韩国 HS 月度", "月度:T+2~3 周(需 COMTRADE_KEY;受限网络需代理)",
-         _kh_max, _monthly_stat(_kh_max, 1), "§九"),
         ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)",
          _tw_max, _monthly_stat(_tw_max, 1), "§九"),
         ("越南 NSO · 月度进出口(E 表)", "月度:月末发初步值,次月修订覆盖(直连)",
