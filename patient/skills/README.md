@@ -1,6 +1,6 @@
-# trade-pulse 技能包说明
+# tradepulse 技能包说明
 
-`patient/skills/` 按功能划分为 11 个自包含技能目录，每个技能包含业务与运维规格（`SKILL.md`）以及对应的程序源码或工具脚本。`tp/` 目录仅作为按需懒加载装载器，将各技能代码以 `tp.<装载名>` 暴露给 `main.py` 与控制台生成器。
+`patient/skills/` 按功能划分为 18 个自包含技能目录（15 个现役公开数据源采集器 + 3 个公共支撑技能），每个技能包含业务与运维规格（`SKILL.md`）以及对应的程序源码或工具脚本。`tp/` 目录仅作为按需懒加载装载器，将各技能代码以 `tp.<装载名>` 暴露给 `main.py` 与控制台生成器。
 
 ## 运行入口
 
@@ -8,15 +8,15 @@
 
 ```bash
 python3 main.py backfill                        # 首次全量回填
-python3 main.py collect                         # 每日增量采集（8 个数据源，单源故障隔离）
+python3 main.py collect                         # 每日增量采集（15 个数据源，按源主机分组并行，单源故障隔离）
 python3 main.py status                          # 查看各表数据新鲜度
 python3 skills/tp-console/reality_console.py    # 生成 HTML 控制台 reality_console/index.html
 python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console    # 本地静态预览（勿伺服上级目录）
 ```
 
-- **数据库与备份**：数据写入 `data/trade_pulse.db`（SQLite，不入库），每日快照归档至 `data/backup/`（滚动保留 14 份）。
+- **数据库与备份**：全部历史与增量数据统一写入 `data/trade_pulse.db`（SQLite，24 张现役表，不入库），每日快照归档至 `data/backup/`（滚动保留 14 份）。
 - **自动化运行**：通过仓库顶层 `make daily` 或 GitHub Actions（`.github/workflows/daily.yml`）执行 `tools/daily.sh` 完成采集、控制台生成与库快照。
-- **可选代理**：海外或云端环境直连运行；受限网络环境下可配置 `TPA_DAILY_PROXY` 对 `src-newswatch` 与 `src-ukrbonds` 执行代理补跑。
+- **可选代理**：海外或云端环境直连运行；受限网络环境下可配置 `TPA_DAILY_PROXY` 对 `src-newswatch`、`src-ukrbonds`、`src-taiwan`、`src-taiwanitem` 及 `src-koreacustoms` 外部验证腿执行代理补跑。
 
 ## 技能目录
 
@@ -30,9 +30,16 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console    # �
 | `src-ukrbonds` | `ukrbonds` | Markets Insider 乌克兰主权债日频收盘价采集 |
 | `src-freight` | `freight` | 新浪财经宏观库航贸运价指数采集（BCI/BSI/BDI/BCTI/BDTI） |
 | `src-newswatch` | `newswatch` | Google News RSS 出口政策事件哨兵采集与标题翻译 |
-| `kernel` | `db` | SQLite 连接、12 张现役表 `SCHEMA`、幂等写入与新鲜度查询 |
-| `tp-console` | `reality_console` / `charts` / `indicators` / `report` | 贸易现实控制台静态页面、SVG 图表与 CSV 导出生成 |
-| `tp-collect` | `SKILL.md` / `collectors.md` / `scripts/run_one.py` | 断源排障流程、现役采集器速查表与单源复现脚本 |
+| `src-koreacustoms` | `koreacustoms` | 韩国关税厅旬报快报（`korea_flash`）与外部媒体交叉验证（`korea_verify`） |
+| `src-koreamotie` | `koreamotie` | 韩国产业通商资源部（MOTIE）月报 20 品目表（`korea_motie`） |
+| `src-koreakcs` | `koreakcs` | 韩国关税统计门户 HS6/品目（`lvl=3`）/国别月度统计（`korea_kcs_*` 三表） |
+| `src-taiwan` | `taiwan` | 台湾财政部（MOF）Table 2 月度进出口（`partner_monthly` TW）与外部验证 |
+| `src-taiwanitem` | `taiwanitem` | 台湾财政部（MOF）Table 6–9 品目及伙伴国（CHN/USA）月度表（`tw_item*`） |
+| `src-vietnam` | `vietnam` | 越南统计总局（NSO）E01/E02/E04–E07 月度进出口与品目表（`partner_monthly` VN、`vn_item_monthly`） |
+| `src-vnfast` | `vnfast` | 越南统计总局越语站 M+6 社会经济月度快报（`vn_fast_monthly` 与 `partner_monthly` 补位） |
+| `kernel` | `db` / `biffread` | SQLite 连接、24 张现役表 `SCHEMA`、幂等写入、新鲜度查询与纯标准库 BIFF8 `.xls` 读取器 |
+| `tp-console` | `reality_console` / `eastasia_section` / `charts` / `ea_charts` / `indicators` / `report` / `krzh` | 贸易现实控制台（九节）静态页面、SVG 图表、韩→中翻译层与 CSV 导出生成 |
+| `tp-collect` | `SKILL.md` / `collectors.md` / `scripts/run_one.py` | 断源排障流程、15 个现役采集器速查表与单源复现脚本 |
 
 ## 通用工程约束
 

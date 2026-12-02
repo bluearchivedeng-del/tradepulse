@@ -21,3 +21,4 @@ python3 skills/tp-collect/scripts/run_one.py koreakcs --backfill
 ## 业务约束与不变式
 
 - 必须先 GET `/cts/index.do` 获取会话 cookie 再 POST；显式直连不走代理。
+- `korea_kcs_item` 仅采集控制台 §九 消费的 `lvl=3` 细类行（不拉未消费的 `lvl=1/2`）。

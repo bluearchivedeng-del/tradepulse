@@ -38,8 +38,11 @@
 纪律:政府站 0.5s 间隔;幂等 INSERT OR REPLACE;backfill 按 config
 start 年份全采,增量=重刷今年+去年(文件覆盖修订天然自愈)。
 """
+from datetime import date
+import json
 import re
 import time
+import urllib.error
 import urllib.request
 
 from . import biffread, db
@@ -53,10 +56,11 @@ _POSTS = {
     2019: "/en/data-and-statistics/2019/11/preliminary-exports-and-imports-of-goods-by-main-countries-and-territories-in-2019/",
     2020: "/en/data-and-statistics/2020/10/preliminary-exports-and-imports-of-goods-by-main-countries-and-territories-in-2020/",
 }
+# 控制台仅消费 E01/E02 总量与 E04-E07 品目(WORLD / China, PR / United States),不消费 E03
 _EFILE = {1: r"E0?1-{y}-\d+\.xls", 2: r"E0?2-{y}-\d+\.xls",
-          3: r"E0?3-{y}-\d+\.xls", 4: r"E0?4-{y}-\d+\.xls",
-          5: r"E0?5-{y}-\d+\.xls", 6: r"E0?6-{y}-\d+\.xls",
-          7: r"E0?7-{y}-\d+\.xls"}
+          4: r"E0?4-{y}-\d+\.xls", 5: r"E0?5-{y}-\d+\.xls",
+          6: r"E0?6-{y}-\d+\.xls", 7: r"E0?7-{y}-\d+\.xls"}
+_CONSOLE_DESTS = frozenset({"WORLD", "China, PR", "United States"})
 _MONTH = {m: i + 1 for i, m in enumerate(
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
@@ -102,6 +106,7 @@ GOODS_CN = {
     "Seafood": "水产品",
     "Fresh and pocessed vegetables and fruit": "果蔬(鲜/加工)",
     "Casava and casava products": "木薯及制品",
+    "Cassava & products": "木薯及制品",
     "Rice": "大米",
     "Coffee": "咖啡",
     "Tea": "茶叶",
@@ -133,7 +138,6 @@ GOODS_CN = {
     "Auxiliary materials for tobacco": "烟草辅料",
     "Aromatic substance, cosmetic and cleaning preparations":
         "香料化妆品清洁制剂",
-    "Insecticides and materials": "杀虫剂",
     "Waste iron and steel": "废钢铁",
     "Other base metal products": "贱金属制品",
     "Cotton": "棉花",
@@ -163,12 +167,47 @@ def _get(url, binary=False, retries=3):
     raise RuntimeError(f"NSO 请求失败 {url}: {last}")
 
 
-def _post_file_urls(year):
+def _discover_year_urls(max_pages=3):
+    """从 /en/import-export/ 列表动态发现各年份 E 系列帖 URL(防次年发布月变更
+    导致硬编码 /03/ 路径 404)。失败返回空字典，回退已知模板。"""
+    found = {}
+    pat = re.compile(
+        r'href="((?:https://www\.nso\.gov\.vn)?/en/data-and-statistics/'
+        r'\d{4}/\d{2}/exports-and-imports-value-by-months-of-(\d{4})/?)"',
+        re.I)
+    for page in range(1, max_pages + 1):
+        u = f"{_BASE}/en/import-export/" if page == 1 else f"{_BASE}/en/import-export/page/{page}/"
+        try:
+            html = _get(u, retries=2)
+        except Exception:  # noqa: BLE001 列表页不可达或翻页尽头
+            break
+        hits = pat.findall(html)
+        for href, y in hits:
+            yr = int(y)
+            if yr not in found:
+                found[yr] = href if href.startswith("http") else _BASE + href
+        if not hits:
+            break
+        time.sleep(_SLEEP)
+    return found
+
+
+def _post_file_urls(year, discovered=None, optional=False):
     """年帖 → {表号: 最新修订的 .xls 绝对 URL}(同年多次修订取最后一个)。"""
-    path = _POSTS.get(
-        year, f"/en/data-and-statistics/{year}/03/"
-              f"exports-and-imports-value-by-months-of-{year}/")
-    html = _get(_BASE + path)
+    if discovered and year in discovered:
+        url = discovered[year]
+    else:
+        path = _POSTS.get(
+            year, f"/en/data-and-statistics/{year}/03/"
+                  f"exports-and-imports-value-by-months-of-{year}/")
+        url = path if path.startswith("http") else _BASE + path
+    try:
+        html = _get(url, retries=1 if optional else 3)
+    except (RuntimeError, urllib.error.HTTPError) as e:
+        if optional and "404" in str(e):
+            print(f"[vietnam] {year} 年帖尚未发布(404),跳过")
+            return {}
+        raise
     out = {}
     for tbl, pat in _EFILE.items():
         hits = re.findall(r'href="([^"]*' + pat.format(y=year) + r')"',
@@ -181,9 +220,10 @@ def _post_file_urls(year):
     return out
 
 
-def _month_cols(grid):
-    """定位月份表头行 → {月号: 列号}(月名单元格所在列)。"""
-    for row in grid:
+def _month_cols(grid, max_rows=None):
+    """定位月份表头行 → {月号: 列号}(月名格所在列=量列,值列=+1,自适应 E01/E02/E04-E07)。"""
+    rows = grid[:max_rows] if max_rows else grid
+    for row in rows:
         cols = {}
         for i, v in enumerate(row):
             if isinstance(v, str):
@@ -197,7 +237,7 @@ def _month_cols(grid):
 
 
 def _totals(grid, label_col=0):
-    """E01/E02 总量表 → {月号: 出口/进口值(千美元)};值列=月列+1。"""
+    """E01/E02 总量表 → {月号: 出口/进口值(百万美元)};值列=月列+1。"""
     cols = _month_cols(grid)
     for row in grid:
         if len(row) > label_col and isinstance(row[label_col], str) \
@@ -211,28 +251,7 @@ def _totals(grid, label_col=0):
     return {}
 
 
-def _by_country(grid, names):
-    """E03 分国别表 → {国名关键词: {月号: (export, import)(百万$)}}。"""
-    cols = _month_cols(grid)
-    out = {}
-    for row in grid:
-        lab = next((str(v).strip() for v in row[:3]
-                    if isinstance(v, str) and v.strip()), "")
-        for key, want in names.items():
-            if want(lab):
-                vals = {}
-                for mon, c in cols.items():
-                    e = row[c] if c < len(row) else None
-                    m = row[c + 1] if c + 1 < len(row) else None
-                    e = e / 1000.0 if isinstance(e, (int, float)) and e > 0 else None
-                    m = m / 1000.0 if isinstance(m, (int, float)) and m > 0 else None
-                    if e is not None or m is not None:
-                        vals[mon] = (e, m)
-                out[key] = vals
-    return out
-
-
-# —— 品目腿解析(2026-11-12,E04-E07)——
+# —— 品目腿解析(E04-E07)——
 
 def _num(v):
     """单元格数值化:float 直收,字符串剥千分位逗号(E05 判例)。"""
@@ -244,24 +263,6 @@ def _num(v):
         except ValueError:
             return None
     return None
-
-
-def _month_pairs(grid):
-    """品目表月名表头 → {月号: 量列}(值列=量列+1)。
-
-    勿硬编码列号:E04/E06 值对起于列 2,E05 因 Unit 标签列右移到列 3
-    (2026-11-12 判例)——月名格位置即量列,自适应三种文件形态。"""
-    for row in grid[:10]:
-        cols = {}
-        for i, v in enumerate(row):
-            if isinstance(v, str):
-                m = re.match(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct"
-                             r"|Nov|Dec)", v.strip())
-                if m:
-                    cols[_MONTH[m.group(1)]] = i
-        if len(cols) >= 6:
-            return cols
-    return {}
 
 
 def _pair_vals(row, cols):
@@ -283,7 +284,7 @@ def _label(row, i):
 def _parse_goods_by_dest(grid):
     """E06/E07(品目×伙伴):品目总行=列 0,目的国行=列 1(随 Of which:)
     → [(品目, 'WORLD'|国名, {月: (吨, 百万$)})]。"""
-    cols = _month_pairs(grid)
+    cols = _month_cols(grid, max_rows=10)
     out, cur = [], None
     after_ow = False
     for row in grid:
@@ -304,9 +305,8 @@ def _parse_goods_by_dest(grid):
 
 
 def _parse_dest_by_goods(grid):
-    """E04/E05(国别节×品目):节头=列 0(节头行值=对当国总额,已存
-    partner_monthly 不重复入库),品目行=列 1 → [(品目, 国名, 月值)]。"""
-    cols = _month_pairs(grid)
+    """E04/E05(国别节×品目):节头=列 0,品目行=列 1 → [(品目, 国名, 月值)]。"""
+    cols = _month_cols(grid, max_rows=10)
     out, cur = [], None
     for row in grid:
         lab0, lab1 = _label(row, 0), _label(row, 1)
@@ -320,14 +320,13 @@ def _parse_dest_by_goods(grid):
     return out
 
 
-def _year_rows(conn, year):
-    urls = _post_file_urls(year)
+def _year_rows(conn, year, discovered=None, optional=False):
+    urls = _post_file_urls(year, discovered=discovered, optional=optional)
     if not urls:
         print(f"[vietnam] {year} 年帖无 E 文件(跳过)")
         return
     exp = imp = None
-    countries = {}
-    for tbl in (1, 2, 3):
+    for tbl in (1, 2):
         if tbl not in urls:
             continue
         try:
@@ -337,39 +336,20 @@ def _year_rows(conn, year):
                 continue
             if tbl == 1:
                 exp = _totals(grid)
-            elif tbl == 2:
-                imp = _totals(grid)
             else:
-                countries = _by_country(grid, {
-                    "chn": lambda s: "China" in s and "Hong" not in s,
-                    "us": lambda s: "United States" in s,
-                    "asean": lambda s: s.startswith("ASEAN"),
-                    "eu": lambda s: s == "EU",
-                })
+                imp = _totals(grid)
         except Exception as e:  # noqa: BLE001
             print(f"[vietnam] {year} E0{tbl} 失败: {e}")
         time.sleep(_SLEEP)
-    chn = countries.get("chn", {})
-    us = countries.get("us", {})
-    asean = countries.get("asean", {})
-    eu = countries.get("eu", {})
-    months = sorted(set(exp or {}) | set(imp or {}) | set(chn))
-    rows = []
-    for mon in months:
-        e, m = chn.get(mon, (None, None))
-        ue, um = us.get(mon, (None, None))
-        ae, am = asean.get(mon, (None, None))
-        ee, em = eu.get(mon, (None, None))
-        import json as _json
-        rows.append(("VN", f"{year}-{mon:02d}",
-                     exp.get(mon) if exp else None,
-                     imp.get(mon) if imp else None,
-                     e, m, _json.dumps({
-                         "unit": "USD_M", "src": "NSO E01-E03",
-                         "exp_to_us": ue, "imp_from_us": um,
-                         "exp_to_asean": ae, "imp_from_asean": am,
-                         "exp_to_eu": ee, "imp_from_eu": em},
-                         ensure_ascii=False)))
+    months = sorted(set(exp or {}) | set(imp or {}))
+    extra_s = json.dumps({"unit": "USD_M", "src": "NSO E01-E02"}, ensure_ascii=False)
+    rows = [
+        ("VN", f"{year}-{mon:02d}",
+         exp.get(mon) if exp else None,
+         imp.get(mon) if imp else None,
+         None, None, extra_s)
+        for mon in months
+    ]
     n = db.upsert_many(
         conn, "partner_monthly",
         ["country", "date", "exp_total", "imp_total",
@@ -381,11 +361,7 @@ def _year_rows(conn, year):
 
 
 def _year_goods(conn, year, urls):
-    """品目腿(E04-E07 → vn_item_monthly,2026-11-12 扩采)。
-
-    E04/E05(国别节×品目)与 E06/E07(品目×伙伴 Top5)同键(如
-    'China, PR')时值一致,INSERT OR REPLACE 后写覆盖无冲突——
-    确定性顺序:4→5→6→7,E06/E07 的逐月修订版最后落库。"""
+    """品目腿(E04-E07 → vn_item_monthly):仅保留控制台消费的 WORLD / China, PR / United States。"""
     goods_rows = []
     for tbl, flow in ((4, "X"), (5, "M"), (6, "X"), (7, "M")):
         if tbl not in urls:
@@ -395,11 +371,11 @@ def _year_goods(conn, year, urls):
             grid = max((g for _, g in sheets if g), key=len, default=None)
             if grid is None:
                 continue
-            if tbl in (6, 7):
-                recs = _parse_goods_by_dest(grid)
-            else:
-                recs = _parse_dest_by_goods(grid)
+            recs = (_parse_goods_by_dest(grid) if tbl in (6, 7)
+                    else _parse_dest_by_goods(grid))
             for goods, dest, vals in recs:
+                if dest not in _CONSOLE_DESTS:
+                    continue
                 for mon, (q, v) in vals.items():
                     goods_rows.append(
                         (flow, goods, dest, f"{year}-{mon:02d}", v, q))
@@ -418,11 +394,27 @@ def _year_goods(conn, year, urls):
 
 
 def run(conn, cfg, backfill=False):
-    import datetime
     start = int(cfg.get("vietnam", {}).get("start", 2019))
-    this_year = datetime.date.today().year
-    years = (range(start, this_year + 1) if backfill
-             else [this_year - 1, this_year])
+    today = date.today()
+    this_year = today.year
+    discovered = _discover_year_urls()
+    if backfill:
+        years = list(range(start, this_year + 1))
+    else:
+        prev_year = this_year - 1
+        prev_dec = f"{prev_year}-12"
+        has_prev_tot = bool(conn.execute(
+            "SELECT 1 FROM partner_monthly WHERE country='VN' AND date=? "
+            "AND (extra IS NULL OR extra NOT LIKE '%\"basis\": \"fast\"%') LIMIT 1",
+            (prev_dec,)).fetchone())
+        has_prev_item = bool(conn.execute(
+            "SELECT 1 FROM vn_item_monthly WHERE month=? LIMIT 1",
+            (prev_dec,)).fetchone())
+        # 1–3 月或上年 12 月终值尚未齐备时同刷上年；4–12 月上年已定稿则只刷今年，耗时减半
+        need_prev = (today.month <= 3) or (not has_prev_tot) or (not has_prev_item)
+        years = [prev_year, this_year] if need_prev else [this_year]
     for y in years:
-        _year_rows(conn, y)
+        # 每年 1–3 月当年新帖可能尚未建页，列表未发现且 404 时温和跳过
+        opt = (not backfill) and (y == this_year) and (today.month <= 3) and (y not in discovered)
+        _year_rows(conn, y, discovered=discovered, optional=opt)
         time.sleep(_SLEEP)

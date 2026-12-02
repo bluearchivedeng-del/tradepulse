@@ -32,24 +32,9 @@ _PORTWATCH_ARCGIS_BASE = (
 )
 _SOURCE_CONTEXT_HYPOTHESES = frozenset({"A_endpoint", "B_config", "C_parser"})
 _INVESTIGATE_SOURCE_HYPOTHESES = _SOURCE_CONTEXT_HYPOTHESES | frozenset({"unknown"})
-_FRESHNESS_SPLIT_RE = re.compile(r"\[(?:adapter|run_one)\]\s*各表新鲜度:")
-_ZERO_WRITE_RE = re.compile(r"写入\s*0\s*[行条组]")
-_SILENT_FAIL_MARKERS: tuple[str, ...] = (
-    "拉取失败",
-    "采集失败",
-    "层失败",
-    "刷新失败",
-    "[error]",
-    "traceback (most recent call last)",
-    # 东亚快源采集器(2026-12-01 迁自 ship-pulse)吞异常打印的腿级失败措辞:
-    # 「[taiwan] 2026-10 失败: …」「[vietnam] 2026 E04 失败: …」(失败:)、
-    # 「下载失败(…)」「第N块失败(…)」「抓取失败(…)」(失败()、「列表第 N 页失败,」
-    # (页失败)、「抓取/解析失败,跳过」(解析失败)——退出码 0,须靠标记识别
-    "失败:",
-    "失败(",
-    "页失败",
-    "解析失败",
-)
+_FRESHNESS_SPLIT_RE = run_one._FRESHNESS_SPLIT_RE
+_ZERO_WRITE_RE = run_one._ZERO_WRITE_RE
+_SILENT_FAIL_MARKERS = run_one._SILENT_FAIL_MARKERS
 
 
 def _current_time_context(incident: dict) -> str:
@@ -68,10 +53,10 @@ def _reproduce_status_line(rep: dict) -> str:
 
 
 def _trim_reproduce_tail(tail: str, kind: str, rep_ok: bool, limit: int) -> str:
-    """裁剪复现输出尾：error 类单跑仍报错时优先剥离末尾各表新鲜度摘要，
-    防止报错堆栈与采集日志被无关表的新鲜度挤出窗口；data_quality 则保留新鲜度表。"""
+    """裁剪复现输出尾：error 类始终优先剥离末尾各表新鲜度摘要（24 张表约占 1.3KB），
+    防止报错堆栈与静默异常日志被无关表的新鲜度挤出窗口；data_quality 则保留新鲜度表。"""
     raw = tail or ""
-    if kind == "error" and not rep_ok:
+    if kind == "error":
         body = _FRESHNESS_SPLIT_RE.split(raw, maxsplit=1)[0].rstrip()
         if body:
             return body[-limit:]
@@ -88,14 +73,7 @@ def _probe_status_note(url: str, status: int) -> str:
 
 def _has_silent_degradation(tail: str) -> str | None:
     """检查单跑采集输出(剔除末尾各表新鲜度段)是否暗藏静默 0 写入或吞错标记。"""
-    body = _FRESHNESS_SPLIT_RE.split(tail or "", maxsplit=1)[0]
-    if _ZERO_WRITE_RE.search(body):
-        return "单跑输出含『写入 0 行/条/组』"
-    low = body.lower()
-    for marker in _SILENT_FAIL_MARKERS:
-        if marker in low:
-            return f"单跑输出含异常标记『{marker}』"
-    return None
+    return run_one.detect_silent_failure(tail, include_zero_write=True)
 
 
 def post_reproduce_transient_close(incident: dict, rep: dict) -> dict | None:
@@ -559,7 +537,7 @@ def make_nodes(llm=None):
                 "AND name NOT LIKE 'sqlite_%' ORDER BY name")
             if q.get("ok"):
                 ev.append("[取证] 库内表现符合解析级形态(请求可达但落表异常):"
-                          f"现役表 {', '.join(r[0] for r in q['rows'][:12])}")
+                          f"现役表 {', '.join(r[0] for r in q['rows'][:30])}")
         elif not react_active:
             ev.append("[取证] 未知形态:证据已收拢,转人工")
         return ev
@@ -641,6 +619,7 @@ def make_nodes(llm=None):
         allowed_hosts = sorted(
             set(http_probe.HOSTS.values())
             | set(http_probe.LEG_HOSTS.values())
+            | set(http_probe.EXTRA_HOSTS)
             | set(config.PROBE_EXTRA_HOSTS)
         )
         inv_payload: dict = {

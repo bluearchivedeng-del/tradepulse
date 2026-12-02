@@ -41,6 +41,7 @@ def test_retired_snapshot_mount_free():
     assert read_runbook.retired_modules() == sorted(registry.RETIRED)
     assert "comexstat" in registry.RETIRED
     assert "koreahs" in registry.RETIRED
+    assert "koreaten" in registry.RETIRED
     assert "context" not in registry.RETIRED
 
 
@@ -92,5 +93,6 @@ def test_collector_outbound_hosts_registered():
             seen.add(host)
             assert host in allowed, (
                 f"{col.module}: 出站主机 {host} 未在 registry/security 白名单登记")
-    # 台湾月表静态域与 wayback 回填段是次级主机,须始终有人认领
-    assert {"www.mof.gov.tw", "service.mof.gov.tw", "web.archive.org"} <= seen
+    # 台湾月表静态域是次级官方主机,须始终有人认领;已退役 koreaten 的 web.archive.org 不得残留白名单
+    assert {"www.mof.gov.tw", "service.mof.gov.tw"} <= seen
+    assert "web.archive.org" not in allowed

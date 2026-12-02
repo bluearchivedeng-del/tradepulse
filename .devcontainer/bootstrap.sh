@@ -42,8 +42,7 @@ else
 fi
 # 全部密钥以根目录 .env 为唯一真源:Codespaces secret 以环境变量进来,每次启动同步进 .env
 # (轮换 secret 后重启即生效);patient/.env 是生成物——先删旧的,再按 .env 重新拆出
-for key in DEEPSEEK_API_KEY TPA_CODE_API_KEY FAS_API_KEY \
-           KOREA_AI_BASE_URL KOREA_AI_API_KEY KOREA_AI_MODEL; do
+for key in DEEPSEEK_API_KEY TPA_CODE_API_KEY FAS_API_KEY; do
   if [ -n "${!key:-}" ]; then
     upsert .env "$key" "${!key}"
     say "已同步 $key → .env"

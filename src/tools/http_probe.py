@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .. import config
-from ..registry import ENDPOINTS, HOSTS, LEG_HOSTS  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import COLLECTORS, ENDPOINTS, EXTRA_HOSTS, HOSTS, LEG_HOSTS  # noqa: F401  单一事实源在 registry.py,保持导出兼容
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -35,14 +35,23 @@ def _allowed(url: str) -> bool:
     if parsed.port not in (None, 80, 443):
         return False
     host = parsed.hostname or ""
-    allowed_hosts = set(HOSTS.values()) | set(LEG_HOSTS.values()) | set(config.PROBE_EXTRA_HOSTS)
+    allowed_hosts = (
+        set(HOSTS.values())
+        | set(LEG_HOSTS.values())
+        | set(EXTRA_HOSTS)
+        | set(config.PROBE_EXTRA_HOSTS)
+    )
     return bool(host) and host in allowed_hosts
 
 
 def _proxy_hosts() -> set[str]:
-    """需代理模块的源主机(NEED_PROXY × ENDPOINTS)——探针与采集同环境,
+    """需代理模块的源主机(含其次级官方主机)——探针与采集同环境,
     直连探它们拿到的只会是同意墙/超时,是误导性证据。"""
-    return {HOSTS[m] for m in config.NEED_PROXY if m in HOSTS}
+    hosts = {HOSTS[m] for m in config.NEED_PROXY if m in HOSTS}
+    for c in COLLECTORS:
+        if c.module in config.NEED_PROXY:
+            hosts.update(c.extra_hosts)
+    return hosts
 
 
 def probe(

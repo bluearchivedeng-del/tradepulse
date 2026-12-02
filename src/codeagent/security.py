@@ -42,17 +42,15 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset({
     "__subclasses__", "__builtins__", "__globals__", "__code__", "__import__",
 })
 
-# 现役采集器合法使用的额外官方主机（除 registry.HOSTS 主端点外的次级合法主机）
+# 现役采集器合法使用的额外官方主机（除 registry.HOSTS 主端点外的次级合法主机，
+# 自动并入 registry.EXTRA_HOSTS 单一事实源，消除双处漂移）
 _EXTRA_COLLECTOR_HOSTS: frozenset[str] = frozenset({
     "www.fas.usda.gov",
     "apps.fas.usda.gov",
     "api.fas.usda.gov",
     "clients5.google.com",
     "api.mymemory.translated.net",
-    # 东亚外贸快源(taiwan/taiwanitem 月表静态域;koreaten wayback 回填段)
-    "service.mof.gov.tw",
-    "web.archive.org",
-})
+}) | registry.EXTRA_HOSTS
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>`]+")
 

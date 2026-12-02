@@ -61,10 +61,8 @@ _TABLES = [
     ("t9", re.compile(r"^Table 9\b"), "and Country", True, "M"),
 ]
 
-# T8/9 伙伴白名单:匹配前缀 → 库内规范码(其余 ~30 国不入库)
-_PARTNERS = [("Mainland China", "CHN"), ("Hong Kong", "HKG"),
-             ("U.S.A.", "USA"), ("Japan", "JPN"), ("Korea", "KOR"),
-             ("Viet", "VNM"), ("Singapore", "SGP"), ("Germany", "DEU")]
+# T8/9 伙伴白名单:控制台 §九.2 仅消费大陆(CHN)与美国(USA),其余不入库
+_PARTNERS = [("Mainland China", "CHN"), ("U.S.A.", "USA")]
 
 
 def _norm(s):
@@ -127,7 +125,7 @@ def _page_table_links(html, pat, keyword, want_country):
     return []
 
 
-def _fetch_ods(hrefs, cfg):
+def _fetch_ods(hrefs, cfg, retries=3):
     """候选链接逐个尝试(pub 相对路径补主机/service 强制 https),
     PK 头+zip namelist 认 ODS;全败返回 None。"""
     for dl in hrefs:
@@ -136,7 +134,7 @@ def _fetch_ods(hrefs, cfg):
         dl = dl.replace("http://service.mof.gov.tw/",
                         "https://service.mof.gov.tw/", 1)
         try:
-            data = _http(dl, binary=True, cfg=cfg)
+            data = _http(dl, binary=True, retries=retries, cfg=cfg)
             if data[:2] != b"PK":
                 continue
             return _ods_tables(data)
@@ -237,7 +235,7 @@ def _direct_month(conn, date_m, cfg):
     items, partners = [], []
     for _key, pat, kw, want_c, flow in _TABLES:
         tn = {"t6": "060", "t7": "070", "t8": "080", "t9": "090"}[_key]
-        tables = _fetch_ods([f"{base}t{tn}_{per}.ods"], cfg)
+        tables = _fetch_ods([f"{base}t{tn}_{per}.ods"], cfg, retries=1)
         if tables is None:
             return 0
         if want_c:
@@ -273,10 +271,10 @@ def run(conn, cfg, backfill=False):
         else:
             missing.append(date_m)
         time.sleep(_SLEEP)
-    if not backfill:
+    if not backfill and months:
         # 直链兜底:枢纽页最新月到当月之间的空档按期号探 service 域
         # (taiwan.py 2026-11-17 同款判例;首表 404=未发布,零成本跳过)
-        probe = max(m[0] for m in months) if months else start
+        probe = max(m[0] for m in months)
         now_ym = time.strftime("%Y-%m")
         while probe < now_ym:
             probe = _shift(probe, 1)

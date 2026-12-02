@@ -20,6 +20,6 @@ python3 skills/tp-collect/scripts/run_one.py taiwanitem --backfill
 
 ## 业务约束与不变式
 
-- 品目标签存在嵌套 `text:span`，必须用 `.itertext()` 深取；伙伴白名单 8 方（CHN/HKG/USA/JPN/KOR/VNM/SGP/DEU），大陆与香港分行存储。
+- 品目标签存在嵌套 `text:span`，必须用 `.itertext()` 深取；`tw_item_partner` 仅入库控制台 §九 消费的两方伙伴（`CHN` / `USA`，中国大陆不含香港）。
 - `tw_item` 的 `Total` 行是对数锚（↔ `partner_monthly` TW `exp_total`/`imp_total`）。
 - 与 `src-taiwan` 同主机：`main.py collect` 中二者同组串行，避免并发请求触发 MOF 限流。

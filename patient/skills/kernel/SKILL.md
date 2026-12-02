@@ -1,6 +1,6 @@
 ---
 name: kernel
-description: trade-pulse SQLite 数据层技能（db.py：数据库连接、25 张现役表 SCHEMA、幂等写入 upsert_many 与表级新鲜度查询 table_freshness；biffread.py 零依赖 BIFF8 读取器）。调整表结构或排查数据层问题时使用。
+description: trade-pulse SQLite 数据层技能（db.py：数据库连接、24 张现役表 SCHEMA、幂等写入 upsert_many 与表级新鲜度查询 table_freshness；biffread.py 零依赖 BIFF8 读取器）。调整表结构或排查数据层问题时使用。
 ---
 
 # kernel：SQLite 数据层（`db.py`）
@@ -8,8 +8,8 @@ description: trade-pulse SQLite 数据层技能（db.py：数据库连接、25 �
 本技能提供全系统唯一的数据访问层，通过 `tp/` 装载器以 `tp.db` 暴露给全部采集器与控制台生成器：
 
 - `connect()`：打开 `data/trade_pulse.db` 并自动初始化建表。
-- `SCHEMA`：25 张现役表的建表定义（24 张由 `table_freshness()` 追踪新鲜度 + 静态表 `ports_meta`）：原粮食/海运 12 张 + 东亚外贸快源 13 张（`korea_*`/`partner_monthly`/`tw_*`/`vn_*`，2026-12-01 迁自 ship-pulse；`korea_hs_monthly` 于 2026-12-02 退役）。
-- `biffread.py`：纯标准库 BIFF8（`.xls`）读取器，供 `src-vietnam`（NSO 月度表）与 `src-koreaten`（老版 `.hwp` 的 OLE2 流）使用。
+- `SCHEMA`：24 张现役表的建表定义（23 张由 `table_freshness()` 追踪新鲜度 + 静态表 `ports_meta`）：原粮食/海运 12 张 + 东亚外贸快源 12 张（`korea_*`/`partner_monthly`/`tw_*`/`vn_*`，2026-12-01 迁自 ship-pulse；`korea_hs_monthly` 与 `korea_tenraw` 于 2026-12-02 退役）。
+- `biffread.py`：纯标准库 BIFF8（`.xls`）读取器，供 `src-vietnam`（NSO 月度表）使用。
 - `upsert_many()`：基于 `INSERT OR REPLACE` 的幂等批量写入入口。
 - `table_freshness()`：统计各现役表的最新记录日期与行数，供 `main.py status` 与新鲜度哨兵调用。
 

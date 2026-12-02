@@ -10,10 +10,8 @@
 
 | 环境变量名 | 所属采集器 | 用途 | 传递方式 | 配置位置 | 是否必填 |
 |---|---|---|---|---|---|
-| `COMTRADE_KEY` | `src-koreahs` | UN Comtrade v1 订阅 API（韩国 HS 月度分解裁判腿） | HTTP 请求头 `Ocp-Apim-Subscription-Key`（严禁拼入 URL） | 根目录 `.env`（已从 `ship-pulse/.env` 静默迁入）→ `make env-split` 生成 `patient/.env` → `compose.yaml` 的 `env_file` 注入采集容器（采集器取值环境变量优先） | `koreahs` 必填；缺省时打印「缺 COMTRADE_KEY,跳过」不报错 |
-| `KOREA_AI_BASE_URL` | `src-koreacustoms` | 韩国旬报 AI 双轨互验 OpenAI 兼容端点 | HTTPS POST `/chat/completions` | 根目录 `.env`（可选） | 可选（三项均非空才启用，默认关闭） |
-| `KOREA_AI_API_KEY` | `src-koreacustoms` | 韩国旬报 AI 双轨互验 API Key | HTTP 请求头 `Authorization: Bearer ...` | 环境变量 | 可选 |
-| `KOREA_AI_MODEL` | `src-koreacustoms` | 韩国旬报 AI 双轨互验模型名 | 请求体 `model` 字段 | 环境变量 | 可选 |
+| `COMTRADE_KEY`（已退役） | `src-koreahs`（2026-12-02 退役，见 §7） | 原 UN Comtrade v1 订阅 API；现已下线，仅在 `src/config.py` 与 `run_one.py` 保留防泄漏脱敏与剥离 | — | 不再接入现役环境 | 无需配置 |
+| `KOREA_AI_*`（已下线） | `src-koreacustoms`（2026-12-02 精简，见 §9） | 原韩国旬报 AI 双轨互验（控制台零消费）；已移除运行时接线，仅在 `src/config.py` 与 `run_one.py` 保留对遗留 `KOREA_AI_API_KEY` 的脱敏与剥离 | — | 不再接入现役环境 | 无需配置 |
 | `FAS_API_KEY`（原有） | `src-esr` | USDA FAS 周度出口销售 API | HTTP 请求头 `X-Api-Key` | 根目录 `.env`（经 `patient/.env` 注入采集容器） | 原有（缺省回退 `DEMO_KEY`） |
 
 原 `ship-pulse/config.json` 的 `korea_ai` 节（`base_url`/`api_key`/`model`）**未迁入** `patient/config.json`——`read_runbook` 会把 config 节区暴露给 LLM，凭据一律走环境变量。
@@ -27,14 +25,14 @@
 | 采集器 | 主机 | 代理 | 说明 |
 |---|---|---|---|
 | `koreacustoms` | `www.customs.go.kr` | 直连 | 外部交叉验证走 `news.google.com`，直连失败后按环境代理重试 |
-| `koreaten` | `www.customs.go.kr`（附件）/ `web.archive.org`（回填） | 附件直连；Wayback 需代理 | `NEED_PROXY=False`（`run` 只跑附件通道） |
+| `koreaten`（已退役） | `www.customs.go.kr` / `web.archive.org` | — | 已于 2026-12-02 移入 `RETIRED`（控制台零消费 `korea_tenraw`），见 §9 |
 | `koreamotie` | `www.motir.go.kr` | 直连 | |
-| `koreahs` | `comtradeapi.un.org` | 需代理 | `NEED_PROXY=True` |
+| `koreahs`（已退役） | `comtradeapi.un.org` | — | 已于 2026-12-02 移入 `RETIRED`，见 §7 |
 | `koreakcs` | `tradedata.go.kr` | 显式直连 | 代码内 `ProxyHandler({})`，不受代理影响 |
 | `taiwan` / `taiwanitem` | `www.mof.gov.tw` / `service.mof.gov.tw` | 需代理 | `NEED_PROXY=True`（ship-pulse 手册写作 `moffinance.gov.tw`，采集器代码实访的是 `mof.gov.tw` 两个子域） |
 | `vietnam` / `vnfast` | `www.nso.gov.vn` | 直连 | |
 
-`tools/daily.sh` 代理补跑段：`koreahs run`、`taiwan run`、`taiwanitem run`，以及仅重跑验证段的 `koreacustoms verify_pending`。
+`tools/daily.sh` 代理补跑段：`taiwan run`、`taiwanitem run`，以及仅重跑验证段的 `koreacustoms verify_pending`。
 
 ---
 
@@ -64,10 +62,9 @@
 
 ## 5. CI（`.github/workflows/daily.yml`）接入事项
 
-1. **仓库 Secret**：`COMTRADE_KEY` 需在 GitHub 仓库 *Settings → Secrets and variables → Actions* 中添加；`daily.yml` 会把它与 `FAS_API_KEY` 一并写入根目录 `.env`，再拆出 `patient/.env`，经 `compose.yaml` 的 `env_file` 注入 `collector` 容器。未配置时 `koreahs` 腿自动跳过，`korea_hs_monthly` 由新鲜度哨兵按真实滞后报告。
-2. **历史数据播种**：CI 的数据库来自 Release「snapshots」的 `db-YYYYMMDD.gz`。本地迁入的东亚历史需随一次迁移后的快照发布才会进入 CI：本地 `make daily`（生成 `patient/data/backup/db-YYYYMMDD.gz`）→ `make publish-db`。在此之前 CI 库内东亚各表为空，`collect` 只会增量取最近数月。
-3. **附件盘不随快照走**：`patient/data/korea/attach/` 不在 Release 快照内，CI 每日 runner 为冷档案；`koreaten.run` 只追 `attach_recent_days`（默认 180 天）窗口内的缺档附件，全史补档由 `main.py backfill` 完成。
-4. **回归测试**：`tests/test_eastasia_migration.py`（东亚板块 XSS 转义 / 半份数据 / 故障隔离 / Agent 侧约定）与 `tests/test_registry.py::test_collector_outbound_hosts_registered`（采集器出站主机必须登记在白名单）随 `ci.yml` 的 `pytest tests -q` 执行。
+1. **仓库 Secret**：东亚 7 个现役公开数据源均**免 API Key**，无需新增 CI Secret（`src-koreahs` / `COMTRADE_KEY` 与 `src-koreaten` / `KOREA_AI_*` 已于 2026-12-02 退役精简，见 §7、§9）。
+2. **历史数据统一由 SQLite 快照承载**：CI 的数据库来自 Release「snapshots」的 `db-YYYYMMDD.gz`（`db-20261201.gz` 起已含全部 12 张现役东亚表完整历史）。日常 `daily.yml` 恢复快照后，全部东亚采集器均按 SQLite 已有历史执行**增量更新 / 局部缺失回补**，不再触发全量重采。
+3. **回归测试**：`tests/test_eastasia_migration.py`（东亚板块 XSS 转义 / 半份数据 / 故障隔离 / 增量逻辑 / Agent 侧约定）与 `tests/test_registry.py::test_collector_outbound_hosts_registered`（采集器出站主机必须登记在白名单）随 `ci.yml` 的 `pytest tests -q` 执行。
 
 ---
 
@@ -101,3 +98,33 @@
   3. 从 `patient/main.py`、`patient/tools/daily.sh`、`patient/config.json`、`patient/tp/__init__.py`、`patient/skills/kernel/db.py`、`patient/skills/tp-console/reality_console.py`、`.github/workflows/daily.yml`、`.devcontainer/bootstrap.sh`、`scripts/split-env.sh`、`scripts/sync-secrets.sh`、`.env.example` 中移除 `koreahs` / `korea_hs_monthly` / `COMTRADE_KEY` 现役接入；
   4. `src/config.py::redact_secrets` 与 `src/tools/run_one.py` 子进程白名单继续保留对遗留 `COMTRADE_KEY` 的脱敏与剥离防线；既有生产库中的历史 `korea_hs_monthly` 表不主动删表，仅不再采集与展示。
 - 退役后东亚现役技能为 **8 个**（全仓 16 个），现役东亚表为 **13 张**（全仓 25 张）。
+
+---
+
+## 8. 深度梳理与统一 DB 持久化优化（2026-12-02）
+
+1. **统一 SQLite 历史档案**：`src-koreaten` 增量判定以 `korea_tenraw(channel='kcs_attach')` 为准（不再依赖 CI 缺失的本地附件目录，并直接内存提取文本、容忍 `:ro` 挂载）；`src-vnfast` 接入 `backfill=False` 增量模式（以 `vn_fast_monthly` 历史为基线，只拉缺月+近 2 月）并修复 12 月跨年（`/2027/01/` → `2026-12`）与 `"iv"` 季末 slug；`src-vietnam` 增加年度帖动态发现、1–3 月 404 静默跳过与 4–12 月已定稿上年跳过；`src-koreamotie` 修复分页死代码；`src-koreacustoms` 跳过已入库的 `attachonly` 帖。
+2. **控制台 §九 与导航完善**：`eastasia_section.py` 修复 HTML 边界转义后含 `&` 品名（如 `Computers, Electronical products & parts`）中文词典失配、`korea_kcs_monthly` 按需月过滤、总计同比着色与韩国进口半数守卫；`reality_console.py` 补全 §一–§九 顶部章节目录、`sec_order["九"]` 与 §八 `tw_item` / `vn_fast_monthly` 状态行。
+3. **Agent 侧对齐**：`src/registry.py` 收口 `extra_hosts` 与 `TABLE_PARTITIONS`（`partner_monthly:TW`/`VN` 分国别新鲜度哨兵），`http_probe.py`/`security.py`/`nodes.py` 共享次级主机白名单与代理路由；`run_one.py` 统一静默失败检测；`read_runbook.collector_source` 折叠大静态词表防止 `run()` 被截断、`workspace.read_target` 上限提至 60K；`canary.py` 补齐 `period`/`month` 时间列与共享表行级隔离。
+
+---
+
+## 9. 以控制台为基准的东亚代码深度精简（2026-12-02）
+
+以当前 `reality_console/index.html` §九 实际后台计算与页面展示为唯一消费基准，清理所有未消费的采集腿、渲染死代码与重复逻辑：
+
+1. **退役 `src-koreaten` 与下线 `KOREA_AI_*` 运行时接线**：
+   - §九 全文零消费 `korea_tenraw` 及 `korea_verify.ai`，删除 `patient/skills/src-koreaten/`，移入 `src/registry.py::RETIRED` 与 `collectors.md` 停采档案（同时将 `web.archive.org` 移出 `registry.EXTRA_HOSTS` 白名单，进一步收敛安全面）；`db.py::SCHEMA` 与 `table_freshness()` 移除 `korea_tenraw`（生产库历史表保留不删）。
+   - 移除 `.env.example`、`scripts/split-env.sh`、`scripts/sync-secrets.sh`、`.devcontainer/bootstrap.sh` 中的 `KOREA_AI_*` 接线；`src/config.py` 与 `src/tools/run_one.py` 继续保留遗留 `KOREA_AI_API_KEY` 与 `COMTRADE_KEY` 的脱敏和剥离防线。
+2. **控制台渲染与翻译模块重构**：
+   - `eastasia_section.py`：合并重复的韩/台/越环比矩阵构建器（`_render_mom_matrix`）与台越国家段渲染（消除 `tw_item`/`vn_item_monthly` 双倍全表查询），复用 `krzh.CAT_CN` 删除重复词典与死样式；将内部子导航类由 `.topnav` 更名为 `.ea-nav`，消除与顶层 `reality_console.py` 粘性目录栏的 CSS 冲突。
+   - `ea_charts.py`：删除零调用的 `line_chart()`、`_ma()`、`_gap_segments()` 及未用参数。
+   - `krzh.py`：删除零消费的媒体词典 `_WORDS`、`_RE_NUM` 与旧树 `lvl=2` 词条，保留全量 `CAT_CN` 与零韩文译名兜底。
+3. **现役采集器按需收缩（向后兼容既有生产库）**：
+   - `src-koreacustoms`：移除 `korea_tenraw` 落库、AI 双轨互验、`items_yoy_from_content` 死解析与 `/tmp/krsnap` 调试落盘；将 `_verify_titles` 泛化供 `src-taiwan` 复用。
+   - `src-koreamotie`：仅解析并写入控制台消费的 20 品目表（`kind='item'`），剔除 7 类未消费 `kind`。
+   - `src-koreakcs`：Leg 2 仅抓取 `level=3`（每次少发 2 个无效 POST），删除死表 `HIDDEN_ITEMS` / `SUNGJIL_CN` / `_LEGACY_HS6` / `PARTNER_EXTRA`。
+   - `src-taiwan` / `src-taiwanitem`：`taiwan` 复用 `koreacustoms._verify_titles`；`taiwanitem` 仅入库控制台消费的 `CHN`/`USA` 两方伙伴（写入量减 75%）。
+   - `src-vietnam`：跳过未消费的 `E03` 表下载并仅入库 `WORLD` / `China, PR` / `United States` 三目标（写入量减约 80%），合并重复月列扫描逻辑。
+   - `src/codeagent/canary.py`：在 `_TABLE_FILTERS` 同步登记上述四张表的行级过滤条件，确保重跑对拍与既有生产库历史全量行完全兼容。
+4. **最终口径**：全仓现役采集器 **15 个**（原 8 + 东亚 7），现役技能目录 **18 个**，现役 SQLite 表 **24 张**（原 12 + 东亚 12；23 张纳入 `table_freshness` + 静态 `ports_meta`），停采档案 **16 个**。

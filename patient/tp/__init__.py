@@ -20,7 +20,6 @@ _SOURCES = {
     "freight":     "src-freight/collector.py",
     "newswatch":   "src-newswatch/collector.py",
     "koreacustoms": "src-koreacustoms/collector.py",
-    "koreaten":     "src-koreaten/collector.py",
     "koreamotie":   "src-koreamotie/collector.py",
     "koreakcs":     "src-koreakcs/collector.py",
     "taiwan":       "src-taiwan/collector.py",

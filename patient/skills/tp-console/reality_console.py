@@ -240,7 +240,7 @@ def _delta_section(conn):
             except _sq.OperationalError:
                 pass
         if changed:
-            sec_order = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8}
+            sec_order = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
             by_sec = {}
             for sec, name, data in changed:
                 by_sec.setdefault((sec, name), []).append(data)
@@ -464,9 +464,30 @@ def build(conn, cfg):
             ".s7-spark svg{width:100%;height:22px;display:block}"
             "table.s7 th:first-child,table.s7 td.s7-cty{position:sticky;"
             "left:0;z-index:2}"
+            ".topnav{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 12px;"
+            "padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;"
+            "border-radius:6px;font-size:.86em}"
+            ".topnav a{color:#1d4ed8;text-decoration:none;padding:2px 7px;"
+            "border-radius:4px;background:#eff6ff;white-space:nowrap}"
+            ".topnav a:hover{background:#dbeafe}"
+            ".topnav .tn-sub{background:#f1f5f9;color:#334155}"
             + _eastasia.EASTASIA_CSS + "</style></head><body>"
             "<h1>贸易现实控制台</h1>",
-            f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>"]
+            f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>",
+            "<nav class='topnav' aria-label='章节目录'>"
+            "<a href='#s1'>一、海峡与运价</a>"
+            "<a href='#s2'>二、中国港口</a>"
+            "<a href='#s3'>三、国别物量</a>"
+            "<a href='#anomaly'>四、异常聚焦</a>"
+            "<a href='#s5'>五、对华粮食</a>"
+            "<a href='#s6'>六、全球供需</a>"
+            "<a href='#s7'>七、事件与乌债</a>"
+            "<a href='#s8'>八、发布状态</a>"
+            "<a href='#eastasia'>九、东亚晴雨表</a>"
+            "<a class='tn-sub' href='#ea-kr'>九.1 韩</a>"
+            "<a class='tn-sub' href='#ea-tw'>九.2 台</a>"
+            "<a class='tn-sub' href='#ea-vn'>九.3 越</a>"
+            "</nav>"]
 
     idx_after_overview = len(html)
 
@@ -508,7 +529,7 @@ def build(conn, cfg):
                           (cp["name"],)).fetchall()
         st0 = indicators.stats(rows0)
         tanker_cache[cp["name"]] = (rows0, st0)
-    html.append("<h2>一、海峡日度通行</h2>"
+    html.append("<h2 id='s1'>一、海峡日度通行</h2>"
                 "<p class='note'>通行读数与下方航贸运价并读:通行塌而运价"
                 "平稳≈AIS 遥测失真;通行塌而运价极端高≈真实断流/绕行。</p>")
     html.append("<p class='note'>数据来源:IMF PortWatch。</p>"
@@ -592,7 +613,7 @@ def build(conn, cfg):
         "SUM(share_country_maritime_export) FROM ports_meta WHERE portid IN "
         f"({','.join('?' * len(cn_ports))})",
         [p["id"] for p in cn_ports]).fetchone()
-    html.append("<h2>二、中国港口地域观察</h2>"
+    html.append("<h2 id='s2'>二、中国港口地域观察</h2>"
                 "<p>干散货吞吐与集装箱挂靠按五沿海区域聚合"
                 "(国内沿海转运 + 跨境贸易)。</p>"
                 "<p class='note'>数据来源:IMF PortWatch。</p>"
@@ -693,7 +714,7 @@ def build(conn, cfg):
                     + fig_d + fig_b + "".join(tbl) + "</details>")
 
     # ============ 三、国别月度物量（TradeNow） ============
-    html.append("<h2>三、国别月度物量</h2>"
+    html.append("<h2 id='s3'>三、国别月度物量</h2>"
                 "<p class='note'>数据来源:IMF PortWatch。</p>"
                 f"<p class='note'>数据窗口:{tn_min} 至 {tn_max}。</p>")
     tn_figs = []
@@ -783,7 +804,7 @@ def build(conn, cfg):
         "SELECT MIN(week_end), MAX(week_end) FROM esr_weekly").fetchone()
     _fg_lo, _fg_hi = c.execute(
         "SELECT MIN(week_end), MAX(week_end) FROM fgis_weekly").fetchone()
-    html.append("<h2>五、对华粮食装船</h2>"
+    html.append("<h2 id='s5'>五、对华粮食装船</h2>"
                 "<p class='note'>数据来源:USDA FAS(ESR 出口销售周报)+"
                 " USDA FGIS(出口检验)。</p>"
                 f"<p class='note'>数据窗口:签约 {_esc(_esr_lo or '—')} 至 {_esc(_esr_hi or '—')}"
@@ -1733,7 +1754,7 @@ def build(conn, cfg):
         (win["last"], sync, psd_my)).fetchone()[0]
         if (sync and win and psd_my) else 0)
 
-    html.append("<h2>六、全球粮食供需与库存时钟</h2>"
+    html.append("<h2 id='s6'>六、全球粮食供需与库存时钟</h2>"
                 "<p class='note'>数据来源:USDA PSD。</p>"
                 f"<p class='note'>数据窗口:{psd_first} 至 {psd_my} 营销年"
                 "(WASDE 月度修订)。</p>")
@@ -1996,7 +2017,7 @@ def build(conn, cfg):
         (_nw_since + "T00:00",)).fetchall()
     if _nw_rows:
         html.append(
-            "<h2>七、事件守望与乌主权债</h2>"
+            "<h2 id='s7'>七、事件守望与乌主权债</h2>"
             "<table><tr><th>时间</th><th>事件(点击标题读原文)</th>"
             "<th>来源</th></tr>")
         for pub, title, title_cn, publisher, link in _nw_rows:
@@ -2012,7 +2033,7 @@ def build(conn, cfg):
         html.append("</table>")
     else:
         html.append(
-            "<h2>七、事件守望与乌主权债</h2>"
+            "<h2 id='s7'>七、事件守望与乌主权债</h2>"
             "<p>数据待积累:需要 config newswatch 配置并运行一次采集;窗口内无白名单事件时自动收起。</p>")
 
     charts.generate(conn, cfg)
@@ -2140,7 +2161,9 @@ def build(conn, cfg):
     _mt_max = _mx2("SELECT MAX(month) FROM korea_motie")
     _kc_max = _mx2("SELECT MAX(month) FROM korea_kcs_monthly")
     _tw_max = _mx2("SELECT MAX(date) FROM partner_monthly WHERE country='TW'")
+    _twi_max = _mx2("SELECT MAX(month) FROM tw_item")
     _vn_max = _mx2("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
+    _vnf_max = _mx2("SELECT MAX(month) FROM vn_fast_monthly")
     _vi_max = _mx2("SELECT MAX(month) FROM vn_item_monthly")
     src_rows = [
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天",
@@ -2173,13 +2196,17 @@ def build(conn, cfg):
          _kc_max, _monthly_stat(_kc_max, 2), "§九"),
         ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)",
          _tw_max, _monthly_stat(_tw_max, 1), "§九"),
-        ("越南 NSO · 月度进出口(E 表)", "月度:月末发初步值,次月修订覆盖(直连)",
+        ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)",
+         _twi_max, _monthly_stat(_twi_max, 1), "§九"),
+        ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)",
          _vn_max, _monthly_stat(_vn_max, 1), "§九"),
+        ("越南 NSO · 越语站快报(M+6)", "月度:次月约 6 日发布上月(直连)",
+         _vnf_max, _monthly_stat(_vnf_max, 1), "§九"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)",
          _vi_max, _monthly_stat(_vi_max, 2), "§九"),
     ]
     html.append(
-        "<h2>八、生成时钟与数据源发布状态</h2>"
+        "<h2 id='s8'>八、生成时钟与数据源发布状态</h2>"
         "<table><tr><th>数据源</th><th>发布节奏</th><th>数据至</th>"
         "<th>状态</th><th>消费节区</th></tr>"
         + "".join(f"<tr><td>{n}</td><td class='note'>{r}</td>"
@@ -2209,7 +2236,7 @@ def build(conn, cfg):
                 f"<p class='warnline'>⚠️ <b>异常聚焦:</b>"
                 f"国家贸易量极端 {len(tn_anoms)} 项"
                 + f" ｜ 海峡极端 {len(cp_anoms)} 项 ——"
-                f"<a href='#anomaly'>直达文末「四、异常聚焦」</a></p>")
+                f"<a href='#anomaly'>直达「四、异常聚焦」</a></p>")
     html.insert(idx_after_overview + 1, _delta_section(conn))
 
     # 剥离元素 title 悬停属性与 cursor:help（不影响 <title> 标签）

@@ -21,4 +21,4 @@ python3 skills/tp-collect/scripts/run_one.py koreamotie --backfill
 ## 业务约束与不变式
 
 - 列表标题过滤 `"수출입동향"` 前必须先做空格归一；`kwd` 搜索 GET 参数无效。
-- 详情页免令牌直连，全部结构表在 HTML 正文中，无需解析 PDF。
+- 详情页免令牌直连，仅解析控制台 §九 消费的 20 品目出口表（`kind='item'`，无需解析 PDF 或其他未消费子表）。

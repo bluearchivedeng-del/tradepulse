@@ -7,8 +7,8 @@
 观察的伙伴侧全景。
 
 端点与格式判例(2026-11-08 本机实测):
-- **本机须代理**(config taiwan.proxy,默认 http://127.0.0.1:7897;
-  直连 000 超时——与 Google News 同判例;CI 海外机房可置空串直连);
+- **受限网络须代理**(config taiwan.proxy，留空则随环境/直连；
+  直连 000 超时——与 Google News 同判例；CI 海外机房可置空串直连)；
 - 枢纽页 /eng/singlehtml/259?cntId=57876:12 张年表(CY2016-2026),
   每月格链接到当月页 /eng/singlehtml/259?cntId={id}(剥标签后年表头
   有前导空格,正则前必须 strip);
@@ -47,7 +47,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from . import db
+from . import db, koreacustoms
 
 _HUB = "https://www.mof.gov.tw/eng/singlehtml/259?cntId=57876"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -58,21 +58,22 @@ _NS_O = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 _MONTH = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "June": 6,
           "July": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
 
-_opener = None
+_openers = {}
 
 
 def _http(url, binary=False, retries=3, cfg=None):
-    global _opener
-    if _opener is None:
-        proxy = (cfg or {}).get("taiwan", {}).get("proxy", "")
+    proxy = (cfg or {}).get("taiwan", {}).get("proxy", "") or ""
+    op = _openers.get(proxy)
+    if op is None:
         handlers = ([urllib.request.ProxyHandler(
             {"http": proxy, "https": proxy})] if proxy else [])
-        _opener = urllib.request.build_opener(*handlers)
+        op = urllib.request.build_opener(*handlers)
+        _openers[proxy] = op
     last = None
     for a in range(retries):
         try:
             req = urllib.request.Request(url, headers=_HEADERS)
-            with _opener.open(req, timeout=60) as r:
+            with op.open(req, timeout=60) as r:
                 data = r.read()
             return data if binary else data.decode("utf-8", "ignore")
         except Exception as e:  # noqa: BLE001
@@ -137,7 +138,7 @@ def _parse_table2(zbytes):
     date = None
     got = {}
 
-    def grab(label_want, row):
+    def grab(row):
         exp = _num(row[1]) if len(row) > 1 else None
         imp = _num(row[3]) if len(row) > 3 else None
         bal = _num(row[5]) if len(row) > 5 else None
@@ -151,11 +152,11 @@ def _parse_table2(zbytes):
                 r"[a-z]*\.? (\d{4})", lab)):
             date = f"{m.group(2)}-{_MONTH[m.group(1)]:02d}"
         if lab == "Total" and "total" not in got:
-            got["total"] = grab(None, row)
+            got["total"] = grab(row)
         elif lab == "Mainland China" and "chn" not in got:
-            got["chn"] = grab(None, row)
+            got["chn"] = grab(row)
         elif lab == "U.S.A." and "us" not in got:
-            got["us"] = grab(None, row)
+            got["us"] = grab(row)
     return date, got.get("total"), got.get("chn"), got.get("us")
 
 
@@ -285,10 +286,10 @@ def run(conn, cfg, backfill=False):
         _, tot, chn, us = res
         n += _write_month(conn, res[0], tot, chn, us)
         time.sleep(_SLEEP)
-    if not backfill:
+    if not backfill and months:
         # 直链兜底:枢纽页最新月到当月之间的空档按期号探 service 域
         # (文件先上架、页面后挂链的窗口期;探不到=未发布,零成本跳过)
-        probe = max(m[0] for m in months) if months else start
+        probe = max(m[0] for m in months)
         now_ym = time.strftime("%Y-%m")
         while probe < now_ym:
             probe = _shift(probe, 1)
@@ -307,56 +308,16 @@ def run(conn, cfg, backfill=False):
             print(f"[taiwan] 外部验证跳过: {e}")
 
 
-# ============ 外部交叉验证(2026-11-22 用户需求"验列要真值") ============
-# 复刻韩国 korea_customs 判例骨架(Google News RSS,直连→代理双开,
-# verified 锁存不重验,mismatch=同量级不同数字报警不自动改数);
-# 对象=partner_monthly TW 月度出口额(亿$),媒体=繁体中文财经。
-_V_BASE_T = "https://news.google.com/rss/search"
+# ============ 外部交叉验证(复用 koreacustoms Google News RSS 引擎) ============
 _V_TOL_EOK_T = 2.0     # 億美元 级容差(标题四舍五入)
 _V_TOL_YOY_T = 0.3     # 百分点容差
 
 
 def _verify_titles_tw(queries, proxy=None, timeout=12):
-    """逐查询试 Google News RSS(繁体中文),首个有结果的查询返回
-    [(title, domain)];网络全败返回 None。判例同韩国 _verify_titles。"""
-    import html as _html
-    import urllib.parse
-    for q in queries:
-        params = {"q": q, "hl": "zh-Hant", "gl": "TW", "ceid": "TW:zh-Hant"}
-        url = _V_BASE_T + "?" + urllib.parse.urlencode(params)
-        openers = [urllib.request.build_opener()]
-        if proxy:
-            openers.append(urllib.request.build_opener(
-                urllib.request.ProxyHandler({"https": proxy, "http": proxy})))
-        body = None
-        for opener in openers:
-            try:
-                req = urllib.request.Request(
-                    url, headers={"User-Agent": "Mozilla/5.0"})
-                with opener.open(req, timeout=timeout) as resp:
-                    body = resp.read().decode("utf-8", "ignore")
-                break
-            except Exception:  # noqa: BLE001 直连失败换代理
-                body = None
-        if body is None:
-            return None
-        try:
-            root = ET.fromstring(body)
-        except ET.ParseError:
-            continue
-        out = []
-        for item in root.iter("item"):
-            title = _html.unescape(item.findtext("title") or "").strip()
-            src_el = item.find("source")
-            dom = (src_el.get("url") or "") if src_el is not None else ""
-            if dom.startswith(("http://", "https://")):
-                dom = dom.split("://", 1)[1]
-            dom = dom.split("/", 1)[0]
-            if title:
-                out.append((title, dom))
-        if out:
-            return out
-    return []
+    """逐查询试 Google News RSS(繁体中文),复用 koreacustoms._verify_titles。"""
+    return koreacustoms._verify_titles(
+        queries, proxy=proxy, timeout=timeout,
+        hl="zh-Hant", gl="TW", ceid="TW:zh-Hant")
 
 
 def _verify_one_tw(date_m, exp_eok, yoy, proxy=None):
@@ -384,9 +345,14 @@ def _verify_one_tw(date_m, exp_eok, yoy, proxy=None):
                       and 0.75 <= nv / exp_eok <= 1.25
                       and near_miss is None):
                     near_miss = (title[:180], nv, d or "?")
-            for num, w in re.findall(
-                    r"(\d[\d\.]*)\s*%\s*(年增|成長|增加|增|衰退|減)", title):
-                s = -1.0 if w in ("衰退", "減") else 1.0
+            # 繁体财经标题常见「年增56.6% / 衰退3.2%」与「56.6%年增」两种语序
+            yoy_hits = [
+                (num, w) for w, num in re.findall(
+                    r"(年增|成長|增加|增|年減|衰退|減)\s*(\d[\d\.]*)\s*%", title)
+            ] + re.findall(
+                r"(\d[\d\.]*)\s*%\s*(年增|成長|增加|增|年減|衰退|減)", title)
+            for num, w in yoy_hits:
+                s = -1.0 if w in ("年減", "衰退", "減") else 1.0
                 if (yoy is not None
                         and abs(s * float(num) - yoy) <= _V_TOL_YOY_T):
                     hit_yoy = ok = True

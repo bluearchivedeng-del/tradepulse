@@ -91,13 +91,6 @@ CREATE TABLE IF NOT EXISTS korea_motie(
   value_usd REAL, yoy REAL,
   PRIMARY KEY(month, kind, name));
 
-CREATE TABLE IF NOT EXISTS korea_tenraw(
-  channel TEXT NOT NULL, period TEXT NOT NULL, seg TEXT NOT NULL,
-  basis TEXT NOT NULL,
-  title TEXT, pub_date TEXT, url TEXT, fmt TEXT, raw TEXT, extra TEXT,
-  fetched_at TEXT,
-  PRIMARY KEY(channel, period, seg, basis));
-
 CREATE TABLE IF NOT EXISTS korea_verify(
   period TEXT NOT NULL, seg TEXT NOT NULL, basis TEXT NOT NULL,
   verdict TEXT, evidence TEXT, dom TEXT, checked_at TEXT,
@@ -191,7 +184,6 @@ def table_freshness(conn):
                             ("korea_kcs_monthly", "month"),
                             ("korea_kcs_item", "month"),
                             ("korea_kcs_partner", "month"),
-                            ("korea_tenraw", "period"),
                             ("korea_verify", "period"),
                             ("partner_monthly", "date"),
                             ("tw_verify", "date"),

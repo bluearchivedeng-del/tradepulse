@@ -4,8 +4,8 @@
 两层检测:
   ① 表级节奏:现役表最新值 vs 预期节奏(collectors.md:海峡/港口日更滞后
      8-10 天、周源周一/周四发布、tradenow 月度全量、psd_vintage 月快照、
-     FRO/乌债 MI 交易日)。超龄 → 生成 kind=data_quality 事件喂进现有诊断图
-     (内洞判例已铺好 data_quality 通道)。
+     乌债 MI/航贸运价交易日、东亚快源旬报与月度表)。超龄 → 生成
+     kind=data_quality 事件喂进现有诊断图(内洞判例已铺好 data_quality 通道)。
   ② 链级标记:当日 daily.log 是否有「本地日常采集开始」行(判例原文),
      以 mtime=今日 + 尾部含今日标记行判定。
 
@@ -16,20 +16,31 @@ import datetime as _dt
 import re
 
 from .. import config
-from ..registry import CADENCE  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import CADENCE, TABLE_PARTITIONS  # noqa: F401  单一事实源在 registry.py,保持导出兼容
 from .read_log import _MARK_RE, read_tail_lines
 
 _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 
 def collect() -> dict[str, str]:
-    """现役表最新值(kernel.table_freshness,只读连接)。"""
+    """现役表最新值(kernel.table_freshness,只读连接),含共用表分片新鲜度。"""
     from .query_db import ro_connect
     from .read_runbook import _tp
     conn = ro_connect(config.live_db())
     try:
         tp = _tp()
-        return {t: info["latest"] for t, info in tp.db.table_freshness(conn).items()}
+        out = {t: info["latest"] for t, info in tp.db.table_freshness(conn).items()}
+        if "partner_monthly" in out:
+            by_cc = {
+                cc: (mx or "")
+                for cc, mx in conn.execute(
+                    "SELECT country, MAX(date) FROM partner_monthly GROUP BY country"
+                ).fetchall()
+            }
+            for part_key, _, _ in TABLE_PARTITIONS.get("partner_monthly", ()):
+                cc = part_key.split(":", 1)[1]
+                out[part_key] = by_cc.get(cc, "")
+        return out
     finally:
         conn.close()
 
@@ -51,7 +62,14 @@ def evaluate(freshness: dict[str, str],
     """纯函数:表最新值 → 超龄发现列表。"""
     today = today or _dt.date.today()
     out = []
+    checks: list[tuple[str, str, int]] = []
     for table, (module, max_age) in CADENCE.items():
+        parts = TABLE_PARTITIONS.get(table)
+        if parts and any(pk in freshness for pk, _, _ in parts):
+            checks.extend(parts)
+        else:
+            checks.append((table, module, max_age))
+    for table, module, max_age in checks:
         latest = (freshness.get(table) or "").strip()
         if not latest:
             out.append({"module": module, "table": table, "latest": "(空/缺表)",

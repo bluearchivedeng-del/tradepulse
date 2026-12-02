@@ -8,6 +8,7 @@ replay 模式:评测/离线场景直接采用给定输出,不触网不落盘—�
 """
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,37 @@ import uuid
 
 from .. import config
 from ..registry import ENTRIES, LEG_ENTRIES, REPLAY_TIMEOUT  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+
+_FRESHNESS_SPLIT_RE = re.compile(r"\[(?:adapter|run_one)\]\s*各表新鲜度:")
+_ZERO_WRITE_RE = re.compile(r"写入\s*0\s*[行条组]")
+_SILENT_FAIL_MARKERS: tuple[str, ...] = (
+    "拉取失败",
+    "采集失败",
+    "层失败",
+    "刷新失败",
+    "[error]",
+    "traceback (most recent call last)",
+    # 东亚快源采集器(2026-12-01 迁自 ship-pulse)吞异常打印的腿级失败措辞:
+    # 「[taiwan] 2026-10 失败: …」「[vietnam] 2026 E04 失败: …」(失败:)、
+    # 「下载失败(…)」「第N块失败(…)」「抓取失败(…)」(失败()、「列表第 N 页失败,」
+    # (页失败)、「抓取/解析失败,跳过」(解析失败)——退出码 0,须靠标记识别
+    "失败:",
+    "失败(",
+    "页失败",
+    "解析失败",
+)
+
+
+def detect_silent_failure(text: str, *, include_zero_write: bool = True) -> str | None:
+    """检查采集器输出(剔除末尾各表新鲜度段)是否暗藏静默 0 写入或吞错标记。"""
+    body = _FRESHNESS_SPLIT_RE.split(text or "", maxsplit=1)[0]
+    if include_zero_write and _ZERO_WRITE_RE.search(body):
+        return "单跑输出含『写入 0 行/条/组』"
+    low = body.lower()
+    for marker in _SILENT_FAIL_MARKERS:
+        if marker in low:
+            return f"单跑输出含异常标记『{marker}』"
+    return None
 
 _ADAPTER = """\
 import json, sqlite3, sys
@@ -144,12 +176,11 @@ def run_collector(module: str, replay_stdout: str | None = None,
         out, code = f"{partial}\n[adapter] 超时 {timeout}s", -9
 
     out = config.redact_secrets(out)
-    # 退出码之外还看采集器失败标记:run_mi 首错即停是"打印『拉取失败』后
-    # 返回 0"的吞异常形态(2026-11-12 实测)——只认退出码会把腿失败误报成
-    # 复现成功,分级会错走 T_transient。
-    ok = code == 0 and "拉取失败" not in out
+    # 退出码之外还看采集器静默失败标记:含 run_mi「拉取失败」及东亚采集器吞异常后
+    # 退出码 0 的腿级失败措辞——避免复现/沙箱验证(闸①)把局部失败误报为通过。
+    ok = code == 0 and detect_silent_failure(out, include_zero_write=False) is None
     res = {"ok": ok, "replayed": False, "exit_code": code,
-           "tail": out[-3000:], "snapshot": str(snap),
+           "tail": out[-4500:], "snapshot": str(snap),
            "duration_s": round(time.time() - t0, 1)}
     if prepared is not None:
         res["prepared"] = prepared

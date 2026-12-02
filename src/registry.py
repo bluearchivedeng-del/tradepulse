@@ -27,6 +27,8 @@ class CollectorSpec:
     skill: str = ""   # 空 = f"src-{module}/collector.py"
     # 单跑复现/沙箱验证的子进程超时(秒);重采集器按增量实测放宽,见 REPLAY_TIMEOUT
     replay_timeout: int = 300
+    # 采集器合法访问的次级官方主机(如台湾月表静态域 service.mof.gov.tw、wayback)
+    extra_hosts: tuple[str, ...] = ()
 
 
 COLLECTORS: tuple[CollectorSpec, ...] = (
@@ -89,13 +91,6 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         tables={"korea_flash": 20},
     ),
     CollectorSpec(
-        module="koreaten",
-        # run=attach_pass(关税厅官方附件,直连);wayback 深回填仅 backfill 挂载且需代理,
-        # 属次级主机(codeagent/security.py _EXTRA_COLLECTOR_HOSTS)
-        endpoint="https://www.customs.go.kr",
-        tables={"korea_tenraw": 45},
-    ),
-    CollectorSpec(
         module="koreamotie",
         endpoint="https://www.motir.go.kr",
         tables={"korea_motie": 90},           # 月度:次月 1-2 日发布
@@ -112,12 +107,14 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         endpoint="https://www.mof.gov.tw",    # 枢纽页;月表另走 service.mof.gov.tw(次级主机)
         need_proxy=True,
         tables={"partner_monthly": 90},        # 月度:7-8 日发布上月
+        extra_hosts=("service.mof.gov.tw",),
     ),
     CollectorSpec(
         module="taiwanitem",
         endpoint="https://www.mof.gov.tw",
         need_proxy=True,
         tables={"tw_item": 90, "tw_item_partner": 90},
+        extra_hosts=("service.mof.gov.tw",),
     ),
     CollectorSpec(
         module="vietnam",
@@ -143,7 +140,12 @@ HOSTS: dict[str, str] = {m: urlparse(u).hostname or "" for m, u in ENDPOINTS.ite
 LEG_HOSTS: dict[str, str] = {
     leg: urlparse(u).hostname or "" for leg, u in LEG_ENDPOINTS.items()
 }
+EXTRA_HOSTS: frozenset[str] = frozenset(h for c in COLLECTORS for h in c.extra_hosts)
 NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
+PROXY_HOSTS: frozenset[str] = frozenset(
+    {HOSTS[c.module] for c in COLLECTORS if c.need_proxy and c.module in HOSTS}
+    | {h for c in COLLECTORS if c.need_proxy for h in c.extra_hosts}
+)
 ENTRIES: dict[str, tuple[str, ...]] = {
     c.module: c.entries for c in COLLECTORS if c.entries != ("run",)
 }
@@ -155,6 +157,14 @@ CADENCE: dict[str, tuple[str, int]] = {
     for c in COLLECTORS
     for table, max_age in c.tables.items()
 }
+# 多源共用同一物理表时的分片新鲜度(表名 -> ((分片键, 归属模块, 最大容忍天数), ...))
+# 解决 partner_monthly 聚合 MAX(date) 下台/越互遮的盲区;保留 CADENCE 主键兼容所有调用方
+TABLE_PARTITIONS: dict[str, tuple[tuple[str, str, int], ...]] = {
+    "partner_monthly": (
+        ("partner_monthly:TW", "taiwan", 90),
+        ("partner_monthly:VN", "vietnam", 90),
+    ),
+}
 SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
 }
@@ -165,10 +175,11 @@ REPLAY_TIMEOUT: dict[str, int] = {c.module: c.replay_timeout for c in COLLECTORS
 
 # 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役;
 # freight 2026-11-22 新浪源复活出册、market/FRO 股价代理同日退役入册;
-# koreahs/UN Comtrade 韩国 HS 腿 2026-12-02 退役入册——§九 控制台已零消费且上游 2026 无数)。
+# koreahs/UN Comtrade 韩国 HS 腿 2026-12-02 退役入册(§九 零消费且上游 2026 无数);
+# koreaten/韩国旬报多通道附件档案 2026-12-02 退役入册(§九 控制台零消费 korea_tenraw)。
 # read_runbook.retired_modules() 由此派生;挂载在场时 sync 单测保证与档案同步。
 RETIRED: tuple[str, ...] = (
     "comexstat", "comtrade", "cot", "dbnomics", "disruptions", "eucereals",
-    "fao", "fx", "giews", "grainprices", "intlprices", "koreahs", "market",
-    "sovrates", "weather",
+    "fao", "fx", "giews", "grainprices", "intlprices", "koreahs", "koreaten",
+    "market", "sovrates", "weather",
 )

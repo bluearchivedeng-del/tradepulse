@@ -14,12 +14,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 密钥名(末项为可选密钥,未配置即跳过)
+# 密钥名(未配置即跳过)
 KEYS=(
   DEEPSEEK_API_KEY
   TPA_CODE_API_KEY
   FAS_API_KEY
-  KOREA_AI_API_KEY
 )
 APPS=(actions codespaces)
 

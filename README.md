@@ -4,7 +4,7 @@
 
 ## 核心功能
 
-- **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 16 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵，以及韩国关税厅/MOTIE/KCS、台湾 MOF、越南 NSO 的东亚外贸快源），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
+- **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 15 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵，以及韩国关税厅/MOTIE/KCS、台湾 MOF、越南 NSO 的东亚外贸快源），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
 - **双通道故障感知**：结合采集日志错误扫描（`daily.log`）与表级新鲜度哨兵（覆盖更新节奏与采集链存活检查），同时捕获显性报错与无声数据停滞。
 - **多 Agent 根因诊断（`src/graph/`）**：基于 LangGraph 的双层编排——Supervisor 并行分发单事件六节点诊断图，并在汇聚阶段执行确定性跨事件关联（识别同上游限流风暴、多源瞬时波动与共同根因）。
 - **历史病历库与分层自愈（Casebook + Code Agent）**：按 `(module, error_signature)` 沉淀结构化病历（`incidents.db` / `casebook.md`）。对疑似瞬时波动先观察、次日恢复后自动归档为规则短路；仅对确认的确定性接口/配置/解析故障启动 Docker 沙箱改码，经静态安全审计与四道自动闸门校验后自动提交 Draft PR（或降级输出补丁 Artifact）供人工审核合入。
@@ -44,7 +44,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 | 模型接入层 | 极窄抽象接口（`httpx` 直连任意 OpenAI 兼容 API），支持结构化 JSON 校验自愈重试与脱敏调用留档；未配置 API Key 时自动回退确定性规则引擎 |
 | 上下文工程 | 诊断阶段按需注入最小片段（速查行 + 模块 docstring + 历史病历）；改码阶段注入对应源 `SKILL.md` 业务约束，采用 XML 分节渲染与防闭合标签注入转义 |
 | 技能化采集目标 | `patient/skills/` 自包含结构，每个数据源由 `SKILL.md` 业务规格与 `collector.py` 组成，通过 `tp/` 懒加载器统一接入 |
-| 安全隔离模型 | 五层防御：Docker 最小权限容器 → `./patient` 与 `./src` 只读挂载且 `agent` 物理隔离采集密钥 → 最小白名单子进程环境变量 + AST 静态安全审计 → 数据快照库与工作区覆盖层 → 白名单工具 + 代码级红线否决 + PR 人工审合 |
+| 安全隔离模型 | 五层防御：Docker 最小权限容器 → `./patient` 与 `./src` 只读挂载（`collector` 仅读采样子集 `patient/.env`，`agent` 读根目录 `.env` 但通过最小白名单子进程环境变量彻底剥离全部密钥） → 日志/LLM 留档纵深脱敏 + AST 静态安全审计 → 数据快照库与工作区覆盖层 → 白名单工具 + 代码级红线否决 + PR 人工审合 |
 | 运行与持久化 | Docker Compose 统一编排；支持 GitHub Actions 无服务器每日运行，通过滚动 Release `snapshots` 持久化数据库快照、病历库与控制台归档 |
 
 ## 目录结构
@@ -59,7 +59,7 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 │   ├── registry.py     # 采集器元数据单一事实源（端点、代理、表节奏、技能路径）
 │   └── cli.py          # 命令行统一入口
 ├── patient/
-│   ├── skills/         # 16 个数据源技能 + kernel 数据层 + tp-collect 排障 + tp-console 控制台
+│   ├── skills/         # 15 个数据源技能 + kernel 数据层 + tp-collect 排障 + tp-console 控制台
 │   ├── tools/daily.sh  # 每日采集与控制台生成编排脚本
 │   ├── config.json     # 监控海峡、港口、品种、国别与哨兵规则配置
 │   └── docs/           # 控制台口径说明与上游接口参考手册
@@ -82,7 +82,7 @@ cp .env.example .env
 按需编辑 `.env`——它是全部密钥与运行配置的唯一真源：
 
 - **诊断模型**：`DEEPSEEK_API_KEY`（任意 OpenAI 兼容模型 Key；留空则以确定性规则模式运行）、`TPA_BASE_URL`、`TPA_MODEL`；如需开启自动改码，配置 `TPA_CODE_AGENT=api` 与 `TPA_CODE_API_KEY`；受限网络环境可配置 `TPA_PROXY`。
-- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）；可选 `KOREA_AI_BASE_URL` / `KOREA_AI_API_KEY` / `KOREA_AI_MODEL`（韩国旬报 AI 双轨互验，留空则不启用）。
+- **采集密钥**：`FAS_API_KEY`（于 [api.data.gov](https://api.data.gov/) 免费申请；未配置时回退公共 `DEMO_KEY`，仅适用于小流量增量）。东亚 7 个现役公开数据源均免 API Key。
 
 采集容器读的 `patient/.env` 是**生成物**：`scripts/split-env.sh` 从根目录 `.env` 挑出采集密钥生成它（`make daily` 会自动先执行；也可手动 `make env-split`），不要手工编辑。若根目录 `.env` 缺了 `patient/.env` 里已有的键，脚本会拒绝覆盖，避免误清空。
 
@@ -134,7 +134,7 @@ GitHub 的 Secret 只写不读，Actions 与 Codespaces 两处密钥库又相互
 
 ```bash
 # 1) 在各提供方作废旧 Key、签发新 Key
-# 2) 只改根目录 .env（DEEPSEEK_API_KEY / TPA_CODE_API_KEY / FAS_API_KEY，可选 KOREA_AI_API_KEY）
+# 2) 只改根目录 .env（DEEPSEEK_API_KEY / TPA_CODE_API_KEY / FAS_API_KEY）
 make secrets-check   # 可选：只读对照 .env 与 GitHub 两处密钥库（仅名称）
 make secrets-sync    # 逐个写入 Actions 与 Codespaces 仓库级密钥库；全程不打印密钥值
 # 3) 本地 patient/.env 会在下次 make daily 时自动刷新；已有 Codespace 重启一次；Actions 自下一次运行起使用新值
@@ -145,6 +145,7 @@ make secrets-sync    # 逐个写入 Actions 与 Codespaces 仓库级密钥库；
 ## 文档导航
 
 - [docs/DESIGN.md](docs/DESIGN.md) — 架构设计、安全模型、病历自愈与四闸机制
+- [docs/EASTASIA_MIGRATION.md](docs/EASTASIA_MIGRATION.md) — 东亚外贸快源迁移、统一 SQLite 历史档案与 CI 接入说明
 - [SECURITY.md](SECURITY.md) — 密钥边界、运行时隔离与漏洞报告
 - [patient/docs/README.md](patient/docs/README.md) — 贸易现实控制台功能模块与指标口径
 - [patient/docs/接口复现手册.md](patient/docs/接口复现手册.md) — 上游数据源接口参考与手工验证指南

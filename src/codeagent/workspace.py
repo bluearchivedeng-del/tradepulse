@@ -43,8 +43,8 @@ def target_allowed(module: str, target: str) -> bool:
     return target in (f"skills/{rel}", "config.json")
 
 
-def read_target(ws: Path, target: str, max_chars: int = 40000) -> str:
-    """读取目标文件内容(默认上限 40000 字,覆盖完整单文件采集器与 config.json)。"""
+def read_target(ws: Path, target: str, max_chars: int = 60000) -> str:
+    """读取目标文件内容(默认上限 60000 字,完整覆盖含东亚采集器在内的单文件源码与 config.json)。"""
     p = ws / target
     return p.read_text(encoding="utf-8")[:max_chars]
 

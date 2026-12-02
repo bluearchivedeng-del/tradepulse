@@ -15,7 +15,7 @@
   - `src/evals/`：离线判例回归夹具（`fixtures/`）与回放日志（`journals/`）。
   - `src/cli.py`：统一命令行入口。
 - **`patient/`（被观测与采集的目标系统）**：
-  - `patient/skills/`：16 个公开数据源采集技能（`src-*`：原 8 个粮食/海运源 + 2026-12-01 迁自 ship-pulse 的 8 个现役东亚外贸快源 `src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，`src-koreahs` 已于 2026-12-02 退役，迁移与变更记录见 `docs/EASTASIA_MIGRATION.md`）、`kernel/` 数据层、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器。
+  - `patient/skills/`：15 个公开数据源采集技能（`src-*`：原 8 个粮食/海运源 + 2026-12-01 迁自 ship-pulse 的 7 个现役东亚外贸快源 `src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，`src-koreahs` 与 `src-koreaten` 已于 2026-12-02 退役，迁移与变更记录见 `docs/EASTASIA_MIGRATION.md`）、`kernel/` 数据层、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器。
   - `patient/tp/__init__.py`：采集器与核心模块的懒加载桥接层。
   - `patient/config.json`：监控海峡、港口、品种、国别与哨兵配置。
   - `patient/tools/daily.sh`：每日采集与控制台构建脚本。
@@ -28,7 +28,8 @@
 
 1. **`patient/` 零第三方依赖**：`patient/` 下的 Python 代码必须仅使用 Python 标准库，不得引入第三方包依赖。
 2. **密钥与敏感文件隔离**：
-   - 严禁读取、输出、硬编码或提交 `.env`、`patient/.env`、`*.db`、`*.sqlite*`、`*.key`、`*.pem` 等敏感或运行期产物。
+   - 严禁读取、输出、硬编码或提交 `.env`、`patient/.env`、`*.key`、`*.pem` 等密钥与敏感文件。
+   - 允许以只读方式读取与核验 `*.db`、`*.sqlite*`（如 `mode=ro` 查询、`main.py status`、`watchdog` 等），但严禁将数据库文件提交到 Git，亦不得直接改写或清空生产库。
    - `FAS_API_KEY` 仅允许通过 HTTP `X-Api-Key` 请求头传递，禁止拼入 URL 查询参数。
    - 任何日志或 LLM 调用留档不得绕过 `src/config.py` 中的密钥脱敏逻辑。
 3. **纵深安全防线不可削弱**：

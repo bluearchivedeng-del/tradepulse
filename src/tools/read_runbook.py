@@ -16,7 +16,7 @@ import re
 import sys
 
 from .. import config
-from ..registry import COLLECTORS, RETIRED, SKILL_FILE
+from ..registry import COLLECTORS, ENTRIES, RETIRED, SKILL_FILE
 
 
 def _tp():
@@ -46,10 +46,137 @@ def collector_path(module: str) -> Path:
     return config.TP_ROOT / "skills" / SKILL_FILE.get(module, f"src-{module}/collector.py")
 
 
-def collector_source(module: str, max_chars: int = 14000) -> str:
-    """按需读取目标采集器带行号源码(供 propose 在 A/B/C 级故障中精准定位常量与函数)。
+def _fold_large_static_literals(raw: str, min_span: int = 22) -> list[str]:
+    """将顶层超长静态词表(dict/list/tuple/set 跨越 >min_span 行,如 HS_CN/GOODS_CN)
+    的中间行折叠,保留精确原始行号与首尾样例,避免大采集器的 run() 与抓取函数被截断。"""
+    lines = raw.splitlines()
+    try:
+        tree = ast.parse(raw)
+    except SyntaxError:
+        return [f"{i}: {line}" for i, line in enumerate(lines, 1)]
 
-    仅允许读取在册模块对应的 SKILL_FILE，挂载缺失或文件不存在时优雅降级为空串。"""
+    fold_ranges: list[tuple[int, int]] = []
+    for node in tree.body:
+        val = None
+        if isinstance(node, ast.Assign):
+            val = node.value
+        elif isinstance(node, ast.AnnAssign):
+            val = node.value
+        if isinstance(val, (ast.Dict, ast.List, ast.Tuple, ast.Set)):
+            s = getattr(node, "lineno", 0)
+            e = getattr(node, "end_lineno", 0) or 0
+            if s and e and (e - s + 1) > min_span:
+                fold_ranges.append((s, e))
+
+    if not fold_ranges:
+        return [f"{i}: {line}" for i, line in enumerate(lines, 1)]
+
+    fold_ranges.sort()
+    out: list[str] = []
+    idx = 0
+    total = len(lines)
+    for s, e in fold_ranges:
+        while idx < s - 1 and idx < total:
+            out.append(f"{idx + 1}: {lines[idx]}")
+            idx += 1
+        head_end = min(s + 2, e)
+        tail_start = max(head_end + 1, e - 1)
+        for ln in range(s, head_end + 1):
+            out.append(f"{ln}: {lines[ln - 1]}")
+        if tail_start > head_end + 1:
+            skipped = tail_start - head_end - 1
+            out.append(
+                f"    # ... (已折叠静态常量词表 {skipped} 行,原始行 {head_end + 1}-{tail_start - 1})"
+            )
+        for ln in range(tail_start, e + 1):
+            out.append(f"{ln}: {lines[ln - 1]}")
+        idx = e
+    while idx < total:
+        out.append(f"{idx + 1}: {lines[idx]}")
+        idx += 1
+    return out
+
+
+def _entry_line_span(raw: str, entry_names: tuple[str, ...]) -> tuple[int, int] | None:
+    """用 AST 定位采集器入口函数(如 def run / def run_mi)的起止行号(1-based)。"""
+    try:
+        tree = ast.parse(raw)
+    except SyntaxError:
+        return None
+    for name in entry_names:
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                s = getattr(node, "lineno", 0)
+                e = getattr(node, "end_lineno", 0) or s
+                if s and e >= s:
+                    return (s, e)
+    return None
+
+
+def _render_folded_excerpt(raw: str, folded_lines: list[str], entry_names: tuple[str, ...],
+                           max_chars: int) -> str:
+    """折叠后仍超限时按「头部常量 + 入口函数(def run) + 尾部函数」三段摘录，确保入口函数不被裁掉。"""
+    joined = "\n".join(folded_lines)
+    if len(joined) <= max_chars:
+        return joined
+
+    span = _entry_line_span(raw, entry_names)
+    if span:
+        s_line, e_line = span
+        # 在 folded_lines 中找到对应起止行位置
+        entry_start_idx = next(
+            (idx for idx, ln in enumerate(folded_lines) if ln.startswith(f"{s_line}: ")),
+            None,
+        )
+        entry_end_idx = next(
+            (idx for idx, ln in enumerate(folded_lines) if ln.startswith(f"{e_line}: ")),
+            None,
+        )
+        if entry_start_idx is not None and entry_end_idx is not None and entry_end_idx >= entry_start_idx:
+            entry_text = "\n".join(folded_lines[entry_start_idx:entry_end_idx + 1])
+            entry_cap = int(max_chars * 0.45)
+            if len(entry_text) > entry_cap:
+                entry_text = entry_text[:entry_cap].rstrip() + "\n... (入口函数尾部已截断)"
+            rem = max(2000, max_chars - len(entry_text) - 180)
+            head_cap = int(rem * 0.55)
+            tail_cap = rem - head_cap
+            before = "\n".join(folded_lines[:entry_start_idx])
+            after = "\n".join(folded_lines[entry_end_idx + 1:])
+            parts: list[str] = []
+            if len(before) <= head_cap:
+                if before:
+                    parts.append(before)
+            else:
+                parts.append(
+                    before[:head_cap].rstrip()
+                    + f"\n... (省略 {len(before) - head_cap} 字符,直达入口函数行 {s_line}) ..."
+                )
+            parts.append(entry_text)
+            if after:
+                if len(after) <= tail_cap:
+                    parts.append(after)
+                else:
+                    parts.append(
+                        f"... (省略 {len(after) - tail_cap} 字符,保留尾部辅助函数) ...\n"
+                        + after[-tail_cap:].lstrip()
+                    )
+            return "\n".join(parts)
+
+    head_len = int(max_chars * 0.45)
+    tail_len = max(1000, max_chars - head_len - 80)
+    omitted = len(joined) - head_len - tail_len
+    return (
+        joined[:head_len].rstrip()
+        + f"\n... (中间省略 {omitted} 字符,已保留头部常量与尾部函数) ...\n"
+        + joined[-tail_len:].lstrip()
+    )
+
+
+def collector_source(module: str, max_chars: int = 24000) -> str:
+    """按需读取目标采集器带行号源码(供 propose/investigate 在 A/B/C 级故障中精准定位常量与函数)。
+
+    仅允许读取在册模块对应的 SKILL_FILE，挂载缺失或文件不存在时优雅降级为空串。
+    文件超长时先折叠顶层大词表(保留原始行号)，仍超限则按头部+入口函数+尾部摘录。"""
     if module not in SKILL_FILE:
         return ""
     try:
@@ -57,9 +184,11 @@ def collector_source(module: str, max_chars: int = 14000) -> str:
     except OSError:
         return ""
     numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(raw.splitlines(), 1))
-    if len(numbered) > max_chars:
-        return numbered[:max_chars].rstrip() + "\n... (已截断)"
-    return numbered
+    if len(numbered) <= max_chars:
+        return numbered
+    folded_lines = _fold_large_static_literals(raw)
+    entry_names = ENTRIES.get(module, ("run",))
+    return _render_folded_excerpt(raw, folded_lines, entry_names, max_chars)
 
 
 def read_config_section(section: str = "", max_chars: int = 3500) -> dict:
@@ -108,7 +237,7 @@ def docstring(module: str, max_chars: int = 2500) -> str:
 
 
 def collectors_row(module: str) -> str:
-    """速查表(8 行存活采集器)中该模块的一行,格式 `src-xxx(装载名) | ...`。"""
+    """速查表(15 行现役采集器)中该模块的一行,格式 `src-xxx(装载名) | ...`。"""
     try:
         text = config.collectors_md().read_text(encoding="utf-8")
     except OSError:   # 挂载缺失:优雅降级

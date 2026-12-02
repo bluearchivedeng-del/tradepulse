@@ -18,7 +18,24 @@ from ..registry import CADENCE
 
 # 仅追加的历史快照表不可挖除历史行；usda 改以每日全量覆写的 psd_annual 承担回写探针
 _SKIP_TRIM_TABLES: frozenset[str] = frozenset({"psd_vintage"})
-_DATE_COLS: tuple[str, ...] = ("date", "week_end", "published", "snapshot_date")
+_DATE_COLS: tuple[str, ...] = ("date", "period", "month", "week_end", "published", "snapshot_date")
+
+# 多模块共用表或仅采集控制台消费子集时的行级隔离条件（防止对拍/探针误伤历史遗留行）
+_TABLE_FILTERS: dict[tuple[str, str], str] = {
+    ("taiwan", "partner_monthly"): "country = 'TW'",
+    ("vietnam", "partner_monthly"): "country = 'VN'",
+    ("vnfast", "partner_monthly"): "country = 'VN'",
+    ("koreamotie", "korea_motie"): "kind = 'item'",
+    ("koreakcs", "korea_kcs_item"): "lvl = 3",
+    ("taiwanitem", "tw_item_partner"): "partner IN ('CHN', 'USA')",
+    ("vietnam", "vn_item_monthly"): "dest IN ('WORLD', 'China, PR', 'United States')",
+}
+
+# 单月单行低频表探针上限（避免验证期一次性回拉十个月慢源）
+_TABLE_MAX_TRIM: dict[str, int] = {
+    "partner_monthly": 3,
+    "vn_fast_monthly": 3,
+}
 
 
 def _module_tables(module: str) -> list[str]:
@@ -43,9 +60,12 @@ def _values_equal(a, b) -> bool:
     return a == b
 
 
-def _rows_by_pk(conn: sqlite3.Connection, table: str, pks: list[str]) -> dict:
+def _rows_by_pk(conn: sqlite3.Connection, table: str, pks: list[str],
+                where_filter: str = "") -> dict:
     cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')]
     q = f'SELECT {", ".join(chr(34) + c + chr(34) for c in cols)} FROM "{table}"'
+    if where_filter:
+        q += f" WHERE {where_filter}"
     out: dict = {}
     for row in conn.execute(q):
         rec = dict(zip(cols, row))
@@ -78,15 +98,18 @@ def trim_overlap_window(module: str, snapshot_db, max_rows: int = 10) -> dict[st
                 if not pks:
                     continue
                 col_names = {r[1] for r in info}
-                total = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+                where_filter = _TABLE_FILTERS.get((module, t), "")
+                filter_sql = f" WHERE {where_filter}" if where_filter else ""
+                total = conn.execute(f'SELECT COUNT(*) FROM "{t}"{filter_sql}').fetchone()[0]
                 if total < 6:
                     continue
                 order_col = next((c for c in _DATE_COLS if c in col_names), None)
                 pk_select = ", ".join(f'"{c}"' for c in pks)
                 order_sql = f'"{order_col}" DESC' if order_col else "rowid DESC"
-                k = min(max_rows, max(3, total // 5))
+                cap = min(max_rows, _TABLE_MAX_TRIM.get(t, max_rows))
+                k = min(cap, max(3, total // 5))
                 rows = conn.execute(
-                    f'SELECT {pk_select} FROM "{t}" ORDER BY {order_sql} LIMIT ? OFFSET 1',
+                    f'SELECT {pk_select} FROM "{t}"{filter_sql} ORDER BY {order_sql} LIMIT ? OFFSET 1',
                     (k,),
                 ).fetchall()
                 if len(rows) < 3:
@@ -134,8 +157,9 @@ def overlap_check(
                 if not pks:
                     detail[t] = "无主键,跳过"
                     continue
-                a = _rows_by_pk(prod, t, pks)
-                b = _rows_by_pk(snap, t, pks)
+                where_filter = _TABLE_FILTERS.get((module, t), "")
+                a = _rows_by_pk(prod, t, pks, where_filter)
+                b = _rows_by_pk(snap, t, pks, where_filter)
                 common = set(a) & set(b)
                 bad = 0
                 for k in common:

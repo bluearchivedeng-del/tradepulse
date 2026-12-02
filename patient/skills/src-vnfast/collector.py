@@ -51,11 +51,11 @@ _CAT = "/bao-cao-tinh-hinh-kinh-te-xa-hoi-hang-thang/"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 _SLEEP = 0.5
 
-# slug → 数据月(thang-X 月名 / quy-X 季末月)
+# slug → 数据月(thang-X 月名 / quy-X 季末月，含 quy-iv=12 月)
 _SLUG_MONTH = {
     "mot": 1, "hai": 2, "ba": 3, "tu": 4, "nam": 5, "sau": 6,
     "bay": 7, "tam": 8, "chin": 9, "muoi": 10, "muoi-mot": 11,
-    "muoi-hai": 12, "i": 3, "ii": 6, "iii": 9,
+    "muoi-hai": 12, "i": 3, "ii": 6, "iii": 9, "iv": 12,
 }
 _RE_POST = re.compile(
     r'href="(https://www\.nso\.gov\.vn/(?:bai-top|tin-tuc-thong-ke)/'
@@ -64,21 +64,38 @@ _RE_SLUG = re.compile(
     r"bao-cao-tinh-hinh-kinh-te-xa-hoi-(?:quy-([ivx]+)|thang-([a-z\-]+?))"
     r"(?:-va|-nam|/|$)")
 _RE_NUM = re.compile(r"đạt ([\d.,]+) tỷ", re.I)
+_RETRIES = 3
 
 
-def _get(url, binary=False):
-    req = urllib.request.Request(url, headers=_HEADERS)
-    with urllib.request.urlopen(req, timeout=60) as r:
-        data = r.read()
-    return data if binary else data.decode("utf-8", "ignore")
+def _get(url, binary=False, retries=_RETRIES):
+    last = None
+    for a in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=_HEADERS)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = r.read()
+            return data if binary else data.decode("utf-8", "ignore")
+        except Exception as e:  # noqa: BLE001 偶发网络抖动退避重试
+            last = e
+            if a + 1 < retries:
+                time.sleep(2 * (a + 1))
+    raise RuntimeError(f"NSO 快报请求失败 {url}: {last}")
 
 
 def _num(s):
     return float(s.replace(".", "").replace(",", "."))
 
 
-def _posts():
-    """导航页(含翻页)→ [(数据年月, 帖URL)],按数据月升序。"""
+def _infer_year(folder_year, folder_mm, data_mon):
+    """文件夹年与月 → 数据年：12 月报于次年 1–2 月发布时回退上年，仍免疫 5 月 slug 笔误。"""
+    if data_mon == 12 and folder_mm <= 2:
+        return folder_year - 1
+    return folder_year
+
+
+def _posts(known_months=None):
+    """导航页(含翻页)→ [(数据年月, 帖URL)],按数据月升序。
+    known_months 非空(增量模式):某页发现的帖子全部已在库且无新月时提前止翻。"""
     out = {}
     for page in range(1, 7):
         url = _BASE + (_CAT if page == 1 else f"{_CAT}page/{page}/")
@@ -87,6 +104,7 @@ def _posts():
         except Exception:  # noqa: BLE001 翻页尽头 404=正常止步
             break
         found = 0
+        page_new = 0
         for href, year, folder_mm in _RE_POST.findall(html):
             m = _RE_SLUG.search(href)
             if not m:
@@ -95,12 +113,18 @@ def _posts():
             mon = _SLUG_MONTH.get(key.rstrip("-"))
             if not mon:
                 continue
-            out[(int(year), mon)] = href            # 年份=文件夹年(判例)
+            data_y = _infer_year(int(year), int(folder_mm), mon)
+            ym = f"{data_y:04d}-{mon:02d}"
+            out[(data_y, mon)] = href
             found += 1
+            if known_months is None or ym not in known_months:
+                page_new += 1
         if not found:
             break
+        if known_months is not None and page_new == 0:
+            break
         time.sleep(_SLEEP)
-    return sorted((f"{y}-{m:02d}", u) for (y, m), u in out.items())
+    return sorted((f"{y:04d}-{m:02d}", u) for (y, m), u in out.items())
 
 
 def _parse(html):
@@ -137,14 +161,28 @@ def _parse(html):
             "cum_us": d.get("us"), "cum_cn": d.get("cn")}
 
 
-def run(conn, cfg):
-    posts = _posts()
+def run(conn, cfg, backfill=False):
+    # 从 SQLite 历史档案加载已有期号，统一以 DB 保存历史、增量只抓缺口与最新 2 期
+    db_arch = {
+        m: {"exp": e, "imp": i, "cum_us": u, "cum_cn": c}
+        for m, e, i, u, c in conn.execute(
+            "SELECT month, exp_b, imp_b, cum_exp_us_b, cum_imp_cn_b "
+            "FROM vn_fast_monthly"
+        )
+    }
+    posts = _posts(known_months=None if backfill else set(db_arch))
     print(f"[vnfast] 发现月报帖 {len(posts)} 期"
           f"({posts[0][0]}~{posts[-1][0]})" if posts else
           "[vnfast] 未发现月报帖(序列页空?)")
-    arch = {}
+    recent_months = {m for m, _ in posts[-2:]}
+    target_posts = (
+        posts if backfill
+        else [(m, u) for m, u in posts if m not in db_arch or m in recent_months]
+    )
+    arch = dict(db_arch)
+    fetched_n = 0
     now = time.strftime("%Y-%m-%d %H:%M")
-    for month, url in posts:
+    for month, url in target_posts:
         try:
             d = _parse(_get(url))
         except Exception as e:  # noqa: BLE001 单帖失败不拖垮整轮
@@ -154,6 +192,7 @@ def run(conn, cfg):
             print(f"[vnfast] {month} 关键字段缺失,跳过存档: {d}")
             continue
         arch[month] = d
+        fetched_n += 1
         db.upsert_many(
             conn, "vn_fast_monthly",
             ["month", "exp_b", "imp_b", "cum_exp_us_b", "cum_imp_cn_b",
@@ -216,5 +255,5 @@ def run(conn, cfg):
         "SELECT COUNT(*) FROM partner_monthly WHERE country='VN' "
         "AND (extra IS NULL OR extra NOT LIKE '%\"basis\": \"fast\"%')"
     ).fetchone()[0]
-    print(f"[vnfast] 档案 {len(arch)} 期;快报补位写入/刷新 {n} 月"
+    print(f"[vnfast] 档案 {len(arch)} 期(本轮新抓/刷新 {fetched_n} 期);快报补位写入/刷新 {n} 月"
           f"(终值已锁定 {finals} 月不动)")
