@@ -20,7 +20,6 @@
   - `patient/config.json`：监控海峡、港口、品种、国别与哨兵配置。
   - `patient/tools/daily.sh`：每日采集与控制台构建脚本。
 - **`tests/`**：单元测试与安全加固回归测试。
-- **`.agents/skills/`**：面向开发期 AI Agent 的辅助技能（注意与 `patient/skills/` 中的业务采集技能区分）。
 
 ## 2. 工程约束与安全红线
 
@@ -62,7 +61,6 @@ python3 -m src.cli replay && python3 -m src.cli replay -p mock
 
 改动代码后，至少应运行受影响范围的单元测试与判例回放；涉及安全边界、护栏或提示词渲染的修改，必须完整通过 `tests/test_security_hardening.py`、`tests/test_guardrails.py` 与 `tests/test_prompt_render.py`。
 
-## 4. 代码阅读与全量审核纪律
+## 4. 代码阅读纪律
 
 - **避免大文件截断**：工具单次读取文件存在行数/字节上限；阅读超过 600 行的文件时，必须显式按行号范围分段读完，禁止仅凭前几百行推测后半段逻辑。
-- **全仓无遗漏审核**：当任务要求对项目所有文件、所有行进行全面代码审核或安全扫描时，**不要在主对话中抽样阅读**，请激活并使用 `.agents/skills/full-audit/SKILL.md` 中的确定性分片审计工作流（打包串行、可断点续扫），启动审查 Agent 前必须先完成零成本规模/Token 预估并经用户确认，并在结果中输出可核验的覆盖率对账表。
