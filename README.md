@@ -90,7 +90,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 1. 在仓库 **Settings → Secrets and variables → Actions** 配置：
    - `FAS_API_KEY`（建议）：USDA FAS 个人免费 Key。
    - `DEEPSEEK_API_KEY`（可选）：诊断模型 API Key；未配置则使用确定性规则模式。
-2. 首次运行可通过 Actions 页面手动触发 `daily` 工作流（或用 `bash scripts/snapshot.sh publish-db` 播种已有库快照）；如需定时运行，取消 `daily.yml` 中 `schedule` 段的注释并推送至默认分支。
+2. `daily` 工作流已启用每日定时（`cron: "33 2 * * *"`，即 UTC 02:33 / 北京时间 10:33，此时美欧数据源当日发布已闭圈）；也可随时在 Actions 页面手动触发，或用 `bash scripts/snapshot.sh publish-db` 播种已有库快照。
 3. 运行产物自动归档至：
    - **Actions Artifacts**：HTML 控制台（`console-*`）、诊断报告（`reports-*`）、已脱敏 AI 调用留档（`llm-traces-*`）。
    - **GitHub Release `snapshots`**：每日数据库快照（滚动保留 14 天）、诊断史（`incidents.db`）与控制台归档。
