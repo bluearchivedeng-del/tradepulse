@@ -16,11 +16,7 @@ Verdict = Literal["diagnosed", "needs_human", "blind_spot"]
 InvestigateAction = Literal["http_probe", "query_db", "read_config", "done"]
 
 HYPOTHESES: tuple[str, ...] = get_args(Hypothesis)
-VERDICTS: tuple[str, ...] = get_args(Verdict)
 INVESTIGATE_ACTIONS: tuple[str, ...] = get_args(InvestigateAction)
-
-
-# 修复阶梯假设空间(单一事实源在 llm/graph_state_enums.py)
 
 
 class IncidentInput(TypedDict, total=False):
@@ -48,18 +44,15 @@ class IncidentState(TypedDict, total=False):
     reproduce: ReproduceResult
     hypothesis: Hypothesis
     evidence: Annotated[list[str], operator.add]
-    fix_proposal: str
+    conclusion: str                                 # 结案说明(确定性规则产出,零 token)
     verdict: Verdict
     report: str
     steps: int                                      # investigate 已用步数(预算控制)
     max_steps: int
     investigate_done: bool                          # 本轮无新证可取(收敛标记,防预算循环空转)
     investigate_actions: Annotated[list[str], operator.add]  # ReAct 已执行动作签名(防重复空转)
-    propose_attempts: int                           # 方案重写已用次数(护栏打回循环的预算)
-    propose_regen: bool                             # True=本稿被否决,路由回 propose 重写
-    veto_feedback: Annotated[list[str], operator.add]   # 历次否决理由(重写的上下文)
     usage: dict[str, int]                           # token 计量快照 {prompt/completion/total_tokens, calls}(累计)
-    llm: str                                        # 实际使用的模型名(mock/glm5.3-journal/deepseek)
+    llm: str                                        # 实际使用的模型名(mock/deepseek)
 
 
 def validate_decision(node: str, out) -> str:
@@ -103,12 +96,5 @@ def validate_decision(node: str, out) -> str:
             sec = args.get("section")
             if not isinstance(sec, str):
                 return "read_config 缺 section 字符串"
-        return ""
-    if node == "propose":
-        if out.get("verdict") not in VERDICTS:
-            return f"verdict 非法: {out.get('verdict')!r}"
-        proposal = out.get("proposal")
-        if not isinstance(proposal, str) or not proposal.strip():
-            return "缺 proposal"
         return ""
     return f"未知决策点: {node!r}"

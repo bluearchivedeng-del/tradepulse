@@ -46,63 +46,6 @@ class DeepSeekLLM:
         )
 
 
-# —— 提案模板表(与控制流解耦,新人查阅/调整文案时一目了然)——
-# 注意:文案中包含 fixture 断言(proposal_must_contain)的关键锚点词,修改前请核对 src/evals/fixtures/
-_PROPOSAL_TEMPLATES: dict[str, tuple[str, str]] = {
-    "T_transient": (
-        "diagnosed",
-        "瞬时故障:单跑已恢复,无需改码。维持现状(daily.sh 次日 "
-        "12 天重叠窗自愈可兜底);若 7 日内复发≥3 次再升级排查。",
-    ),
-    "A_endpoint_fas_403": (
-        "needs_human",
-        "按 FAS Akamai 判例处置:补全浏览器头三件套"
-        "(UA+Accept+Accept-Language,无 cookie 无挑战)后重试"
-        "——这是官方认可的合法 B 类请求形态;若头三件套仍 403 "
-        "再按站点边界升级评估。改码需人审,改后单跑验证。",
-    ),
-    "A_endpoint": (
-        "needs_human",
-        "端点/请求参数级:按判例处置——{mod} 先以探针结果区分"
-        "「端点迁移」(改 collector.py 顶部 API_BASE 常量,需人审 diff)"
-        "与「请求形态越界」(对照 docstring 回退链改参数,如 portwatch "
-        "深分页 400 → 单块 ≤3 千行/单港单查,附录 C)。",
-    ),
-    "B_config": (
-        "needs_human",
-        "配置/环境级:{mod} 按判例核对环境与 config——"
-        "需代理的腿(newswatch/ukrbonds/taiwan/taiwanitem)依赖 "
-        "https_proxy(daily.sh 代理补跑段负责);"
-        "确认代理进程在位、run_one --proxy 等价环境变量已套;"
-        "config.json 只用编辑器改(禁 checkout/reset 判例)。需人审。",
-    ),
-    "C_parser": (
-        "needs_human",
-        "解析级:dump 原始响应到 /tmp 对照真实结构,再按 {mod} "
-        "docstring 内判例(kerning 散空格/表头星号/列位漂移)修正则;"
-        "改码需人审,改后必须单跑验证+accept.sh 基线 diff。",
-    ),
-    "D_spa": (
-        "needs_human",
-        "SPA/JS 渲染端点:浏览器渲染只为定位 XHR(调研动作,不进采集链),"
-        "定位后 curl 复放;会话绑定或站点挑战墙即放弃该端点,"
-        "走镜像或声明盲区。需人审。",
-    ),
-    "E_dead": (
-        "blind_spot",
-        "站点边界(403/签名头):与法兰克福签名墙止步判例同款,"
-        "按判例找官方镜像(AGMARKNET 403 → FAO GIEWS 先例)"
-        "或按附录 D 声明盲区,不硬扛。",
-    ),
-    "unknown": (
-        "needs_human",
-        "证据不足,转人工。附全部证据链,建议从单跑复现的完整异常栈"
-        "开始;若涉及数据缺口(新鲜度正常但区间有洞),参考手动 since "
-        "回补先例(2026-11-03 实案:189 港缺一周,手动补齐 2702 行)。",
-    ),
-}
-
-
 class MockLLM:
     name = "mock"
 
@@ -113,8 +56,6 @@ class MockLLM:
         self.usage["calls"] += 1
         if node == "classify":
             return self._classify(payload)
-        if node == "propose":
-            return self._propose(payload)
         raise ValueError(f"未知决策点: {node}")
 
     # —— 分级:复现结果 + 错误形态 → 修复阶梯假设 ——
@@ -183,16 +124,6 @@ class MockLLM:
             "hypothesis": "unknown",
             "rationale": "错误形态不匹配已知判例,进入取证循环",
         }
-
-    # —— 方案:分级 → 修复建议(v1 一律只出方案不执行,代码级修复需人审)——
-    def _propose(self, p: dict) -> dict:
-        hyp = p.get("hypothesis", "unknown")
-        mod = p.get("module", "")
-        if hyp == "A_endpoint" and mod == "exportsales" and "403" in p.get("error", "").lower():
-            verdict, tpl = _PROPOSAL_TEMPLATES["A_endpoint_fas_403"]
-        else:
-            verdict, tpl = _PROPOSAL_TEMPLATES.get(hyp, _PROPOSAL_TEMPLATES["unknown"])
-        return {"proposal": tpl.format(mod=mod), "verdict": verdict}
 
 
 def make_diagnosis_llm() -> LLMProvider:

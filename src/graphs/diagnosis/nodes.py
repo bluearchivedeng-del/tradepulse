@@ -1,13 +1,12 @@
 from functools import partial
-"""LangGraph 单事件诊断节点与条件边路由器（对应 tp-collect 剧本第 0~3 步）。
+"""LangGraph 单事件诊断节点与条件边路由器（对应 tp-collect 剧本第 0~2 步 + 结案）。
 
-六个纯函数节点：
+五个纯函数节点：
   ingest          第 0 步 定位断源（停采/未知/瞬时短路）
   step_reproduce  第 1 步 单跑复现（快照库 + 0-token 自愈快结）
-  classify        第 2 步 修复阶梯分级（LLM 决策点 ①）
+  classify        第 2 步 修复阶梯分级 + 确定性结案（LLM 决策点）
   investigate     分级定向取证（确定性基线探针 + 受限只读 ReAct 循环）
-  propose         起草修复方案（LLM 决策点 ② + 红线否决重写循环）
-  step_report     第 3 步 结案报告落盘 + 诊断史记账
+  step_report     结案报告落盘 + 诊断史记账
 """
 import datetime
 import json
@@ -17,23 +16,15 @@ import time
 from ... import config
 from .models import make_diagnosis_llm as make_llm
 from ...tools import http_probe, incident_store, query_db, read_runbook, run_one
-from . import rules as guardrails, rules as shortcuts
+from . import rules as shortcuts
 from .schema import HYPOTHESES
 
-MAX_PROPOSE_RETRIES = 2   # 方案被护栏打回后的重写预算（共最多 3 稿）
-
-# 兼容导出（探针工具与瞬时规则收口于 http_probe.py / shortcuts.py）
-_PORTWATCH_ARCGIS_BASE = http_probe.PORTWATCH_ARCGIS_BASE
-_detail_probe_urls = http_probe.detail_probe_urls
-_summarize_probe_body = http_probe.summarize_probe_body
-_probe_status_note = http_probe.probe_status_note
+# 瞬时规则收口于 rules.py；此三名为单测注入/直调的稳定挂点
 transient_close = shortcuts.transient_close
 post_reproduce_transient_close = shortcuts.post_reproduce_transient_close
 _module_fresh_enough = shortcuts.module_fresh_enough
 
-_SOURCE_CONTEXT_HYPOTHESES = frozenset({"A_endpoint", "B_config", "C_parser"})
-_INVESTIGATE_SOURCE_HYPOTHESES = _SOURCE_CONTEXT_HYPOTHESES | frozenset({"unknown"})
-_FRESHNESS_SPLIT_RE = run_one._FRESHNESS_SPLIT_RE
+_INVESTIGATE_SOURCE_HYPOTHESES = frozenset({"A_endpoint", "B_config", "C_parser", "unknown"})
 
 
 def transient_episode_reported(incident: dict) -> bool:
@@ -60,12 +51,11 @@ def _reproduce_status_line(rep: dict | None, *, include_exit: bool = True) -> st
     )
 
 
-def _trim_reproduce_tail(tail: str, kind: str, rep_ok: bool = False, limit: int = 1800) -> str:
+def _trim_reproduce_tail(tail: str, kind: str, limit: int = 1800) -> str:
     """裁剪复现输出尾：error 类优先剥离末尾各表新鲜度摘要，data_quality 保留新鲜度表。"""
-    del rep_ok
     raw = tail or ""
     if kind == "error":
-        body = _FRESHNESS_SPLIT_RE.split(raw, maxsplit=1)[0].rstrip()
+        body = run_one._FRESHNESS_SPLIT_RE.split(raw, maxsplit=1)[0].rstrip()
         if body:
             return body[-limit:]
     return raw[-limit:]
@@ -88,19 +78,19 @@ def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[st
         if r.get("status") is not None:
             ev.append(
                 f"[探针] {url} → HTTP {r['status']}"
-                + _probe_status_note(url, r["status"])
+                + http_probe.probe_status_note(url, r["status"])
             )
             if hyp == "A_endpoint" and r["status"] < 400:
                 is_replay = incident_store.is_replay_incident(inc)
                 detail_ran = False
-                for label, durl in _detail_probe_urls(mod, inc.get("error", "")):
+                for label, durl in http_probe.detail_probe_urls(mod, inc.get("error", "")):
                     if is_replay and durl not in probes:
                         continue
                     dr = http_probe.probe(durl, replay=probes.get(durl), max_body=16384)
                     detail_ran = True
                     safe_du = config.redact_url(durl)
                     if dr.get("status") is not None:
-                        summary = _summarize_probe_body(dr.get("body_head", ""))
+                        summary = http_probe.summarize_probe_body(dr.get("body_head", ""))
                         ev.append(
                             f"[探针·元数据] {label} ({safe_du}) → HTTP {dr['status']}"
                             + (f" | {summary}" if summary else "")
@@ -145,7 +135,7 @@ def _run_react_action(action: str, args: dict, reason: str, mod: str, step_no: i
         safe_u = config.redact_url(target_url)
         if pr.get("status") is not None:
             loc = f" Location={config.redact_url(pr['location'])}" if pr.get("location") else ""
-            summary = _summarize_probe_body(pr.get("body_head", ""))
+            summary = http_probe.summarize_probe_body(pr.get("body_head", ""))
             tail = f" | {summary}" if summary else ""
             return f"[取证·探针#{step_no}] {safe_u} → HTTP {pr['status']}{loc}{tail} ({why})"
         return f"[取证·探针#{step_no}] {safe_u} → {pr.get('error', '无响应')} ({why})"
@@ -206,8 +196,8 @@ def _format_report_md(state: dict, ts: str) -> str:
         "## 证据链",
         *[f"{i + 1}. {e}" for i, e in enumerate(state.get("evidence", []))],
         "",
-        "## 修复方案",
-        state.get("fix_proposal", "(无)"),
+        "## 结案说明",
+        state.get("conclusion") or "(见分级依据与证据链)",
     ]
     return config.redact_secrets("\n".join(lines))
 
@@ -222,15 +212,15 @@ def node_ingest(state, llm):
     if mod in read_runbook.retired_modules():
         return {
             "verdict": "diagnosed",
-            "fix_proposal": (f"{mod} 属停采模块(collectors.md 停采档案,"
-                             "数据已清库)——daily.log 历史行误报,无需修复;"
-                             "若日志滚动过慢,建议加 logrotate。"),
+            "conclusion": (f"{mod} 属停采模块(collectors.md 停采档案,"
+                           "数据已清库)——daily.log 历史行误报,无需处理;"
+                           "若日志滚动过慢,建议加 logrotate。"),
             "evidence": [f"[定位] {mod} 不在现役装载表,命中停采档案"],
         }
     if mod not in known:
         return {
             "verdict": "needs_human",
-            "fix_proposal": f"未知采集器 {mod!r}。现役可跑模块: {' '.join(known)}",
+            "conclusion": f"未知采集器 {mod!r}。现役可跑模块: {' '.join(known)}",
             "evidence": [f"[定位] 未知模块 {mod!r},不在现役装载表"],
         }
     if hit := shortcuts.try_ingest_transient_close(inc, fresh_fn=_module_fresh_enough):
@@ -254,7 +244,7 @@ def node_reproduce(state):
             "hypothesis": fast_close["hypothesis"],
             "verdict": fast_close["verdict"],
             "llm": fast_close["llm"],
-            "fix_proposal": fast_close["fix_proposal"],
+            "conclusion": fast_close["conclusion"],
             "evidence": ev + fast_close["evidence"],
         }
     return {"reproduce": r, "evidence": ev}
@@ -276,7 +266,7 @@ def node_classify(state, llm):
         "error": inc.get("error", ""),
         "reproduce_ok": rep_ok,
         "reproduce_status": _reproduce_status_line(rep),
-        "reproduce_tail": _trim_reproduce_tail(rep.get("tail", ""), kind, rep_ok, 1800),
+        "reproduce_tail": _trim_reproduce_tail(rep.get("tail", ""), kind, 1800),
         "runbook_row": read_runbook.collectors_row(inc["module"]),
         "docstring": read_runbook.docstring(inc["module"], max_chars=1200),
         "past_incidents": past,
@@ -287,11 +277,13 @@ def node_classify(state, llm):
     hyp = d.get("hypothesis", "unknown")
     if hyp not in HYPOTHESES:
         hyp = "unknown"
-    return {
+    out = {
         "hypothesis": hyp,
         "evidence": [f"[分级] {hyp} —— {d.get('rationale', '')}"],
         "usage": dict(llm.usage),
     }
+    out.update(shortcuts.conclude(hyp))   # 确定性结案:verdict + 结案说明(零 token)
+    return out
 
 
 def node_investigate(state, llm):
@@ -324,7 +316,7 @@ def node_investigate(state, llm):
         "hypothesis": hyp,
         "reproduce_ok": rep_ok,
         "reproduce_status": _reproduce_status_line(rep),
-        "reproduce_tail": _trim_reproduce_tail(rep.get("tail") or "", kind, rep_ok, 1500),
+        "reproduce_tail": _trim_reproduce_tail(rep.get("tail") or "", kind, 1500),
         "evidence": (list(state.get("evidence", [])) + ev)[-12:],
         "runbook_row": read_runbook.collectors_row(mod),
         "allowed_hosts": sorted(http_probe.allowed_hosts()),
@@ -334,7 +326,7 @@ def node_investigate(state, llm):
     if now_ctx := _current_time_context(inc):
         inv_payload["current_time"] = now_ctx
     if mod in ("portwatch", "tradenow"):
-        inv_payload["endpoint_base"] = _PORTWATCH_ARCGIS_BASE
+        inv_payload["endpoint_base"] = http_probe.PORTWATCH_ARCGIS_BASE
     if hyp in _INVESTIGATE_SOURCE_HYPOTHESES:
         if src_text := read_runbook.collector_source(mod):
             inv_payload["collector_source"] = config.redact_secrets(src_text)
@@ -365,47 +357,6 @@ def node_investigate(state, llm):
         "steps": steps + 1,
         "investigate_done": (steps + 1) >= budget,
         "investigate_actions": [sig],
-        "usage": dict(llm.usage),
-    }
-
-
-def node_propose(state, llm):
-    inc = state["incident"]
-    hyp = state.get("hypothesis", "unknown")
-    attempts = state.get("propose_attempts", 0)
-    payload = {
-        "module": inc["module"],
-        "error": inc.get("error", ""),
-        "hypothesis": hyp,
-        "evidence": state.get("evidence", [])[-14:],
-        "runbook_row": read_runbook.collectors_row(inc["module"]),
-        "veto_feedback": state.get("veto_feedback", []),
-    }
-    if now_ctx := _current_time_context(inc):
-        payload["current_time"] = now_ctx
-    if hyp in _SOURCE_CONTEXT_HYPOTHESES:
-        if src_text := read_runbook.collector_source(inc["module"]):
-            payload["collector_source"] = config.redact_secrets(src_text)
-    d = llm.decide("propose", payload)
-    proposal = d.get("proposal", "")
-    verdict = d.get("verdict", "needs_human")
-    hit, why = guardrails.veto(proposal)
-    if hit:
-        feedback = "; ".join(why)
-        if attempts < MAX_PROPOSE_RETRIES:
-            return {
-                "propose_attempts": attempts + 1,
-                "propose_regen": True,
-                "veto_feedback": [f"[第{attempts + 1}稿否决] {feedback}"],
-                "evidence": [f"[护栏] 第{attempts + 1}稿命中红线,打回重写: {feedback}"],
-            }
-        proposal = proposal + "\n\n[护栏否决·重写预算耗尽] " + feedback
-        verdict = "needs_human"
-    return {
-        "fix_proposal": proposal,
-        "verdict": verdict,
-        "propose_regen": False,
-        "evidence": [f"[方案·第{attempts + 1}稿] {proposal[:500]}"],
         "usage": dict(llm.usage),
     }
 
@@ -448,9 +399,9 @@ def make_nodes(llm=None):
         "step_reproduce": node_reproduce,
         "classify": partial(node_classify, llm=llm),
         "investigate": partial(node_investigate, llm=llm),
-        "propose": partial(node_propose, llm=llm),
         "step_report": node_report,
     }
+
 
 def route_after_ingest(state) -> str:
     return "step_report" if state.get("verdict") else "step_reproduce"
@@ -464,8 +415,4 @@ def route_after_investigate(state) -> str:
     budget = min(state.get("max_steps", config.MAX_STEPS), config.INVESTIGATE_MAX_STEPS)
     if not state.get("investigate_done") and state.get("steps", 0) < budget:
         return "investigate"
-    return "propose"
-
-
-def route_after_propose(state) -> str:
-    return "propose" if state.get("propose_regen") else "step_report"
+    return "step_report"

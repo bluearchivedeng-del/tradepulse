@@ -42,6 +42,5 @@ def test_fgis_timeout_transient_others_unknown():
 def test_usage_counts_calls_not_tokens():
     m = MockLLM()
     m.decide("classify", {"module": "usda", "error": "x", "reproduce_ok": True})
-    m.decide("propose", {"module": "usda", "hypothesis": "T_transient"})
-    assert m.usage["calls"] == 2
+    assert m.usage["calls"] == 1
     assert m.usage["total_tokens"] == 0

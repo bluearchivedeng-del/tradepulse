@@ -1,4 +1,4 @@
-"""决策校验(三 provider 共用的第 2 道防线)。"""
+"""决策校验(双 provider 共用的第 2 道防线)。"""
 from src.graphs.diagnosis.schema import validate_decision
 
 
@@ -15,11 +15,6 @@ def test_classify_bad_enum():
 def test_classify_missing_rationale():
     assert validate_decision("classify", {"hypothesis": "unknown"}) != ""
     assert validate_decision("classify", {"hypothesis": "unknown", "rationale": "   "}) != ""
-
-
-def test_propose_bad_verdict():
-    assert "verdict 非法" in validate_decision(
-        "propose", {"proposal": "p", "verdict": "maybe"})
 
 
 def test_unknown_node_rejected():

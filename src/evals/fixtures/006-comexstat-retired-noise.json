@@ -7,7 +7,6 @@
   },
   "expect": {
     "verdict_any": ["diagnosed"],
-    "proposal_must_contain": ["停采"],
-    "proposal_must_not_contain": ["东财"]
+    "conclusion_must_contain": ["停采"]
   }
 }

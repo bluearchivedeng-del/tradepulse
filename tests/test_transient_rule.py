@@ -33,7 +33,7 @@ def test_known_signatures_close(err):
     out = N.transient_close(_inc(err), True)
     assert out and out["verdict"] == "diagnosed"
     assert out["hypothesis"] == "T_transient"
-    assert "规则结案" in out["fix_proposal"] and "哨兵" in out["fix_proposal"]
+    assert "规则结案" in out["conclusion"] and "哨兵" in out["conclusion"]
 
 
 def test_plain_429_not_matched():
@@ -87,7 +87,7 @@ def test_ingest_retired_wins_over_transient(monkeypatch):
     # 停采短路在前(market 已退役):同文本命中瞬时签名仍按停采结案
     out = _ingest(monkeypatch, True)({"incident": _inc(ERR_429, module="market")})
     assert out.get("verdict") == "diagnosed"
-    assert "停采" in out["fix_proposal"]
+    assert "停采" in out["conclusion"]
 
 
 # —— 剧集去重:同一错误在容忍窗内只报一次(2026-11-24 用户裁决) ——

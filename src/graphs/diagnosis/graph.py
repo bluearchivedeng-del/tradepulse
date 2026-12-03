@@ -10,7 +10,6 @@ from .nodes import (
     make_nodes,
     route_after_ingest,
     route_after_investigate,
-    route_after_propose,
     route_after_reproduce,
 )
 from .schema import IncidentState
@@ -41,12 +40,7 @@ def build_graph(llm=None):
     g.add_conditional_edges(
         "investigate",
         route_after_investigate,
-        {"investigate": "investigate", "propose": "propose"},
-    )
-    g.add_conditional_edges(
-        "propose",
-        route_after_propose,
-        {"propose": "propose", "step_report": "step_report"},
+        {"investigate": "investigate", "step_report": "step_report"},
     )
     g.add_edge("step_report", END)
     return g.compile(), llm.name
@@ -76,7 +70,7 @@ async def _diagnose_one(state):
             "verdict": final.get("verdict", "?"),
             "reproduce_ok": bool(rep.get("ok")) if isinstance(rep, dict) else False,
             "reproduce_ran": rep is not None,
-            "fix_proposal": final.get("fix_proposal") or "",
+            "conclusion": final.get("conclusion") or "",
             "llm": llm_name,
             "tokens": u.get("total_tokens", 0),
             "calls": u.get("calls", 0),

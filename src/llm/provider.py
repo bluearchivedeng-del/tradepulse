@@ -1,7 +1,7 @@
-"""模型工厂与统一协议:按 .env 有无 key 选择实现,三模式完全可互换。
+"""模型统一协议与 OpenAI 兼容调用引擎:实现选择在 graphs/diagnosis/models.py,mock/deepseek 双模式可互换。
 
 接口刻意窄到只有一个核心方法 decide(node, payload) -> dict:
-  - node     决策点名("classify" / "investigate" / "propose")
+  - node     决策点名("classify" / "investigate")
   - payload  该决策点的全部上下文
   - 返回     结构化结果 dict
 
@@ -18,11 +18,9 @@ import httpx
 from .. import config
 from . import trace as _trace
 
-_md_fence = config.md_fence
-
 
 class LLMProvider(Protocol):
-    """所有 LLM 实现(Mock/Journal/DeepSeek)的显式契约。"""
+    """所有 LLM 实现(Mock/DeepSeek)的显式契约。"""
     name: str
     usage: dict[str, int]
 
@@ -296,9 +294,3 @@ def call_openai_json(
             )
         except Exception:  # noqa: BLE001——观测落盘失败绝不拖垮主链路
             pass
-
-
-def make_llm() -> LLMProvider:
-    """兼容入口：返回当前默认断源诊断模型实例。"""
-    from ..graphs.diagnosis.models import make_diagnosis_llm
-    return make_diagnosis_llm()

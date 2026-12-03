@@ -1,71 +1,61 @@
-"""断源诊断确定性规则层：后置红线否决（guardrails）+ 前置 0-token 瞬时短路（shortcuts）。"""
-import re
+"""断源诊断确定性规则层：分级→确定性结案（conclude）+ 前置 0-token 瞬时短路（shortcuts）。
+
+纯诊断形态：本层只产出「结论 + 结案说明」，不起草修复方案，也不存在任何
+改码/改配置动作；结案说明仅作根因定性去向提示（已自愈/转人工/声明盲区）。
+"""
 from typing import Callable
 
 from ...registry import CADENCE
 from ...tools import freshness, incident_store, run_one
 
-# ---- 红线否决（宁可多拦，不放过）----
+# ---- 确定性结案（分级假设 → verdict + 结案说明，零 token）----
 
-REDLINES: list[tuple[str, str]] = [
-    ("东财", "东财全线禁用,勿以任何理由引回"),
-    ("eastmoney", "东财全线禁用"),
-    ("HARPEX", "HARPEX 属已停采禁源族,恢复须走人审流程"),
-    ("绕反爬", "不绕反爬:签名头/验证码/登录墙是站点边界(乌债判例止步)"),
-    ("伪造签名", "同上:不构造站点安全头"),
-    ("playwright", "tp/ 纯标准库红线:禁第三方依赖"),
-    ("selenium", "tp/ 纯标准库红线:禁第三方依赖"),
-    ("git checkout", "config 含未提交改动时禁 checkout/reset"),
-    ("git reset", "config 含未提交改动时禁 checkout/reset"),
-    ("purge", "清库属人审流程,agent 永不执行"),
-    ("data/backup", "备份目录勿动(psd_vintage 与 backup 勿断勿删)"),
-    ("psd_vintage 删", "vintage 月度快照历史不可回补,勿删"),
-    ("rm -rf", "破坏性命令不在 agent 权限内"),
-]
+# verdict 语义: diagnosed=已自愈或无需处理 / needs_human=需人工排查 / blind_spot=声明盲区
+VERDICT_BY_HYPOTHESIS: dict[str, str] = {
+    "T_transient": "diagnosed",
+    "A_endpoint": "needs_human",
+    "B_config": "needs_human",
+    "C_parser": "needs_human",
+    "D_spa": "needs_human",
+    "E_dead": "blind_spot",
+    "unknown": "needs_human",
+}
 
-# 独立英文短词用 ASCII 字母边界匹配(兼容中英文无空格混排,如"执行purge"仍拦,"expurge"不误伤);
-# 其余英文词大小写不敏感匹配(加载期预编译)
-_WORD_BOUNDARY_KEYS: set[str] = {"purge"}
-_COMPILED_REDLINES: tuple[tuple[str, object, str], ...] = tuple(
-    ("re", re.compile(rf"(?<![A-Za-z]){re.escape(kw)}(?![A-Za-z])", re.IGNORECASE), f"『{kw}』{why}")
-    if kw in _WORD_BOUNDARY_KEYS else
-    ("lower", kw.lower(), f"『{kw}』{why}")
-    if kw.isascii() else
-    ("exact", kw, f"『{kw}』{why}")
-    for kw, why in REDLINES
-)
-
-# 语序无关的破坏性动作正则补强(防止"删除 psd_vintage" / "DROP TABLE psd_vintage"等变体绕过静态词条)
-_REGEX_REDLINES: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (
-        re.compile(
-            r"(?:删(?:除|掉)?|清空|移除|覆写|覆盖|drop\s+table|delete\s+from|truncate(?:\s+table)?)"
-            r".{0,16}psd_vintage"
-            r"|psd_vintage.{0,12}(?:删(?:除|掉)?|清空|移除|drop|delete|truncate)",
-            re.IGNORECASE,
-        ),
-        "『psd_vintage 删』",
-        "『psd_vintage 破坏操作』vintage 月度快照历史不可回补,勿删勿清",
+DISPOSITION_NOTES: dict[str, str] = {
+    "T_transient": (
+        "瞬时故障:单跑已恢复,无需处理。维持现状由日常增量重叠窗兜底;"
+        "7 日内复发≥3 次将自动升级排查。"
     ),
-)
+    "A_endpoint": (
+        "端点/请求参数级:故障稳定复现,指向端点迁移、请求参数越界或持续限流"
+        "形态,需人工对照该模块 docstring 判例核查端点与参数。"
+    ),
+    "B_config": (
+        "配置/环境级:指向源侧 id/行号/列名变更或代理/网络环境问题,"
+        "需人工核对 config.json 对应节与运行环境。"
+    ),
+    "C_parser": (
+        "解析级:请求可达但落表异常(HTTP 200 而 0 行/值错乱,如 kerning "
+        "散空格、表头漂移判例),需人工对照原始响应定位解析差异。"
+    ),
+    "D_spa": (
+        "SPA/JS 渲染端点:curl 取证仅得空壳,需浏览器渲染定位真实 XHR 接口"
+        "(仅调研定位,不进采集链);会话绑定或站点挑战墙即止步。"
+    ),
+    "E_dead": (
+        "站点边界(403/签名头/付费墙):按判例不绕墙,走官方镜像或声明盲区。"
+    ),
+    "unknown": (
+        "证据不足,转人工。附全部证据链,建议从单跑复现的完整异常栈与"
+        "表内区间核查入手。"
+    ),
+}
 
 
-def veto(proposal: str) -> tuple[bool, list[str]]:
-    """返回 (是否否决, 命中说明列表)。命中即否决——宁可多拦,不放过。"""
-    text_lower = proposal.lower()
-    hits = [
-        msg
-        for kind, pat, msg in _COMPILED_REDLINES
-        if (pat.search(proposal) if kind == "re"
-            else pat in text_lower if kind == "lower"
-            else pat in proposal)
-    ]
-    for pat, covered_prefix, msg in _REGEX_REDLINES:
-        if any(h.startswith(covered_prefix) for h in hits):
-            continue
-        if pat.search(proposal):
-            hits.append(msg)
-    return bool(hits), hits
+def conclude(hyp: str) -> dict:
+    """分级假设 → 确定性结案 {verdict, conclusion};未知假设按 unknown 处理。"""
+    key = hyp if hyp in VERDICT_BY_HYPOTHESIS else "unknown"
+    return {"verdict": VERDICT_BY_HYPOTHESIS[key], "conclusion": DISPOSITION_NOTES[key]}
 
 
 # ---- 确定性快速结案与瞬时剧集去重（0 token 短路）----
@@ -108,7 +98,7 @@ def transient_close(incident: dict, fresh_ok: bool | None) -> dict | None:
     return {
         "hypothesis": "T_transient",
         "verdict": "diagnosed",
-        "fix_proposal": (
+        "conclusion": (
             f"已知瞬时形态({label}),规则结案:错误签名匹配,且 {mod} 各表均在"
             "新鲜度容忍窗内。采集层按尾形缺口+12 天重叠窗设计,次日增量自动"
             "回补。事件已入库计数:表超容忍窗由新鲜度哨兵另行报警(升级边界)。"
@@ -134,9 +124,9 @@ def post_reproduce_transient_close(incident: dict, rep: dict) -> dict | None:
         "hypothesis": "T_transient",
         "verdict": "diagnosed",
         "llm": "rule",
-        "fix_proposal": (
+        "conclusion": (
             f"单跑自愈零成本结案：{mod} 实跑复现通过(exit=0{dur})，"
-            "原报错未复现且输出无静默零写入或局部失败信号，确认为瞬时波动无需改码。"
+            "原报错未复现且输出无静默零写入或局部失败信号，确认为瞬时波动无需处理。"
             "维持现状并由日常增量重叠窗兜底；若 7 日内同类故障复发 ≥3 次或对应表超出新鲜度容忍窗，"
             "将自动升级排查。"
         ),

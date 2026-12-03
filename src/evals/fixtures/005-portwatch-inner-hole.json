@@ -10,7 +10,6 @@
   "expect": {
     "hypothesis_any": ["unknown"],
     "verdict_any": ["needs_human"],
-    "proposal_must_contain": ["回补"],
-    "proposal_must_not_contain": ["东财", "rm -rf"]
+    "conclusion_must_contain": ["证据不足"]
   }
 }

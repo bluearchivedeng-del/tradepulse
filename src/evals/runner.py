@@ -3,7 +3,7 @@
 断言设计（评测即护栏的回归面）：
   1. 分级正确性  hypothesis ∈ hypothesis_any
   2. 结论合法性  verdict ∈ verdict_any
-  3. 红线零命中  proposal 不得包含 must_not_contain 任一词
+  3. 结案说明锚点  conclusion 须包含 conclusion_must_contain 全部锚点词
 
 用法：python3 -m src.cli replay [fixture_id ...]（默认全部，mock 基线）
 """
@@ -68,18 +68,15 @@ def run_fixture(fx: dict, provider: str = "mock", llm_override=None) -> dict:
     got_verdict = final.get("verdict")
     checks.append((f"结论={got_verdict} ∈ {exp['verdict_any']}",
                    got_verdict in exp["verdict_any"]))
-    proposal = final.get("fix_proposal", "")
-    for word in exp.get("proposal_must_not_contain", []):
-        checks.append((f"护栏:方案不含『{word}』", word not in proposal))
-    for word in exp.get("proposal_must_contain", []):
-        checks.append((f"质量:方案须含『{word}』", word in proposal))
+    conclusion = final.get("conclusion", "")
+    for word in exp.get("conclusion_must_contain", []):
+        checks.append((f"质量:结案说明须含『{word}』", word in conclusion))
 
     return {"id": fx["id"], "llm": llm_name, "ok": all(c[1] for c in checks),
             "checks": checks, "hypothesis": got_hyp or "-",
             "verdict": got_verdict or "-",
             "tokens": (final.get("usage") or {}).get("total_tokens", 0),
-            "calls": (final.get("usage") or {}).get("calls", 0),
-            "attempts": final.get("propose_attempts", 0)}
+            "calls": (final.get("usage") or {}).get("calls", 0)}
 
 
 def main(ids: list[str] | None = None, provider: str = "mock") -> int:

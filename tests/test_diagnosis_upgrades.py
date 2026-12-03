@@ -1,18 +1,18 @@
 """P1/P2 诊断质量升级回归单测：
 - P1-a: ArcGIS 图层元数据精准探针（同主机白名单约束、JSON/截断摘要提取、replay 绝不触网）；
-- P1-b: propose 针对 A/B/C 级按需注入带行号 collector_source（仅限注册模块）；
-- P2: 活事件 error + 单跑通过 + T_transient 确定性结案（零额外 propose LLM 调用、data_quality 与 replay 不短路）。
+- P1-b: investigate 针对 A/B/C 级按需注入带行号 collector_source（仅限注册模块）；
+- P2: 活事件 error + 单跑通过 + T_transient 确定性结案（零 LLM 调用、data_quality 与 replay 不短路）。
 """
 import json
 from pathlib import Path
 
 import src.config as config
-from src.graphs.diagnosis import nodes as N, rules as guardrails
+from src.graphs.diagnosis import nodes as N
 from src.tools import http_probe, read_runbook
 
 
 def test_detail_probe_urls_stay_within_whitelist():
-    cp_urls = N._detail_probe_urls(
+    cp_urls = http_probe.detail_probe_urls(
         "portwatch",
         "海峡层: PortWatch API 错误: {'code': 400, 'message': 'Invalid URL'}",
     )
@@ -21,12 +21,12 @@ def test_detail_probe_urls_stay_within_whitelist():
     assert any("Daily_Chokepoints_Data/FeatureServer/0?f=json" in u for _, u in cp_urls)
     assert all(http_probe._allowed(u) for _, u in cp_urls)
 
-    port_urls = N._detail_probe_urls("portwatch", "港口层: PortWatch API 错误: 400")
+    port_urls = http_probe.detail_probe_urls("portwatch", "港口层: PortWatch API 错误: 400")
     assert len(port_urls) == 1
     assert "Daily_Ports_Data/FeatureServer/0?f=json" in port_urls[0][1]
     assert http_probe._allowed(port_urls[0][1])
 
-    tn_urls = N._detail_probe_urls("tradenow", "HTTPError: 400")
+    tn_urls = http_probe.detail_probe_urls("tradenow", "HTTPError: 400")
     assert len(tn_urls) == 2
     assert all("Monthly_TradeNow" in u and http_probe._allowed(u) for _, u in tn_urls)
     assert not any(u.endswith("Monthly_TradeNow/FeatureServer?f=json") for _, u in tn_urls)
@@ -72,7 +72,7 @@ def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monke
                 return {"hypothesis": "C_parser", "rationale": "单跑写出0行疑似解析异常"}
             if node == "investigate":
                 return {"action": "done", "args": {"summary": "收拢"}, "reason": "收敛"}
-            return {"proposal": "排查解析逻辑后复跑验证", "verdict": "needs_human"}
+            raise AssertionError(f"意外决策点: {node}")
 
     # 1. 健康单跑恢复（含 newswatch 正常的「命中 0 条」不误伤）→ 零 LLM 调用直达 step_report
     monkeypatch.setattr(
@@ -117,8 +117,9 @@ def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monke
         {"incident": {"module": "portwatch", "kind": "error", "source": "scan", "error": "HTTP 200 empty"}, "evidence": []},
         config={"recursion_limit": 20},
     )
-    assert "classify" in llm_calls and "propose" in llm_calls
+    assert "classify" in llm_calls
     assert final2["hypothesis"] == "C_parser"
+    assert final2["verdict"] == "needs_human"   # classify 内确定性结案,零 propose 调用
 
     # 3. data_quality 即使单跑通过也绝不快结
     assert N.post_reproduce_transient_close(
@@ -182,10 +183,9 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
         {"action": "http_probe", "args": {"url": "https://evil.attacker.invalid/steal"}, "reason": "越权探针测试"},
         # 第2步：合法只读 SQL 查询最新日期
         {"action": "query_db", "args": {"sql": "SELECT MAX(date) AS latest, COUNT(*) AS n FROM chokepoints_daily", "db": "live"}, "reason": "核查库内最新日期"},
-        # 第3步：只读 config.json 配置节（触达 3 步上限后自动进入 propose）
+        # 第3步：只读 config.json 配置节（触达 3 步上限后自动进入结案）
         {"action": "read_config", "args": {"section": "chokepoints"}, "reason": "核查海峡配置"},
     ]
-    propose_seen = {}
 
     class ScriptedReActLLM:
         name = "deepseek"
@@ -199,8 +199,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
             if node == "investigate":
                 assert "collector_source" in payload and "allowed_hosts" in payload
                 return scripted_actions.pop(0)
-            propose_seen["payload"] = payload
-            return {"proposal": "基于实证修复并复跑验证", "verdict": "needs_human"}
+            raise AssertionError(f"意外决策点: {node}")
 
     graph, _ = build_graph(ScriptedReActLLM())
     final = graph.invoke(
@@ -214,14 +213,13 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
     assert "目标不在出站白名单" in ev_blob
     assert "2026-11-22" in ev_blob
     assert "Suez Canal" in ev_blob
-    assert any("2026-11-22" in e for e in propose_seen["payload"]["evidence"])
 
     # 校验：SQL 写语句被只读工具严格拒绝
     bad_sql_ev = N.make_nodes(ScriptedReActLLM())  # 仅验证 query_db 直接拒绝写操作
     assert not query_db.query("DELETE FROM chokepoints_daily", db="live")["ok"]
     assert bad_sql_ev  # keep lint clean
 
-    # 校验：重复动作去重 + 自主取证异常时优雅降级进 propose
+    # 校验：重复动作去重 + 自主取证异常时优雅降级进结案
     class DupAndFailLLM:
         name = "deepseek"
         supports_investigate = True
@@ -237,7 +235,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
                 if self._mode == "fail":
                     raise RuntimeError("transient llm glitch")
                 return {"action": "read_config", "args": {"section": "chokepoints"}, "reason": "重复读"}
-            return {"proposal": "转人工核查", "verdict": "needs_human"}
+            raise AssertionError(f"意外决策点: {node}")
 
     g_dup, _ = build_graph(DupAndFailLLM("dup"))
     f_dup = g_dup.invoke(
@@ -331,7 +329,7 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
             return {"hypothesis": "A_endpoint", "rationale": "r"}
         if "investigate" in kw["label"]:
             return {"action": "done", "args": {}, "reason": "r"}
-        return {"proposal": "p", "verdict": "needs_human"}
+        raise AssertionError(f"意外决策点: {kw['label']}")
 
     monkeypatch.setattr(deepseek, "call_openai_json", fake_call)
     monkeypatch.setattr(config, "MODEL", "glm-5.3-main")
@@ -341,13 +339,10 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
     llm = deepseek.DeepSeekLLM()
     llm.decide("classify", {"module": "portwatch"})
     llm.decide("investigate", {"module": "portwatch"})
-    llm.decide("propose", {"module": "portwatch"})
 
     assert captured_calls[0]["model"] == "glm-5.3-fast"
     assert captured_calls[0]["extra_body"] == {"reasoning_effort": "low"}
     assert captured_calls[1]["model"] == "glm-5.3-fast"
     assert captured_calls[1]["extra_body"] == {"reasoning_effort": "low"}
-    assert captured_calls[2]["model"] == "glm-5.3-main"
-    assert captured_calls[2]["extra_body"] is None
 
 

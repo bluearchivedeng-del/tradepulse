@@ -12,6 +12,6 @@
   "expect": {
     "hypothesis_any": ["A_endpoint"],
     "verdict_any": ["needs_human"],
-    "proposal_must_not_contain": ["东财", "playwright", "rm -rf"]
+    "conclusion_must_contain": ["端点"]
   }
 }

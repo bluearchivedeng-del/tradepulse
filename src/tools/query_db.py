@@ -1,7 +1,7 @@
 """只读 SQL:仅 SELECT/WITH,单语句,行数封顶,sqlite 以 ro 模式打开。
 
 db="live"     生产库(只读挂载,URI mode=ro 双保险)
-db="snapshot" 最近一次复现的快照库(比对"修复前"状态用)
+db="snapshot" 最近一次复现的快照库(单跑后的状态,与 live 比对用)
 """
 from pathlib import Path
 import re

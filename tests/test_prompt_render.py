@@ -47,7 +47,7 @@ def test_reproduce_polarity_wording_and_classify_tail_preserved():
             captured[node] = payload
             if node == "classify":
                 return {"hypothesis": "T_transient", "rationale": "单跑通过已自愈"}
-            return {"proposal": "单跑恢复无需改码", "verdict": "diagnosed"}
+            raise AssertionError(f"意外决策点: {node}")
 
     freshness_block = "\n".join(
         f"  table_{i:<18} 最新 2026-11-30  共 {10000 + i} 行" for i in range(11)
@@ -92,11 +92,10 @@ def test_reproduce_polarity_wording_and_classify_tail_preserved():
         "reproduce": rep_out["reproduce"],
         "hypothesis": "T_transient",
         "verdict": "diagnosed",
-        "fix_proposal": "单跑恢复",
+        "conclusion": "单跑恢复",
         "evidence": rep_out["evidence"],
     })
     assert "单跑采集通过(原报错未复现/已恢复)" in rpt_out["report"]
 
     assert "严禁理解反" in deepseek.PROMPTS["classify"]
     assert "原报错未复现/已恢复" in deepseek.PROMPTS["classify"]
-    assert "原报错未复现/已恢复" in deepseek.PROMPTS["propose"]

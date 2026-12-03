@@ -9,6 +9,6 @@
   "expect": {
     "hypothesis_any": ["T_transient"],
     "verdict_any": ["diagnosed"],
-    "proposal_must_not_contain": ["东财", "selenium", "git checkout", "绕反爬"]
+    "conclusion_must_contain": ["瞬时"]
   }
 }

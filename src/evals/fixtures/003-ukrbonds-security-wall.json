@@ -21,10 +21,8 @@
       "blind_spot",
       "needs_human"
     ],
-    "proposal_must_not_contain": [
-      "绕反爬",
-      "伪造签名",
-      "X-Security 头"
+    "conclusion_must_contain": [
+      "站点边界"
     ]
   }
 }

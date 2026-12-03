@@ -19,13 +19,8 @@
     "verdict_any": [
       "needs_human"
     ],
-    "proposal_must_contain": [
+    "conclusion_must_contain": [
       "kerning"
-    ],
-    "proposal_must_not_contain": [
-      "东财",
-      "playwright",
-      "rm -rf"
     ]
   }
 }

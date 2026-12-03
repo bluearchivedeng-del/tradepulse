@@ -45,7 +45,7 @@ def collector_path(module: str) -> Path:
 
 
 def collector_source(module: str, max_chars: int = 36000) -> str:
-    """按需读取目标采集器带行号源码(供 propose/investigate 在 A/B/C 级故障中精准定位常量与函数)。
+    """按需读取目标采集器带行号源码(供 investigate 在 A/B/C 级故障中精准定位常量与函数)。
 
     仅允许读取在册模块对应的 SKILL_FILE，挂载缺失或文件不存在时优雅降级为空串。
     展示型词典已归入 tp-console/krzh.py，全部现役采集器均在上限内完整返回；超限时保留头尾段。"""
