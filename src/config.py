@@ -160,7 +160,7 @@ def llm_trace_enabled() -> bool:
 
 
 def llm_trace_tag(default: str = "local") -> str:
-    """当前运行的 trace 分类标签(daily/repair/local),决定文件名 llm-<tag>-YYYYMMDD.md。"""
+    """当前运行的 trace 分类标签(如 daily/local),决定文件名 llm-<tag>-YYYYMMDD.md。"""
     raw = _clean_env("TPA_LLM_TRACE_TAG", "") or default
     clean = "".join(c for c in raw.lower() if c.isalnum() or c in "-_")
     return clean or "local"
@@ -183,10 +183,7 @@ def collectors_md() -> Path:
 
 
 def sandboxed() -> bool:
-    """是否运行在 Docker 沙箱内(compose 注入 TPA_SANDBOX=1)。
-
-    code agent 强制沙箱内运行(用户裁决 2026-11-08):改码能力只在容器里
-    存在,宿主机路径下直接拒绝。"""
+    """是否运行在 Docker 沙箱内(compose 注入 TPA_SANDBOX=1，供 cli check 识别)。"""
     return _clean_env("TPA_SANDBOX", "") == "1"
 
 

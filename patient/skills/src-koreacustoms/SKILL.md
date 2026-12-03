@@ -22,4 +22,4 @@ python3 skills/tp-collect/scripts/run_one.py koreacustoms --backfill
 
 - 详情页 `nttSnUrl` 令牌每篇不同，只能取自当次列表页 `data-url`，站内搜索参数直连无效。
 - 连续快请求易触发 reset/读超时，须保留 0.5s+ 间隔与失败冷却重试。
-- `_verify_titles()` 同时被 `src-taiwan` 复用，修改其签名或行为时须兼容繁体台湾交叉验证。
+- 外部交叉验证已收口至公共内核 `kernel/news_verify.py`（与 `src-taiwan` 共用 `fetch_titles()` / `run_verify()`），调整公共验证逻辑时须同时兼容韩文旬报与繁体台湾月报。

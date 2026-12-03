@@ -12,7 +12,7 @@ description: 新浪财经宏观库航贸运价指数采集技能（BCI/BSI/BDI/B
   - 油轮：`BDTI`（原油轮）、`BCTI`（成品油轮），用于与控制台 §一 海峡油轮通行并读。
   - 干散货：`BCI`（好望角型）、`BSI`（超灵便型）、`BDI`（干散综合）。
 - **更新节奏**：工作日发布，当日可得；每次全量拉取并幂等 `upsert`（约 5,000 行）。
-- **配置键**：`config.json` 中的 `freight.indices`（`index_id`、`col`、`name`，其中 `col` 与源表第 3 行列名精确匹配）。
+- **配置键**：`config.json` 中的 `freight.indices`（`index_id`、`col`，其中 `col` 与源表第 3 行列名精确匹配）。
 
 ## 单跑与修复流程
 

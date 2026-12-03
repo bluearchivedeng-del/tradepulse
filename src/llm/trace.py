@@ -116,7 +116,8 @@ def write_llm_trace(**kwargs) -> Path | None:
                 f.write(
                     f"# LLM 调用输入输出记录 · {day_iso} ({tag})\n\n"
                     "> 记录每次真实 API 调用（含校验重试与超时失败）"
-                    "的完整输入与原始输出；不含 API Key 与请求头。同日重跑覆盖 Release 资产。\n"
+                    "的完整输入与原始输出；不含 API Key 与请求头。"
+                    "在 Actions 中作为短期 Artifact 留档，不发布至公开 Release。\n"
                 )
             f.write("\n" + entry)
     return path
