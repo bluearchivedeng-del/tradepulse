@@ -89,7 +89,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 
 1. 在仓库 **Settings → Secrets and variables → Actions** 配置：
    - `FAS_API_KEY`（建议）：USDA FAS 个人免费 Key。
-   - `DEEPSEEK_API_KEY`（可选）：诊断模型 API Key；未配置则使用确定性规则模式。
+   - `DEEPSEEK_API_KEY`（可选）：诊断模型 API Key——**实为 z.ai 的 GLM Key**（变量名沿用历史命名；Actions 中固定接入 `api.z.ai` 的 `glm-5.3-flash`，换模型需同步编辑 `daily.yml` 中的 `TPA_BASE_URL` / `TPA_MODEL`）；未配置则以确定性规则模式运行。
 2. `daily` 工作流已启用每日定时（`cron: "33 2 * * *"`，即 UTC 02:33 / 北京时间 10:33，此时美欧数据源当日发布已闭圈）；也可随时在 Actions 页面手动触发，或用 `bash scripts/snapshot.sh publish-db` 播种已有库快照。
 3. 运行产物自动归档至：
    - **Actions Artifacts**：HTML 控制台（`console-*`）、诊断报告（`reports-*`）、已脱敏 AI 调用留档（`llm-traces-*`）。
