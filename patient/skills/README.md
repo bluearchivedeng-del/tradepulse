@@ -15,6 +15,6 @@
 | `src-taiwan` | `monthly.py` (`taiwan`) / `items.py` (`taiwanitem`) | 台湾财政部(MOF) Table 2 月度总量与 Table 6–9 品目/伙伴表（共享枢纽页与 ODS 通道） |
 | `src-vietnam` | `monthly.py` (`vietnam`) / `fast.py` (`vnfast`) | 越南统计总局(NSO) E01/E02/E04–E07 终值表与越语站 M+6 快报补位 |
 | `kernel` | `db` / `biffread` / `net` / `parse` / `news_verify` | SQLite 数据层（24 张现役表）、纯标准库 HTTP/ODS/BIFF8 解析与 RSS 核验内核 |
-| `tp-console` | `reality_console` / `console_ui` / `sections/*` / `eastasia_section` / `summary` / `charts` / `indicators` / `krzh` + `krzh_dict.json` | 贸易现实控制台（九节）静态页面、SVG 图表、CSV 与 `summary.json` 结构化摘要导出 |
+| `tp-console` | `reality_console` / `console_ui` / `sections/*`（含 `eastasia`）/ `summary` / `charts` / `indicators` / `krzh` + `krzh_dict.json` | 贸易现实控制台（九节）静态页面、SVG 图表、CSV 与 `summary.json` 结构化摘要导出 |
 | `tp-collect` | `SKILL.md` / `collectors.md` / `scripts/run_one.py` | 断源排障流程、采集器速查表与单源复现脚本 |
 | `tp-verify` | `SKILL.md` / `verifier.py` | 控制台后跨模块随机抽样外部交叉验证（Google News RSS → `cross_verify` + `verify_report.json`） |

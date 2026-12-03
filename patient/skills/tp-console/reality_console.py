@@ -13,7 +13,7 @@ for _p in (str(_PATIENT_ROOT), str(_CONSOLE_DIR)):
         sys.path.insert(0, _p)
 
 import console_ui as ui  # noqa: E402
-import eastasia_section as _eastasia  # noqa: E402
+from sections import eastasia as _eastasia  # noqa: E402
 from sections.grain import _render_china_grain, _render_psd  # noqa: E402
 from sections.maritime import (  # noqa: E402
     _render_anomalies,

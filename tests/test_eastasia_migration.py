@@ -19,7 +19,7 @@ from src import registry
 # 宿主机直跑=仓内 patient/;容器内挂载在 TPA_TP_ROOT(/srv/trade-pulse,只读)
 _LOCAL = Path(__file__).resolve().parents[1] / "patient"
 _PATIENT = _LOCAL if _LOCAL.exists() else config.TP_ROOT
-_has_mount = (_PATIENT / "skills" / "tp-console" / "eastasia_section.py").exists()
+_has_mount = (_PATIENT / "skills" / "tp-console" / "sections" / "eastasia" / "__init__.py").exists()
 
 EASTASIA = ("koreacustoms", "koreamotie", "koreakcs",
             "taiwan", "taiwanitem", "vietnam", "vnfast")

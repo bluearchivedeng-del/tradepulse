@@ -16,7 +16,7 @@ patient/
 ├── skills/
 │   ├── src-*/               # 15 个数据源技能（SKILL.md + collector.py）：粮食/海运 8 个 + 东亚外贸快源 7 个
 │   ├── kernel/              # db / biffread / net / parse / news_verify：数据层、HTTP/ODS/BIFF8 解析与 RSS 核验公共内核
-│   ├── tp-console/          # 控制台生成器（reality_console / eastasia_section / charts / indicators / krzh）
+│   ├── tp-console/          # 控制台生成器（reality_console / sections / charts / indicators / krzh）
 │   └── tp-collect/          # 断源排障指南、采集器速查表与单源复现脚本
 ├── tools/daily.sh           # 每日采集、可选代理补跑、控制台生成与库快照编排
 ├── data/                    # 运行时 SQLite 库、每日快照与日志（不入库）
