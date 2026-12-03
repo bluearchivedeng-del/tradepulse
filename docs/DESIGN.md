@@ -26,7 +26,7 @@
 - **单事件五节点状态机（`src/graphs/diagnosis/graph.py`、`src/graphs/diagnosis/nodes.py`、`src/graphs/diagnosis/rules.py`）**：将人工排障剧本编译为确定性主干 + 受限自主取证循环：
   `ingest →(合法且未短路?) step_reproduce →(仍需诊断?) classify (LLM 分级 + 确定性结案) → investigate (基线探针 + 受限只读 ReAct 循环) → step_report`。
   - **单跑自愈零成本闭环**：活事件 `error` 类故障在 `step_reproduce` 实跑通过且无静默 0 写入/吞错信号时，经 `rules.post_reproduce_transient_close` 直接短路至 `step_report`，以 `0 token` 结案为 `T_transient / diagnosed`（仍受 7 日复发 ≥3 次与新鲜度哨兵双安全网兜底）；`data_quality` 与离线 `replay` 不触发此短路。
-  - **受限只读 ReAct 取证循环**：`investigate` 先执行零成本基线探针（含 PortWatch/TradeNow 的 ArcGIS 图层元数据 `?f=json` 摘要），在活事件真模型路径下允许模型在预算上限（默认 3 步，`TPA_INVESTIGATE_MAX_STEPS`）内按需调度 4 个严格只读动作——白名单 GET `http_probe`、只读 SQL `query_db`、`config.json` 分节只读 `read_config` 或提前收敛 `done`，并内置重复动作去重与异常优雅降级；预算耗尽后必进入结案报告。
+  - **受限只读 ReAct 取证循环**：`investigate` 先执行零成本基线探针（含 PortWatch/TradeNow 的 ArcGIS 图层元数据 `?f=json` 摘要），在活事件真模型路径下允许模型在预算上限（默认 3 步，`TPA_INVESTIGATE_MAX_STEPS`）内按需调度 4 个严格只读动作——白名单 GET `http_probe`、只读 SQL `query_db`、`config.json` 分节只读 `read_config` 或提前收敛 `done`，并内置重复动作去重与异常优雅降级；预算耗尽后必进入结案报告。该循环默认关闭（`TPA_REACT_INVESTIGATE=1` 显式开启），日常以确定性基线探针取证，保证报告可逐日 diff。
 - **Supervisor 并行批处理（`src/graphs/diagnosis/graph.py::build_supervisor`）**：使用 LangGraph `Send` 将多条断源事件并行分发至独立异步 worker 子图；单 worker 异常隔离为独立错误项，不拖垮整批。汇聚阶段通过确定性规则识别三类跨事件关联：同上游主机限流风暴、多源瞬时自愈面、同假设并发共因。
 
 ## 4. 窄模型接口与上下文工程
@@ -59,7 +59,7 @@
 
 ## 7. 持久化与可观测性
 
-- **无服务器持久化（`scripts/snapshot.sh`、`.github/workflows/daily.yml`）**：GitHub Actions 单 Job 顺序完成快照恢复 → 增量采集与控制台生成 → 故障扫描、哨兵巡检与 LangGraph 诊断 → 快照与报告发布。滚动 Release `snapshots` 保存每日压缩数据库快照 `db-YYYYMMDD.gz`（滚动保留 30 天）、诊断史 `incidents.db` 与控制台归档 `console-YYYYMMDD.tar.gz`（排除页面未引用的 `ports_daily.csv`）。
+- **无服务器持久化（`scripts/snapshot.sh`、`.github/workflows/daily.yml`）**：GitHub Actions 单 Job 顺序完成快照恢复 → 增量采集与控制台生成 → 故障扫描、哨兵巡检与 LangGraph 诊断 → 快照与报告发布。滚动 Release `snapshots` 保存每日压缩数据库快照 `db-YYYYMMDD.gz`（滚动保留 14 天）、诊断史 `incidents.db` 与控制台归档 `console-YYYYMMDD.tar.gz`（排除页面未引用的 `ports_daily.csv`）。
 - **产物与脱敏留档（`src/llm/trace.py`）**：
   - 每日诊断报告（`daily-YYYYMMDD.md`、`ATTENTION-YYYYMMDD.md` 与单事件报告）及控制台产物通过 Actions Artifacts 保留，核心摘要同步写入 GitHub Step Summary。
   - 公共模型调用引擎将每次真实 API 调用的完整请求与响应（含校验重试与错误详情）经纵深密钥脱敏后按日落盘为可读 Markdown（`scratch/llm-traces/llm-<tag>-YYYYMMDD.md`）；在 Actions 中默认上传至短期 Artifact `llm-traces-YYYYMMDD`（不发布至公开 Release），便于开发者审查推理输入输出。

@@ -1,7 +1,7 @@
-"""GET-only 端点探针与响应摘要(修复阶梯 A/D/E 级取证)。
+"""GET-only 端点探针与响应摘要(A/D/E 级假设取证)。
 
 硬边界(出站白名单):
-  - 只发 GET，请求头仅 UA/Accept（不替修复方案提前试验浏览器三件套）；
+  - 只发 GET，请求头仅 UA/Accept（不替人工排障提前试验浏览器三件套）；
   - 目标主机必须在 ENDPOINTS 白名单 ∪ EXTRA_HOSTS ∪ TPA_PROBE_EXTRA_HOSTS；
   - 不跟随重定向（301/302 属端点迁移证据，同时防重定向绕白名单）。
 ENDPOINTS 单一事实源在 registry.py。

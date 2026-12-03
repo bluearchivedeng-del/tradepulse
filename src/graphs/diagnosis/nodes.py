@@ -4,7 +4,7 @@ from functools import partial
 五个纯函数节点：
   ingest          第 0 步 定位断源（停采/未知/瞬时短路）
   step_reproduce  第 1 步 单跑复现（快照库 + 0-token 自愈快结）
-  classify        第 2 步 修复阶梯分级 + 确定性结案（LLM 决策点）
+  classify        第 2 步 根因假设分级 + 确定性结案（LLM 决策点）
   investigate     分级定向取证（确定性基线探针 + 受限只读 ReAct 循环）
   step_report     结案报告落盘 + 诊断史记账
 """
@@ -334,7 +334,7 @@ def node_investigate(state, llm):
     try:
         d = llm.decide("investigate", inv_payload)
     except Exception as e:  # noqa: BLE001 自主取证失败优雅降级
-        ev.append(f"[取证·降级] 自主取证跳过({type(e).__name__}),沿用已有证据进入方案阶段")
+        ev.append(f"[取证·降级] 自主取证跳过({type(e).__name__}),沿用已有证据进入结案报告")
         return {"evidence": ev, "steps": steps + 1, "investigate_done": True, "usage": dict(llm.usage)}
 
     action = d.get("action", "done")
@@ -348,7 +348,7 @@ def node_investigate(state, llm):
 
     sig = f"{action}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
     if sig in set(state.get("investigate_actions", [])):
-        ev.append(f"[取证·收敛] 跳过重复动作({action}),沿用已有证据进入方案阶段")
+        ev.append(f"[取证·收敛] 跳过重复动作({action}),沿用已有证据进入结案报告")
         return {"evidence": ev, "steps": steps + 1, "investigate_done": True, "usage": dict(llm.usage)}
 
     ev.append(_run_react_action(action, args, reason, mod, steps + 1))

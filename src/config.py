@@ -139,8 +139,8 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
 
 
 def react_investigate_enabled() -> bool:
-    """受限只读 ReAct 自主取证开关(默认开启;TPA_REACT_INVESTIGATE=0/off 关闭回退静态探针)。"""
-    return _clean_env("TPA_REACT_INVESTIGATE", "1").lower() not in ("0", "false", "off", "no")
+    """受限只读 ReAct 自主取证开关(默认关闭,走确定性基线探针;TPA_REACT_INVESTIGATE=1/on 开启)。"""
+    return _clean_env("TPA_REACT_INVESTIGATE", "0").lower() in ("1", "true", "on", "yes")
 
 
 def reports_dir() -> Path:

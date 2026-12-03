@@ -16,7 +16,7 @@ BACKUP_DIR="$DB_DIR/backup"
 DB_FILE="$DB_DIR/trade_pulse.db"
 CONSOLE_DIR="patient/reality_console"
 INCIDENTS_DB="scratch/incidents.db"
-RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-30}"
+RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-14}"
 CONSOLE_MEMBERS=(index.html charts data)
 # ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
 CONSOLE_EXCLUDE="ports_daily.csv"

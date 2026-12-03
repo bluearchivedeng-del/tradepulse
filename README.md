@@ -93,7 +93,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 2. 首次运行可通过 Actions 页面手动触发 `daily` 工作流（或用 `bash scripts/snapshot.sh publish-db` 播种已有库快照）；如需定时运行，取消 `daily.yml` 中 `schedule` 段的注释并推送至默认分支。
 3. 运行产物自动归档至：
    - **Actions Artifacts**：HTML 控制台（`console-*`）、诊断报告（`reports-*`）、已脱敏 AI 调用留档（`llm-traces-*`）。
-   - **GitHub Release `snapshots`**：每日数据库快照（滚动保留 30 天）、诊断史（`incidents.db`）与控制台归档。
+   - **GitHub Release `snapshots`**：每日数据库快照（滚动保留 14 天）、诊断史（`incidents.db`）与控制台归档。
 
 ### 3. GitHub Codespaces
 

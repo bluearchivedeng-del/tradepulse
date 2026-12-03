@@ -137,6 +137,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     monkeypatch.setattr(IS, "_CONN", None)
+    monkeypatch.setenv("TPA_REACT_INVESTIGATE", "1")   # ReAct 循环默认关闭,本测试显式开启
     local_patient = Path(__file__).resolve().parents[1] / "patient"
     tp_root = local_patient if local_patient.exists() else config.TP_ROOT
     monkeypatch.setattr(config, "TP_ROOT", tp_root)

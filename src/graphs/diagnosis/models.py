@@ -58,7 +58,7 @@ class MockLLM:
             return self._classify(payload)
         raise ValueError(f"未知决策点: {node}")
 
-    # —— 分级:复现结果 + 错误形态 → 修复阶梯假设 ——
+    # —— 分级:复现结果 + 错误形态 → 根因假设分级 ——
     # 规则序 = 判例特异度从高到低(模块专属判例先于通用 4xx 形态)
     def _classify(self, p: dict) -> dict:
         mod = p.get("module", "")
