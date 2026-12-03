@@ -1,9 +1,8 @@
 # 每日流水线：快照恢复 → 增量采集与控制台生成 → 故障感知与 LangGraph 诊断 → 发布快照与报告。
 name: daily
 on:
-  # 启用每日自动定时：取消下面两行注释并推送至默认分支
-  # schedule:
-  #   - cron: "33 2 * * *"   # UTC 02:33（北京时间 10:33）
+  schedule:
+    - cron: "33 2 * * *"   # UTC 02:33（北京时间 10:33，美国/欧洲数据圈已闭圈，分钟错开整点洪峰）
   workflow_dispatch:
 
 permissions:
