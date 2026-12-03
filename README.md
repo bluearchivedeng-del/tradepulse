@@ -102,7 +102,6 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory patient/reality_console
 ## 文档导航
 
 - [docs/DESIGN.md](docs/DESIGN.md) — 架构设计与安全隔离说明
-- [docs/EASTASIA_MIGRATION.md](docs/EASTASIA_MIGRATION.md) — 东亚外贸快源现役规格与退役清单
 - [SECURITY.md](SECURITY.md) — 密钥边界、运行时隔离与漏洞报告
 - [patient/docs/README.md](patient/docs/README.md) — 贸易现实控制台功能模块与指标口径
 - [patient/docs/接口复现手册.md](patient/docs/接口复现手册.md) — 上游数据源接口参考与手工验证指南

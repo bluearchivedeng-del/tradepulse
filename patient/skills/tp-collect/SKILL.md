@@ -5,7 +5,7 @@ description: trade-pulse 数据采集与断源排障指南。当采集任务报�
 
 # tp-collect：数据采集与断源排障
 
-系统包含 15 个独立数据源技能（`skills/src-*/collector.py`，经 `tp/` 装载器按 `tp.<装载名>` 调用）：粮食/海运源 8 个 + 东亚外贸快源 7 个（`src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，2026-12-01 迁自 ship-pulse，`src-koreahs` 与 `src-koreaten` 于 2026-12-02 退役，密钥与代理约定见仓库 `docs/EASTASIA_MIGRATION.md`）。日常采集由 `main.py _safe` 实施单源故障隔离，排障与修复始终以单个源技能为最小单元推进。
+系统包含 15 个独立数据源技能（`skills/src-*/collector.py`，经 `tp/` 装载器按 `tp.<装载名>` 调用）：粮食/海运源 8 个 + 东亚外贸快源 7 个（`src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，2026-12-01 迁自 ship-pulse，`src-koreahs` 与 `src-koreaten` 于 2026-12-02 退役，东亚快源均免 API Key）。日常采集由 `main.py _safe` 实施单源故障隔离，排障与修复始终以单个源技能为最小单元推进。
 
 ## 核心原则
 

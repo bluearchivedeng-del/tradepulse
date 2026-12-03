@@ -140,7 +140,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
   - 控制台零韩文：库内保留韩文原名，渲染时经 `skills/tp-console/krzh.py` 译中文。
   - 暂/确并存仅展确报；台湾最新月恒为初步值；越南快报补位行口径列标「初」。
   - KCS 采集自带的三个对数锚（年值、半导体行、HS 覆盖比）见采集日志。
-- **维护**：`config.json` 中 `koreacustoms`、`koreamotie`、`koreakcs`、`taiwan`、`vietnam`；密钥与代理约定见仓库根 `docs/EASTASIA_MIGRATION.md`。
+- **维护**：`config.json` 中 `koreacustoms`、`koreamotie`、`koreakcs`、`taiwan`、`vietnam`；东亚快源均免 API Key，密钥与代理约定见仓库根 `.env.example`。
 
 ---
 
