@@ -17,7 +17,6 @@ _INTERNAL = {
     "indicators":  "tp-console/indicators.py",
     "charts":      "tp-console/charts.py",
     "krzh":        "tp-console/krzh.py",
-    "verify":      "tp-verify/verifier.py",
 }
 
 _COLLECTORS = {

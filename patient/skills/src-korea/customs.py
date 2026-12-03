@@ -1,8 +1,7 @@
 """韩国关税厅(KCS)旬度/月度进出口快报采集器。
 
 采集公告列表与详情页（bbsId=1362, mi=2891），解析 10日/20日/全月（暂定/确定）
-进出口金额、同比、贸易收支、日均出口同比与半导体亮点，写入 korea_flash；
-增量结束自动运行 Google News 韩文 RSS 外部交叉验证，写入 korea_verify。
+进出口金额、同比、贸易收支、日均出口同比与半导体亮点，写入 korea_flash。
 """
 import html as html_mod
 import re

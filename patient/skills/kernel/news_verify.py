@@ -1,18 +1,11 @@
-"""Google News RSS 外部交叉验证公共引擎（韩国旬/月报与台湾月报共用）。"""
+"""Google News RSS 外部交叉验证公共引擎（tp-verify 抽检消费 fetch_titles）。"""
 import html as html_mod
-import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
 from . import net
 
 RSS_BASE = "https://news.google.com/rss/search"
-_DEFAULT_LABELS = {
-    "verified": "✓ 数值命中",
-    "none": "· 未命中(媒体覆盖/检索词)",
-    "mismatch": "✗ 同量级不同数字,待人工复核",
-    "unreachable": "? RSS 不可达,下轮补验",
-}
 
 
 def fetch_titles(queries, proxy=None, timeout=12, *,
@@ -47,41 +40,3 @@ def fetch_titles(queries, proxy=None, timeout=12, *,
         if out:
             return out
     return []
-
-
-def run_verify(conn, *, tag, table, key_cols, todo, verify_fn,
-               label_fn, unit, lang, extra_labels=None, sleep_s=1.5):
-    """通用外部交叉验证循环：逐期核验、幂等落库、遇不可达立即止损。"""
-    if not todo:
-        return
-    labels = {**_DEFAULT_LABELS, **(extra_labels or {})}
-    cols = list(key_cols) + ["verdict", "evidence", "dom", "checked_at"]
-    ph = ",".join("?" * len(cols))
-    conflict = ",".join(key_cols)
-    sql = (f"INSERT INTO {table}({','.join(cols)}) VALUES({ph}) "
-           f"ON CONFLICT({conflict}) DO UPDATE SET "
-           "verdict=excluded.verdict, evidence=excluded.evidence, "
-           "dom=excluded.dom, checked_at=excluded.checked_at")
-    print(f"[{tag}] 外部交叉验证:{len(todo)} {unit}待验(Google News {lang})",
-          flush=True)
-    for i, item in enumerate(todo):
-        lbl = label_fn(item)
-        try:
-            key_vals, (verdict, ev, dom) = verify_fn(item)
-        except Exception as e:  # noqa: BLE001
-            print(f"  {lbl}: ✗ 解析异常跳过({str(e)[:50]})", flush=True)
-            key_vals, verdict, ev, dom = item[:len(key_cols)], "none", None, None
-        conn.execute(sql, (*key_vals, verdict, ev, dom,
-                           time.strftime("%Y-%m-%d %H:%M:%S")))
-        conn.commit()
-        vtxt = labels.get(verdict, verdict)
-        print(f"  ({i + 1}/{len(todo)}) {lbl}: {vtxt}"
-              + (f" ← {dom}: {ev[:56]}…" if ev else ""), flush=True)
-        if verdict == "unreachable":
-            print(f"[{tag}] RSS 不可达,本轮中止(已验部分已落库,重跑续验)",
-                  flush=True)
-            return
-        net.polite_sleep(sleep_s)
-    n_ok = conn.execute(
-        f"SELECT COUNT(*) FROM {table} WHERE verdict='verified'").fetchone()[0]
-    print(f"[{tag}] 本轮完成;{table} 累计 {n_ok} {unit} verified", flush=True)

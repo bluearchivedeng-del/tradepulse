@@ -1,7 +1,7 @@
 """零依赖最小 BIFF8(.xls) 读取器——越南 NSO 月度表专用(2026-11-08)。
 
 项目红线零第三方依赖;.xls 是 OLE2 复合文档容器 + BIFF8 记录流,
-本模块用 struct 实现恰好够用的子集(先例:koreaten 解 hwpx=OOXML):
+本模块用 struct 实现恰好够用的子集:
 - OLE2:扇区 FAT 链 + 目录项定位 "Workbook"/"Book" 流(含 miniFAT 小流);
   头部 DIFAT 109 槽足够本用例文件(数百 KB),不实现 DIFAT 续链;
 - BIFF8:BOF/EOF 顺序切表;SST 共享串(UTF-16/latin1,富文本段跳过;

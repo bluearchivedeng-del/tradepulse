@@ -14,7 +14,6 @@ BROWSER_UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36"
 )
-DEFAULT_UA = BROWSER_UA
 TP_UA = "trade-pulse/0.1 (personal research)"
 BROWSER_HEADERS = {
     "User-Agent": BROWSER_UA,

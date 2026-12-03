@@ -3,8 +3,7 @@
 从英文枢纽页 https://www.mof.gov.tw/eng/singlehtml/259?cntId=57876 索引月页，
 抓取 Table 2 (Exports and Imports by Major Country) ODS 表格解析总出口/进口、
 对陆/对美金额、顺差与同比，写入 partner_monthly (country='TW')；枢纽页尚未挂链
-时按民国期号直探 service.mof.gov.tw 静态 ODS 兜底。增量尾自动运行繁体 Google
-News RSS 交叉验证写入 tw_verify。
+时按民国期号直探 service.mof.gov.tw 静态 ODS 兜底。
 """
 import json
 import re
