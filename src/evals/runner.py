@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 
 from .. import config
-from ..graphs.diagnosis.models import MockLLM
+from ..diagnosis.models import MockLLM
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
@@ -45,13 +45,13 @@ def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | No
 
 def _llm_for(provider: str):
     if provider == "deepseek":
-        from ..graphs.diagnosis.models import DeepSeekLLM
+        from ..diagnosis.models import DeepSeekLLM
         return DeepSeekLLM()
     return MockLLM()
 
 
 def run_fixture(fx: dict, provider: str = "mock", llm_override=None) -> dict:
-    from ..graphs.diagnosis.graph import build_graph
+    from ..diagnosis.graph import build_graph
     incident = _incident_from_fx(fx)
     graph, llm_name = build_graph(llm_override or _llm_for(provider))
     final = graph.invoke(

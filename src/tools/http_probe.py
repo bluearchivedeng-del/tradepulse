@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import httpx
 
 from .. import config
-from ..registry import ENDPOINTS, EXTRA_HOSTS, HOSTS, PROXY_HOSTS  # noqa: F401
+from ..registry import EXTRA_HOSTS, HOSTS, PROXY_HOSTS
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")

@@ -16,7 +16,7 @@ import datetime as _dt
 import re
 
 from .. import config
-from ..registry import CADENCE, TABLE_PARTITIONS  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import CADENCE, TABLE_PARTITIONS
 from .read_log import _MARK_RE, read_tail_lines
 
 _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")

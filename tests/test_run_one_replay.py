@@ -2,6 +2,7 @@
 import os
 
 import src.config as config
+from src import registry
 from src.tools import query_db, run_one
 from src.tools.run_one import run_collector
 
@@ -34,10 +35,10 @@ def test_snapshots_ordered_by_mtime_across_modules(tmp_path, monkeypatch):
 def test_custom_entry_dispatch_and_probe_routing(tmp_path, monkeypatch):
     """ukrbonds 等非 run 入口按 ENTRIES 调度，探针按 ENDPOINTS 路由。"""
     import subprocess
-    from src.graphs.diagnosis import nodes as N
-    from src.graphs.diagnosis.models import MockLLM
+    from src.diagnosis import nodes as N
+    from src.diagnosis.models import MockLLM
 
-    assert run_one.ENTRIES["ukrbonds"] == ("run_mi",)
+    assert registry.ENTRIES["ukrbonds"] == ("run_mi",)
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     fake_db = tmp_path / "live.db"
     fake_db.write_bytes(b"sqlite")

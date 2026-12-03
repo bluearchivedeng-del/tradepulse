@@ -7,9 +7,9 @@
 `tradepulse` 是面向贸易流观测系统（`patient/`：粮食·海运·东亚伙伴侧外贸快源）的 **AI 断源诊断 Agent**。仓库严格划分两层职责：
 
 - **`src/`（只读断源诊断 Agent，纯诊断：不起草修复方案、不执行改码/改配置）**：
-  - `src/graphs/diagnosis/`：LangGraph 单事件五节点诊断图、Supervisor 并行编排、确定性结案（分级→verdict/结案说明）与规则瞬时短路（`rules.py`）。
+  - `src/diagnosis/`：LangGraph 单事件五节点诊断图、Supervisor 并行编排、确定性结案（分级→verdict/结案说明）与规则瞬时短路（`rules.py`）。
   - `src/tools/`：白名单诊断工具集（日志扫描、快照复现、只读 SQL、白名单 GET 探针、新鲜度哨兵、SQLite 诊断史）。
-  - `src/llm/`：OpenAI 兼容模型调用层、结构化 JSON 校验、脱敏留档（`trace.py`）；规则引擎回退（MockLLM）在 `graphs/diagnosis/models.py`。
+  - `src/llm/`：OpenAI 兼容模型调用层、结构化 JSON 校验、脱敏留档（`trace.py`）；规则引擎回退（MockLLM）在 `diagnosis/models.py`。
   - `src/registry.py`：全部采集器的**单一事实源**（端点、代理、表更新节奏、对应技能路径）。
   - `src/evals/`：离线判例回归夹具（`fixtures/`）与回放评测入口。
   - `src/daily_ops.py` & `src/cli.py`：日常诊断编排与命令行入口（`check` / `agent-day` / `replay` / `incident`）。

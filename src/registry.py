@@ -4,8 +4,8 @@
   1. entries       run_one 单跑复现入口(默认 ("run",))
   2. leg_aliases   daily.log 腿名 → 装载名映射(read_log 归一化用)
   3. endpoint      源主机 URL(http_probe 白名单与 supervisor 同源关联用)
-  4. need_proxy    是否必须走代理(config.NEED_PROXY / run_one / http_probe 共用)
-  5. tables        产出的现役表 → 最大容忍天数(freshness.CADENCE 哨兵巡检用)
+  4. need_proxy    是否必须走代理(run_one 子进程环境 / http_probe 共用)
+  5. tables        产出的现役表 → 最大容忍天数(CADENCE 哨兵巡检用)
   6. skill         采集器文件(skills/ 下相对路径;不规则目录显式声明)
 
 另烘焙 RETIRED(停采档案快照,源:trade-pulse collectors.md 2026-11-06 清库):

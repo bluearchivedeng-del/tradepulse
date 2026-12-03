@@ -279,9 +279,10 @@ def _load_patient_tp():
 
 def test_freshness_partner_monthly_partitioned_by_country():
     """partner_monthly 提供分片键时,TW 与 VN 独立判超龄、互不遮蔽。"""
+    from src import registry
     from src.tools import freshness
     today = _dt.date(2026, 12, 1)
-    base = {t: "2026-11-30" for t in freshness.CADENCE}
+    base = {t: "2026-11-30" for t in registry.CADENCE}
     base.update({
         "partner_monthly": "2026-11",
         "partner_monthly:TW": "2025-12",

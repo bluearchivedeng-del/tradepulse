@@ -13,9 +13,10 @@ import json
 import re
 import time
 
-from ... import config
+from .. import config
+from ..registry import ENDPOINTS
 from .models import make_diagnosis_llm as make_llm
-from ...tools import http_probe, incident_store, query_db, read_runbook, run_one
+from ..tools import http_probe, incident_store, query_db, read_runbook, run_one
 from . import rules as shortcuts
 from .schema import HYPOTHESES
 
@@ -70,7 +71,7 @@ def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[st
     """第 0 步确定性基线取证（零模型成本）：白名单探针 / 元数据摘要 / 现役表清单。"""
     mod = inc["module"]
     probes = inc.get("replay_probes", {})
-    url = http_probe.ENDPOINTS.get(mod)
+    url = ENDPOINTS.get(mod)
     ev: list[str] = []
 
     if hyp in ("A_endpoint", "E_dead", "D_spa") and url:

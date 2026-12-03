@@ -4,7 +4,7 @@ import operator
 import time
 from typing import Annotated, TypedDict
 
-from ...registry import HOSTS
+from ..registry import HOSTS
 from .models import make_diagnosis_llm
 from .nodes import (
     make_nodes,

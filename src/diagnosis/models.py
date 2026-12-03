@@ -5,8 +5,8 @@ Prompt、Schema 校验与规则回退实现。
 """
 import re
 
-from ... import config
-from ...llm.provider import LLMProvider, call_openai_json, new_usage
+from .. import config
+from ..llm.provider import LLMProvider, call_openai_json, new_usage
 from .prompts import PROMPTS
 from .schema import validate_decision
 

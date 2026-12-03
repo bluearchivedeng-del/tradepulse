@@ -15,7 +15,7 @@ def _log(tmp_path: Path, text: str) -> Path:
 def test_leg_suffix_normalized(tmp_path, monkeypatch):
     """main.py collect 腿名归一化:连字符后缀(ukrbonds-mi)与别名表均归一到装载名,同时保留原始 leg。"""
     from src.tools import read_log
-    monkeypatch.setitem(read_log._LEG_ALIAS, "esrsub", "exportsales")
+    monkeypatch.setitem(read_log.LEG_ALIASES, "esrsub", "exportsales")
     p = _log(tmp_path, "\n".join([
         "[ERROR] ukrbonds-mi 采集失败,跳过: HTTP Error 403: Forbidden",
         "[ERROR] esrsub 采集失败,跳过: HTTP Error 429",

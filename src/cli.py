@@ -15,10 +15,6 @@ from . import config, daily_ops
 from .evals import runner
 from .tools import query_db
 
-# 兼容导出（供单测引用）
-_filter_scan_incidents = daily_ops.filter_scan_incidents
-cmd_agent_day = daily_ops.run_agent_day
-
 
 def cmd_check(_args):
     """环境自检：核查挂载、数据库、写权限、代理连通性与模型配置。"""
@@ -70,7 +66,7 @@ def cmd_check(_args):
 
 
 def cmd_incident(args):
-    from .graphs.diagnosis.graph import build_graph
+    from .diagnosis.graph import build_graph
     incident = {"module": args.module, "error": args.error, "kind": args.kind, "source": "manual"}
     if args.replay_fixture:
         fx_inc = runner.incident_from_fixture(args.replay_fixture, source_prefix="manual")
@@ -96,7 +92,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("check", help="环境自检(挂载/数据库/代理/模型)").set_defaults(fn=cmd_check)
-    sub.add_parser("agent-day", help="日常诊断档:扫描+哨兵→并行诊断→日报与 ATTENTION").set_defaults(fn=cmd_agent_day)
+    sub.add_parser("agent-day", help="日常诊断档:扫描+哨兵→并行诊断→日报与 ATTENTION").set_defaults(fn=daily_ops.run_agent_day)
 
     s = sub.add_parser("replay", help="判例回放评测")
     s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")

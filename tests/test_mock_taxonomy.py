@@ -1,5 +1,5 @@
 """MockLLM 分级规则表测:判例特异度顺序 + usage 计数。"""
-from src.graphs.diagnosis.models import MockLLM
+from src.diagnosis.models import MockLLM
 
 
 def _classify(payload):

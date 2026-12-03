@@ -34,8 +34,8 @@ def test_empty_string_and_none():
 def test_reproduce_polarity_wording_and_classify_tail_preserved():
     """防止 AI 把 reproduce_ok=True / 『复现成功』反向理解为故障稳定复现，
     且确保 11 张表新鲜度摘要不会把采集器写入日志截断。"""
-    from src.graphs.diagnosis import nodes as N
-    from src.graphs.diagnosis import models as deepseek
+    from src.diagnosis import nodes as N
+    from src.diagnosis import models as deepseek
 
     captured = {}
 

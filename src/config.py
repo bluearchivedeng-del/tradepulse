@@ -12,8 +12,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .registry import NEED_PROXY  # noqa: F401  单一事实源在 registry.py,保持导出兼容
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 

@@ -6,8 +6,8 @@ replay 事件一律放行完整诊断——失败方向永远倒向"多诊断一
 """
 import pytest
 
-from src.graphs.diagnosis import nodes as N
-from src.graphs.diagnosis.models import MockLLM
+from src.diagnosis import nodes as N
+from src.diagnosis.models import MockLLM
 from src.tools import incident_store as IS
 
 # 错误文本取自 2026-11-24 daily.log 原文(判例素材,不编造)
@@ -131,10 +131,10 @@ def test_episode_stale_tables_not_suppressed(monkeypatch, isolated_store):
 
 
 def test_scan_filter_drops_reported_episode(monkeypatch, isolated_store):
-    from src.cli import _filter_scan_incidents
+    from src.daily_ops import filter_scan_incidents
     monkeypatch.setattr(N, "_module_fresh_enough", lambda m: True)
     monkeypatch.setattr(IS, "seen_recent", lambda m, e, hours=24: False)
     _record(ERR_499)
-    assert _filter_scan_incidents([{"module": "portwatch", "error": ERR_499}]) == []
+    assert filter_scan_incidents([{"module": "portwatch", "error": ERR_499}]) == []
     # 无既有记录/新错误文本 → 正常放行入图
-    assert len(_filter_scan_incidents([{"module": "portwatch", "error": ERR_DNS}])) == 1
+    assert len(filter_scan_incidents([{"module": "portwatch", "error": ERR_DNS}])) == 1

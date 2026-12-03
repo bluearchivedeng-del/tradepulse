@@ -5,6 +5,7 @@
 """
 import datetime as dt
 
+from src import registry
 from src.tools import freshness as fw
 
 
@@ -14,7 +15,7 @@ def _today():
 
 def _full(**over) -> dict:
     """全表现值=今日(全部新鲜),再按用例覆盖个别表。"""
-    base = {t: _today().isoformat() for t in fw.CADENCE}
+    base = {t: _today().isoformat() for t in registry.CADENCE}
     base.update(over)
     return base
 

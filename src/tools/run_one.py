@@ -16,7 +16,7 @@ import time
 import uuid
 
 from .. import config
-from ..registry import ENTRIES, REPLAY_TIMEOUT  # noqa: F401  单一事实源在 registry.py,保持导出兼容
+from ..registry import ENTRIES, NEED_PROXY, REPLAY_TIMEOUT
 
 _FRESHNESS_SPLIT_RE = re.compile(r"\[(?:adapter|run_one)\]\s*各表新鲜度:")
 _ZERO_WRITE_RE = re.compile(r"写入\s*0\s*[行条组]")
@@ -122,7 +122,7 @@ def _build_subprocess_env(module: str) -> dict[str, str]:
         val = os.environ.get(key)
         if val is not None:
             env[key] = val
-    if module in config.NEED_PROXY and config.PROXY:
+    if module in NEED_PROXY and config.PROXY:
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
             env[k] = config.PROXY
     return env

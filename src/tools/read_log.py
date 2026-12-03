@@ -19,7 +19,7 @@ import re
 import time
 
 from .. import config
-from ..registry import LEG_ALIASES as _LEG_ALIAS  # noqa: F401  单一事实源在 registry.py
+from ..registry import LEG_ALIASES
 
 _ERR_RE = re.compile(r"\[ERROR\] ([\w-]+) 采集失败[,:]\s*跳过: (.*)")
 _DAILY_RE = re.compile(r"\[daily\] (\w+)[^,(]*补跑失败[^(]*\(([^)]*)\)")
@@ -30,7 +30,7 @@ _TAIL_BYTES = 524_288
 
 
 def _normalize(name: str) -> str:
-    return _LEG_ALIAS.get(name, name.split("-", 1)[0])
+    return LEG_ALIASES.get(name, name.split("-", 1)[0])
 
 
 def read_tail_lines(path: Path, max_bytes: int = _TAIL_BYTES) -> list[str]:

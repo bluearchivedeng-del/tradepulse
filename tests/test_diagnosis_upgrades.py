@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import src.config as config
-from src.graphs.diagnosis import nodes as N
+from src.diagnosis import nodes as N
 from src.tools import http_probe, read_runbook
 
 
@@ -52,7 +52,7 @@ def test_read_config_section_readonly_and_safe(monkeypatch):
 
 def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monkeypatch, tmp_path):
     """天花板3：活事件 error 单跑通过且无静默异常 → 0 token 直结；静默 0 写入/data_quality/replay 均放行 LLM。"""
-    from src.graphs.diagnosis.graph import build_graph
+    from src.diagnosis.graph import build_graph
     from src.tools import incident_store as IS, run_one
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
@@ -132,7 +132,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
     """天花板1：受限只读 ReAct 循环端到端校验（白名单探针/只读 SQL/读配置/防越权/去重/预算封顶/降级）。"""
     import sqlite3
 
-    from src.graphs.diagnosis.graph import build_graph
+    from src.diagnosis.graph import build_graph
     from src.tools import incident_store as IS, query_db, run_one
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
@@ -258,7 +258,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
 def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypatch, tmp_path):
     """天花板2：classify/investigate 传递 reasoning_effort 与 FAST_MODEL；上游 400 拒扩展字段时自动剥离重发。"""
     import httpx
-    from src.graphs.diagnosis import models as deepseek
+    from src.diagnosis import models as deepseek
     from src.llm import provider
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)

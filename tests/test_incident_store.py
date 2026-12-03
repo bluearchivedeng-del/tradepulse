@@ -74,7 +74,7 @@ def test_seen_recent_dedup_window():
 
 def test_agent_day_report_and_chain_alert(tmp_path, monkeypatch):
     import types
-    from src.cli import cmd_agent_day
+    from src.daily_ops import run_agent_day as cmd_agent_day
     from src.tools import freshness as fw, read_log
 
     monkeypatch.setattr(config, "TP_ROOT", tmp_path)

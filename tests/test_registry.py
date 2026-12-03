@@ -5,18 +5,13 @@ import sys
 import pytest
 
 from src import config, registry
-from src.tools import freshness, http_probe, read_log, read_runbook, run_one
+from src.tools import read_runbook
 
 
-def test_registry_views_match_consumer_exports():
-    assert config.NEED_PROXY == registry.NEED_PROXY == {
+def test_need_proxy_modules():
+    assert registry.NEED_PROXY == {
         "newswatch", "ukrbonds", "taiwan", "taiwanitem",
     }
-    assert http_probe.ENDPOINTS == registry.ENDPOINTS
-    assert run_one.ENTRIES == registry.ENTRIES
-    assert read_log._LEG_ALIAS == registry.LEG_ALIASES
-    assert freshness.CADENCE == registry.CADENCE
-    assert run_one.REPLAY_TIMEOUT == registry.REPLAY_TIMEOUT
 
 
 def test_all_cadence_modules_have_endpoints():

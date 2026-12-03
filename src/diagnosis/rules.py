@@ -5,8 +5,8 @@
 """
 from typing import Callable
 
-from ...registry import CADENCE
-from ...tools import freshness, incident_store, run_one
+from ..registry import CADENCE
+from ..tools import freshness, incident_store, run_one
 
 # ---- 确定性结案（分级假设 → verdict + 结案说明，零 token）----
 
