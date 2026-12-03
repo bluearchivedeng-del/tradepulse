@@ -38,4 +38,4 @@ jobs:
           cache-dependency-path: docker/requirements.txt
       - run: pip install -r docker/requirements.txt
       - run: python3 -m pytest tests -q
-      - run: python3 -m src.cli replay && python3 -m src.cli replay -p mock
+      - run: python3 -m src.cli replay

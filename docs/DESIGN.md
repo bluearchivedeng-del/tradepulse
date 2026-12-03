@@ -17,22 +17,22 @@
 1. **Docker 最小权限容器**：全部执行在容器内完成（`cap_drop: ALL`、`no-new-privileges:true`、非 root uid `1000`、`tmpfs /tmp`）；`compose.yaml` 注入 `TPA_SANDBOX=1` 标识容器沙箱态（供 `cli check` 自检识别）。
 2. **只读挂载与最小子进程环境**：生产库、采集器源码与 Agent 自身代码在诊断容器内物理不可写；`src/tools/run_one.py` 启动采集器子进程时仅透传最小白名单环境变量，彻底剥离 `DEEPSEEK_API_KEY`、`GH_TOKEN` 等私有密钥（同时在 `src/config.py` 与子进程环境中继续保留已退役功能/源遗留键 `TPA_CODE_API_KEY`、`COMTRADE_KEY`、`KOREA_AI_API_KEY` 的脱敏与剥离防线），并对输出尾段全量脱敏。
 3. **隔离数据快照（`src/tools/run_one.py`）**：单跑复现前先将只读生产库拷贝至 `scratch/snap-*.db`，在独立子进程中面向快照库执行目标采集器，与生产库物理隔离；旧快照按 `mtime` 自动滚动保留最近 10 份并设 120 秒并发保护窗，防止并行 worker 误删运行中快照。
-4. **工具白名单与红线否决（`src/tools/`、`src/graph/guardrails.py`）**：
+4. **工具白名单与红线否决（`src/tools/`、`src/graphs/diagnosis/guardrails.py`）**：
    - 能力层最小化：只读 SQL（`src/tools/query_db.py`，仅限单条 `SELECT`/`WITH`，SQLite URI `mode=ro` 打开）、出站白名单 `GET` 探针（`src/tools/http_probe.py`，限定 `http/https` 与 80/443 端口、禁用重定向跟随，既保留 `301/302` 迁移证据又防止绕过白名单）、`config.json` 分节只读读取（`src/tools/read_runbook.py`）；不存在清库、`git` 写操作或代码/文件修改工具。
    - 表达层红线否决：诊断提案经确定性关键词与正则校验（禁止引回受限源、禁止绕过反爬/签名伪造、禁止引入浏览器第三方依赖、禁止删库或破坏 `psd_vintage` 历史快照与备份目录）。
    - **否决重写循环**：由于关键词校验不识别否定句式，方案命中红线且未超预算（默认最多重试 2 次，共 3 稿）时，否决理由随状态回流 `propose` 节点触发正面表述重写；预算耗尽则强制降级 `needs_human`。
 
 ## 3. 双层编排：单事件状态机与并行 Supervisor
 
-- **单事件六节点状态机（`src/graph/build.py`、`src/graph/nodes.py`、`src/graph/shortcuts.py`）**：将人工排障剧本编译为确定性主干 + 受限自主取证循环：
+- **单事件六节点状态机（`src/graphs/diagnosis/build.py`、`src/graphs/diagnosis/nodes.py`、`src/graphs/diagnosis/shortcuts.py`）**：将人工排障剧本编译为确定性主干 + 受限自主取证循环：
   `ingest →(合法且未短路?) step_reproduce →(仍需诊断?) classify (LLM) → investigate (基线探针 + 受限只读 ReAct 循环) → propose (LLM + veto) → step_report`。
   - **单跑自愈零成本闭环**：活事件 `error` 类故障在 `step_reproduce` 实跑通过且无静默 0 写入/吞错信号时，经 `shortcuts.post_reproduce_transient_close` 直接短路至 `step_report`，以 `0 token` 结案为 `T_transient / diagnosed`（仍受 7 日复发 ≥3 次与新鲜度哨兵双安全网兜底）；`data_quality` 与离线 `replay` 不触发此短路。
   - **受限只读 ReAct 取证循环**：`investigate` 先执行零成本基线探针（含 PortWatch/TradeNow 的 ArcGIS 图层元数据 `?f=json` 摘要），在活事件真模型路径下允许模型在预算上限（默认 3 步，`TPA_INVESTIGATE_MAX_STEPS`）内按需调度 4 个严格只读动作——白名单 GET `http_probe`、只读 SQL `query_db`、`config.json` 分节只读 `read_config` 或提前收敛 `done`，并内置重复动作去重与异常优雅降级；预算耗尽后必进入 `propose` 结案。
-- **Supervisor 并行批处理（`src/graph/supervisor.py`）**：使用 LangGraph `Send` 将多条断源事件并行分发至独立异步 worker 子图；单 worker 异常隔离为独立错误项，不拖垮整批。汇聚阶段通过确定性规则识别三类跨事件关联：同上游主机限流风暴、多源瞬时自愈面、同假设并发共因。
+- **Supervisor 并行批处理（`src/graphs/diagnosis/supervisor.py`）**：使用 LangGraph `Send` 将多条断源事件并行分发至独立异步 worker 子图；单 worker 异常隔离为独立错误项，不拖垮整批。汇聚阶段通过确定性规则识别三类跨事件关联：同上游主机限流风暴、多源瞬时自愈面、同假设并发共因。
 
 ## 4. 窄模型接口与上下文工程
 
-- **窄接口直连（`src/llm/provider.py`、`src/llm/deepseek.py`）**：所有模型实现（`DeepSeekLLM` / `MockLLM` / `JournalLLM`）统一 `decide(node, payload) -> dict` 协议，采用 `httpx` 直连任意 OpenAI 兼容接口，不引入重型框架耦合。
+- **窄接口直连（`src/llm/provider.py`、`src/llm/deepseek.py`）**：所有模型实现（`DeepSeekLLM` / `MockLLM`）统一 `decide(node, payload) -> dict` 协议，采用 `httpx` 直连任意 OpenAI 兼容接口，不引入重型框架耦合。
   - 诊断调用默认启用 SSE 流式传输（`stream: true`，兼容非流式 JSON 响应回退），推理期间持续保活连接、避免大载荷长思考期触发中间网关断连或 `ReadTimeout`；结构化 JSON 校验失败时将错误信息回传对话进行自愈重试；遇到 `ReadTimeout` 或流中途已收块断流则立即止损而不重发，避免重复计费。
   - **分层思考预算**：轻量路由与工具调度节点（`classify` / `investigate`）支持独立快模型（`TPA_FAST_MODEL`）与低推理深度（`TPA_FAST_REASONING_EFFORT=low`），上游若返回 HTTP 400 不支持扩展字段则自动剥离并立即重发；`propose` 聚焦根因定位方案与验证步骤，且已确认单跑自愈的 `T_transient` 直接确定性结案不消耗模型。
   - 未配置 `DEEPSEEK_API_KEY` 时自动切换为内置确定性规则引擎（`src/llm/mock_llm.py`），保障离线与零成本运行能力。
@@ -43,7 +43,7 @@
 
 ## 5. 确定性短路与无声故障哨兵
 
-- **规则快速通道（`src/graph/shortcuts.py`）**：
+- **规则快速通道（`src/graphs/diagnosis/shortcuts.py`）**：
   - 停采模块（`registry.RETIRED`）的历史日志残留与未知模块名在 `ingest` 直接短路结案，不消耗复现与模型资源。
   - 已知上游瞬时签名（PortWatch 499 网关锁、ArcGIS 429 共享配额、DNS 解析失败）在对应模块全部在册表仍处于新鲜度容忍窗内时，直接规则短路为 `T_transient`，并在容忍窗内基于诊断史做瞬时剧集去重避免刷屏；一旦表超窗，新鲜度哨兵自动打破短路升级排查。
   - 活事件 `error` 单跑自愈且无静默失败/零写入信号时，在 `step_reproduce` 后直接以 0 token 结案。

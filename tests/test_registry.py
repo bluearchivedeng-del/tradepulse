@@ -30,8 +30,11 @@ def test_known_modules_and_skill_view_mount_free():
     assert read_runbook.known_modules() == sorted(c.module for c in registry.COLLECTORS)
     assert set(registry.SKILL_FILE) == {c.module for c in registry.COLLECTORS}
     # 不规则目录显式声明,其余按 src-{module} 约定派生
-    assert registry.SKILL_FILE["context"] == "src-fgis/collector.py"
-    assert registry.SKILL_FILE["exportsales"] == "src-esr/collector.py"
+    assert registry.SKILL_FILE["context"] == "src-usda/fgis.py"
+    assert registry.SKILL_FILE["exportsales"] == "src-usda/esr.py"
+    assert registry.SKILL_FILE["koreacustoms"] == "src-korea/customs.py"
+    assert registry.SKILL_FILE["taiwanitem"] == "src-taiwan/items.py"
+    assert registry.SKILL_FILE["vnfast"] == "src-vietnam/fast.py"
     assert registry.SKILL_FILE["freight"] == "src-freight/collector.py"
     assert registry.SKILL_FILE["portwatch"] == "src-portwatch/collector.py"
 

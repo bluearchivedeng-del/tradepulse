@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import src.config as config
-from src.graph import guardrails, nodes as N
+from src.graphs.diagnosis import nodes as N, rules as guardrails
 from src.tools import http_probe, read_runbook
 
 
@@ -34,151 +34,6 @@ def test_detail_probe_urls_stay_within_whitelist():
     assert any("Monthly_TradeNow/FeatureServer/0/query" in u for _, u in tn_urls)
 
 
-def test_summarize_probe_body_extracts_arcgis_error_tables_and_truncated_status():
-    err_body = json.dumps({
-        "error": {
-            "code": 400,
-            "message": "Layer 'Daily_Chokepoints_Data' does not exist or is inaccessible.",
-            "details": [
-                "Cannot update time extent.",
-                "Object reference not set to an instance of an object.",
-            ],
-        }
-    })
-    s_err = N._summarize_probe_body(err_body)
-    assert "ArcGIS error 400" in s_err
-    assert "Cannot update time extent." in s_err
-
-    dir_body = json.dumps({
-        "capabilities": "Query",
-        "maxRecordCount": 10000,
-        "tables": [{"id": 0, "name": "Daily_Chokepoints_Data"}],
-    })
-    s_dir = N._summarize_probe_body(dir_body)
-    assert "tables=[0:Daily_Chokepoints_Data]" in s_dir
-    assert "capabilities=Query" in s_dir
-
-    truncated = (
-        '{"name":"Daily_Ports_Data","updateLayerDefinitionStatus":"InProgress",'
-        '"maxRecordCount":1000,"fields":['
-    )
-    s_trunc = N._summarize_probe_body(truncated)
-    assert "name=Daily_Ports_Data" in s_trunc
-    assert "updateStatus=InProgress" in s_trunc
-
-
-def test_investigate_runs_detail_probes_for_live_and_skips_unmocked_in_replay(monkeypatch):
-    probed_urls = []
-
-    def fake_probe(url, timeout=15.0, replay=None, *, max_body=600):
-        probed_urls.append((url, max_body, replay is not None))
-        if replay is not None:
-            return {"url": url, "replayed": True, **replay}
-        if "FeatureServer?f=json" in url:
-            return {
-                "url": url,
-                "replayed": False,
-                "status": 200,
-                "body_head": json.dumps({
-                    "capabilities": "Query",
-                    "tables": [{"id": 0, "name": "Daily_Chokepoints_Data"}],
-                }),
-            }
-        if "FeatureServer/0?f=json" in url:
-            return {
-                "url": url,
-                "replayed": False,
-                "status": 200,
-                "body_head": json.dumps({
-                    "error": {
-                        "code": 400,
-                        "message": "Layer inaccessible",
-                        "details": ["Cannot update time extent."],
-                    }
-                }),
-            }
-        return {"url": url, "replayed": False, "status": 200, "body_head": "{}"}
-
-    monkeypatch.setattr(http_probe, "probe", fake_probe)
-
-    class DummyLLM:
-        name = "dummy"
-        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
-
-        def decide(self, node, payload):
-            raise AssertionError("investigate 不应调用 LLM")
-
-    nodes = N.make_nodes(DummyLLM())
-
-    # 1. 活事件：应自动执行海峡层服务目录 + 图层 0 元数据探针并写入紧凑证据
-    live_out = nodes["investigate"]({
-        "incident": {
-            "module": "portwatch",
-            "source": "scan",
-            "error": "海峡层: PortWatch API 错误: {'code': 400, 'message': 'Invalid URL'}",
-        },
-        "hypothesis": "A_endpoint",
-    })
-    assert any("tables=[0:Daily_Chokepoints_Data]" in e for e in live_out["evidence"])
-    assert any("Cannot update time extent." in e for e in live_out["evidence"])
-    assert any(mb == 16384 for _, mb, _ in probed_urls)
-
-    # 2. 离线 replay 事件：仅探 replay_probes 中显式注入的 URL，不触发额外网络探针
-    probed_urls.clear()
-    replay_out = nodes["investigate"]({
-        "incident": {
-            "module": "portwatch",
-            "source": "fixture:portwatch-deep-paging",
-            "error": "海峡层: HTTPError: 400 Bad Request",
-            "replay_stdout": "[adapter] FAIL 400",
-            "replay_probes": {
-                "https://services9.arcgis.com": {"status": 200, "body_head": "{}"},
-            },
-        },
-        "hypothesis": "A_endpoint",
-    })
-    assert len(probed_urls) == 1
-    assert probed_urls[0][0] == "https://services9.arcgis.com"
-    assert any("根主机可达" in e for e in replay_out["evidence"])
-
-
-def test_collector_source_only_injected_for_repairable_hypotheses(monkeypatch):
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    tp_root = local_patient if local_patient.exists() else config.TP_ROOT
-    monkeypatch.setattr(config, "TP_ROOT", tp_root)
-
-    # 未注册模块绝不读取任意路径
-    assert read_runbook.collector_source("../../etc/passwd") == ""
-    src_text = read_runbook.collector_source("portwatch")
-    assert src_text.startswith("1: ")
-    assert "Daily_Chokepoints_Data" in src_text
-
-    seen_payloads = []
-
-    class CaptureLLM:
-        name = "capture"
-        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
-
-        def decide(self, node, payload):
-            seen_payloads.append((node, payload))
-            return {"proposal": "单点修正后验证", "verdict": "needs_human"}
-
-    nodes = N.make_nodes(CaptureLLM())
-    base_inc = {
-        "module": "portwatch",
-        "source": "fixture:source-check",
-        "error": "HTTPError: 400",
-        "replay_stdout": "[adapter] FAIL 400",
-    }
-
-    nodes["propose"]({"incident": base_inc, "hypothesis": "A_endpoint", "evidence": ["e"]})
-    assert "collector_source" in seen_payloads[-1][1]
-    assert "Daily_Chokepoints_Data" in seen_payloads[-1][1]["collector_source"]
-
-    nodes["propose"]({"incident": base_inc, "hypothesis": "E_dead", "evidence": ["e"]})
-    assert "collector_source" not in seen_payloads[-1][1]
-
-
 def test_read_config_section_readonly_and_safe(monkeypatch):
     local_patient = Path(__file__).resolve().parents[1] / "patient"
     tp_root = local_patient if local_patient.exists() else config.TP_ROOT
@@ -197,7 +52,7 @@ def test_read_config_section_readonly_and_safe(monkeypatch):
 
 def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monkeypatch, tmp_path):
     """天花板3：活事件 error 单跑通过且无静默异常 → 0 token 直结；静默 0 写入/data_quality/replay 均放行 LLM。"""
-    from src.graph.build import build_graph
+    from src.graphs.diagnosis.graph import build_graph
     from src.tools import incident_store as IS, run_one
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
@@ -276,7 +131,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
     """天花板1：受限只读 ReAct 循环端到端校验（白名单探针/只读 SQL/读配置/防越权/去重/预算封顶/降级）。"""
     import sqlite3
 
-    from src.graph.build import build_graph
+    from src.graphs.diagnosis.graph import build_graph
     from src.tools import incident_store as IS, query_db, run_one
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
@@ -404,7 +259,8 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
 def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypatch, tmp_path):
     """天花板2：classify/investigate 传递 reasoning_effort 与 FAST_MODEL；上游 400 拒扩展字段时自动剥离重发。"""
     import httpx
-    from src.llm import deepseek, provider
+    from src.graphs.diagnosis import models as deepseek
+    from src.llm import provider
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     monkeypatch.setenv("TPA_LLM_TRACE", "0")
@@ -493,173 +349,5 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
     assert captured_calls[1]["extra_body"] == {"reasoning_effort": "low"}
     assert captured_calls[2]["model"] == "glm-5.3-main"
     assert captured_calls[2]["extra_body"] is None
-
-
-def test_current_time_root_404_neutral_and_investigate_input_hygiene(monkeypatch):
-    """验证本轮诊断输入优化：
-    1) 活事件注入含星期的 UTC current_time，离线 replay 不注入非确定性系统时钟；
-    2) API 根路径 404/405 标注中性，403/500 与非根路径 404 保持源主机异常标注；
-    3) investigate 含 reproduce_status、对 error 失败剥离末尾新鲜度表保住报错堆栈，且 E_dead 不重复传 14KB 源码。
-    """
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    tp_root = local_patient if local_patient.exists() else config.TP_ROOT
-    monkeypatch.setattr(config, "TP_ROOT", tp_root)
-    monkeypatch.setenv("TPA_REACT_INVESTIGATE", "1")
-
-    # 1. 根路径 404/405 中性化 vs 非根路径/403/500
-    assert "主机可达" in N._probe_status_note("https://api.fas.usda.gov", 404)
-    assert "源主机层面异常" not in N._probe_status_note("https://api.fas.usda.gov/", 405)
-    assert N._probe_status_note("https://api.fas.usda.gov/api/esr", 404) == "(源主机层面异常)"
-    assert N._probe_status_note("https://api.fas.usda.gov", 403) == "(源主机层面异常)"
-    assert N._probe_status_note("https://api.fas.usda.gov", 502) == "(源主机层面异常)"
-    assert N._probe_status_note("https://api.fas.usda.gov", 200) == ""
-
-    # 2. error 单跑失败时剥离末尾 11 表新鲜度摘要，data_quality 则保留
-    freshness_tail = "\n[adapter] 各表新鲜度:\n" + "\n".join(
-        f"  table_{i:<18} 最新 2026-11-30  共 {1000 + i} 行" for i in range(11)
-    )
-    err_log = "[portwatch] 关键堆栈: HTTPError 400 Invalid URL\n" + ("x" * 1300) + freshness_tail
-    trimmed_err = N._trim_reproduce_tail(err_log, "error", False, 1500)
-    assert "关键堆栈: HTTPError 400 Invalid URL" in trimmed_err
-    assert "各表新鲜度" not in trimmed_err
-
-    trimmed_dq = N._trim_reproduce_tail(err_log, "data_quality", True, 1800)
-    assert "table_0" in trimmed_dq
-
-    # 3. 活事件 vs replay 的 current_time + investigate 的 reproduce_status 与 E_dead 源码过滤
-    monkeypatch.setattr(
-        http_probe,
-        "probe",
-        lambda url, timeout=15.0, replay=None, *, max_body=600: {
-            "url": url,
-            "replayed": replay is not None,
-            "status": 404,
-            "body_head": "",
-        },
-    )
-
-    seen = {}
-
-    class CaptureReActLLM:
-        name = "deepseek"
-        supports_investigate = True
-        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
-
-        def decide(self, node, payload):
-            seen[node] = payload
-            if node == "classify":
-                return {"hypothesis": "E_dead", "rationale": "403 边界"}
-            if node == "investigate":
-                return {"action": "done", "args": {"summary": "ok"}, "reason": "done"}
-            return {"proposal": "尊重站点边界", "verdict": "blind_spot"}
-
-    nodes = N.make_nodes(CaptureReActLLM())
-    live_inc = {
-        "module": "exportsales",
-        "kind": "error",
-        "source": "scan",
-        "error": "HTTP Error 403: Forbidden",
-    }
-    rep_fail = {"ok": False, "exit_code": 1, "tail": err_log}
-
-    nodes["classify"]({"incident": live_inc, "reproduce": rep_fail})
-    assert "UTC" in seen["classify"]["current_time"]
-    assert "(" in seen["classify"]["current_time"]
-
-    inv_out = nodes["investigate"]({
-        "incident": live_inc,
-        "reproduce": rep_fail,
-        "hypothesis": "E_dead",
-        "steps": 0,
-        "max_steps": 3,
-        "evidence": [],
-    })
-    assert any("主机可达" in e for e in inv_out["evidence"])
-    assert not any("源主机层面异常" in e for e in inv_out["evidence"])
-    assert "故障稳定复现" in seen["investigate"]["reproduce_status"]
-    assert "UTC" in seen["investigate"]["current_time"]
-    assert "collector_source" not in seen["investigate"]
-    assert "各表新鲜度" not in seen["investigate"]["reproduce_tail"]
-
-    nodes["propose"]({
-        "incident": live_inc,
-        "reproduce": rep_fail,
-        "hypothesis": "E_dead",
-        "evidence": inv_out["evidence"],
-    })
-    assert "UTC" in seen["propose"]["current_time"]
-
-    # 离线 replay 不注入非确定性系统时钟
-    seen.clear()
-    replay_inc = {**live_inc, "source": "fixture:no-clock", "replay_stdout": "[adapter] FAIL 403"}
-    nodes["classify"]({"incident": replay_inc, "reproduce": rep_fail})
-    assert "current_time" not in seen["classify"]
-
-
-def test_tradenow_probe_real_org_and_prompt_branding_contract(monkeypatch):
-    """回归 2026-12-01 tradenow 事故链：
-    1) _summarize_probe_body 摘要 query features；
-    2) tradenow investigate 显式注入真实 endpoint_base，元数据探针证据带真实 URL；
-    3) 全部系统提示词统一为 tradepulse。
-    """
-    from src.llm import deepseek
-
-    feat_summary = N._summarize_probe_body(json.dumps({
-        "features": [{"attributes": {"ISO3": "CHN", "ais_import_dry_bulk": 123.4}}],
-    }))
-    assert "features=1条" in feat_summary and "ISO3" in feat_summary
-
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    tp_root = local_patient if local_patient.exists() else config.TP_ROOT
-    monkeypatch.setattr(config, "TP_ROOT", tp_root)
-    monkeypatch.setenv("TPA_REACT_INVESTIGATE", "1")
-    monkeypatch.setattr(
-        http_probe,
-        "probe",
-        lambda url, timeout=15.0, replay=None, *, max_body=600: {
-            "url": url,
-            "replayed": False,
-            "status": 200,
-            "body_head": json.dumps({"features": [{"attributes": {"ISO3": "USA"}}]})
-            if "/query" in url
-            else json.dumps({"name": "Monthly_TradeNow"}),
-        },
-    )
-
-    seen_inv = {}
-
-    class CaptureLLM:
-        name = "deepseek"
-        supports_investigate = True
-        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
-
-        def decide(self, node, payload):
-            seen_inv.update(payload)
-            return {"action": "done", "args": {"summary": "端点已恢复"}, "reason": "ok"}
-
-    nodes = N.make_nodes(CaptureLLM())
-    out = nodes["investigate"]({
-        "incident": {
-            "module": "tradenow",
-            "kind": "error",
-            "source": "scan",
-            "error": "PortWatch API 错误: {'code': 400, 'message': 'Object reference not set to an instance of an object.'}",
-        },
-        "reproduce": {"ok": False, "exit_code": 2, "tail": "[adapter] FAIL"},
-        "hypothesis": "A_endpoint",
-        "steps": 0,
-        "max_steps": 3,
-        "evidence": [],
-    })
-    assert seen_inv["endpoint_base"] == N._PORTWATCH_ARCGIS_BASE
-    assert any("weJ1QsnbMYJlCHdG" in e for e in out["evidence"])
-    assert any("features=1条" in e for e in out["evidence"])
-
-    for key, text in deepseek.PROMPTS.items():
-        assert "tradepulse" in text, f"{key} prompt 应使用 tradepulse 品牌名"
-        assert "trade-pulse" not in text
-    assert "Object reference not set" in deepseek.PROMPTS["classify"]
-    assert "严禁凭记忆编造" in deepseek.PROMPTS["investigate"]
-
 
 

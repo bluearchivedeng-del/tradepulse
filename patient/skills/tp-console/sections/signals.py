@@ -1,0 +1,178 @@
+"""§七~§八：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
+from datetime import date as _date, timedelta as _td
+import json
+
+from tp import charts, indicators
+import console_ui as ui
+from console_ui import _esc, _fig, _month_floor, _safe_url
+
+def _ukr_bonds_table(conn):
+    """生成乌克兰主权债（2029/2035）交易所日收盘与近 4 周涨跌 HTML 表格。"""
+    rows = []
+    for sid, label in (("UKRBOND_2029D", "2029"), ("UKRBOND_2035D", "2035")):
+        hist = conn.execute(
+            "SELECT date, price FROM bond_daily WHERE series_id=? AND price IS NOT NULL ORDER BY date",
+            (sid,)).fetchall()
+        if len(hist) < 2:
+            continue
+        d, price = hist[-1]
+        tgt = (_date.fromisoformat(d) - _td(days=28)).isoformat()
+        cands = [r for r in hist if r[0] <= tgt]
+        base = cands[-1][1] if cands else hist[0][1]
+        chg4w = (100.0 * (price - base) / base) if base else None
+        rows.append(f"<tr><td>乌债 {label}</td><td>{d}</td><td>{price:.1f}</td>"
+                    f"<td>{indicators.fmt_yoy(chg4w)}</td></tr>")
+    if not rows:
+        return ""
+    return "<table><tr><th>债券</th><th>最新收盘</th><th>价格(美分)</th><th>近4周</th></tr>" + "".join(rows) + "</table>"
+
+
+def _render_news_and_bonds(conn, c, cfg, today):
+    """§七、事件守望与乌主权债。"""
+    try:
+        nw_days = int((cfg.get("newswatch") or {}).get("days", 30))
+    except (TypeError, ValueError):
+        nw_days = 30
+    nw_since = (today - _td(days=nw_days)).isoformat()
+    nw_rows = c.execute(
+        "SELECT published, title, title_cn, publisher, link FROM news_event "
+        "WHERE published >= ? ORDER BY published DESC", (nw_since + "T00:00",)).fetchall()
+    out = ["<h2 id='s7'>七、事件守望与乌主权债</h2>"]
+    if nw_rows:
+        out.append("<table><tr><th>时间</th><th>事件(点击标题读原文)</th><th>来源</th></tr>")
+        for pub, title, title_cn, publisher, link in nw_rows:
+            t_show = (title_cn or "").split(" - ")[0] or (title or "").split(" - ")[0]
+            out.append(
+                f"<tr><td class='note'>{_esc((pub or '')[5:10])}</td>"
+                f"<td><a href='{_esc(_safe_url(link))}' target='_blank' rel='noopener noreferrer'>"
+                f"{_esc(t_show)}</a></td><td class='note'>{_esc(publisher)}</td></tr>")
+        out.append("</table>")
+    else:
+        out.append("<p>数据待积累:需要 config newswatch 配置并运行一次采集;窗口内无白名单事件时自动收起。</p>")
+
+    charts.generate(conn, charts_dir=ui.CHARTS)
+    bond_tbl = _ukr_bonds_table(conn)
+    out.append("<h3>乌主权债</h3>")
+    out.append(bond_tbl or "<p class='note'>乌债数据待采集(src-ukrbonds MI 日频腿)。</p>")
+    for slug, cap in (("ukr_bond_full", "全史 2024-09 上市起"), ("ukr_bond_6m", "近6月")):
+        if (ui.CHARTS / f"{slug}.svg").exists():
+            out.append(
+                f"<figure><img src='charts/{slug}.svg' loading='lazy' alt='乌主权债 2029/2035 价格·{cap}'>"
+                f"<figcaption>乌主权债 2029/2035 价格·{cap}</figcaption></figure>")
+    return out
+
+
+def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all):
+    """§八、生成时钟与数据源发布状态。"""
+    def _mx(sql):
+        try:
+            r = c.execute(sql).fetchone()
+            return str(r[0]) if r and r[0] else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _d9(s):
+        try:
+            return _date.fromisoformat((s or "")[:10])
+        except ValueError:
+            return None
+
+    def _lag(actual, ok, wait, wait_txt="待发布"):
+        a = _d9(actual)
+        if a is None:
+            return "⚠️ 无数据"
+        lag = (today - a).days
+        return "✅ 已更新" if lag <= ok else (f"⏳ {wait_txt}" if lag <= wait else "⚠️ 滞后(查采集)")
+
+    def _last_dow(dow):
+        d = today - _td(days=1)
+        return d - _td(days=(d.weekday() - dow) % 7)
+
+    def _weekly(actual, exp_dow, grace_txt):
+        a = _d9(actual)
+        if a is None:
+            return "⚠️ 无数据"
+        exp = _last_dow(exp_dow)
+        return "✅ 已更新" if a >= exp else (f"⏳ {grace_txt}" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
+
+    def _monthly(actual, back_ok):
+        try:
+            a = _date(int(actual[:4]), int(actual[5:7]), 1)
+        except (ValueError, TypeError):
+            return "⚠️ 无数据"
+        if a >= _month_floor(today, back_ok):
+            return "✅ 已更新"
+        return "⏳ 待发布" if a >= _month_floor(today, back_ok + 1) else "⚠️ 滞后(查采集)"
+
+    def _psd_stat(actual):
+        a = _d9(actual)
+        if a is None:
+            return "⚠️ 无数据"
+        if a >= _month_floor(today, 0):
+            return "✅ 已更新"
+        if 10 <= today.day <= 12:
+            return "⏳ WASDE 窗口(10-12 日),待发布"
+        if today.day >= 13:
+            return "⚠️ 滞后(查采集)"
+        return "✅ 已更新" if a >= _month_floor(today, 1) else "⚠️ 滞后(查采集)"
+
+    def _fgis_stat(actual):
+        a = _d9(actual)
+        if a is None:
+            return "⚠️ 无数据"
+        exp = _last_dow(0) - _td(days=4)
+        return "✅ 已更新" if a >= exp else ("⏳ 待周一覆盖更新" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
+
+    psd_max = snap_dates[-1] if snap_dates else None
+    cir_max = cir_all[0][1] if cir_all else None
+    nw_max = _mx("SELECT MAX(published) FROM news_event")
+    bd_max = _mx("SELECT MAX(date) FROM bond_daily WHERE series_id LIKE '%D'")
+    fr_max = _mx("SELECT MAX(date) FROM freight_daily")
+    kf_max = _mx("SELECT MAX(period) FROM korea_flash")
+    mt_max = _mx("SELECT MAX(month) FROM korea_motie")
+    kc_max = _mx("SELECT MAX(month) FROM korea_kcs_monthly")
+    tw_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='TW'")
+    twi_max = _mx("SELECT MAX(month) FROM tw_item")
+    vn_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
+    vnf_max = _mx("SELECT MAX(month) FROM vn_fast_monthly")
+    vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
+
+    src_rows = (
+        ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天", cp_max, _lag(cp_max, 11, 15), "§一"),
+        ("IMF PortWatch · 港口活动", "日度,滞后 8-10 天(港口层常再慢 1-2 天)", pt_max, _lag(pt_max, 13, 17), "§二"),
+        ("IMF PortWatch · 港口静态属性", "静态全量,空表或回填时刷新", None, "✅ 静态", "§二"),
+        ("IMF TradeNow · 国别物量", "月度:M 月数据约 M+1 月下旬发布", tn_max, _monthly(tn_max, 2), "§三"),
+        ("USDA FGIS · 出口检验周报", "周度:数据周四截止,周一覆盖更新,滞后约 4 天", fg_hi, _fgis_stat(fg_hi), "§五"),
+        ("USDA FAS · 出口销售周报(ESR)", "周度:周四 08:30 ET(北京 21:30)当日可得",
+         esr_hi, _weekly(esr_hi, 3, "待发布/待采集(周四)"), "§五"),
+        ("USDA PSD · 供需平衡(WASDE)", "月度:10-12 日发布;数值变更日追加快照", psd_max, _psd_stat(psd_max), "§六"),
+        ("USDA FAS · 官方报告 circular", "月刊族随 WASDE 日出品;糖报 5/11 月半年刊(稀疏属正常)",
+         cir_max, _lag(cir_max, 40, 46, "半年刊/月刊间隔"), "§六"),
+        ("Google News · 政策哨兵", "日度(受限网络需代理)", nw_max, _lag(nw_max, 1, 2), "§七"),
+        ("Markets Insider · 乌债日频收盘", "日度:交易日收盘(周末/美债假日跳空属正常;受限网络需代理)",
+         bd_max, _lag(bd_max, 1, 4, "周末/假日窗"), "§七"),
+        ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
+         fr_max, _lag(fr_max, 1, 4, "周末/假日窗"), "§一"),
+        ("韩国关税厅 · 旬报快报", "旬度:1-10/1-20/全月,段后 1-2 天(直连)", kf_max, _lag(kf_max, 12, 22), "§九"),
+        ("韩国 MOTIE · 月报结构", "月度:次月 1-2 日发布上月(直连)", mt_max, _monthly(mt_max, 1), "§九"),
+        ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§九"),
+        ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§九"),
+        ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§九"),
+        ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§九"),
+        ("越南 NSO · 越语站快报(M+6)", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§九"),
+        ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§九"),
+    )
+    return [
+        "<h2 id='s8'>八、生成时钟与数据源发布状态</h2>"
+        "<table><tr><th>数据源</th><th>发布节奏</th><th>数据至</th><th>状态</th><th>消费节区</th></tr>"
+        + "".join(
+            f"<tr><td>{n}</td><td class='note'>{r}</td><td class='note'>{(v or '—')[:10]}</td>"
+            f"<td>{st}</td><td class='note'>{sec}</td></tr>"
+            for n, r, v, st, sec in src_rows)
+        + "</table>"
+        "<p class='note'>状态口径:✅ 已更新=数据至落在发布节奏预期内;"
+        "⏳=落后但仍在节奏窗口内(等待发布/覆盖更新/正常稀疏,如每月 10-12 日 WASDE 窗口);"
+        "⚠️ 滞后=超出节奏窗口——采集失败或上游断流,按 tp-collect 排查。"
+        "发布节奏为 USDA/IMF 长年惯例而非官方实时日程,节假日挪期会使 ⏳ 偶现,连续 ⚠️ 才是故障。</p>",
+    ]
+

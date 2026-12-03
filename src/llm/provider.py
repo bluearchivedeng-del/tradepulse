@@ -299,8 +299,6 @@ def call_openai_json(
 
 
 def make_llm() -> LLMProvider:
-    if config.mode() == "deepseek":
-        from .deepseek import DeepSeekLLM
-        return DeepSeekLLM()
-    from .mock_llm import MockLLM
-    return MockLLM()
+    """兼容入口：返回当前默认断源诊断模型实例。"""
+    from ..graphs.diagnosis.models import make_diagnosis_llm
+    return make_diagnosis_llm()

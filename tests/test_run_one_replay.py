@@ -34,8 +34,8 @@ def test_snapshots_ordered_by_mtime_across_modules(tmp_path, monkeypatch):
 def test_custom_entry_dispatch_and_probe_routing(tmp_path, monkeypatch):
     """ukrbonds 等非 run 入口按 ENTRIES 调度，探针按 ENDPOINTS 路由。"""
     import subprocess
-    from src.graph import nodes as N
-    from src.llm.mock_llm import MockLLM
+    from src.graphs.diagnosis import nodes as N
+    from src.graphs.diagnosis.models import MockLLM
 
     assert run_one.ENTRIES["ukrbonds"] == ("run_mi",)
     monkeypatch.setattr(config, "SCRATCH", tmp_path)

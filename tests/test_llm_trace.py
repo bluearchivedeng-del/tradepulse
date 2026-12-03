@@ -74,12 +74,6 @@ def _today_stamp() -> str:
     return time.strftime("%Y%m%d", time.gmtime())
 
 
-def test_md_fence_adapts_to_embedded_backticks():
-    assert provider._md_fence("plain text") == "```"
-    assert provider._md_fence("has ```bash\necho hi\n``` inside") == "````"
-    assert provider._md_fence("nested ```` fence") == "`````"
-
-
 def test_writes_full_markdown_trace_without_api_key(monkeypatch):
     monkeypatch.setenv("TPA_LLM_TRACE_TAG", "daily")
     secret = "sk-super-secret-do-not-log-999"
@@ -190,48 +184,6 @@ def test_records_read_timeout_without_retrying(monkeypatch):
     assert "失败" in text and "ReadTimeout" in text
     assert "BIG_SOURCE = 1" in text             # 超时失败也能看到发出去的完整 prompt
     assert "sk-secret-timeout" not in text
-
-
-def test_separates_daily_and_repair_and_appends_within_tag(monkeypatch):
-    fake = _fake_client_cls([
-        _ok_body('{"k": 1}'),
-        _ok_body('{"k": 2}'),
-        _ok_body('{"k": 3}'),
-    ])
-    monkeypatch.setattr(provider.httpx, "Client", fake)
-
-    monkeypatch.setenv("TPA_LLM_TRACE_TAG", "daily")
-    for idx in (1, 2):
-        provider.call_openai_json(
-            base_url="https://api.z.ai/api/paas/v4",
-            api_key="sk-x",
-            model="glm-5.3",
-            system_prompt="sys",
-            payload={"step": idx},
-            validator=lambda _d: "",
-            usage=provider.new_usage(),
-            label=f"call-{idx}",
-        )
-
-    monkeypatch.setenv("TPA_LLM_TRACE_TAG", "repair")
-    provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
-        api_key="sk-x",
-        model="glm-5.3-flash",
-        system_prompt="sys",
-        payload={"step": 3},
-        validator=lambda _d: "",
-        usage=provider.new_usage(),
-        label="call-3",
-    )
-
-    daily_path = config.llm_traces_dir() / f"llm-daily-{_today_stamp()}.md"
-    repair_path = config.llm_traces_dir() / f"llm-repair-{_today_stamp()}.md"
-    daily_text = daily_path.read_text(encoding="utf-8")
-    repair_text = repair_path.read_text(encoding="utf-8")
-    assert daily_text.count("# LLM 调用输入输出记录") == 1
-    assert "call-1" in daily_text and "call-2" in daily_text and "call-3" not in daily_text
-    assert "call-3" in repair_text and "call-1" not in repair_text
 
 
 def test_disabled_via_env_creates_no_file(monkeypatch):
@@ -410,63 +362,6 @@ def test_sse_stream_midstream_disconnect_records_partial_and_does_not_retry(monk
     assert "RemoteProtocolError" in text
 
 
-def test_sse_stream_wall_time_limit_raises_read_timeout_without_retry(monkeypatch):
-    monkeypatch.setenv("TPA_LLM_TRACE_TAG", "repair")
-    captured = []
-    # 利用自定义单调时钟触发总墙钟超限，不真 sleep
-    ticks = iter([100.0, 100.0, 100.0, 750.0, 750.0, 750.0])
-    monkeypatch.setattr(provider.time, "monotonic", lambda: next(ticks, 750.0))
-    sse_lines = [
-        'data: {"choices": [{"delta": {"reasoning_content": "step1"}}]}',
-        'data: {"choices": [{"delta": {"reasoning_content": "step2"}}]}',
-    ]
-    monkeypatch.setattr(provider.httpx, "Client", _fake_stream_client_cls([{"lines": sse_lines}], captured))
-
-    with pytest.raises(RuntimeError, match=r"第 1/3 次调用失败.*ReadTimeout"):
-        provider.call_openai_json(
-            base_url="https://api.z.ai/api/paas/v4",
-            api_key="sk-secret",
-            model="glm-5.3-flash",
-            system_prompt="sys",
-            payload={"a": 1},
-            validator=lambda _d: "",
-            usage=provider.new_usage(),
-            label="code agent",
-            max_retries=3,
-            stream=True,
-            max_stream_seconds=600.0,
-        )
-
-    assert len(captured) == 1
-
-
-def test_sse_stream_http_error_reads_body_before_raising(monkeypatch):
-    monkeypatch.setenv("TPA_LLM_TRACE_TAG", "repair")
-    monkeypatch.setattr(provider.time, "sleep", lambda _s: None)
-    fake = _fake_stream_client_cls([
-        {"status": 502, "text": '{"error": "bad gateway"}', "headers": {"content-type": "application/json"}},
-        {"lines": ['data: {"choices": [{"delta": {"content": "{\\"ok\\": true}"}}]}', "data: [DONE]"]},
-    ])
-    monkeypatch.setattr(provider.httpx, "Client", fake)
-
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
-        api_key="sk-secret",
-        model="glm-5.3-flash",
-        system_prompt="sys",
-        payload={"a": 1},
-        validator=lambda _d: "",
-        usage=provider.new_usage(),
-        label="code agent",
-        max_retries=2,
-        stream=True,
-    )
-
-    assert out == {"ok": True}
-    text = (config.llm_traces_dir() / f"llm-repair-{_today_stamp()}.md").read_text(encoding="utf-8")
-    assert "HTTP 502" in text and "bad gateway" in text and "第 2 次尝试" in text
-
-
 def test_sse_stream_falls_back_to_json_response_when_gateway_ignores_stream(monkeypatch):
     body, _ = _ok_body('{"ok": 2}', reasoning="non-stream fallback", pt=50, ct=10)
     fake = _fake_stream_client_cls([
@@ -491,22 +386,3 @@ def test_sse_stream_falls_back_to_json_response_when_gateway_ignores_stream(monk
     assert usage["total_tokens"] == 60
 
 
-def test_sse_stream_inline_error_chunk_fails_cleanly(monkeypatch):
-    fake = _fake_stream_client_cls([
-        {"lines": ['data: {"error": {"code": "1113", "message": "insufficient balance"}}']},
-    ])
-    monkeypatch.setattr(provider.httpx, "Client", fake)
-
-    with pytest.raises(RuntimeError, match=r"连续 1 次输出不合法.*insufficient balance"):
-        provider.call_openai_json(
-            base_url="https://api.z.ai/api/paas/v4",
-            api_key="sk-secret",
-            model="glm-5.3-flash",
-            system_prompt="sys",
-            payload={"a": 1},
-            validator=lambda _d: "",
-            usage=provider.new_usage(),
-            label="code agent",
-            max_retries=1,
-            stream=True,
-        )

@@ -2,7 +2,7 @@
 
   check       环境自检（挂载/数据库/写权限/代理/模型）
   agent-day   日常诊断档：日志扫描 + 哨兵 → LangGraph 并行诊断 → 日报/ATTENTION
-  replay      判例回放评测（-p auto|mock|journal|deepseek）
+  replay      判例回放评测（-p mock|deepseek）
   incident    手工单事件入图诊断（-m 模块 -e 错误；--replay-fixture 离线重演）
 """
 import argparse
@@ -70,7 +70,7 @@ def cmd_check(_args):
 
 
 def cmd_incident(args):
-    from .graph.build import build_graph
+    from .graphs.diagnosis.graph import build_graph
     incident = {"module": args.module, "error": args.error, "kind": args.kind, "source": "manual"}
     if args.replay_fixture:
         fx_inc = runner.incident_from_fixture(args.replay_fixture, source_prefix="manual")
@@ -100,7 +100,7 @@ def main():
 
     s = sub.add_parser("replay", help="判例回放评测")
     s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")
-    s.add_argument("-p", "--provider", choices=["auto", "mock", "journal", "deepseek"], default="auto")
+    s.add_argument("-p", "--provider", choices=["mock", "deepseek"], default="mock")
     s.set_defaults(fn=cmd_replay)
 
     s = sub.add_parser("incident", help="手工单事件入图诊断")

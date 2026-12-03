@@ -144,6 +144,18 @@ CREATE TABLE IF NOT EXISTS tw_item_partner(
   month TEXT NOT NULL, flow TEXT NOT NULL, item TEXT NOT NULL,
   partner TEXT NOT NULL, value_usd REAL,
   PRIMARY KEY(month, flow, item, partner));
+
+CREATE TABLE IF NOT EXISTS cross_verify (
+    module     TEXT NOT NULL,
+    item_key   TEXT NOT NULL,
+    metric     TEXT NOT NULL,
+    db_value   TEXT,
+    verdict    TEXT NOT NULL,
+    evidence   TEXT,
+    dom        TEXT,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (module, item_key)
+);
 """
 
 

@@ -1,5 +1,5 @@
 """supervisor 跨事件关联规则(确定性,判例驱动)。"""
-from src.graph.supervisor import _correlate
+from src.graphs.diagnosis.graph import _correlate
 
 
 def _r(module, verdict, hypothesis="A_endpoint", error=""):

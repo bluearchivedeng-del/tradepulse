@@ -81,7 +81,7 @@ def run_verify(conn, *, tag, table, key_cols, todo, verify_fn,
             print(f"[{tag}] RSS 不可达,本轮中止(已验部分已落库,重跑续验)",
                   flush=True)
             return
-        time.sleep(sleep_s)
+        net.polite_sleep(sleep_s)
     n_ok = conn.execute(
         f"SELECT COUNT(*) FROM {table} WHERE verdict='verified'").fetchone()[0]
     print(f"[{tag}] 本轮完成;{table} 累计 {n_ok} {unit} verified", flush=True)

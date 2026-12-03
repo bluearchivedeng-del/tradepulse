@@ -7,11 +7,11 @@
 `tradepulse` 是面向贸易流观测系统（`patient/`：粮食·海运·东亚伙伴侧外贸快源）的 **AI 断源诊断 Agent**。仓库严格划分两层职责：
 
 - **`src/`（只读断源诊断 Agent）**：
-  - `src/graph/`：LangGraph 单事件六节点诊断图、Supervisor 并行编排、规则短路（`shortcuts.py`）与代码级红线护栏（`guardrails.py`）。
+  - `src/graphs/diagnosis/`：LangGraph 单事件六节点诊断图、Supervisor 并行编排、规则短路（`shortcuts.py`）与代码级红线护栏（`guardrails.py`）。
   - `src/tools/`：白名单诊断工具集（日志扫描、快照复现、只读 SQL、白名单 GET 探针、新鲜度哨兵、SQLite 诊断史）。
   - `src/llm/`：OpenAI 兼容模型调用层、结构化 JSON 校验、脱敏留档（`trace.py`）与规则引擎回退（`mock_llm.py`）。
   - `src/registry.py`：全部采集器的**单一事实源**（端点、代理、表更新节奏、对应技能路径）。
-  - `src/evals/`：离线判例回归夹具（`fixtures/`）与回放日志（`journals/`）。
+  - `src/evals/`：离线判例回归夹具（`fixtures/`）与回放评测入口。
   - `src/daily_ops.py` & `src/cli.py`：日常诊断编排与命令行入口（`check` / `agent-day` / `replay` / `incident`）。
 - **`patient/`（被观测与采集的目标系统）**：
   - `patient/skills/`：15 个公开数据源采集技能（`src-*`：原 8 个粮食/海运源 + 2026-12-01 迁自 ship-pulse 的 7 个现役东亚外贸快源 `src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，`src-koreahs` 与 `src-koreaten` 已于 2026-12-02 退役，迁移与变更记录见 `docs/EASTASIA_MIGRATION.md`）、`kernel/` 纯标准库公共内核、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器。
@@ -32,7 +32,7 @@
    - 任何日志或 LLM 调用留档不得绕过 `src/config.py` 中的密钥脱敏逻辑。
 3. **纵深安全防线不可削弱**：
    - 修改 `src/tools/run_one.py` 时，必须保留子进程最小白名单环境变量清洗，禁止泄露 Agent 密钥。
-   - 修改 `src/graph/guardrails.py`、`src/tools/query_db.py`、`src/tools/http_probe.py` 时，不得放宽红线拦截、只读 SQL 限制或白名单域名探针约束。
+   - 修改 `src/graphs/diagnosis/guardrails.py`、`src/tools/query_db.py`、`src/tools/http_probe.py` 时，不得放宽红线拦截、只读 SQL 限制或白名单域名探针约束。
    - 修改 `src/llm/provider.py` 时，必须保留 XML 分节防闭合标签注入转义。
    - 修改 `patient/skills/tp-console/` 时，必须保留对全部外部字段的 HTML 转义、`http/https` 外链校验以及禁止脚本执行的 CSP 头。
    - 禁止通过删除、弱化或跳过 `tests/test_security_hardening.py` 等安全回归测试来让 CI 通过。
@@ -52,7 +52,7 @@ make check       # 容器、挂载、数据库、权限与模型环境自检
 
 ```bash
 python3 -m pytest tests -q
-python3 -m src.cli replay && python3 -m src.cli replay -p mock
+python3 -m src.cli replay
 ```
 
 改动代码后，至少应运行受影响范围的单元测试与判例回放；涉及安全边界、护栏或提示词渲染的修改，必须完整通过 `tests/test_security_hardening.py`、`tests/test_guardrails.py` 与 `tests/test_prompt_render.py`。

@@ -1,6 +1,6 @@
 ---
 name: src-portwatch
-description: IMF PortWatch 采集技能（8 大海峡日度通行、中国 72 港日度吞吐与全球港口静态属性），写入 chokepoints_daily、ports_daily 与 ports_meta，供控制台 §一、§二、§四 消费。当对应数据停滞或 PortWatch ArcGIS 端点/分页行为变更时使用。
+description: IMF PortWatch 全系采集技能（海峡通行、中国港口日度与 TradeNow 国别月度物量），共享 services9.arcgis.com 分页与重试基础设施，供控制台 §一~§四 消费。
 ---
 
 # src-portwatch：IMF PortWatch（海峡 + 港口 + 静态属性）
@@ -31,3 +31,27 @@ python3 skills/tp-collect/scripts/run_one.py portwatch --backfill # 全史回填
 - **层级隔离**：海峡、港口与静态属性三层独立执行，单层异常不拖累其余层。
 - **查询键与探针约定**：查询与探测港口层必须使用 `config.json` 中的真实 `portid`（`portNNNN`），使用 `LOCODE` 会返回 HTTP 200 但恒为 0 行的假性退化结果。
 - **网关硬错处置**：间歇性 400/504/超时保留指数退避重试（跨越负载均衡异常节点）；但 `499 Token Required`（`GWM_0003`，上游维护锁）与 `429` 共享配额超限（`maximum allowed request units`）属于上游网关硬拒绝，须按服务端 `Retry-After` 最多重试 1 次即停止，不进行长退避硬等、不伪造 token，由次日 12 天重叠窗自动自愈。
+
+---
+
+# src-tradenow：IMF TradeNow 国别月度物量
+
+- **上游接口**：IMF PortWatch `Monthly_TradeNow` FeatureServer（与 `src-portwatch` 同属一个 ArcGIS 组织，通过 `import tp.portwatch` 复用其分页与分块基础设施）。
+- **目标表**：`wto_monthly`，写入 `TN_` 前缀的 34 条国别月度进出口干散货/集装箱吨位序列。
+- **更新节奏**：月度数据，自然滞后 3–4 周（M 月数据通常于 M+1 月下旬发布）；日常采集执行全量覆盖幂等写入。
+- **配置键**：`config.json` 中的 `tradenow`（`iso3` × 指标：`imp_dry`、`exp_dry`、`imp_box`、`exp_box`）。
+- **消费节区**：控制台 §三 国别月度物量（国家级贸易量判断基准）及 §四 异常聚焦注册。
+
+## 单跑与修复流程
+
+```bash
+python3 skills/tp-collect/scripts/run_one.py tradenow
+```
+
+排障步骤：单跑复现 → 阅读 `collector.py` 顶部 docstring → 修改 `collector.py` → 复跑确认写入与 `main.py status` 正常 → 必要时运行 `bash skills/tp-console/scripts/accept.sh`。
+
+## 业务约束与不变式
+
+- **全量覆盖幂等**：本源为全量覆盖写入（非增量），重跑安全；在无月度上新时日跑仅做幂等刷新。
+- **前缀边界**：`wto_monthly` 的新鲜度统计与消费以 `TN_` 前缀序列为准，不可混入非 `TN_` 前缀数据干扰最新月份判断。
+- **分位门槛**：新增国别或指标历史样本少于 30 期时，控制台 §三 按约定展示「样本积累中」，不强行输出分位。

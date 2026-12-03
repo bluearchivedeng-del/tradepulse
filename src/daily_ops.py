@@ -4,7 +4,7 @@ import os
 import time
 
 from . import config
-from .graph import nodes as N
+from .graphs.diagnosis import nodes as N
 from .registry import RETIRED
 from .tools import freshness as fw, incident_store, read_log
 
@@ -32,7 +32,7 @@ def filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict]
 
 
 def run_supervisor(incidents: list[dict]) -> tuple[str, list[dict]]:
-    from .graph.supervisor import build_supervisor
+    from .graphs.diagnosis.graph import build_supervisor
     sup = build_supervisor()
     final = asyncio.run(sup.ainvoke({"incidents": incidents}, config={"recursion_limit": 60}))
     return final.get("aggregate", ""), final.get("results", [])

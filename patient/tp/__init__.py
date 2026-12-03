@@ -1,6 +1,6 @@
 """tradepulse 运行时懒加载装载器（PEP 562）。
 
-将 skills/ 下各技能模块按装载名暴露为 tp.<name>。
+将 skills/ 下各技能模块按装载名暴露为 tp.<name>，对外模块名保持完全兼容。
 """
 import importlib.util
 import sys
@@ -17,24 +17,29 @@ _INTERNAL = {
     "indicators":  "tp-console/indicators.py",
     "charts":      "tp-console/charts.py",
     "krzh":        "tp-console/krzh.py",
+    "verify":      "tp-verify/verifier.py",
 }
 
 _COLLECTORS = {
+    # IMF PortWatch
     "portwatch":    "src-portwatch/collector.py",
-    "tradenow":     "src-tradenow/collector.py",
-    "usda":         "src-usda/collector.py",
-    "context":      "src-fgis/collector.py",
-    "exportsales":  "src-esr/collector.py",
+    "tradenow":     "src-portwatch/tradenow.py",
+    # USDA 粮食与对华装船
+    "usda":         "src-usda/psd.py",
+    "context":      "src-usda/fgis.py",
+    "exportsales":  "src-usda/esr.py",
+    # 独立宏观/风险哨兵
     "ukrbonds":     "src-ukrbonds/collector.py",
     "freight":      "src-freight/collector.py",
     "newswatch":    "src-newswatch/collector.py",
-    "koreacustoms": "src-koreacustoms/collector.py",
-    "koreamotie":   "src-koreamotie/collector.py",
-    "koreakcs":     "src-koreakcs/collector.py",
-    "taiwan":       "src-taiwan/collector.py",
-    "taiwanitem":   "src-taiwanitem/collector.py",
-    "vietnam":      "src-vietnam/collector.py",
-    "vnfast":       "src-vnfast/collector.py",
+    # 东亚外贸快源（按国别收拢为 3 个技能目录）
+    "koreacustoms": "src-korea/customs.py",
+    "koreamotie":   "src-korea/motie.py",
+    "koreakcs":     "src-korea/kcs.py",
+    "taiwan":       "src-taiwan/monthly.py",
+    "taiwanitem":   "src-taiwan/items.py",
+    "vietnam":      "src-vietnam/monthly.py",
+    "vnfast":       "src-vietnam/fast.py",
 }
 
 _SOURCES = {**_INTERNAL, **_COLLECTORS}

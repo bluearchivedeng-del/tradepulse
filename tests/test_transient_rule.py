@@ -6,8 +6,8 @@ replay 事件一律放行完整诊断——失败方向永远倒向"多诊断一
 """
 import pytest
 
-from src.graph import nodes as N
-from src.llm.mock_llm import MockLLM
+from src.graphs.diagnosis import nodes as N
+from src.graphs.diagnosis.models import MockLLM
 from src.tools import incident_store as IS
 
 # 错误文本取自 2026-11-24 daily.log 原文(判例素材,不编造)

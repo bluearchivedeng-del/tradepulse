@@ -40,25 +40,27 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="tradenow",
         endpoint="https://services9.arcgis.com",
+        skill="src-portwatch/tradenow.py",
         # 月度源重滞后(2026-11-08 裁决:wto_monthly 停在 2026-09 属常态,容忍 90 天)
         tables={"wto_monthly": 90},
     ),
     CollectorSpec(
         module="usda",
         endpoint="https://apps.fas.usda.gov",
+        skill="src-usda/psd.py",
         tables={"psd_vintage": 40},
     ),
     CollectorSpec(
         module="context",
         endpoint="https://fgisonline.ams.usda.gov",
-        skill="src-fgis/collector.py",
+        skill="src-usda/fgis.py",
         # 周四截止、次周一发布(滞后 ~4 天)+ 完整一周周期 + 美国节假日顺延(2026-11-30 判例:10 天会在周一上午发布前踩线 11 天)
         tables={"fgis_weekly": 14},
     ),
     CollectorSpec(
         module="exportsales",
         endpoint="https://api.fas.usda.gov",
-        skill="src-esr/collector.py",
+        skill="src-usda/esr.py",
         # esr_weekly 源侧停发容忍 3 期(21 天,2026-11-12 裁决)
         tables={"esr_weekly": 21},
     ),
@@ -86,25 +88,29 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     # 「月首→发布日」的天然滞后:次月初发布取 90、T+6 周取 120(阈值宁宽勿严)
     CollectorSpec(
         module="koreacustoms",
-        endpoint="https://www.customs.go.kr",   # 外部交叉验证另用 news.google.com(newswatch 已登记)
+        endpoint="https://www.customs.go.kr",
+        skill="src-korea/customs.py",   # 外部交叉验证另用 news.google.com(newswatch 已登记)
         # 旬报:每月 1-10/1-20/全月,段后 1-2 天;容忍跨两个旬期
         tables={"korea_flash": 20},
     ),
     CollectorSpec(
         module="koreamotie",
         endpoint="https://www.motir.go.kr",
+        skill="src-korea/motie.py",
         tables={"korea_motie": 90},           # 月度:次月 1-2 日发布
     ),
     CollectorSpec(
         module="koreakcs",
-        endpoint="https://tradedata.go.kr",    # 显式直连(ProxyHandler({}))
+        endpoint="https://tradedata.go.kr",
+        skill="src-korea/kcs.py",    # 显式直连(ProxyHandler({}))
         tables={"korea_kcs_monthly": 120, "korea_kcs_item": 120,
                 "korea_kcs_partner": 120},     # 月度:T+6 周;2-3 月回刷上年年度修订
         replay_timeout=900,                    # 增量实测 ≈4 分钟(3 腿×4 个月×分批+限速)
     ),
     CollectorSpec(
         module="taiwan",
-        endpoint="https://www.mof.gov.tw",    # 枢纽页;月表另走 service.mof.gov.tw(次级主机)
+        endpoint="https://www.mof.gov.tw",
+        skill="src-taiwan/monthly.py",    # 枢纽页;月表另走 service.mof.gov.tw(次级主机)
         need_proxy=True,
         tables={"partner_monthly": 90},        # 月度:7-8 日发布上月
         extra_hosts=("service.mof.gov.tw",),
@@ -112,6 +118,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="taiwanitem",
         endpoint="https://www.mof.gov.tw",
+        skill="src-taiwan/items.py",
         need_proxy=True,
         tables={"tw_item": 90, "tw_item_partner": 90},
         extra_hosts=("service.mof.gov.tw",),
@@ -119,12 +126,14 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="vietnam",
         endpoint="https://www.nso.gov.vn",
+        skill="src-vietnam/monthly.py",
         tables={"vn_item_monthly": 120},      # 月度:E04-E07 品目表较总量表滞后约 1 个月
         replay_timeout=600,                    # 增量实测 ≈3.5 分钟(2 年帖×7 张 .xls+限速)
     ),
     CollectorSpec(
         module="vnfast",
         endpoint="https://www.nso.gov.vn",
+        skill="src-vietnam/fast.py",
         tables={"vn_fast_monthly": 90},        # 月度:M+6 天快报
     ),
 )

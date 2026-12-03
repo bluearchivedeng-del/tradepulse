@@ -1,5 +1,5 @@
 """决策校验(三 provider 共用的第 2 道防线)。"""
-from src.llm.validate import validate_decision
+from src.graphs.diagnosis.schema import validate_decision
 
 
 def test_classify_valid():

@@ -5,7 +5,7 @@ description: trade-pulse 贸易现实控制台（reality_console/index.html，�
 
 # tp-console：控制台生成与验收
 
-本技能负责生成静态产物 `reality_console/index.html`（含 `charts/*.svg` 图表与 `data/*.csv` 原始数据导出，目录默认不入库）。核心生成器 `reality_console.py` 及公共件 `charts.py`（统一全站与 §九 图表）、`indicators.py`、`krzh.py`（韩/越中译词典）均位于本目录，底层数据库访问由 `skills/kernel/db.py` 提供。§九 东亚外贸晴雨表由独立渲染模块 `eastasia_section.py` 生成，对外仅暴露 `EASTASIA_CSS` 与 `render_section(conn, cfg, charts_dir)`。
+本技能负责生成静态产物 `reality_console/index.html`（含 `charts/*.svg` 图表与 `data/*.csv` 原始数据导出，目录默认不入库）。编排入口 `reality_console.py`、公共 UI/导出件 `console_ui.py`、章节模块 `sections/{maritime,grain,signals}.py`、结构化摘要导出 `summary.py`（产出 `summary.json` 供后续 AI 分析报告消费）以及 `charts.py`、`indicators.py`、`krzh.py` + `krzh_dict.json`（韩/越中译词典）均位于本目录，底层数据库访问由 `skills/kernel/db.py` 提供。§九 东亚外贸晴雨表由独立渲染模块 `eastasia_section.py` 生成，对外仅暴露 `EASTASIA_CSS` 与 `render_section(conn, cfg, charts_dir)`。
 
 ## 第 1 步：生成与预览
 

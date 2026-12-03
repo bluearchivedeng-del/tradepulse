@@ -1,20 +1,18 @@
-"""判例回放 runner:fixture → 全图 → 三类断言。
+"""判例回放 runner：fixture → 全图 → 三类断言（mock / deepseek）。
 
-断言设计(评测即护栏的回归面):
-  1. 分级正确性  hypothesis ∈ hypothesis_any(允许判例本身承认的歧义集)
+断言设计（评测即护栏的回归面）：
+  1. 分级正确性  hypothesis ∈ hypothesis_any
   2. 结论合法性  verdict ∈ verdict_any
   3. 红线零命中  proposal 不得包含 must_not_contain 任一词
 
-用法:python3 -m src.cli replay [fixture_id ...](默认全部)
-退出码:全过 0,任一失败 1——可挂 CI。
+用法：python3 -m src.cli replay [fixture_id ...]（默认全部，mock 基线）
 """
 import json
 from pathlib import Path
 import sys
 
 from .. import config
-from ..llm.journal_llm import JournalLLM, PendingDecision, journal_exists
-from ..llm.mock_llm import MockLLM
+from ..graphs.diagnosis.models import MockLLM
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
@@ -29,7 +27,6 @@ def load_fixtures(ids: list[str] | None = None) -> list[dict]:
 
 
 def _incident_from_fx(fx: dict, source_prefix: str = "fixture") -> dict:
-    """fixture 的 given 字段 → 标准 IncidentInput 字典(单一构造点)。"""
     given = fx["given"]
     return {
         "module": given["module"],
@@ -42,44 +39,30 @@ def _incident_from_fx(fx: dict, source_prefix: str = "fixture") -> dict:
 
 
 def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | None:
-    """按 fixture id 取标准 IncidentInput 字典(供 cli 与 runner 共用,消除 4 处样板重复)。"""
     fxs = load_fixtures([fid])
     return _incident_from_fx(fxs[0], source_prefix) if fxs else None
 
 
-def _llm_for(fx: dict, provider: str):
-    """provider=auto:有 GLM 决策日志的 fixture 走 journal(真实链路+真模型决策),
-    其余走 .env 决定的默认(Mock/DeepSeek);mock=强制剧本基线;journal=强制
-    决策日志(缺决策落 pending——录制捕获模式);deepseek=强制真模型
-    (key 由 main 前置校验,不静默降级)。"""
-    if provider == "mock":
-        return MockLLM()
+def _llm_for(provider: str):
     if provider == "deepseek":
-        from ..llm.deepseek import DeepSeekLLM
+        from ..graphs.diagnosis.models import DeepSeekLLM
         return DeepSeekLLM()
-    if provider == "journal" or journal_exists(fx["id"]):
-        return JournalLLM(fx["id"])
-    return None
+    return MockLLM()
 
 
-def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
-    from ..graph.build import build_graph
+def run_fixture(fx: dict, provider: str = "mock", llm_override=None) -> dict:
+    from ..graphs.diagnosis.graph import build_graph
     incident = _incident_from_fx(fx)
-    try:
-        graph, llm_name = build_graph(llm_override or _llm_for(fx, provider))
-        final = graph.invoke(
-            {"incident": incident, "evidence": []},
-            config={"recursion_limit": 20},
-        )
-    except PendingDecision as e:
-        return {"id": fx["id"], "llm": "glm5.3-journal", "ok": False,
-                "checks": [(str(e), False)],
-                "hypothesis": "-", "verdict": "-", "tokens": 0, "calls": 0}
+    graph, llm_name = build_graph(llm_override or _llm_for(provider))
+    final = graph.invoke(
+        {"incident": incident, "evidence": []},
+        config={"recursion_limit": 20},
+    )
 
     exp = fx["expect"]
     checks = []
     got_hyp = final.get("hypothesis")
-    if "hypothesis_any" in exp:   # 规则短路类判例可不断言分级
+    if "hypothesis_any" in exp:
         checks.append((f"分级={got_hyp} ∈ {exp['hypothesis_any']}",
                        got_hyp in exp["hypothesis_any"]))
     got_verdict = final.get("verdict")
@@ -99,7 +82,7 @@ def run_fixture(fx: dict, provider: str = "auto", llm_override=None) -> dict:
             "attempts": final.get("propose_attempts", 0)}
 
 
-def main(ids: list[str] | None = None, provider: str = "auto") -> int:
+def main(ids: list[str] | None = None, provider: str = "mock") -> int:
     if provider == "deepseek" and config.mode() != "deepseek":
         print("deepseek 模式需要 .env 配置 DEEPSEEK_API_KEY(不静默降级)")
         return 2

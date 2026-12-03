@@ -1,5 +1,5 @@
 """红线 veto:命中/未命中/否定式陷阱(§3b 判例)+ 大小写不敏感与缩写词边界保护。"""
-from src.graph.guardrails import veto
+from src.graphs.diagnosis.rules import veto
 
 
 def test_hit_eastmoney():

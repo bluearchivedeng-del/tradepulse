@@ -15,7 +15,8 @@ from . import db, net
 
 RSS_URL = ("https://news.google.com/rss/search?"
            "q={q}&hl=en&gl=US&ceid=US:en")
-_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) trade-pulse/0.1"}
+_HEADERS = dict(net.BROWSER_HEADERS)
+_TR_MAX_CONSEC_FAILS = 2
 
 # 标题翻译端点（主：Google clients5，备：MyMemory；失败保留英文原文）
 TR_PRIMARY = ("https://clients5.google.com/translate_a/t?client=dict-chrome-ex"
@@ -103,6 +104,8 @@ def run(conn, cfg):
     results = {}
     queries = nw.get("queries", [])
     errs = []
+    tr_consec_fails = 0
+    tr_tripped = False
     for e in queries:
         try:
             items = _fetch_items(e["q"])
@@ -131,11 +134,19 @@ def run(conn, cfg):
             eid = hashlib.sha1(it["link"].encode()).hexdigest()[:20]
             if eid in _done_cn:
                 cn = _done_cn[eid]
+            elif tr_tripped:
+                cn = None
             else:
                 cn = _translate(it["title"])
                 if cn is not None:
                     _done_cn[eid] = cn
-                time.sleep(0.8)
+                    tr_consec_fails = 0
+                else:
+                    tr_consec_fails += 1
+                    if tr_consec_fails >= _TR_MAX_CONSEC_FAILS:
+                        tr_tripped = True
+                        print("[newswatch] 翻译接口连续失败,本轮熔断跳过翻译(保留英文原文)")
+                net.polite_sleep(1.0)
             rows.append((eid, it["published"], it["title"], cn, it["publisher"],
                          it["domain"], it["link"], e["id"], e.get("label", e["id"]),
                          _date.today().isoformat()))
@@ -149,7 +160,7 @@ def run(conn, cfg):
         skipped = skip_old + skip_kw + skip_wl
         print(f"[newswatch] {e['label']} 命中 {len(rows)} 条"
               f"(滤除 {skipped}/{len(items)}: 过期 {skip_old} / 词 {skip_kw} / 域 {skip_wl})")
-        time.sleep(1.5)
+        net.polite_sleep(1.8)
     # 清理:哨兵只留滚动窗口,不是长期档案(归档职责不在本表)
     conn.execute("DELETE FROM news_event WHERE published < ?", (keep_since,))
     conn.commit()

@@ -25,7 +25,13 @@ def run_mi(conn, cfg):
         url = MI_URL.format(valor=valor, to=to)
         try:
             # 短超时且首错即停，受限网络下交由代理补跑
-            bars = json.loads(net.fetch(url, binary=True, timeout=15, retries=1))
+            bars = json.loads(net.fetch(
+                url,
+                headers={
+                    "Referer": "https://markets.businessinsider.com/bonds",
+                    "Accept": "application/json, text/plain, */*",
+                },
+                binary=True, timeout=15, retries=1))
         except Exception as exc:  # noqa: BLE001
             print(f"[ukrbonds-mi] {suffix} 拉取失败(受限网络需代理): "
                   f"{type(exc).__name__}: {exc}")
@@ -35,7 +41,7 @@ def run_mi(conn, cfg):
             if close is not None:
                 rows.append((f"UKRBOND_{suffix}D", bar["Date"][:10],
                              float(close), None))
-        time.sleep(0.5)
+        net.polite_sleep(1.0)
     n = db.upsert_many(conn, "bond_daily",
                        ["series_id", "date", "price", "ytm"], rows)
     conn.commit()

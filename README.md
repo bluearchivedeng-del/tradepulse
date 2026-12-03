@@ -6,7 +6,7 @@
 
 - **贸易现实观测与采集（`patient/`）**：零第三方依赖（纯 Python 标准库），并行采集 15 个公开数据源（IMF PortWatch 海峡/港口/月度物量、USDA PSD/WASDE 供需与版本快照、FGIS 出口检验、FAS ESR 周度签约、航贸运价指数、乌克兰主权债、出口政策新闻哨兵，以及韩国关税厅/MOTIE/KCS、台湾 MOF、越南 NSO 的东亚外贸快源），写入 SQLite 并自动生成静态 HTML 观测控制台（`patient/reality_console/index.html`）。
 - **双通道故障感知**：结合采集日志错误扫描（`daily.log`）与表级新鲜度哨兵（覆盖更新节奏与采集链存活检查），同时捕获显性报错与无声数据停滞。
-- **LangGraph 多 Agent 根因诊断（`src/graph/`）**：Supervisor 并行分发单事件六节点诊断图（快照复现 → 阶梯分级 → 受限只读 ReAct 取证 → 红线护栏校验方案），并在汇聚阶段执行跨事件关联，输出 `daily-YYYYMMDD.md`、`ATTENTION-YYYYMMDD.md` 与单事件源码级定位报告。
+- **LangGraph 多 Agent 根因诊断（`src/graphs/diagnosis/`）**：Supervisor 并行分发单事件六节点诊断图（快照复现 → 阶梯分级 → 受限只读 ReAct 取证 → 红线护栏校验方案），并在汇聚阶段执行跨事件关联，输出 `daily-YYYYMMDD.md`、`ATTENTION-YYYYMMDD.md` 与单事件源码级定位报告。
 
 ## 架构概览
 
@@ -33,10 +33,10 @@ Supervisor 多 Agent 并行诊断 (LangGraph Send Fan-out)
 ```text
 .
 ├── src/
-│   ├── graph/          # LangGraph 单事件六节点图、Supervisor 并行编排、规则短路与红线护栏
+│   ├── graphs/diagnosis/ # 断源诊断图（schema / prompts / rules / nodes / models / graph）
 │   ├── tools/          # 只读诊断工具集（日志扫描、快照复现、只读 SQL、GET 探针、哨兵、诊断史）
-│   ├── llm/            # OpenAI 兼容调用引擎（SSE 流式）、校验器、规则引擎与脱敏留档
-│   ├── evals/          # 离线判例夹具（fixtures/）与回放日志（journals/）
+│   ├── llm/              # 纯公共 LLM 底座（provider.py 流式调用 + trace.py 脱敏留档）
+│   ├── evals/          # 离线判例夹具（fixtures/）与回放评测
 │   ├── registry.py     # 采集器元数据单一事实源（端点、代理、表节奏、技能路径）
 │   ├── daily_ops.py    # 日常扫描、哨兵、诊断汇总与 ATTENTION 编排
 │   └── cli.py          # 命令行入口（check / agent-day / replay / incident）
@@ -73,7 +73,7 @@ make check          # 环境自检（挂载、数据库、权限、代理、模�
 make restore-db     # 从 Release「snapshots」拉取最新数据库快照
 make daily          # 执行每日增量采集、生成 HTML 控制台与本地库备份
 make agent-day      # 执行故障扫描、哨兵巡检、LangGraph 并行诊断与日报汇总
-make test           # 全量验证（单元测试 + auto/mock 双模式判例回放）
+make test           # 全量验证（单元测试 + 离线判例回放）
 ```
 
 控制台生成于 `patient/reality_console/index.html`，预览时请**仅伺服产物子目录**（切勿伺服项目根目录）：
