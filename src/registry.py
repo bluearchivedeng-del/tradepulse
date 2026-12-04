@@ -89,7 +89,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="koreacustoms",
         endpoint="https://www.customs.go.kr",
-        skill="src-korea/customs.py",   # 外部交叉验证另用 news.google.com(newswatch 已登记)
+        skill="src-korea/customs.py",
         # 旬报:每月 1-10/1-20/全月,段后 1-2 天;容忍跨两个旬期
         tables={"korea_flash": 20},
     ),

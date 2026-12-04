@@ -159,6 +159,19 @@ def _eok(s):
     return float(s.replace(",", "")) * 100.0
 
 
+# 年累计语境词:12 月公报必带「연간/누계 …억 달러 흑자」句,若被月度正则先命中
+# 会把全年值当成当月值入库(判例:2019/2020 年 12 月 balance 误存年累计)。
+_ANNUAL_MARK = re.compile(r"연간|누계|누적|전년도")
+
+
+def _monthly_search(pattern, text):
+    """月度字段安全匹配:跳过命中窗内含年累计语境词的匹配,取下一个纯月度匹配。"""
+    for m in re.finditer(pattern, text):
+        if not _ANNUAL_MARK.search(text[max(0, m.start() - 24):m.end()]):
+            return m
+    return None
+
+
 def _parse_body(text):
     """去标签正文 → 数值 dict 或 None（四代句式按序尝试 + 衍生三列）。"""
     text = _norm(text)
@@ -190,13 +203,13 @@ def _parse_body(text):
         else:
             return None
     balance = dayavg = semis = None
-    if mb := re.search(r"무역수지\s*(?:는)?\s*([\d\,\.]+)\s*억\s*달러\s*(흑자|적자)", text):
+    if mb := _monthly_search(r"무역수지\s*(?:는)?\s*([\d\,\.]+)\s*억\s*달러\s*(흑자|적자)", text):
         balance = _eok(mb.group(1)) * (-1.0 if mb.group(2) == "적자" else 1.0)
     if md := re.search(r"일\s*평\s*균\s*수\s*출\s*액[^%;]{0,240}?([\d\.]+)\s*%\s*"
                        r"(?:\([^)]{0,40}\)\s*)?(증가|감소)", text):
         dayavg = sgn[md.group(2)] * float(md.group(1))
-    if ms := (re.search(r"반도체\s*\(?수출\s*\)?\s*\(?([\d\,\.]+)\s*억\s*달러", text)
-              or re.search(r"반도체\s*\(([\d\,\.]+)\s*억\s*달러", text)):
+    if ms := (_monthly_search(r"반도체\s*\(?수출\s*\)?\s*\(?([\d\,\.]+)\s*억\s*달러", text)
+              or _monthly_search(r"반도체\s*\(([\d\,\.]+)\s*억\s*달러", text)):
         semis = _eok(ms.group(1))
     return {
         "exp_usd": exp_usd, "exp_yoy": exp_yoy,

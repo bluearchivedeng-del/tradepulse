@@ -17,4 +17,4 @@
 | `kernel` | `db` / `biffread` / `net` / `parse` / `news_verify` | SQLite 数据层（24 张现役表）、纯标准库 HTTP/ODS/BIFF8 解析与 RSS 核验内核 |
 | `tp-console` | `reality_console` / `console_ui` / `sections/*`（含 `eastasia`）/ `summary` / `charts` / `indicators` / `krzh` + `krzh_dict.json` | 贸易现实控制台（九节）静态页面、SVG 图表、CSV 与 `summary.json` 结构化摘要导出 |
 | `tp-collect` | `SKILL.md` / `collectors.md` / `scripts/run_one.py` | 断源排障流程、采集器速查表与单源复现脚本 |
-| `tp-verify` | `SKILL.md` / `verifier.py` | 控制台后跨模块随机抽样外部交叉验证（Google News RSS → `cross_verify` + `verify_report.json`） |
+| `tp-verify` | `SKILL.md` / `verifier.py` | 采集后数据复核（确定性守门 + LLM 界内修正 → `cross_verify` + `verify_report.json`，verifier 容器运行） |

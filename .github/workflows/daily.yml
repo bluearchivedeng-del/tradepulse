@@ -80,6 +80,9 @@ jobs:
       - name: 故障扫描、哨兵巡检与 LangGraph 诊断
         run: make agent-day
 
+      - name: 数据复核(守门+LLM 修正)与控制台重生成
+        run: make verify
+
       - name: 暂存控制台
         if: always()
         env:

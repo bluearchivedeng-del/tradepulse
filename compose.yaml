@@ -48,3 +48,27 @@ services:
       FAS_API_KEY: "${FAS_API_KEY:-}"
       TPA_DAILY_PROXY: "${TPA_DAILY_PROXY:-${TPA_PROXY:-}}"
     command: bash tools/daily.sh
+
+  # 数据复核腿:采集后运行,唯一持有模型密钥的 patient 侧容器
+  # (确定性守门必跑;LLM 复核需 key,界内自动修+留痕;修正后重生成控制台)
+  verifier:
+    image: tradepulse:latest
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    working_dir: /srv/trade-pulse
+    volumes:
+      - ./patient:/srv/trade-pulse:ro
+      - ./patient/data:/srv/trade-pulse/data
+      - ./patient/reality_console:/srv/trade-pulse/reality_console
+    environment:
+      HOME: /tmp
+      TZ: UTC
+      TPA_LLM_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      TPA_LLM_BASE_URL: "${TPA_BASE_URL:-}"
+      TPA_LLM_MODEL: "${TPA_MODEL:-}"
+    command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py"

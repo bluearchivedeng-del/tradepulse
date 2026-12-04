@@ -45,18 +45,18 @@ def _parse_month(text):
 
 
 def _parse_article(html):
-    """→ (month, [('item', name, value_usd_m, yoy), ...]) 或 (None, None)。"""
+    """→ (month, [('item', name, value_usd_m, yoy), ...], 解析输入文本) 或 (None, None, None)。"""
     text = _text(html)
     month = _parse_month(text)
     if not month:
-        return None, None
+        return None, None, None
     # 确认是月度进出口正稿(非一般新闻稿)
     if not re.search(r"수출은\s*전년\s*동월\s*대비\s*[\d\.]+\s*%\s*(?:증가|감소)한", text):
-        return None, None
+        return None, None, None
     i0 = text.find("증감률 (%) 】 반도체")
     seg = text[i0:i0 + 700] if i0 >= 0 else ""
     if not seg:
-        return month, []
+        return month, [], text
     vocab = sorted(_ITEMS, key=len, reverse=True)
     token_re = re.compile(
         "(" + "|".join(vocab) + r")"
@@ -72,8 +72,8 @@ def _parse_article(html):
                         _sgn(m.group(4).replace(",", ""), m.group(3) == "△")))
     if len(got) < 14:
         print(f"[koreamotie] {month} 품목表配对不足({len(got)} 项),跳过商品表")
-        return month, []
-    return month, got
+        return month, [], text
+    return month, got, text
 
 
 def _list_ids(page):
@@ -109,7 +109,7 @@ def run(conn, cfg, backfill=False):
                 print(f"[koreamotie] 文章 {aid} 拉取失败: {str(e)[:60]}")
                 continue
             net.polite_sleep(_SLEEP)
-            month, rows = _parse_article(html)
+            month, rows, atext = _parse_article(html)
             if not month:
                 results["skipped"] += 1
                 continue
@@ -123,6 +123,11 @@ def run(conn, cfg, backfill=False):
             n = db.upsert_many(conn, "korea_motie",
                                ["month", "kind", "name", "value_usd", "yoy"],
                                [(month, k, nm, v, y) for k, nm, v, y in rows])
+            # 公告原文留档:tp-verify 复核与回放依据(与解析输入同源文本)
+            db.upsert_many(conn, "text_archive",
+                           ["source", "item_key", "content", "url", "fetched_at"],
+                           [("motie", month, atext[:20000], f"{BOARD}/{aid}/view",
+                             time.strftime("%Y-%m-%d %H:%M"))])
             conn.commit()
             known.add(month)
             results["months"] += 1

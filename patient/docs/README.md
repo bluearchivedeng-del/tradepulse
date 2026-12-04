@@ -133,7 +133,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 - **功能**：以伙伴侧官方快源观察中国外贸——韩国关税厅旬报（当月内最快，滞后 1–2 天）、韩国 MOTIE 月报与 KCS 关税统计门户的 HS/品目/国别分解、台湾 MOF 与越南 NSO 的月度进出口；三国规格同构：总量表与暂/确月度图 → 环比增量矩阵（谁在推动/拖累，行门槛 |Δ|≥3 亿$）→ 本月贡献第一 → 品类自同比榜。
 - **定位**：中国海关月度快讯次月 7 日才发布，韩（旬报 T+1~2 天）、越（月末当天 + 快报 M+6 天）、台（每月 7–8 号）构成当月先行代理，并覆盖「韩→中→美 + 台→中」芯片转口链的伙伴侧读数。只陈述事实与分位，不做外推。
 - **数据源与落表**：
-  - 韩国：关税厅旬报（`src-koreacustoms` → `korea_flash`、`korea_verify`，外部媒体交叉验证）；MOTIE 月报（`src-koreamotie` → `korea_motie`）；KCS 门户快月腿（`src-koreakcs` → `korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`，T+6 周）。
+  - 韩国：关税厅旬报（`src-koreacustoms` → `korea_flash`；`korea_verify` 徽章由 tp-verify 复核腿写入）；MOTIE 月报（`src-koreamotie` → `korea_motie`）；KCS 门户快月腿（`src-koreakcs` → `korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`，T+6 周）。
   - 台湾：MOF 月度总量与品目级（`src-taiwan` / `src-taiwanitem` → `partner_monthly`、`tw_item`、`tw_item_partner`、`tw_verify`）。
   - 越南：NSO 月度表与快报（`src-vietnam` / `src-vnfast` → `partner_monthly`、`vn_item_monthly`、`vn_fast_monthly`，快报以 `extra.basis='fast'` 补位、终值到达即覆盖）。
 - **读法与内建约束**：
@@ -141,6 +141,24 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
   - 暂/确并存仅展确报；台湾最新月恒为初步值；越南快报补位行口径列标「初」。
   - KCS 采集自带的三个对数锚（年值、半导体行、HS 覆盖比）见采集日志。
 - **维护**：`config.json` 中 `koreacustoms`、`koreamotie`、`koreakcs`、`taiwan`、`vietnam`；东亚快源均免 API Key，密钥与代理约定见仓库根 `.env.example`。
+
+### 附：语义提取源清单与数据复核链路（2026-12-04 起）
+
+全库只有 **3 条腿**从公告**自由文本**按语义提取数值；其余源均为结构化取数（台湾 MOF ODS / 越南 NSO XLS 按表格位置读数，portwatch/freight/usda/koreakcs 等走 JSON API / CSV，正则仅用于找链接、认月份标签等导航）：
+
+| 语义源 | 原文形态 | 提取机制 | 落表 |
+|---|---|---|---|
+| 韩关税厅旬/月报（`src-koreacustoms`） | 韩语公告正文 | 四代句式正则：值+同比一句式 / 值句与同比句分离式 / 百分比前置式；符号取 증가/감소 词 | `korea_flash` 全部数值列 |
+| 韩 MOTIE 月报（`src-koreamotie`） | 韩语稿件内嵌表区 | 锚点 `증감률 (%) 】 반도체` + 700 字窗口 + 品目名 ↔ `N (△X%)` 顺序配对 | `korea_motie`（kind='item'） |
+| 越 NSO 月报帖（`src-vnfast`） | 越语散文正文 | 按句号分句 + 关键词归位：`đạt N tỷ` 按句内关键词归到当月出/进、对美/对华累计 | `vn_fast_monthly`、`partner_monthly` VN 补位月 |
+
+语义数据的处理链路——「**正则先行、留档保底、不变式定量、LLM 定性、界内才动数**」：
+
+1. **采集时**（采集器，零密钥）：任一代句式不匹配即整篇跳过不写库（宁缺毋错）；解析输入的原文同步留档（`korea_flash.content` 列 / `text_archive` 表），后续复核可回放；`_monthly_search` 年累计语境防护——命中窗内含 `연간/누계/누적/전년도` 的匹配跳过（判例：2018-2021 年 12 月 balance 曾把全年顺差存成当月顺差）。
+2. **采集后**（`tp-verify`，verifier 容器，位于采集与快照发布之间）：
+   - **确定性守门**（无网络、无 key、必跑）：表内不变式 `balance ≈ exp−imp`（±150M 舍入带）、同月 `P1≤P2≤M` 单调、M 段 prelim↔final 漂移；跨表对账 TW ↔ `tw_item` Total（±1%）、`vn_fast` ↔ E01 终值（±3%）、flash(M,final) ↔ 성질별 L3 覆盖率中位带（±2pp）、semis ↔ 44300（±5%）、BDI 日环比 |Δ|>15% 跳变标记；
+   - **LLM 复核**（仅上述 3 条语义腿）：原文 + 库内值渲染为 markdown → OpenAI 兼容接口 → 逐字段 `agree / corrected / unclear`，corrected 必附原文引文；
+   - **界内修正**：仅当修正值等于某不变式推导值、或数字可在留档原文中定位时才自动落库，否则记 `needs_review` 等人工；全程留痕 `cross_verify`（「原值 → 修正值 ← 引文」）并镜像 `korea_verify` / `tw_verify` 驱动控制台徽章（✓ 通过 / ✓* 已修正 / · 无值 / ✗ 待审）；无 `TPA_LLM_API_KEY` 时降级为纯守门，不阻塞采集产出。
 
 ---
 

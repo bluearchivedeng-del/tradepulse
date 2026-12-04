@@ -76,7 +76,7 @@ def _posts(known_months=None):
 
 
 def _parse(html):
-    """帖正文 → {exp, imp, cum_us, cum_cn}(十亿$，缺字段为 None)。"""
+    """帖正文 → ({exp, imp, cum_us, cum_cn}(十亿$，缺字段为 None), 解析输入文本)。"""
     text = re.sub(r"<script.*?</script>|<style.*?</style>", "", html, flags=re.S)
     text = " ".join(re.sub(r"<[^>]+>", " ", text).split())
     d = {}
@@ -95,8 +95,8 @@ def _parse(html):
                 d["exp"] = val
             if "nhập khẩu hàng hóa" in low and "imp" not in d:
                 d["imp"] = val
-    return {"exp": d.get("exp"), "imp": d.get("imp"),
-            "cum_us": d.get("us"), "cum_cn": d.get("cn")}
+    return ({"exp": d.get("exp"), "imp": d.get("imp"),
+             "cum_us": d.get("us"), "cum_cn": d.get("cn")}, text)
 
 
 def run(conn, cfg, backfill=False):
@@ -118,7 +118,7 @@ def run(conn, cfg, backfill=False):
     now = time.strftime("%Y-%m-%d %H:%M")
     for month, url in target_posts:
         try:
-            d = _parse(_get(url))
+            d, atext = _parse(_get(url))
         except Exception as e:  # noqa: BLE001 单帖失败不拖垮整轮
             print(f"[vnfast] {month} 抓取/解析失败,跳过: {e}")
             continue
@@ -132,6 +132,11 @@ def run(conn, cfg, backfill=False):
             ["month", "exp_b", "imp_b", "cum_exp_us_b", "cum_imp_cn_b",
              "url", "fetched_at"],
             [(month, d["exp"], d["imp"], d["cum_us"], d["cum_cn"], url, now)])
+        # 帖正文留档:tp-verify 复核与回放依据(与解析输入同源文本)
+        db.upsert_many(
+            conn, "text_archive",
+            ["source", "item_key", "content", "url", "fetched_at"],
+            [("vnfast", month, atext[:20000], url, now)])
         conn.commit()
         net.polite_sleep(_SLEEP)
 

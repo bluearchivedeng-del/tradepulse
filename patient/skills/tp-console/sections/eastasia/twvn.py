@@ -239,7 +239,8 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
             _br = _exr.get("balance")
             if _br is None and code == "VN" and r[1] is not None and r[2] is not None:
                 _br = r[1] - r[2]
-            vcell = {"verified": "✓", "none": "·", "mismatch": "<b>✗</b>"}.get(
+            vcell = {"verified": "✓", "none": "·", "corrected": "✓*",
+                     "mismatch": "<b>✗</b>"}.get(
                 _vv.get(r[0]), "<span class='note'>—</span>")
             out.append(
                 f"<tr><td>{r[0]}</td>"

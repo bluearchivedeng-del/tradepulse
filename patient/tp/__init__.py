@@ -13,7 +13,7 @@ _INTERNAL = {
     "biffread":    "kernel/biffread.py",
     "net":         "kernel/net.py",
     "parse":       "kernel/parse.py",
-    "news_verify": "kernel/news_verify.py",
+    "llmc":        "kernel/llmc.py",
     "indicators":  "tp-console/indicators.py",
     "charts":      "tp-console/charts.py",
     "krzh":        "tp-console/krzh.py",

@@ -28,7 +28,7 @@ def render_korea(conn, charts_dir):
         if not v or v == "unreachable":
             return "<span class='note'>—</span>"
         return {"verified": "✓", "semis_only": "△", "none": "·",
-                "mismatch": "<b>✗</b>"}.get(v, v[:2])
+                "corrected": "✓*", "mismatch": "<b>✗</b>"}.get(v, v[:2])
 
     A("<h4>进出口变化 ①:总量</h4>")
     if not kf:

@@ -156,6 +156,16 @@ CREATE TABLE IF NOT EXISTS cross_verify (
     checked_at TEXT NOT NULL,
     PRIMARY KEY (module, item_key)
 );
+
+-- 文本腿公告原文留档(korea_flash 自带 content 列,motie/vnfast 落此表):
+-- tp-verify 复核与回放的数据依据,新表随 SCHEMA 幂等创建,无需迁移旧库。
+CREATE TABLE IF NOT EXISTS text_archive(
+  source     TEXT NOT NULL,
+  item_key   TEXT NOT NULL,
+  content    TEXT NOT NULL,
+  url        TEXT,
+  fetched_at TEXT,
+  PRIMARY KEY(source, item_key));
 """
 
 
