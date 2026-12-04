@@ -29,7 +29,7 @@ python3 skills/tp-collect/scripts/run_one.py koreacustoms --backfill
 # src-koreamotie：韩国 MOTIE 月报结构采集器
 
 - **上游接口**：`https://www.motir.go.kr`（月度进出口动向新闻列表与正文 HTML 表）
-- **目标表**：`korea_motie`
+- **目标表**：`korea_motie`（公告原文同步留档 `text_archive`，source='motie'）
 - **更新节奏**：月度（次月 1 日发布上月）
 - **配置键**：`koreamotie`
 - **消费节区**：§九 东亚外贸晴雨表（韩国结构与对数锚）
@@ -45,6 +45,7 @@ python3 skills/tp-collect/scripts/run_one.py koreamotie --backfill
 
 - 列表标题过滤 `"수출입동향"` 前必须先做空格归一；`kwd` 搜索 GET 参数无效。
 - 详情页免令牌直连，仅解析控制台 §九 消费的 20 品目出口表（`kind='item'`，无需解析 PDF 或其他未消费子表）。
+- 已入库月份增量模式跳过不重抓；`--backfill` 对原文未留档的已知月份重抓补档 `text_archive`（增量模式不补）。
 
 ---
 

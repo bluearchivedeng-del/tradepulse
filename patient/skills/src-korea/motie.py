@@ -89,6 +89,9 @@ def run(conn, cfg, backfill=False):
     results = {"months": 0, "rows": 0, "skipped": 0}
     known = {r[0] for r in conn.execute(
         "SELECT DISTINCT month FROM korea_motie WHERE kind='item'")}
+    # 已留档月份:回填模式下已知月份缺原文时需重抓补档(text_archive 迟于结构化表上线)
+    archived = {r[0] for r in conn.execute(
+        "SELECT item_key FROM text_archive WHERE source='motie'")}
     page, stop = 1, False
     max_pages = 999999 if backfill else int(km.get("pages_per_increment", 3))
     while page <= max_pages and not stop:
@@ -113,21 +116,23 @@ def run(conn, cfg, backfill=False):
             if not month:
                 results["skipped"] += 1
                 continue
-            if month in known:
+            if month in known and (not backfill or month in archived):
                 continue
             if month < start:
                 stop = True
                 break
+            # 公告原文留档先行:품목表配对不足的老稿结构化跳过,原文仍保
+            # (tp-verify 复核与语义提取的依据,与解析输入同源文本)
+            db.upsert_many(conn, "text_archive",
+                           ["source", "item_key", "content", "url", "fetched_at"],
+                           [("motie", month, atext[:20000], f"{BOARD}/{aid}/view",
+                             time.strftime("%Y-%m-%d %H:%M"))])
+            conn.commit()
             if not rows:
                 continue
             n = db.upsert_many(conn, "korea_motie",
                                ["month", "kind", "name", "value_usd", "yoy"],
                                [(month, k, nm, v, y) for k, nm, v, y in rows])
-            # 公告原文留档:tp-verify 复核与回放依据(与解析输入同源文本)
-            db.upsert_many(conn, "text_archive",
-                           ["source", "item_key", "content", "url", "fetched_at"],
-                           [("motie", month, atext[:20000], f"{BOARD}/{aid}/view",
-                             time.strftime("%Y-%m-%d %H:%M"))])
             conn.commit()
             known.add(month)
             results["months"] += 1

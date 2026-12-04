@@ -47,7 +47,11 @@ def _infer_year(folder_year, folder_mm, data_mon):
 
 
 def _posts(known_months=None):
-    """导航页(含翻页) → [(YYYY-MM, 帖 URL)]，按数据月升序。"""
+    """导航页(含翻页) → [(YYYY-MM, 帖 URL)]，按数据月升序。
+
+    注意:站点 /page/N/ 深层页与首页同内容(分页失效),翻页仅能覆盖最新窗口,
+    更早的月报帖须靠库内记录 URL 补档(run 的老帖补档腿)。
+    """
     out = {}
     for page in range(1, 7):
         url = _BASE + (_CAT if page == 1 else f"{_CAT}page/{page}/")
@@ -138,6 +142,29 @@ def run(conn, cfg, backfill=False):
             ["source", "item_key", "content", "url", "fetched_at"],
             [("vnfast", month, atext[:20000], url, now)])
         conn.commit()
+        net.polite_sleep(_SLEEP)
+
+    # 老帖原文补档:列表分页够不到的历史帖按 vn_fast_monthly 记录 URL 直抓
+    # (仅补 text_archive,不回写结构化行;已留档月份零开销跳过)
+    archived = {r[0] for r in conn.execute(
+        "SELECT item_key FROM text_archive WHERE source='vnfast'")}
+    listed = dict(posts)
+    for month, url in conn.execute(
+            "SELECT month, url FROM vn_fast_monthly"
+            " WHERE url IS NOT NULL ORDER BY month"):
+        if month in archived or month in listed:
+            continue
+        try:
+            atext = _parse(_get(url))[1]
+        except Exception as e:  # noqa: BLE001 补档单帖失败不拖垮整轮
+            print(f"[vnfast] {month} 老帖补档失败,跳过: {e}")
+            continue
+        db.upsert_many(
+            conn, "text_archive",
+            ["source", "item_key", "content", "url", "fetched_at"],
+            [("vnfast", month, atext[:20000], url, now)])
+        conn.commit()
+        print(f"[vnfast] {month} 老帖原文补档(列表页够不到,按库内 URL)")
         net.polite_sleep(_SLEEP)
 
     # 预读已有 partner_monthly 锁态，避免循环内 N+1 查询

@@ -29,7 +29,7 @@ python3 skills/tp-collect/scripts/run_one.py vietnam --backfill
 # src-vnfast：越南 NSO 越语站快报采集器
 
 - **上游接口**：`https://www.nso.gov.vn`（越语站《月度社会经济报告》HTML 正文）
-- **目标表**：`vn_fast_monthly`、`partner_monthly`（`country='VN'`, `extra.basis='fast'` 补位）
+- **目标表**：`vn_fast_monthly`、`partner_monthly`（`country='VN'`, `extra.basis='fast'` 补位）；帖正文同步留档 `text_archive`，source='vnfast'
 - **更新节奏**：月度（M+6 天）
 - **配置键**：`vietnam`
 - **消费节区**：§九 东亚外贸晴雨表（越南快报补位）
@@ -44,5 +44,6 @@ python3 skills/tp-collect/scripts/run_one.py vnfast --backfill
 ## 业务约束与不变式
 
 - 数据年基于 URL 文件夹年月（`/YYYY/MM/`）与月份号推导（`_infer_year`）：1–2 月发布的 12 月/四季度报告（`quy-iv`）自动回退至 `folder_year - 1`，避免跨年归错年，同时避免 slug 中偶发的 `nam-YYYY` 官方笔误。
+- 站点 `/page/N/` 深层列表页与首页同内容（分页失效），翻页仅覆盖最新约 10 帖窗口；更早的历史帖由 run 的老帖补档腿按 `vn_fast_monthly` 记录 URL 直抓补 `text_archive`（已留档月份零开销跳过）。
 - **增量模式与 DB 统一档案**：默认 `run(conn, cfg, backfill=False)` 从 `vn_fast_monthly` 载入历史累计档案作为基准，列表分页遇到已归档页即提前止步，仅抓取缺月与近 2 月；`main.py backfill` 传 `backfill=True` 执行全量回扫。
 - 仅在 E 表终值未到达时以 `extra.basis='fast'` 补位 `partner_monthly`。
