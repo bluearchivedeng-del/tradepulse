@@ -45,6 +45,7 @@ python3 skills/tp-collect/scripts/run_one.py koreamotie --backfill
 
 - 列表标题过滤 `"수출입동향"` 前必须先做空格归一；`kwd` 搜索 GET 参数无效。
 - 详情页免令牌直连，去脚本后的完整原文写入 `text_archive(source='motie')`，由 `tp-extract` 统一裁剪 `【 품목 】` 章节并提取（同时兼容 2025 散文与 2026 20 品目表）。
+- 已入库月份增量模式跳过不重抓；`--backfill` 对原文未留档的已知月份重抓补档 `text_archive`（增量模式不补）。
 
 ---
 

@@ -58,9 +58,10 @@ def run(conn, cfg, backfill=False):
     results = {"months": 0, "skipped": 0}
     known_items = {r[0] for r in conn.execute(
         "SELECT DISTINCT month FROM korea_motie WHERE kind='item'")}
-    known_arch = {r[0] for r in conn.execute(
+    # 已留档月份:回填模式下已知月份缺原文时需重抓补档(text_archive 迟于结构化表上线)
+    archived = {r[0] for r in conn.execute(
         "SELECT item_key FROM text_archive WHERE source='motie'")}
-    known = set() if backfill else (known_items | known_arch)
+    known = known_items | archived
     page, stop = 1, False
     max_pages = 999999 if backfill else int(km.get("pages_per_increment", 3))
     while page <= max_pages and not stop:
@@ -85,7 +86,7 @@ def run(conn, cfg, backfill=False):
             if not month:
                 results["skipped"] += 1
                 continue
-            if month in known:
+            if month in known and (not backfill or month in archived):
                 continue
             if month < start:
                 stop = True
@@ -97,6 +98,7 @@ def run(conn, cfg, backfill=False):
                 [("motie", month, raw, f"{BOARD}/{aid}/view", now, ttl, raw)])
             conn.commit()
             known.add(month)
+            archived.add(month)
             results["months"] += 1
             print(f"[koreamotie] {month} 归档原文({len(raw)} 字符, 待 tp-extract 提取)")
         page += 1

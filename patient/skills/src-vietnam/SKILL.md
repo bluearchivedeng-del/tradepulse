@@ -44,4 +44,5 @@ python3 skills/tp-collect/scripts/run_one.py vnfast --backfill
 ## 业务约束与不变式
 
 - 数据年基于 URL 文件夹年月（`/YYYY/MM/`）与月份号推导（`_infer_year`）：1–2 月发布的 12 月/四季度报告（`quy-iv`）自动回退至 `folder_year - 1`，避免跨年归错年，同时避免 slug 中偶发的 `nam-YYYY` 官方笔误。
-- **增量模式与原文留档**：本采集器仅抓取缺月与近 2 月月报帖的去脚本完整原文写入 `text_archive(source='vnfast')`；贸易章节缩减、LLM 语义提取、写入 `vn_fast_monthly` 与 `basis='fast'` 补位（不覆盖 E 表终值）均由 `tp-extract` 完成。
+- 站点 `/page/N/` 深层列表页与首页同内容（分页失效），翻页仅覆盖最新约 10 帖窗口；更早的历史帖由 `run` 的老帖补档腿按 `vn_fast_monthly` 记录 URL 直抓补 `text_archive`（已留档月份零开销跳过）。
+- **增量模式与原文留档**：本采集器仅抓取缺月与近 2 月月报帖的去脚本完整原文写入 `text_archive(source='vnfast')`（原文未变时保留已缩减的 `content`）；贸易章节缩减、LLM 语义提取、写入 `vn_fast_monthly` 与 `basis='fast'` 补位（不覆盖 E 表终值）均由 `tp-extract` 完成。
