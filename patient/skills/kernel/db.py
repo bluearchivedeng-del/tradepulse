@@ -157,16 +157,53 @@ CREATE TABLE IF NOT EXISTS cross_verify (
     PRIMARY KEY (module, item_key)
 );
 
--- 文本腿公告原文留档(korea_flash 自带 content 列,motie/vnfast 落此表):
--- tp-verify 复核与回放的数据依据,新表随 SCHEMA 幂等创建,无需迁移旧库。
+-- 文本腿公告原文留档(raw_content 存去脚本完整原文,content 存 tp-extract 缩减后的 Markdown):
+-- tp-extract 通用语义提取与强模型审计的数据依据,新表随 SCHEMA 幂等创建。
 CREATE TABLE IF NOT EXISTS text_archive(
-  source     TEXT NOT NULL,
-  item_key   TEXT NOT NULL,
-  content    TEXT NOT NULL,
-  url        TEXT,
-  fetched_at TEXT,
+  source      TEXT NOT NULL,
+  item_key    TEXT NOT NULL,
+  content     TEXT NOT NULL,
+  url         TEXT,
+  fetched_at  TEXT,
+  title       TEXT,
+  raw_content TEXT,
+  PRIMARY KEY(source, item_key));
+
+-- tp-extract 全链路语义提取审计日志(记录完整输入/输出/模型/守门结果,供定期强模型复查):
+CREATE TABLE IF NOT EXISTS llm_extract_log(
+  source         TEXT NOT NULL,
+  item_key       TEXT NOT NULL,
+  content_hash   TEXT NOT NULL,
+  verdict        TEXT NOT NULL,
+  raw_json       TEXT,
+  checked_at     TEXT NOT NULL,
+  model          TEXT,
+  system_prompt  TEXT,
+  user_prompt    TEXT,
+  extracted_json TEXT,
+  evidence       TEXT,
   PRIMARY KEY(source, item_key));
 """
+
+_MIGRATIONS = (
+    ("text_archive", "title", "TEXT"),
+    ("text_archive", "raw_content", "TEXT"),
+    ("llm_extract_log", "model", "TEXT"),
+    ("llm_extract_log", "system_prompt", "TEXT"),
+    ("llm_extract_log", "user_prompt", "TEXT"),
+    ("llm_extract_log", "extracted_json", "TEXT"),
+    ("llm_extract_log", "evidence", "TEXT"),
+)
+
+
+def ensure_schema(conn):
+    """幂等建表并对历史旧库平滑补齐新增审计列（绝不破坏存量数据）。"""
+    conn.executescript(SCHEMA)
+    for tbl, col, typ in _MIGRATIONS:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
+        if col not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {typ}")
+    conn.commit()
 
 
 def connect(init_schema=True):
@@ -174,7 +211,7 @@ def connect(init_schema=True):
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.execute("PRAGMA busy_timeout = 30000")
     if init_schema:
-        conn.executescript(SCHEMA)
+        ensure_schema(conn)
     return conn
 
 

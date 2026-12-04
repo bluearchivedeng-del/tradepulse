@@ -1,17 +1,17 @@
 ---
 name: kernel
-description: tradepulse 纯标准库公共内核（db.py 数据层与 24 张现役表 SCHEMA、biffread.py BIFF8 读取器、net.py HTTP 重试原语、parse.py ODS/数值/年月工具、news_verify.py Google News RSS 交叉验证引擎）。调整表结构或排查公共解析/采集内核问题时使用。
+description: tradepulse 纯标准库公共内核（db.py 数据层与现役表 SCHEMA、biffread.py BIFF8 读取器、net.py HTTP 重试原语、parse.py ODS/数值/去脚本/年月工具、llmc.py 纯标准库 SSE 流式 OpenAI JSON 客户端）。调整表结构或排查公共解析/采集内核问题时使用。
 ---
 
 # kernel：纯标准库数据与采集内核
 
 本技能提供全系统公共内核，通过 `tp/` 装载器以 `tp.<name>` 暴露给全部采集器与控制台生成器：
 
-- `db.py`：`connect(init_schema=True)`、`SCHEMA`（24 张现役表：原粮食/海运 12 张 + 东亚外贸快源 12 张）、`upsert_many()`、`table_freshness()`。
+- `db.py`：`connect(init_schema=True)`、`ensure_schema()`、`SCHEMA`（现役业务表 + `cross_verify` / `text_archive` / `llm_extract_log`）、`upsert_many()`、`table_freshness()`。
 - `biffread.py`：纯标准库 BIFF8（`.xls`）读取器，供 `src-vietnam` 使用。
 - `net.py`：统一 HTTP 重试退避与代理 opener 缓存（无自定义代理时直调 `urllib.request.urlopen`）。
-- `parse.py`：ODS 表格解析（支持 `covered-table-cell` 与重复列上限守卫）、数值清洗、HTML 去标签与年月运算。
-- `news_verify.py`：Google News RSS 外部交叉验证公共引擎（供 `src-koreacustoms` 与 `src-taiwan` 共用）。
+- `parse.py`：ODS 表格解析（支持 `covered-table-cell` 与重复列上限守卫）、数值清洗、`strip_scripts`、`strip_html` 与年月运算。
+- `llmc.py`：纯标准库 OpenAI 兼容 JSON 客户端（仅走 Bearer 头，支持 SSE 流式保活与代码块剥离），供 `tp-extract` 使用。
 
 ## 表结构变更规范
 

@@ -1,13 +1,14 @@
-"""韩国关税厅(KCS)旬度/月度进出口快报采集器。
+"""韩国关税厅(KCS)旬度/月度进出口快报采集器（纯抓取与原文留档）。
 
-采集公告列表与详情页（bbsId=1362, mi=2891），解析 10日/20日/全月（暂定/确定）
-进出口金额、同比、贸易收支、日均出口同比与半导体亮点，写入 korea_flash。
+职责边界：
+  - 本采集器在无模型密钥的 collector 容器内运行，仅负责公告列表翻页、标题/发布日期定界
+    与详情页原文抓取；
+  - 去脚本/样式后的完整公告原文写入 text_archive(source='korea_flash')，后续由独立技能
+    tp-extract（extractor 容器）统一完成 Markdown 缩减、LLM 语义提取、三道硬守门与落库 korea_flash。
 """
-import html as html_mod
 import re
 import time
 import urllib.parse
-from datetime import date as _date, timedelta as _td
 
 from . import db, net, parse
 
@@ -38,35 +39,6 @@ _T_NUM_BARE = re.compile(
     r"수\s*출\s*입\s*(?:현황|동향)" + _BASIS_TAIL)
 _T_MONTH_BARE = re.compile(
     r"^\s*(\d{1,2})\s*월\s*(?:월간\s*)?수\s*출\s*입\s*(?:현황|동향)" + _BASIS_TAIL)
-
-
-def _flow_re(kw, tail):
-    return re.compile(kw + r"\s*(?:이|은|는)?\s*" + tail)
-
-
-# 正文数值句式（去标签+空格归一后，四代模板全兼容；符号仅取 증가/감소 词）
-_PCT_TAIL = r"(?:[△+]\s*)?([\d\.]+)\s*%\s*(?:\([^)]{0,40}\)\s*)?(증가|감소)"
-_NEW_TAIL = r"([\d,\.]+)\s*억\s*달러\s*(?:으)?로\s*(?:전년\s*동기\s*대비\s*)?" + _PCT_TAIL
-_PF_TAIL = _PCT_TAIL + r"(?:\s*한)?\s*([\d,\.]+)\s*억\s*달러"
-_T_EXP_NEW, _T_IMP_NEW = _flow_re(r"수\s*출", _NEW_TAIL), _flow_re(r"수\s*입", _NEW_TAIL)
-_T_EXPV, _T_IMPV = _flow_re(r"수\s*출", r"([\d,\.]+)\s*억\s*달러"), _flow_re(r"수\s*입", r"([\d,\.]+)\s*억\s*달러")
-_T_EXP_PF, _T_IMP_PF = _flow_re(r"수\s*출", _PF_TAIL), _flow_re(r"수\s*입", _PF_TAIL)
-_T_OLD = re.compile(
-    r"전\s*년\s*동기\s*대비\s*수\s*출\s*" + _PCT_TAIL
-    + r"[^%;]{0,100}?수\s*입\s*" + _PCT_TAIL)
-_T_OLD2 = re.compile(
-    r"전\s*년\s*동기\s*대비\s*수\s*출\s*(?:은|는|이|가)?\s*\(?\s*(?:[△+]\s*)?"
-    r"([\d\.]+)\s*%\s*\)?\s*(?:\([^)]{0,60}\)\s*)?[,，]?\s*"
-    r"수\s*입\s*(?:은|는|이|가)?\s*\(?\s*(?:[△+]\s*)?"
-    r"([\d\.]+)\s*%\s*\)?\s*(?:\([^)]{0,60}\)\s*)?(?:모두\s*)?(증가|감소)")
-
-
-def _norm(text):
-    """实体解码 + 空白折叠 + 拆散数字/单位归一。"""
-    text = re.sub(r"[\xa0\s]+", " ", html_mod.unescape(text))
-    text = re.sub(r"(\d)\s*\.\s*(\d)", r"\1.\2", text)
-    text = re.sub(r"(\d)\s*,\s*(\d)", r"\1\2", text)
-    return text.replace("달 러", "달러")
 
 
 def _fetch(url, timeout=30):
@@ -155,84 +127,19 @@ def _list_page(page):
     return out, (dates[-1] if dates else None), (dates[0] if dates else None)
 
 
-def _eok(s):
-    return float(s.replace(",", "")) * 100.0
-
-
-# 年累计语境词:12 月公报必带「연간/누계 …억 달러 흑자」句,若被月度正则先命中
-# 会把全年值当成当月值入库(判例:2019/2020 年 12 月 balance 误存年累计)。
-_ANNUAL_MARK = re.compile(r"연간|누계|누적|전년도")
-
-
-def _monthly_search(pattern, text):
-    """月度字段安全匹配:跳过命中窗内含年累计语境词的匹配,取下一个纯月度匹配。"""
-    for m in re.finditer(pattern, text):
-        if not _ANNUAL_MARK.search(text[max(0, m.start() - 24):m.end()]):
-            return m
-    return None
-
-
-def _parse_body(text):
-    """去标签正文 → 数值 dict 或 None（四代句式按序尝试 + 衍生三列）。"""
-    text = _norm(text)
-    sgn = {"증가": 1.0, "감소": -1.0}
-    m_e = _T_EXP_NEW.search(text)
-    m_i = _T_IMP_NEW.search(text, m_e.end() if m_e else 0)
-    if m_e and m_i:
-        exp_usd, exp_yoy = _eok(m_e.group(1)), sgn[m_e.group(3)] * float(m_e.group(2))
-        imp_usd, imp_yoy = _eok(m_i.group(1)), sgn[m_i.group(3)] * float(m_i.group(2))
-        anchors = [m_e, m_i]
-    else:
-        m_o, m_o2 = _T_OLD.search(text), _T_OLD2.search(text)
-        m_ve = _T_EXPV.search(text)
-        m_vi = _T_IMPV.search(text, m_ve.end() if m_ve else 0)
-        m_pe = _T_EXP_PF.search(text)
-        m_pi = _T_IMP_PF.search(text, m_pe.end() if m_pe else 0)
-        if m_o and m_ve and m_vi:
-            exp_usd, exp_yoy = _eok(m_ve.group(1)), sgn[m_o.group(2)] * float(m_o.group(1))
-            imp_usd, imp_yoy = _eok(m_vi.group(1)), sgn[m_o.group(4)] * float(m_o.group(3))
-            anchors = [m_o, m_ve, m_vi]
-        elif m_o2 and m_ve and m_vi:
-            exp_usd, exp_yoy = _eok(m_ve.group(1)), sgn[m_o2.group(3)] * float(m_o2.group(1))
-            imp_usd, imp_yoy = _eok(m_vi.group(1)), sgn[m_o2.group(3)] * float(m_o2.group(2))
-            anchors = [m_o2, m_ve, m_vi]
-        elif m_pe and m_pi:
-            exp_usd, exp_yoy = _eok(m_pe.group(3)), sgn[m_pe.group(2)] * float(m_pe.group(1))
-            imp_usd, imp_yoy = _eok(m_pi.group(3)), sgn[m_pi.group(2)] * float(m_pi.group(1))
-            anchors = [m_pe, m_pi]
-        else:
-            return None
-    balance = dayavg = semis = None
-    if mb := _monthly_search(r"무역수지\s*(?:는)?\s*([\d\,\.]+)\s*억\s*달러\s*(흑자|적자)", text):
-        balance = _eok(mb.group(1)) * (-1.0 if mb.group(2) == "적자" else 1.0)
-    if md := re.search(r"일\s*평\s*균\s*수\s*출\s*액[^%;]{0,240}?([\d\.]+)\s*%\s*"
-                       r"(?:\([^)]{0,40}\)\s*)?(증가|감소)", text):
-        dayavg = sgn[md.group(2)] * float(md.group(1))
-    if ms := (_monthly_search(r"반도체\s*\(?수출\s*\)?\s*\(?([\d\,\.]+)\s*억\s*달러", text)
-              or _monthly_search(r"반도체\s*\(([\d\,\.]+)\s*억\s*달러", text)):
-        semis = _eok(ms.group(1))
-    return {
-        "exp_usd": exp_usd, "exp_yoy": exp_yoy,
-        "imp_usd": imp_usd, "imp_yoy": imp_yoy,
-        "balance_usd": balance, "dayavg_exp_yoy": dayavg, "semis_usd": semis,
-        "content": text[max(0, min(a.start() for a in anchors) - 150):
-                        max(a.end() for a in anchors) + 2000],
-    }
-
-
 def _fetch_article(ntt_sn, ntt_url, title):
-    """详情页 → dict(数值+正文留档+发布日期) 或 None(无数值/空壳页)。"""
+    """详情页 → dict(去脚本完整原文+发布日期) 或 None(空壳页)。"""
     url = VIEW_URL + "?" + urllib.parse.urlencode(
         {"bbsId": "1362", "mi": "2891", "nttSn": ntt_sn, "nttSnUrl": ntt_url})
     html = _fetch(url)
     if len(html) < _EMPTY_SHELL:
         return None
-    body = _parse_body(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)))
-    if not body:
-        return None
     pub = re.search(r"등록일</th>\s*<td>\s*(\d{4})\.(\d{2})\.(\d{2})", html)
+    raw = parse.strip_scripts(html).strip()
+    if not raw:
+        return None
     return {
-        **body,
+        "raw_content": raw,
         "title": title.strip(),
         "url": url,
         "pub_date": f"{pub.group(1)}-{pub.group(2)}-{pub.group(3)}" if pub else None,
@@ -240,11 +147,15 @@ def _fetch_article(ntt_sn, ntt_url, title):
 
 
 def run(conn, cfg, backfill=False):
-    kc = cfg.get("koreacustoms") or {}
+    db.ensure_schema(conn)
+    kc = (cfg or {}).get("koreacustoms") or {}
     start = kc.get("start", "2019-01-01")
-    results = {"articles": 0, "rows": 0, "failed": []}
-    known = {(r[0], r[1], r[2]) for r in conn.execute(
+    results = {"articles": 0, "failed": []}
+    known_flash = {f"{r[0]}|{r[1]}|{r[2]}" for r in conn.execute(
         "SELECT period, seg, basis FROM korea_flash")}
+    known_arch = {r[0] for r in conn.execute(
+        "SELECT item_key FROM text_archive WHERE source='korea_flash'")}
+    known = set() if backfill else (known_flash | known_arch)
     max_pages = 999999 if backfill else int(kc.get("pages_per_increment", 3))
     page, empty_streak, page_fail = 1, 0, 0
     while page <= max_pages:
@@ -275,11 +186,12 @@ def run(conn, cfg, backfill=False):
             partial = _parse_title_partial(title) if not parsed else None
             if not parsed and not partial:
                 continue
-            if not backfill and oldest and oldest[:7] < start[:7]:
+            if not backfill and oldest and oldest.replace(".", "-")[:7] < start[:7]:
                 continue
             if parsed:
-                period, seg, basis, d1, d2 = parsed
-                if (period, seg, basis) in known:
+                period, seg, basis, _d1, _d2 = parsed
+                item_key = f"{period}|{seg}|{basis}"
+                if item_key in known:
                     continue
             try:
                 art = _fetch_article(ntt_sn, ntt_url, title)
@@ -290,32 +202,26 @@ def run(conn, cfg, backfill=False):
             if not art:
                 continue
             if partial:
-                pmo, pseg, pbasis, pd1, pd2 = partial
+                pmo, pseg, pbasis, _pd1, pd2 = partial
                 y = _year_from_pub(art.get("pub_date"), pmo)
                 if y is None:
                     results["failed"].append(
                         f"{title[:30]}: 등록일({art.get('pub_date')})与月({pmo})不匹配")
                     continue
-                if pseg == "M" and pd2 is None:
-                    period, d1, d2 = parse.month_end(y, pmo), 1, 31
-                else:
-                    period, d1, d2 = f"{y:04d}-{pmo:02d}-{pd2:02d}", pd1, pd2
-                seg, basis = pseg, pbasis
-                if (period, seg, basis) in known:
+                period = (parse.month_end(y, pmo) if (pseg == "M" and pd2 is None)
+                          else f"{y:04d}-{pmo:02d}-{pd2:02d}")
+                item_key = f"{period}|{pseg}|{pbasis}"
+                if item_key in known:
                     continue
-            n = db.upsert_many(
-                conn, "korea_flash",
-                ["period", "seg", "basis", "start_day", "end_day", "exp_usd",
-                 "exp_yoy", "imp_usd", "imp_yoy", "balance_usd",
-                 "dayavg_exp_yoy", "semis_usd", "title", "url", "content"],
-                [(period, seg, basis, d1, d2, art["exp_usd"], art["exp_yoy"],
-                  art["imp_usd"], art["imp_yoy"], art["balance_usd"],
-                  art["dayavg_exp_yoy"], art["semis_usd"],
-                  art["title"], art["url"], art["content"])])
+            now = time.strftime("%Y-%m-%d %H:%M")
+            db.upsert_many(
+                conn, "text_archive",
+                ["source", "item_key", "content", "url", "fetched_at", "title", "raw_content"],
+                [("korea_flash", item_key, art["raw_content"], art["url"],
+                  now, art["title"], art["raw_content"])])
             conn.commit()
-            known.add((period, seg, basis))
+            known.add(item_key)
             results["articles"] += 1
-            results["rows"] += n
             done_this_page += 1
         if backfill and oldest and oldest.replace(".", "-") < start:
             print(f"[koreacustoms] 回填到达起点 {start}(第 {page} 页最旧 {oldest}),停止")
@@ -325,8 +231,8 @@ def run(conn, cfg, backfill=False):
         page += 1
         net.polite_sleep(_PAGE_SLEEP)
     mode = "回填" if backfill else "增量"
-    print(f"[koreacustoms] {mode}完成:{results['articles']} 篇公告 / "
-          f"{results['rows']} 行写入;失败 {len(results['failed'])} 篇")
+    print(f"[koreacustoms] {mode}完成: 归档 {results['articles']} 篇原文(待 tp-extract 提取);"
+          f"失败 {len(results['failed'])} 篇")
     for f in results["failed"][:5]:
         print(f"  ✗ {f}")
     return results

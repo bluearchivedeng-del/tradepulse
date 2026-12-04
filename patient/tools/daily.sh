@@ -42,8 +42,9 @@ if ! python3 skills/tp-console/reality_console.py; then
   FAIL=1
 fi
 
-# 4. 数据复核(tp-verify 守门+LLM 修正)已移至独立 verifier 容器(make verify):
-#    采集容器无模型密钥,复核腿在采集后、快照发布前单独运行并重生成控制台。
+# 4. 通用公告文本语义提取(tp-extract)在独立 extractor 容器内紧随本脚本执行(make daily):
+#    collector 容器无模型密钥;extractor 持有 TPA_LLM_* 读取 text_archive 提取落库并刷新控制台与备份。
+#    跨模块确定性守门(tp-verify)在独立 verifier 容器运行(make verify)。
 
 # 5. 在线数据库快照备份（原子写入 + 滚动保留最近 14 份）
 if ! python3 main.py backup; then

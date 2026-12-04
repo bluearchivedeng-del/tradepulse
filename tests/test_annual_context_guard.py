@@ -1,8 +1,7 @@
-"""src-korea 年累计语境防护与文本腿留档判例测试。
+"""公告文本三腿采集器（koreacustoms / koreamotie / vnfast）纯抓取与原文留档单测。
 
-判例来源:2026-12-04 数据审计——2019/2020 年 12 月 korea_flash 的 balance
-把「연간 무역수지 N억 달러 흑자」(全年顺差)存成当月顺差;12 月收官公报
-年累计句前置时,现行正则须跳过该类匹配取月度句。
+三腿采集器在无模型密钥的 collector 容器内运行，只做列表发现、期间定界、去脚本与
+text_archive 原文留档；语义提数与三道守门全部归属独立技能 tp-extract。
 """
 import sqlite3
 import sys
@@ -19,90 +18,99 @@ if str(PATIENT) not in sys.path:
 import tp  # noqa: E402
 from tp import db  # noqa: E402
 
-kc = tp.koreacustoms
 
-_LEAD = ("수출은 1,230억 달러로 전년동기대비 5.2% 증가, "
-         "수입은 850억 달러로 1.8% 증가했다. ")
-
-
-def test_monthly_sentence_first_unchanged():
-    body = kc._parse_body(_LEAD + "무역수지 380억 달러 흑자로 … "
-                          "한편 연간 무역수지 3,920억 달러 흑자 기록")
-    assert body["balance_usd"] == 38000.0
+def test_kcs_title_and_year_parsing():
+    kc = tp.koreacustoms
+    assert kc._parse_title("’21년 연간 및 12월 수출입 현황")[:3] == ("2021-12-31", "M", "prelim")
+    assert kc._parse_title("2026년 11월 수출입 현황 [확정치]")[:3] == ("2026-11-30", "M", "final")
+    assert kc._parse_title("2026년 11월 1일~10일 수출입 현황")[:3] == ("2026-11-10", "P1", "prelim")
+    assert kc._parse_title_partial("12월 수출입 현황") == (12, "M", "prelim", 1, None)
+    assert kc._year_from_pub("2026-01-02", 12) == 2025
 
 
-def test_annual_sentence_first_is_skipped():
-    # 旧实现 re.search 取首个匹配会把年累计 3,920억 当月度值(判例复现形态)
-    body = kc._parse_body(_LEAD + "연간 무역수지 3,920억 달러 흑자 기록 … "
-                          "12월 무역수지 380억 달러 흑자")
-    assert body["balance_usd"] == 38000.0
+def test_kcs_archives_raw_html_without_scripts(monkeypatch):
+    kc = tp.koreacustoms
+    list_html = (
+        '<a class="nttInfoBtn" data-id="101" data-url="abcdef12" '
+        'title="2026년 11월 수출입 현황 [잠정치]">x</a>'
+        '<td data-table="date">2026.12.01</td>'
+    )
+    detail_html = (
+        "<html><body><script>alert(1)</script>"
+        "<th>등록일</th><td>2026.12.01</td>"
+        "<table><tr><td>수출</td><td>121639</td></tr></table>"
+        + (" " * 2100) + "</body></html>"
+    )
+    monkeypatch.setattr(tp.net, "polite_sleep", lambda *a, **k: None)
+    monkeypatch.setattr(kc, "_fetch", lambda url, **k: list_html if "selectNttList" in url else detail_html)
+
+    conn = sqlite3.connect(":memory:")
+    db.ensure_schema(conn)
+    try:
+        res = kc.run(conn, {"koreacustoms": {"pages_per_increment": 1}})
+        assert res["articles"] == 1
+        row = conn.execute(
+            "SELECT title, raw_content, url FROM text_archive"
+            " WHERE source='korea_flash' AND item_key='2026-11-30|M|prelim'"
+        ).fetchone()
+        assert row and "2026년 11월" in row[0]
+        assert "121639" in row[1] and "alert(1)" not in row[1]
+        assert "nttSn=101" in row[2]
+    finally:
+        conn.close()
 
 
-def test_semis_annual_context_skipped():
-    body = kc._parse_body(_LEAD + "반도체 수출 130억 달러, "
-                          "연간 반도체 수출 누적 1,400억 달러 돌파")
-    assert body["semis_usd"] == 13000.0
-
-
-def test_real_archive_december_snippet_parses_monthly():
-    """留档原文句式(2019-12 prelim):月度句应解出 20억,年累计 392억 不生效。"""
-    snippet = ("'19년 12월 수출입 실적 ㅇ ('19.12월) 수출은 457억 달러로 "
-               "전년동기대비 5.2% 감소, 수입은 437억 달러로 0.7% 감소했다. "
-               "무역수지 20억 달러 흑자로 … 한편 연간 무역수지 392억 달러 흑자")
-    body = kc._parse_body(snippet)
-    assert body and body["balance_usd"] == 2000.0
-
-
-def test_motie_writes_text_archive(monkeypatch):
+def test_motie_archives_raw_content_and_title(monkeypatch):
     motie = tp.koreamotie
-    article = ("<html><body>‘25.5월 수출은 전년 동월 대비 5.6% 증가한 571억 달러…"
-               "증감률 (%) 】 반도체 564 (+25.9) 디스플레이 190 (+29.0) "
-               "무선통신기기 190 (+7.0) 컴퓨터 120 (+410) 자동차 65 (+18.0) "
-               "자동차부품 20 (+9.0) 선박 26 (+35.0) 석유제품 61 (+87.0) "
-               "석유화학 43 (+37.0) 이차전지 8 (+23.0) 일반기계 42 (+10.0) "
-               "전기기기 20 (+53.0) 철강 22 (+23.0) 비철금속 16 (+29.0) "
-               "농수산식품 12 (+15.0) 화장품 14 (+53.0) 생활용품 8 (-13.0) "
-               "섬유 9 (+5.0) 가전 6 (+2.0) 바이오헬스 13 (-9.0)</body></html>")
-
+    article = (
+        "<html><body><script>bad()</script>"
+        "‘25.5월 수출은 전년 동월 대비 5.6% 증가한 571억 달러…"
+        "【 품목 】 반도체 564 (+25.9) 생활용품 8 (-13.0)</body></html>"
+    )
     monkeypatch.setattr(tp.net, "polite_sleep", lambda *a, **k: None)
     monkeypatch.setattr(
         motie, "_fetch",
         lambda url: ('<a href="/kor/article/ATCL3f49a5a8c/1/view">'
                      '<i>25.5월 수출입동향</i></a>' if "pageIndex" in url else article))
     conn = sqlite3.connect(":memory:")
-    conn.executescript(db.SCHEMA)
+    db.ensure_schema(conn)
     try:
-        motie.run(conn, {})
-        row = conn.execute("SELECT content FROM text_archive"
-                           " WHERE source='motie' AND item_key='2025-05'").fetchone()
-        assert row and "증감률 (%) 】 반도체" in row[0]
-        assert conn.execute("SELECT COUNT(*) FROM korea_motie"
-                            " WHERE month='2025-05' AND kind='item'").fetchone()[0] >= 14
+        res = motie.run(conn, {"koreamotie": {"pages_per_increment": 1}})
+        assert res["months"] == 1
+        row = conn.execute(
+            "SELECT title, raw_content FROM text_archive"
+            " WHERE source='motie' AND item_key='2025-05'"
+        ).fetchone()
+        assert row and row[0] == "25.5월 수출입동향"
+        assert "반도체 564" in row[1] and "bad()" not in row[1]
     finally:
         conn.close()
 
 
-def test_vnfast_writes_text_archive(monkeypatch):
+def test_vnfast_archives_raw_content_with_cross_year_month(monkeypatch):
     vnfast = tp.vnfast
     nav = ('<a href="https://www.nso.gov.vn/bai-top/2026/01/'
            'bao-cao-tinh-hinh-kinh-te-xa-hoi-thang-muoi-hai/">x</a>')
-    post = ("<html><body>Kim ngạch xuất khẩu hàng hóa tháng 12 đạt 65,32 tỷ USD, "
-            "nhập khẩu hàng hóa đạt 61,08 tỷ USD. Hoa Kỳ là thị trường xuất khẩu "
-            "lớn nhất đạt 120,5 tỷ USD.</body></html>")
-
+    post = (
+        "<html><head><title>Báo cáo tháng 12/2025</title><script>evil()</script></head>"
+        "<body>Kim ngạch xuất khẩu hàng hóa tháng 12 đạt 65,32 tỷ USD, "
+        "nhập khẩu hàng hóa đạt 61,08 tỷ USD.</body></html>"
+    )
     monkeypatch.setattr(tp.net, "polite_sleep", lambda *a, **k: None)
     monkeypatch.setattr(
         vnfast, "_get",
         lambda url, **k: post if "bai-top" in url else nav)
     conn = sqlite3.connect(":memory:")
-    conn.executescript(db.SCHEMA)
+    db.ensure_schema(conn)
     try:
-        vnfast.run(conn, {})
+        res = vnfast.run(conn, {})
+        assert res["fetched"] == 1
         # 文件夹 2026/01 + thang-muoi-hai → 数据月 2025-12
-        row = conn.execute("SELECT content FROM text_archive"
-                           " WHERE source='vnfast' AND item_key='2025-12'").fetchone()
-        assert row and "xuất khẩu hàng hóa" in row[0]
-        assert conn.execute("SELECT exp_b FROM vn_fast_monthly"
-                            " WHERE month='2025-12'").fetchone()[0] == 65.32
+        row = conn.execute(
+            "SELECT title, raw_content FROM text_archive"
+            " WHERE source='vnfast' AND item_key='2025-12'"
+        ).fetchone()
+        assert row and "tháng 12/2025" in row[0]
+        assert "65,32 tỷ USD" in row[1] and "evil()" not in row[1]
     finally:
         conn.close()

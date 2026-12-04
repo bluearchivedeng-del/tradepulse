@@ -67,6 +67,18 @@ def parse_num(v):
     return None
 
 
+def strip_scripts(html_text):
+    """仅移除 <script>/<style>/<noscript> 块，保留完整 HTML 正文结构供 tp-extract 缩减与审计。"""
+    if not html_text:
+        return ""
+    return re.sub(
+        r"<(script|style|noscript)\b[^>]*>.*?</\1>",
+        "",
+        html_text,
+        flags=re.I | re.S,
+    )
+
+
 def strip_html(text, *, unescape=True):
     """去除 HTML 标签并折叠空白。"""
     t = re.sub(r"<[^>]+>", " ", text or "")

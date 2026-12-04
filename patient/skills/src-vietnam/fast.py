@@ -1,10 +1,12 @@
-"""越南 NSO 越语站《月度社会经济报告》快报腿(M+6 天)。
+"""越南 NSO 越语站《月度社会经济报告》快报腿采集器（纯抓取与原文留档，M+6 天）。
 
-解析 https://www.nso.gov.vn/bao-cao-tinh-hinh-kinh-te-xa-hoi-hang-thang/ 月报帖，
-原始观测存档至 vn_fast_monthly，并仅在 partner_monthly 无终值时补位写入
-(extra.basis='fast')；E 表终值覆盖后自动锁定不再回写。
+职责边界：
+  - 本采集器在无模型密钥的 collector 容器内运行，仅负责发现 https://www.nso.gov.vn/
+    bao-cao-tinh-hinh-kinh-te-xa-hoi-hang-thang/ 月报帖、按目录年月与 slug 定界数据月，
+    并将去脚本后的完整原文写入 text_archive(source='vnfast')；
+  - 贸易章节 Markdown 缩减、LLM 语义提取、落库 vn_fast_monthly 及同步补位 partner_monthly
+    (extra.basis='fast'，绝不覆盖 E 表终值) 均由独立技能 tp-extract 完成。
 """
-import json
 import re
 import time
 
@@ -27,7 +29,6 @@ _RE_POST = re.compile(
 _RE_SLUG = re.compile(
     r"bao-cao-tinh-hinh-kinh-te-xa-hoi-(?:quy-([ivx]+)|thang-([a-z\-]+?))"
     r"(?:-va|-nam|/|$)")
-_RE_NUM = re.compile(r"đạt ([\d.,]+) tỷ", re.I)
 
 
 def _get(url, binary=False, retries=_RETRIES):
@@ -35,10 +36,6 @@ def _get(url, binary=False, retries=_RETRIES):
         return net.fetch(url, binary=binary, retries=retries, backoff=2, timeout=60)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"NSO 快报请求失败 {url}: {e}") from None
-
-
-def _num(s):
-    return float(s.replace(".", "").replace(",", "."))
 
 
 def _infer_year(folder_year, folder_mm, data_mon):
@@ -75,112 +72,42 @@ def _posts(known_months=None):
     return sorted((f"{y:04d}-{m:02d}", u) for (y, m), u in out.items())
 
 
-def _parse(html):
-    """帖正文 → ({exp, imp, cum_us, cum_cn}(十亿$，缺字段为 None), 解析输入文本)。"""
-    text = re.sub(r"<script.*?</script>|<style.*?</style>", "", html, flags=re.S)
-    text = " ".join(re.sub(r"<[^>]+>", " ", text).split())
-    d = {}
-    for seg in re.split(r"(?<=\.)\s+|&#8211;", text):
-        low = seg.lower()
-        mm = _RE_NUM.search(seg)
-        if not mm:
-            continue
-        val = _num(mm.group(1))
-        if "hoa kỳ là thị trường xuất khẩu lớn nhất" in low and "us" not in d:
-            d["us"] = val
-        elif "trung quốc là thị trường nhập khẩu lớn nhất" in low and "cn" not in d:
-            d["cn"] = val
-        elif not any(k in low for k in ("tính chung", "tổng kim ngạch", "thị trường")):
-            if "xuất khẩu hàng hóa" in low and "tháng" in low and "exp" not in d:
-                d["exp"] = val
-            if "nhập khẩu hàng hóa" in low and "imp" not in d:
-                d["imp"] = val
-    return ({"exp": d.get("exp"), "imp": d.get("imp"),
-             "cum_us": d.get("us"), "cum_cn": d.get("cn")}, text)
+def _extract_title(html, fallback=""):
+    m = re.search(r"<title[^>]*>([^<]+)</title>", html, re.I)
+    return parse.strip_html(m.group(1), unescape=True) if m else fallback
 
 
 def run(conn, cfg, backfill=False):
-    db_arch = {
-        m: {"exp": e, "imp": i, "cum_us": u, "cum_cn": c}
-        for m, e, i, u, c in conn.execute(
-            "SELECT month, exp_b, imp_b, cum_exp_us_b, cum_imp_cn_b "
-            "FROM vn_fast_monthly")
-    }
-    posts = _posts(known_months=None if backfill else set(db_arch))
+    db.ensure_schema(conn)
+    known_vn = {r[0] for r in conn.execute("SELECT month FROM vn_fast_monthly")}
+    known_arch = {r[0] for r in conn.execute(
+        "SELECT item_key FROM text_archive WHERE source='vnfast'")}
+    known = known_vn | known_arch
+    posts = _posts(known_months=None if backfill else known)
     print(f"[vnfast] 发现月报帖 {len(posts)} 期({posts[0][0]}~{posts[-1][0]})"
           if posts else "[vnfast] 未发现月报帖(序列页空?)")
     recent_months = {m for m, _ in posts[-2:]}
     target_posts = (posts if backfill
                     else [(m, u) for m, u in posts
-                          if m not in db_arch or m in recent_months])
-    arch = dict(db_arch)
+                          if m not in known or m in recent_months])
     fetched_n = 0
     now = time.strftime("%Y-%m-%d %H:%M")
     for month, url in target_posts:
         try:
-            d, atext = _parse(_get(url))
+            html = _get(url)
         except Exception as e:  # noqa: BLE001 单帖失败不拖垮整轮
-            print(f"[vnfast] {month} 抓取/解析失败,跳过: {e}")
+            print(f"[vnfast] {month} 抓取失败,跳过: {e}")
             continue
-        if not (d["exp"] or d["imp"]):
-            print(f"[vnfast] {month} 关键字段缺失,跳过存档: {d}")
+        raw = parse.strip_scripts(html).strip()
+        if not raw:
             continue
-        arch[month] = d
-        fetched_n += 1
-        db.upsert_many(
-            conn, "vn_fast_monthly",
-            ["month", "exp_b", "imp_b", "cum_exp_us_b", "cum_imp_cn_b",
-             "url", "fetched_at"],
-            [(month, d["exp"], d["imp"], d["cum_us"], d["cum_cn"], url, now)])
-        # 帖正文留档:tp-verify 复核与回放依据(与解析输入同源文本)
+        title = _extract_title(html, fallback=f"NSO {month}")
         db.upsert_many(
             conn, "text_archive",
-            ["source", "item_key", "content", "url", "fetched_at"],
-            [("vnfast", month, atext[:20000], url, now)])
+            ["source", "item_key", "content", "url", "fetched_at", "title", "raw_content"],
+            [("vnfast", month, raw, url, now, title, raw)])
         conn.commit()
+        fetched_n += 1
         net.polite_sleep(_SLEEP)
-
-    # 预读已有 partner_monthly 锁态，避免循环内 N+1 查询
-    existing_vn = dict(conn.execute(
-        "SELECT date, extra FROM partner_monthly WHERE country='VN'"))
-    prev = {}
-    to_write = []
-    for month in sorted(arch):
-        d = arch[month]
-        prev_key = parse.shift_ym(month, -1)
-        is_jan = month.endswith("-01")
-        contiguous = prev.get("month") == prev_key
-        base_us = 0 if is_jan else (prev.get("us") if contiguous else None)
-        base_cn = 0 if is_jan else (prev.get("cn") if contiguous else None)
-        leg_us = (d["cum_us"] - base_us
-                  if d["cum_us"] is not None and base_us is not None else None)
-        leg_cn = (d["cum_cn"] - base_cn
-                  if d["cum_cn"] is not None and base_cn is not None else None)
-        prev = {"month": month, "us": d["cum_us"], "cn": d["cum_cn"]}
-        if month in existing_vn:
-            try:
-                basis = json.loads(existing_vn[month] or "{}").get("basis")
-            except ValueError:
-                basis = None
-            if basis != "fast":
-                continue
-        if not (d["exp"] and d["imp"]):
-            continue
-        extra = {"unit": "USD_M", "src": "NSO 月报帖(快报 M+6)", "basis": "fast"}
-        if leg_us is not None and leg_us > 0:
-            extra["exp_to_us"] = round(leg_us * 1000, 1)
-        to_write.append((
-            "VN", month, round(d["exp"] * 1000, 1), round(d["imp"] * 1000, 1),
-            None, round(leg_cn * 1000, 1) if leg_cn and leg_cn > 0 else None,
-            json.dumps(extra, ensure_ascii=False)))
-    n = db.upsert_many(
-        conn, "partner_monthly",
-        ["country", "date", "exp_total", "imp_total",
-         "exp_to_chn", "imp_from_chn", "extra"], to_write)
-    conn.commit()
-    finals = conn.execute(
-        "SELECT COUNT(*) FROM partner_monthly WHERE country='VN' "
-        "AND (extra IS NULL OR extra NOT LIKE '%\"basis\": \"fast\"%')"
-    ).fetchone()[0]
-    print(f"[vnfast] 档案 {len(arch)} 期(本轮新抓/刷新 {fetched_n} 期);快报补位写入/刷新 {n} 月"
-          f"(终值已锁定 {finals} 月不动)")
+    print(f"[vnfast] 归档 {fetched_n} 期原文(目标 {len(target_posts)} 期，待 tp-extract 提取)")
+    return {"fetched": fetched_n}

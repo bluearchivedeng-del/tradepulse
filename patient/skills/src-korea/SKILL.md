@@ -5,8 +5,8 @@ description: 韩国外贸快源三腿采集技能（customs.py 关税厅旬报�
 
 # src-koreacustoms：韩国关税厅旬报采集器
 
-- **上游接口**：`https://www.customs.go.kr`（新闻列表 `bbsId=1362`）；数据复核由 `tp-verify` 统一执行
-- **目标表**：`korea_flash`、`korea_verify`
+- **上游接口**：`https://www.customs.go.kr`（新闻列表 `bbsId=1362`）；本采集器负责抓取去脚本原文落 `text_archive`，语义提取落 `korea_flash` 由 `tp-extract` 完成，跨表守门由 `tp-verify` 执行
+- **目标表**：`text_archive`（采集阶段）→ `korea_flash`（`tp-extract` 提取写入）、`korea_verify`
 - **更新节奏**：旬度（每月 10/20 日后 T+1~2 天）及月度初/终值
 - **配置键**：`koreacustoms`（`proxy` 留空 = 跟随环境变量 `http(s)_proxy`）
 - **消费节区**：§九 东亚外贸晴雨表（韩国）
@@ -22,14 +22,14 @@ python3 skills/tp-collect/scripts/run_one.py koreacustoms --backfill
 
 - 详情页 `nttSnUrl` 令牌每篇不同，只能取自当次列表页 `data-url`，站内搜索参数直连无效。
 - 连续快请求易触发 reset/读超时，须保留 0.5s+ 间隔与失败冷却重试。
-- 数据复核已收口至 `tp-verify`（确定性守门 + LLM 原文复核）；本采集器的 `balance`/`semis` 提取带 `_monthly_search` 年累计语境防护（判例：2018-2021 年 12 月曾把全年顺差存成当月顺差）。
+- 公告数值提取已由通用技能 `tp-extract`（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门）统一承接，本采集器仅保留列表抓取、标题/发布日定界与去脚本原文留档。
 
 ---
 
 # src-koreamotie：韩国 MOTIE 月报结构采集器
 
 - **上游接口**：`https://www.motir.go.kr`（月度进出口动向新闻列表与正文 HTML 表）
-- **目标表**：`korea_motie`
+- **目标表**：`text_archive`（采集阶段）→ `korea_motie`（`tp-extract` 提取写入）
 - **更新节奏**：月度（次月 1 日发布上月）
 - **配置键**：`koreamotie`
 - **消费节区**：§九 东亚外贸晴雨表（韩国结构与对数锚）
@@ -44,7 +44,7 @@ python3 skills/tp-collect/scripts/run_one.py koreamotie --backfill
 ## 业务约束与不变式
 
 - 列表标题过滤 `"수출입동향"` 前必须先做空格归一；`kwd` 搜索 GET 参数无效。
-- 详情页免令牌直连，仅解析控制台 §九 消费的 20 品目出口表（`kind='item'`，无需解析 PDF 或其他未消费子表）。
+- 详情页免令牌直连，去脚本后的完整原文写入 `text_archive(source='motie')`，由 `tp-extract` 统一裁剪 `【 품목 】` 章节并提取（同时兼容 2025 散文与 2026 20 品目表）。
 
 ---
 

@@ -142,23 +142,23 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
   - KCS 采集自带的三个对数锚（年值、半导体行、HS 覆盖比）见采集日志。
 - **维护**：`config.json` 中 `koreacustoms`、`koreamotie`、`koreakcs`、`taiwan`、`vietnam`；东亚快源均免 API Key，密钥与代理约定见仓库根 `.env.example`。
 
-### 附：语义提取源清单与数据复核链路（2026-12-04 起）
+### 附：通用公告语义提取（`tp-extract`）与确定性守门（`tp-verify`）
 
-全库只有 **3 条腿**从公告**自由文本**按语义提取数值；其余源均为结构化取数（台湾 MOF ODS / 越南 NSO XLS 按表格位置读数，portwatch/freight/usda/koreakcs 等走 JSON API / CSV，正则仅用于找链接、认月份标签等导航）：
+全库只有 **3 条腿**需要从官方公告**自由文本**提取数值；其余源均为结构化取数（台湾 MOF ODS / 越南 NSO XLS 按表格位置读数，portwatch/freight/usda/koreakcs 等走 JSON API / CSV）：
 
-| 语义源 | 原文形态 | 提取机制 | 落表 |
+| 公告文本源 | 原文形态 | 采集器职责（`collector`，无密钥） | 语义提取与落表（`tp-extract`，`extractor` 容器） |
 |---|---|---|---|
-| 韩关税厅旬/月报（`src-koreacustoms`） | 韩语公告正文 | 四代句式正则：值+同比一句式 / 值句与同比句分离式 / 百分比前置式；符号取 증가/감소 词 | `korea_flash` 全部数值列 |
-| 韩 MOTIE 月报（`src-koreamotie`） | 韩语稿件内嵌表区 | 锚点 `증감률 (%) 】 반도체` + 700 字窗口 + 品目名 ↔ `N (△X%)` 顺序配对 | `korea_motie`（kind='item'） |
-| 越 NSO 月报帖（`src-vnfast`） | 越语散文正文 | 按句号分句 + 关键词归位：`đạt N tỷ` 按句内关键词归到当月出/进、对美/对华累计 | `vn_fast_monthly`、`partner_monthly` VN 补位月 |
+| 韩关税厅旬/月报（`src-koreacustoms`） | 韩语公告正文 + 百万美元汇总表 | 列表发现、标题/发布日定界、去脚本原文落 `text_archive` | HTML→MD 表格缩减 → LLM 盲提 + 三道守门 → `korea_flash` |
+| 韩 MOTIE 月报（`src-koreamotie`） | 韩语月报（2025 散文 / 2026 20 品目表） | 列表过滤、月份定界、去脚本原文落 `text_archive` | 裁剪 `【 품목 】` 章节 → LLM 盲提 + 白名单/缩写映射 → `korea_motie` |
+| 越 NSO 月报帖（`src-vnfast`） | 越语综合月报散文 | 列表翻页、slug/目录定界、去脚本原文落 `text_archive` | 裁剪货物贸易章节 → LLM 盲提 + 守门 → `vn_fast_monthly` + 补位 `partner_monthly` |
 
-语义数据的处理链路——「**正则先行、留档保底、不变式定量、LLM 定性、界内才动数**」：
+两层职责彻底解耦，后续接入新公告文本源无需写提数正则（只需在 `tp-extract/reduce.py` 与 `tp-extract/specs.py` 声明配置）：
 
-1. **采集时**（采集器，零密钥）：任一代句式不匹配即整篇跳过不写库（宁缺毋错）；解析输入的原文同步留档（`korea_flash.content` 列 / `text_archive` 表），后续复核可回放；`_monthly_search` 年累计语境防护——命中窗内含 `연간/누계/누적/전년도` 的匹配跳过（判例：2018-2021 年 12 月 balance 曾把全年顺差存成当月顺差）。
-2. **采集后**（`tp-verify`，verifier 容器，位于采集与快照发布之间）：
-   - **确定性守门**（无网络、无 key、必跑）：表内不变式 `balance ≈ exp−imp`（±150M 舍入带）、同月 `P1≤P2≤M` 单调、M 段 prelim↔final 漂移；跨表对账 TW ↔ `tw_item` Total（±1%）、`vn_fast` ↔ E01 终值（±3%）、flash(M,final) ↔ 성질별 L3 覆盖率中位带（±2pp）、semis ↔ 44300（±5%）、BDI 日环比 |Δ|>15% 跳变标记；
-   - **LLM 复核**（仅上述 3 条语义腿）：原文 + 库内值渲染为 markdown → OpenAI 兼容接口 → 逐字段 `agree / corrected / unclear`，corrected 必附原文引文；
-   - **界内修正**：仅当修正值等于某不变式推导值、或数字可在留档原文中定位时才自动落库，否则记 `needs_review` 等人工；全程留痕 `cross_verify`（「原值 → 修正值 ← 引文」）并镜像 `korea_verify` / `tw_verify` 驱动控制台徽章（✓ 通过 / ✓* 已修正 / · 无值 / ✗ 待审）；无 `TPA_LLM_API_KEY` 时降级为纯守门，不阻塞采集产出。
+1. **采集 + 语义提取（`make daily`：`collector` → `extractor`）**：
+   - `collector`（零模型密钥）把去脚本后的完整原文存入 `text_archive.raw_content`；
+   - `extractor`（仅持 `TPA_LLM_*`）运行 `skills/tp-extract/runner.py`：先将原文转为紧凑 Markdown（保留 `<table>` 管道表）写回 `text_archive.content`，再以零锚定盲提 Prompt 调 OpenAI 兼容接口（SSE 流式保活），经「单位线索/量级、逐字引文+词边界数字锚定、源级不变式」三道硬守门后直接写入业务表，并将完整原文、缩减文、Prompt 输入、LLM 原始输出与守门结果留痕至 `llm_extract_log`（支持 `--export-audit` 一键导出给更强模型定期复查）。无密钥时自动跳过，原文留在 `text_archive` 不丢失。
+2. **跨模块确定性守门（`make verify`：`tp-verify`）**：
+   - 无网络、无密钥，专注表内不变式与跨表对账（`korea_flash` `balance`/单调/暂确漂移、TW ↔ `tw_item`、VN `vn_fast` ↔ E01/E02、MOTIE 覆盖率、`korea_cross`、BDI 跳变），刷新 `cross_verify` / 控制台徽章与 `verify_report.json`。
 
 ---
 

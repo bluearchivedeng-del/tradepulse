@@ -4,7 +4,7 @@
 
 - 根目录 `.env`（全部密钥的唯一真源）与历史遗留路径 `patient/.env` 均已加入 `.gitignore` 与 `.dockerignore`，不得提交真实 API Key（`DEEPSEEK_API_KEY`、`FAS_API_KEY` 等）。
 - `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递（不拼入 URL 查询参数、不写入 `patient/config.json`）；`FAS_API_KEY` 以及已退役源遗留的 `COMTRADE_KEY`、`KOREA_AI_API_KEY` 均保留在 `src/config.py` 的脱敏候选与子进程环境剥离范围内。
-- **两个容器的密钥来源**：全部密钥统一维护在根目录 `.env`；`collector` 容器仅经 `compose.yaml` 显式透传 `FAS_API_KEY` 与代理环境变量，模型密钥不会进入采集容器；`agent` 容器经 `env_file` 读取根目录 `.env`，但其通过 `run_one.py` 启动采集器子进程时只透传最小白名单环境变量，日志与 LLM 留档对全部密钥值一律脱敏。
+- **各容器的密钥边界**：全部密钥统一维护在根目录 `.env`；`collector` 容器仅经 `compose.yaml` 显式透传 `FAS_API_KEY` 与代理环境变量，模型密钥不会进入采集容器；`extractor` 容器仅持 `TPA_LLM_*`（用于 `tp-extract` 读取 `text_archive` 提取公告语义数据），不持 `FAS_API_KEY`；`verifier` 容器无任何密钥；`agent` 容器经 `env_file` 读取根目录 `.env`，但其通过 `run_one.py` 启动采集器子进程时只透传最小白名单环境变量，日志与 LLM 留档对全部密钥值一律脱敏。
 - 运行时数据库与产物（`patient/data/`、`scratch/`）默认不入库；AI 调用输入输出留档（`llm-*-YYYYMMDD.md`）经过纵深脱敏，在 Actions 中默认上传至短期 Artifact（`llm-traces-*`）而不发布到公开 Release；如仍需关闭落盘，可设 `TPA_LLM_TRACE=0`。
 
 ## 运行时安全边界
