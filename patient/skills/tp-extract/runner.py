@@ -14,6 +14,7 @@ import datetime as _dtm
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -57,9 +58,16 @@ def _interleave_buckets(buckets):
 
 def _sync_reduced_archive(conn, source, item_key, md_text):
     """将最新缩减后的 Markdown 回写到 text_archive.content（不动 raw_content）。"""
-    conn.execute(
-        "UPDATE text_archive SET content=? WHERE source=? AND item_key=?",
-        (md_text, source, item_key))
+    cur = conn.execute(
+        "UPDATE text_archive SET content=? WHERE source=? AND item_key=? AND content!=?",
+        (md_text, source, item_key, md_text))
+    return cur.rowcount
+
+
+def _md_fence(text):
+    """选用比正文最长连续反引号多 1 个的围栏，防止正文反引号破坏审计 Markdown。"""
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text or "")), default=0)
+    return "`" * max(3, longest + 1)
 
 
 def _save_audit_log(conn, *, source, item_key, chash, model_name,
@@ -99,18 +107,22 @@ def _save_badge_mirror(conn, mirror, verdict, evidence, checked_at):
     conn.commit()
 
 
-def run(conn, cfg=None, *, sources=None, limit=12, include_legacy=False,
-        force=False, llm=None, model_name=None, sleep_s=1.0, report_dir=None):
+def run(conn, cfg=None, *, sources=None, keys=None, limit=12, include_legacy=False,
+        retry_review=False, force=False, llm=None, model_name=None, sleep_s=1.0,
+        report_dir=None):
     """增量运行通用公告文本语义提取。
 
     sources:        限定提取源列表（None=全部已注册 specs.SPECS）
+    keys:           限定具体 item_key 集合（None=按源扫描全部）
     limit:          单轮最多处理条目数（默认 12，足够覆盖月度全部新公告；0=不限）
     include_legacy: 是否连带扫描尚未入 text_archive 的历史 korea_flash.content
+    retry_review:   重跑上次结果为 needs_review 的条目（即便 content_hash 未变）
     force:          忽略 content_hash 强制重跑
     """
     db.ensure_schema(conn)
     checked_at = time.strftime("%Y-%m-%d %H:%M:%S")
     active_srcs = [s for s in (sources or specs.SPECS) if s in specs.SPECS]
+    key_filter = set(keys) if keys else None
 
     llm_fn = llm if llm is not None else (_call_llm if all(_llm_conf()[1:]) else None)
     if llm_fn is None:
@@ -119,16 +131,20 @@ def run(conn, cfg=None, *, sources=None, limit=12, include_legacy=False,
     eff_model = model_name or _llm_conf()[2] or "custom"
 
     done_hashes = {} if force else {
-        (s, k): h for s, k, h in conn.execute(
-            "SELECT source, item_key, content_hash FROM llm_extract_log")
+        (s, k): h for s, k, h, v in conn.execute(
+            "SELECT source, item_key, content_hash, verdict FROM llm_extract_log")
+        if not (retry_review and v == "needs_review")
     }
 
     # 按源收集待处理条目（最新优先），跨源交错避免大源饿死小源
     buckets = []
+    synced_existing = 0
     for src in active_srcs:
         spec = specs.SPECS[src]
         pending = []
         for key in spec.list_keys(conn, include_legacy=include_legacy):
+            if key_filter is not None and key not in key_filter:
+                continue
             try:
                 item = spec.load_item(conn, key)
             except Exception as e:  # noqa: BLE001
@@ -142,7 +158,11 @@ def run(conn, cfg=None, *, sources=None, limit=12, include_legacy=False,
             chash = _reduce.content_hash(md)
             if done_hashes.get((src, key)) != chash:
                 pending.append((src, key, item, md, chash))
+            else:
+                synced_existing += _sync_reduced_archive(conn, src, key, md)
         buckets.append(pending)
+    if synced_existing:
+        conn.commit()
 
     queue = _interleave_buckets(buckets)
     if limit and limit > 0:
@@ -224,12 +244,28 @@ def export_audit(conn, *, source=None, since=None, limit=20, fmt="md"):
 
     records = []
     for r in rows:
+        title = r[10] or ""
+        url = r[11] or ""
         raw_orig = r[12] or r[13] or ""
         reduced = r[13] or ""
+        if not raw_orig and r[0] == "korea_flash":
+            parts = r[1].split("|")
+            if len(parts) == 3:
+                kf_row = conn.execute(
+                    "SELECT title, url, content FROM korea_flash"
+                    " WHERE period=? AND seg=? AND basis=?", tuple(parts)
+                ).fetchone()
+                if kf_row:
+                    title = title or kf_row[0] or ""
+                    url = url or kf_row[1] or ""
+                    raw_orig = kf_row[2] or ""
+                    if raw_orig and not reduced:
+                        reduced = _reduce.reduce_announcement(
+                            raw_orig, specs.SPECS["korea_flash"].reduce_spec)
         records.append({
             "source": r[0], "item_key": r[1], "model": r[2], "verdict": r[3],
-            "checked_at": r[4], "evidence": r[5], "title": r[10] or "",
-            "url": r[11] or "", "raw_len": len(raw_orig), "reduced_len": len(reduced),
+            "checked_at": r[4], "evidence": r[5], "title": title,
+            "url": url, "raw_len": len(raw_orig), "reduced_len": len(reduced),
             "raw_content": raw_orig, "reduced_md": reduced,
             "system_prompt": r[6] or "", "user_prompt": r[7] or "",
             "llm_raw_output": r[8] or "", "extracted_json": r[9] or "",
@@ -246,16 +282,23 @@ def export_audit(conn, *, source=None, since=None, limit=20, fmt="md"):
     for rec in records:
         ratio = (f"{(1 - rec['reduced_len'] / rec['raw_len']) * 100:.0f}%"
                  if rec["raw_len"] else "0%")
+        # Markdown 审计视图中先将原始 HTML 去噪转为完整 MD（不裁剪章节），避免前 8000 字符全是页头标签
+        raw_view = _reduce.html_to_md(rec["raw_content"])[:12000]
+        f_raw = _md_fence(raw_view)
+        f_red = _md_fence(rec["reduced_md"])
+        f_usr = _md_fence(rec["user_prompt"])
+        f_out = _md_fence(rec["llm_raw_output"])
+        f_ext = _md_fence(rec["extracted_json"])
         lines += [
             f"## {rec['source']} / {rec['item_key']} — `{rec['verdict']}`",
             f"- 模型：`{rec['model']}` | 时间：{rec['checked_at']} | 标题：{rec['title']}",
             f"- 长度：原文 {rec['raw_len']} 字 → 缩减 MD {rec['reduced_len']} 字（压缩 {ratio}）",
             f"- 裁决摘要：{rec['evidence'] or '无变更/全一致'}", "",
-            "### 1. 原始公告正文（raw_content）", "```text", rec["raw_content"][:8000], "```", "",
-            "### 2. 缩减后 Markdown（reduced_md）", "```markdown", rec["reduced_md"], "```", "",
-            "### 3. LLM 完整输入（user_prompt）", "```text", rec["user_prompt"], "```", "",
-            "### 4. LLM 原始输出（llm_raw_output）", "```json", rec["llm_raw_output"], "```", "",
-            "### 5. 三道守门与换算结果（extracted_json）", "```json", rec["extracted_json"], "```", "",
+            "### 1. 原始公告正文（raw_content，已去标签保留全章节）", f"{f_raw}text", raw_view, f_raw, "",
+            "### 2. 缩减后 Markdown（reduced_md）", f"{f_red}markdown", rec["reduced_md"], f_red, "",
+            "### 3. LLM 完整输入（user_prompt）", f"{f_usr}text", rec["user_prompt"], f_usr, "",
+            "### 4. LLM 原始输出（llm_raw_output）", f"{f_out}json", rec["llm_raw_output"], f_out, "",
+            "### 5. 三道守门与换算结果（extracted_json）", f"{f_ext}json", rec["extracted_json"], f_ext, "",
             "---", "",
         ]
     return "\n".join(lines)
@@ -265,10 +308,14 @@ def main():
     ap = argparse.ArgumentParser(description="tp-extract：通用公告文本语义提取与审计导出")
     ap.add_argument("--sources", default="",
                     help="限定提取源（逗号分隔: korea_flash,motie,vnfast）")
+    ap.add_argument("--keys", default="",
+                    help="限定具体 item_key（逗号分隔，用于定向清洗/复跑）")
     ap.add_argument("--limit", type=int, default=12,
                     help="单轮最多处理篇数（默认 12；0=不限）")
     ap.add_argument("--include-legacy", action="store_true",
                     help="连带扫描尚未入 text_archive 的历史 korea_flash.content")
+    ap.add_argument("--retry-review", action="store_true",
+                    help="重跑上次 verdict=needs_review 的条目")
     ap.add_argument("--force", action="store_true",
                     help="忽略 content_hash 强制重跑")
     ap.add_argument("--export-audit", action="store_true",
@@ -292,8 +339,10 @@ def main():
                 print(doc)
             return
         srcs = [s.strip() for s in args.sources.split(",") if s.strip()] or None
-        run(conn, sources=srcs, limit=args.limit,
-            include_legacy=args.include_legacy, force=args.force)
+        keys = [k.strip() for k in args.keys.split(",") if k.strip()] or None
+        run(conn, sources=srcs, keys=keys, limit=args.limit,
+            include_legacy=args.include_legacy, retry_review=args.retry_review,
+            force=args.force, report_dir=db.REPO_ROOT / "reality_console")
     finally:
         conn.close()
 

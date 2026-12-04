@@ -13,8 +13,8 @@ from html.parser import HTMLParser
 import re
 
 _SKIP_TAGS = frozenset({
-    "script", "style", "noscript", "svg", "nav", "header", "footer",
-    "form", "select", "option", "button", "iframe", "template",
+    "head", "script", "style", "noscript", "svg", "nav", "header", "footer",
+    "select", "button", "iframe", "template",
 })
 _BLOCK_TAGS = frozenset({
     "p", "div", "section", "article", "main", "blockquote", "pre",
@@ -58,8 +58,36 @@ def _render_md_table(rows):
     return "\n".join(lines)
 
 
+def _render_layout_table(rows):
+    """含嵌套表格的外层布局表（如政府站公告详情容器）：展平为块级流，保留内层 GFM 表格。"""
+    blocks = []
+    for row in rows:
+        non_empty = [c.strip() for c in row if c and c.strip()]
+        if not non_empty:
+            continue
+        if any("\n" in c or c.startswith("| ") for c in non_empty):
+            blocks.extend(non_empty)
+        else:
+            blocks.append(" | ".join(non_empty))
+    return "\n\n".join(blocks)
+
+
+def _clean_cell_block(parts):
+    """单元格文本按行归一：保留内层表格与段落换行，避免 <span> 拆字。"""
+    raw = "".join(parts).replace("\r\n", "\n").replace("\r", "\n")
+    lines = []
+    for ln in raw.split("\n"):
+        s = _clean_inline(ln)
+        if s:
+            lines.append(s)
+        elif lines and lines[-1] != "":
+            lines.append("")
+    return "\n".join(lines).strip()
+
+
 class _TableState:
-    __slots__ = ("rows", "cur_row", "cur_cell", "colspan", "rowspan", "pending")
+    __slots__ = ("rows", "cur_row", "cur_cell", "colspan", "rowspan", "pending",
+                 "has_nested_table")
 
     def __init__(self):
         self.rows = []
@@ -68,6 +96,7 @@ class _TableState:
         self.colspan = 1
         self.rowspan = 1
         self.pending = {}
+        self.has_nested_table = False
 
     def _fill_pending(self):
         while len(self.cur_row) in self.pending:
@@ -99,7 +128,7 @@ class _TableState:
     def end_cell(self):
         if self.cur_cell is None or self.cur_row is None:
             return
-        txt = _clean_inline(" ".join(self.cur_cell))
+        txt = _clean_cell_block(self.cur_cell)
         start_col = len(self.cur_row)
         for i in range(self.colspan):
             val = txt if i == 0 else ""
@@ -127,7 +156,7 @@ class _HTMLToMarkdown(HTMLParser):
         self.out = []
         self.tables = []
         self._collect_tables = collect_tables
-        self._skip_depth = 0
+        self._skip_stack = []
         self._table_stack = []
 
     def _emit(self, text):
@@ -138,12 +167,15 @@ class _HTMLToMarkdown(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         t = tag.lower()
-        if self._skip_depth > 0:
-            if t in _SKIP_TAGS:
-                self._skip_depth += 1
-            return
+        # HTML5 中 <body> 隐式闭合未显式关闭的 <head>
+        if t == "body" and "head" in self._skip_stack:
+            while self._skip_stack:
+                if self._skip_stack.pop() == "head":
+                    break
         if t in _SKIP_TAGS:
-            self._skip_depth = 1
+            self._skip_stack.append(t)
+            return
+        if self._skip_stack:
             return
         if t == "table":
             self._table_stack.append(_TableState())
@@ -156,7 +188,7 @@ class _HTMLToMarkdown(HTMLParser):
                 st.start_cell(_parse_span(attrs, "colspan"),
                               _parse_span(attrs, "rowspan"))
             elif t in ("br", "p", "div", "li"):
-                st.add_text(" ")
+                st.add_text("\n")
             return
         if t in _HEADING_TAGS:
             self.out.append(f"\n\n{_HEADING_TAGS[t]} ")
@@ -169,19 +201,24 @@ class _HTMLToMarkdown(HTMLParser):
 
     def handle_endtag(self, tag):
         t = tag.lower()
-        if self._skip_depth > 0:
-            if t in _SKIP_TAGS:
-                self._skip_depth -= 1
+        if self._skip_stack:
+            if t in self._skip_stack:
+                while self._skip_stack:
+                    if self._skip_stack.pop() == t:
+                        break
             return
         if t == "table" and self._table_stack:
             st = self._table_stack.pop()
             st.end_row()
-            if self._collect_tables and st.rows:
-                self.tables.append(st.rows)
-            rendered = _render_md_table(st.rows)
+            if self._collect_tables and st.rows and not st.has_nested_table:
+                self.tables.append([[_clean_inline(c) for c in r] for r in st.rows])
+            rendered = (_render_layout_table(st.rows)
+                        if st.has_nested_table else _render_md_table(st.rows))
             if rendered:
                 if self._table_stack:
-                    self._table_stack[-1].add_text(" " + rendered.replace("\n", " "))
+                    for anc in self._table_stack:
+                        anc.has_nested_table = True
+                    self._table_stack[-1].add_text(f"\n\n{rendered}\n\n")
                 else:
                     self.out.append(f"\n\n{rendered}\n\n")
             return
@@ -191,12 +228,14 @@ class _HTMLToMarkdown(HTMLParser):
                 st.end_cell()
             elif t == "tr":
                 st.end_row()
+            elif t in ("p", "div", "li"):
+                st.add_text("\n")
             return
         if t in _HEADING_TAGS or t in _BLOCK_TAGS:
             self.out.append("\n")
 
     def handle_data(self, data):
-        if self._skip_depth > 0 or not data:
+        if self._skip_stack or not data:
             return
         self._emit(data)
 
@@ -269,6 +308,16 @@ def reduce_announcement(raw, spec=None):
 
     if spec.start_patterns:
         s_idx = _earliest_match(spec.start_patterns, md, 0)
+        # 若首处命中紧邻停止锚点（典型如网页目录 TOC / 面包屑），向后寻找正文真实起点
+        if s_idx is not None and spec.stop_patterns:
+            while True:
+                near_stop = _earliest_match(spec.stop_patterns, md, s_idx + 1)
+                if near_stop is None or (near_stop - s_idx) >= spec.min_keep_chars:
+                    break
+                nxt = _earliest_match(spec.start_patterns, md, near_stop + 1)
+                if nxt is None:
+                    break
+                s_idx = nxt
         if s_idx is not None and s_idx > spec.lookback_chars:
             line_start = md.rfind("\n", 0, s_idx) + 1
             if s_idx - line_start <= spec.lookback_chars:

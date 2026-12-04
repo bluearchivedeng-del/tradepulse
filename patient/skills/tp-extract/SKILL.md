@@ -11,7 +11,7 @@ description: 通用公告文本语义提取技能（HTML→Markdown 缩减 + 零
 2. **`engine.py`（零锚定盲提 + 三道硬守门）**：
    - Prompt 只提供 `<meta>` 与 XML 隔离的 `<announcement>` 缩减 Markdown（绝不喂旧库值，消除确认偏误）；
    - 强制输出「无符号原生值 + 单位枚举 + 方向符号枚举 + 同句逐字引文」，由 Python 统一执行单位换算与符号合成；
-   - 三道硬守门：① 单位线索与量级界（防 100 倍单位错乱）；② 逐字引文（兼容韩/中排版散空格）+ 词边界数字锚定；③ 源级业务不变式校验。任一未过则拒写并记 `needs_review`。
+   - 三道硬守门：① 单位线索与量级界（防 100 倍单位错乱）；② 逐字引文（含上下文长度与同行省略号跨度限制，兼容韩/中排版散空格）+ 词边界数字锚定 + 正负号一致性校验；③ 源级业务不变式校验（含 `semis_usd <= exp_usd`）。被拦截字段拒写并记 `needs_review`；必填字段缺失或整条不变式未通过则整条拒写。
 3. **`specs.py`（声明式源注册表）**：统一登记 `korea_flash` / `motie` / `vnfast`。
 4. **`runner.py`（增量执行 + 全链路审计导出）**：在独立 `extractor` 容器（仅持 `TPA_LLM_*`，无 `FAS_API_KEY`）运行，将原文、缩减 MD、完整 Prompt 输入、LLM 原始 JSON 与守门后结果全量写入 `llm_extract_log`。
 
@@ -27,9 +27,10 @@ description: 通用公告文本语义提取技能（HTML→Markdown 缩减 + 零
 # 日常增量（由 make daily 自动在 collector 之后于 extractor 容器执行）
 python3 skills/tp-extract/runner.py
 
-# 指定源 / 存量回填（分批控制 --limit）
+# 指定源 / 定向 key / 重跑待审 / 存量回填（分批控制 --limit）
 python3 skills/tp-extract/runner.py --sources vnfast,motie --limit 30
-python3 skills/tp-extract/runner.py --sources korea_flash --include-legacy --limit 20
+python3 skills/tp-extract/runner.py --sources korea_flash --include-legacy --keys 2019-12-31|M|prelim
+python3 skills/tp-extract/runner.py --retry-review --limit 20
 
 # 导出全链路审计包（含原文/缩减MD/完整输入输出/入库结果），供 Vibe Coding 更强模型定期复核
 python3 skills/tp-extract/runner.py --export-audit --source vnfast --limit 20 --out /tmp/vnfast_audit.md

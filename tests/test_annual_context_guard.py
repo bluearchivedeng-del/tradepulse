@@ -112,5 +112,15 @@ def test_vnfast_archives_raw_content_with_cross_year_month(monkeypatch):
         ).fetchone()
         assert row and "tháng 12/2025" in row[0]
         assert "65,32 tỷ USD" in row[1] and "evil()" not in row[1]
+
+        # 模拟 tp-extract 回写缩减 MD 后次日重抓相同原文：不得将 content 覆写回原始 HTML
+        conn.execute(
+            "UPDATE text_archive SET content='REDUCED_MD' WHERE source='vnfast' AND item_key='2025-12'")
+        conn.commit()
+        vnfast.run(conn, {})
+        content_after = conn.execute(
+            "SELECT content FROM text_archive WHERE source='vnfast' AND item_key='2025-12'"
+        ).fetchone()[0]
+        assert content_after == "REDUCED_MD"
     finally:
         conn.close()

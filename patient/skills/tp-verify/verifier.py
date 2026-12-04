@@ -275,11 +275,15 @@ def _save_result(conn, res, checked_at):
         cols = list(key_cols) + ["verdict", "evidence", "dom", "checked_at"]
         ph = ",".join("?" * len(cols))
         conflict = ",".join(key_cols)
+        # 保留 tp-extract 写入的 corrected / needs_review 徽章与证据；仅在更高严重度
+        # （mismatch / needs_review）或原状态非二者时才更新镜像行
         conn.execute(
             f"INSERT INTO {tbl}({','.join(cols)}) VALUES({ph}) "
             f"ON CONFLICT({conflict}) DO UPDATE SET "
             "verdict=excluded.verdict, evidence=excluded.evidence, "
-            "dom=excluded.dom, checked_at=excluded.checked_at",
+            "dom=excluded.dom, checked_at=excluded.checked_at "
+            f"WHERE {tbl}.verdict NOT IN ('corrected', 'needs_review')"
+            " OR excluded.verdict IN ('mismatch', 'needs_review')",
             (*key_vals, res["verdict"], res["evidence"], res.get("dom"), checked_at))
     conn.commit()
 

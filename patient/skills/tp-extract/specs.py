@@ -78,6 +78,9 @@ def _kf_check_invariants(conn, item_key, merged):
     if exp is not None and imp is not None and bal is not None:
         if abs(bal - (exp - imp)) > 150.0:
             errs.append(f"exp−imp={exp - imp:.0f} 与 balance={bal:.0f} 差超 ±150M")
+    semis = merged.get("semis_usd")
+    if exp is not None and semis is not None and semis > exp:
+        errs.append(f"semis_usd={semis:.0f} 大于当期总出口 exp_usd={exp:.0f}")
     return errs
 
 
@@ -337,6 +340,12 @@ def _vn_write_values(conn, item_key, updates, md_text):
         for k, v in valid.items():
             applied[k] = (old_map[k], v)
     _vn_sync_partner_monthly(conn, item_key)
+    # 批量逆序(DESC)回填/修正上月累计后，若次月同属快报补位则联动重算次月单月美/华差值
+    if len(item_key) == 7 and not item_key.endswith("-12"):
+        y, m = int(item_key[:4]), int(item_key[5:7])
+        next_ym = f"{y:04d}-{m + 1:02d}"
+        if conn.execute("SELECT 1 FROM vn_fast_monthly WHERE month=?", (next_ym,)).fetchone():
+            _vn_sync_partner_monthly(conn, next_ym)
     return applied
 
 
@@ -406,16 +415,17 @@ SPECS = {
             FieldSpec("value_usd", "该品目当月出口额", units={"eok_usd": 100.0, "million_usd": 1.0},
                       allow_negative=False, min_val=50.0, max_val=150000.0,
                       agree_tol=50.0, required=True,
-                      unit_forbid_in_quote=_KR_FORBID),
+                      unit_forbid_in_quote=_KR_FORBID, unit_require_in_doc=_KR_REQUIRE),
             FieldSpec("yoy", "该品目当月出口同比增减率(%)", units={"pct": 1.0},
                       allow_negative=True, min_val=-99.0, max_val=2000.0,
-                      agree_tol=0.2, required=True),
+                      agree_tol=0.2, required=False),
         ),
         prompt_rules=(
             "提取 <meta> 目标月份正文/表内明确给出金额与同比的白名单品目（新版为 20 品目表，旧版散文通常含 6~11 个品目）。",
             "表头或正文若为 억 달러 则 unit='eok_usd'，若为 백만 달러 则 unit='million_usd'；括号内 △ 或 - 开头填 sign='neg'。",
             "原文缩写须映射为白名单标准全称：차부품→자동차부품、무선통신→무선통신기기、바이오→바이오헬스；键名必须严格属于白名单。",
             "只取目标当月主品目数值，严禁提取「월별 수출 추이（1월→2월→…）」历史月或子品类（如 메모리 반도체、중고차、하이브리드、바이오 의약품）。",
+            "若品目名与数值分占上下相邻两行（如双行 Markdown 表），quote 请写「<原文品目名> ... <数值> (<同比>)」以同时包含品目名与数值。",
         ),
         anti_examples=(
             "「생활용품 8 (-13.0) 섬유 9 (+5.0)」中 생활용품 的 yoy 是 -13.0，不得跳过负号把 섬유 的 +5.0 错配给 생활용품。",

@@ -96,8 +96,10 @@ def call_json(*, base_url, api_key, model, system, user,
             last_err = f"HTTP {e.code}"
             if e.code not in (408, 425, 429) and e.code < 500:
                 break
-            time.sleep(min(45.0, 5.0 * (attempt + 1)))
+            if attempt + 1 < max(1, retries):
+                time.sleep(min(45.0, 5.0 * (attempt + 1)))
         except Exception as e:  # noqa: BLE001 网络抖动/超时/坏 JSON 统一重试
             last_err = str(e)[:120]
-            time.sleep(min(45.0, 3.0 * (attempt + 1)))
+            if attempt + 1 < max(1, retries):
+                time.sleep(min(45.0, 3.0 * (attempt + 1)))
     raise RuntimeError(f"llmc: 调用失败({last_err})")

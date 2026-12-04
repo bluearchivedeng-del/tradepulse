@@ -102,10 +102,17 @@ def run(conn, cfg, backfill=False):
         if not raw:
             continue
         title = _extract_title(html, fallback=f"NSO {month}")
-        db.upsert_many(
-            conn, "text_archive",
-            ["source", "item_key", "content", "url", "fetched_at", "title", "raw_content"],
-            [("vnfast", month, raw, url, now, title, raw)])
+        # 原文未变时保留 tp-extract 已写回的缩减 Markdown（content），避免每日覆写回原始 HTML
+        conn.execute(
+            "INSERT INTO text_archive"
+            "(source, item_key, content, url, fetched_at, title, raw_content)"
+            " VALUES('vnfast', ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(source, item_key) DO UPDATE SET "
+            "url=excluded.url, fetched_at=excluded.fetched_at, title=excluded.title, "
+            "raw_content=excluded.raw_content, "
+            "content=CASE WHEN text_archive.raw_content = excluded.raw_content "
+            "THEN text_archive.content ELSE excluded.content END",
+            (month, raw, url, now, title, raw))
         conn.commit()
         fetched_n += 1
         net.polite_sleep(_SLEEP)

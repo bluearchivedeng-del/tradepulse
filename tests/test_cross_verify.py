@@ -111,3 +111,41 @@ def test_vietnam_det_gate_checks_both_internal_and_e01_e02(tmp_path):
     assert by_m["2099-06"] == "mismatch"
     assert by_m["2099-07"] == "mismatch"
     conn.close()
+
+
+def test_verifier_preserves_extract_corrected_and_needs_review_badges(tmp_path):
+    """make verify 确定性守门通过时，不得抹掉 tp-extract 写入的 corrected / needs_review 徽章与证据；
+    但发现硬不变式 mismatch 时仍须升级覆盖，且旧 mismatch 修复后须恢复为 verified。"""
+    ver = _load_verifier()
+    conn = _seed_db()
+    conn.execute(
+        "INSERT INTO korea_verify(period, seg, basis, verdict, evidence, checked_at)"
+        " VALUES('2024-09-30','M','final','corrected','balance: NULL → 6700','2026-12-04')")
+    conn.execute(
+        "INSERT INTO korea_flash(period, seg, basis, exp_usd, imp_usd, balance_usd)"
+        " VALUES('2025-11-30','M','prelim',60000.0,50000.0,10000.0)")
+    conn.execute(
+        "INSERT INTO korea_verify(period, seg, basis, verdict, evidence, checked_at)"
+        " VALUES('2025-11-30','M','prelim','needs_review','semis_usd 拦截','2026-12-04')")
+    conn.execute(
+        "INSERT INTO korea_flash(period, seg, basis, exp_usd, imp_usd, balance_usd)"
+        " VALUES('2025-10-31','M','prelim',55000.0,50000.0,5000.0)")
+    conn.execute(
+        "INSERT INTO korea_verify(period, seg, basis, verdict, evidence, checked_at)"
+        " VALUES('2025-10-31','M','prelim','mismatch','old bad','2026-12-01')")
+    conn.execute(
+        "INSERT INTO korea_verify(period, seg, basis, verdict, evidence, checked_at)"
+        " VALUES('2019-12-31','M','prelim','corrected','stale','2026-12-01')")
+    conn.commit()
+
+    ver.run(conn, {}, modules=["korea_flash"], report_dir=tmp_path)
+    kv = {
+        f"{p}|{s}|{b}": (v, ev)
+        for p, s, b, v, ev in conn.execute(
+            "SELECT period, seg, basis, verdict, evidence FROM korea_verify")
+    }
+    assert kv["2024-09-30|M|final"] == ("corrected", "balance: NULL → 6700")
+    assert kv["2025-11-30|M|prelim"] == ("needs_review", "semis_usd 拦截")
+    assert kv["2025-10-31|M|prelim"][0] == "verified"
+    assert kv["2019-12-31|M|prelim"][0] == "mismatch"
+    conn.close()
