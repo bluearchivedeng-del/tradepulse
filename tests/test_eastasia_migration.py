@@ -264,3 +264,42 @@ def test_freshness_partner_monthly_partitioned_by_country():
     base["partner_monthly:VN"] = "2025-12"
     findings_vn = freshness.evaluate(base, today)
     assert [(f["table"], f["module"]) for f in findings_vn] == [("partner_monthly:VN", "vietnam")]
+
+
+def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, patient_root, eastasia_console):
+    """§九 公告腿附表:原文留档/语义提取状态 + 同日期终值优先 + needs_review 行与未知 verdict 全转义。"""
+    db, rc = eastasia_console
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    cur = conn.cursor()
+    _ins(cur, "text_archive", source="korea_flash", item_key="2099-11-30|M|final", content="md",
+         url="https://krflash/x", fetched_at="2099-12-02 09:00", title="T", raw_content="raw")
+    # 同日期暂定值(早)与终值(晚)并存时，应按日期 + checked_at 展示最新终值而非按字母序 'prelim' > 'final'
+    _ins(cur, "llm_extract_log", source="korea_flash", item_key="2099-11-30|M|prelim", content_hash="aa",
+         verdict="corrected", raw_json="{}", checked_at="2099-12-01 09:00:00",
+         model="glm-5.3", system_prompt="s", user_prompt="u", extracted_json="{}")
+    _ins(cur, "llm_extract_log", source="korea_flash", item_key="2099-11-30|M|final", content_hash="ab",
+         verdict="verified", raw_json="{}", checked_at="2099-12-02 10:00:00",
+         model="glm-5.3", system_prompt="s", user_prompt="u", extracted_json="{}")
+    _ins(cur, "llm_extract_log", source="vnfast", item_key="2099-10", content_hash="cd",
+         verdict="needs_review", raw_json="{}", checked_at="2099-12-02 10:00:00",
+         model="glm-5.3", system_prompt="s", user_prompt="u", extracted_json="{}",
+         evidence=f"exp_b: 拦截({XSS})")
+    conn.commit()
+    try:
+        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        assert "公告文本腿 · 原文留档与语义提取状态" in html_out
+        assert "原文留档至" in html_out and "🧠" in html_out
+        assert "✅ 最新期提取通过" in html_out
+        assert "⚠️ 最新期待复核(累计待复核 1)" in html_out
+        assert "语义提取待复核 1 条" in html_out and "vnfast/2099-10" in html_out
+        assert XSS not in html_out
+
+        # 未知 verdict 同样须经 HTML 转义，防止注入
+        cur.execute("UPDATE llm_extract_log SET verdict=? WHERE source='vnfast'", (XSS,))
+        conn.commit()
+        _, html_unk = _build(rc, patient_root, tmp_path, conn)
+        assert XSS not in html_unk
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_unk
+    finally:
+        conn.close()

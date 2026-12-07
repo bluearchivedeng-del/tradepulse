@@ -151,12 +151,12 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
          bd_max, _lag(bd_max, 1, 4, "周末/假日窗"), "§七"),
         ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
          fr_max, _lag(fr_max, 1, 4, "周末/假日窗"), "§一"),
-        ("韩国关税厅 · 旬报快报", "旬度:1-10/1-20/全月,段后 1-2 天(直连)", kf_max, _lag(kf_max, 12, 22), "§八"),
+        ("韩国关税厅 · 旬报快报 🧠", "旬度:1-10/1-20/全月,段后 1-2 天(直连)", kf_max, _lag(kf_max, 12, 22), "§八"),
         ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§八"),
         ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§八"),
         ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§八"),
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
-        ("越南 NSO · 越语站快报(M+6)", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
+        ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
     )
     return [
@@ -170,6 +170,91 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         "<p class='note'>状态口径:✅ 已更新=数据至落在发布节奏预期内;"
         "⏳=落后但仍在节奏窗口内(等待发布/覆盖更新/正常稀疏,如每月 10-12 日 WASDE 窗口);"
         "⚠️ 滞后=超出节奏窗口——采集失败或上游断流,按 tp-collect 排查。"
-        "发布节奏为 USDA/IMF 长年惯例而非官方实时日程,节假日挪期会使 ⏳ 偶现,连续 ⚠️ 才是故障。</p>",
+        "发布节奏为 USDA/IMF 长年惯例而非官方实时日程,节假日挪期会使 ⏳ 偶现,连续 ⚠️ 才是故障。"
+        "🧠=公告文本腿:数值由 LLM 语义提取+三道守门产出,原文留档与提取状态见下表。</p>",
+    ] + _llm_extract_leg_status(c)
+
+
+def _llm_extract_leg_status(c):
+    """§九附表：公告文本腿原文留档与语义提取状态（无 llm_extract_log 旧库优雅降级）。
+
+    所有取自数据库的字段（item_key / fetched_at / verdict / evidence）均经 _esc 转义，
+    evidence 含公告原文引文，属外部输入，绝不可裸拼进 HTML。
+    """
+    def _q(sql, params=()):
+        try:
+            return c.execute(sql, params).fetchone()
+        except Exception:  # noqa: BLE001 旧库缺 llm_extract_log / text_archive 列时降级
+            return None
+
+    def _arch_of(src):
+        row = _q("SELECT MAX(item_key), MAX(fetched_at), COUNT(*) FROM text_archive WHERE source=?",
+                 (src,))
+        key, at, n = row or (None, None, 0)
+        n = int(n or 0)
+        if src == "korea_flash" and n == 0:
+            fb = _q("SELECT MAX(period), COUNT(*) FROM korea_flash")
+            key, n = ((fb[0], int(fb[1] or 0)) if fb else (None, 0))
+            at = None
+        return key, at, n
+
+    legs = (
+        ("korea_flash", "韩国关税厅 旬/月报公告"),
+        ("vnfast", "越南 NSO 越语快报公告"),
+    )
+    has_log = _q("SELECT COUNT(*) FROM llm_extract_log") is not None
+    rows = []
+    for src, label in legs:
+        arch_key, arch_at, arch_n = _arch_of(src)
+        if has_log:
+            cnt = _q("SELECT COUNT(*), SUM(verdict='needs_review') FROM llm_extract_log WHERE source=?",
+                     (src,))
+            n_ext, n_nr = (int((cnt and cnt[0]) or 0), int((cnt and cnt[1]) or 0)) if cnt else (0, 0)
+            latest = _q(
+                "SELECT item_key, verdict FROM llm_extract_log WHERE source=?"
+                " ORDER BY substr(item_key, 1, 10) DESC, checked_at DESC LIMIT 1",
+                (src,))
+            if n_ext == 0 or not latest:
+                stat, ext_key = "⏳ 待首跑提取", "—"
+            else:
+                ext_key, v = latest
+                stat = {
+                    "verified": "✅ 最新期提取通过",
+                    "extracted": "✅ 最新期已提取建行",
+                    "corrected": "🔧 最新期已纠错",
+                    "needs_review": "⚠️ 最新期待复核",
+                }.get(v, f"⚠️ 最新期 {_esc(v)}")
+                if n_nr:
+                    stat += f"(累计待复核 {n_nr})"
+        else:
+            ext_key, stat = "—", "⏳ 语义提取腿尚未运行"
+        rows.append(
+            f"<tr><td>{_esc(label)} 🧠</td>"
+            f"<td class='note'>{_esc((arch_key or '—')[:10])}"
+            + (f"(抓于 {_esc((arch_at or '')[:10])})" if arch_at else "")
+            + f"</td><td class='note'>{arch_n}</td>"
+            f"<td class='note'>{_esc((ext_key or '—')[:10])}</td><td>{stat}</td></tr>")
+
+    out = [
+        "<h3>公告文本腿 · 原文留档与语义提取状态</h3>"
+        "<table><tr><th>公告腿</th><th>原文留档至</th><th>留档期数</th><th>语义提取至</th><th>提取状态</th></tr>"
+        + "".join(rows) + "</table>",
     ]
+    try:
+        nr = c.execute(
+            "SELECT source, item_key, substr(coalesce(evidence,''),1,80) FROM llm_extract_log"
+            " WHERE verdict='needs_review' ORDER BY source, item_key").fetchall()
+    except Exception:  # noqa: BLE001
+        nr = []
+    if nr:
+        shown = "；".join(f"{_esc(s)}/{_esc(k)}({_esc(e)})"
+                         for s, k, e in nr[:12])
+        more = f" …等共 {len(nr)} 条" if len(nr) > 12 else ""
+        out.append(
+            "<p class='warnline'>⚠️ <b>语义提取待复核 " + str(len(nr)) + " 条</b>"
+            "(该批公告可能数据缺失、引文无法锚定或不变式未过,已拒写库,留待人工/强模型校验;"
+            "明细查 llm_extract_log 或 --export-audit): " + shown + more + "</p>")
+    else:
+        out.append("<p class='note'>✅ 语义提取无待复核条目(needs_review=0)。</p>")
+    return out
 
