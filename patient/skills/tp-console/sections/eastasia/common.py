@@ -61,6 +61,21 @@ class _EscapedConn:
 
 
 # ---- 公共日期/格式/矩阵渲染工具 ----
+_VERIFY_BADGE = {
+    "verified": "✓",
+    "semis_only": "△",
+    "none": "·",
+    "corrected": "✓*",
+    "mismatch": "<b>✗</b>",
+    "needs_review": "<b>✗</b>",
+}
+
+
+def _verify_cell(v):
+    """将 korea_verify / tw_verify 裁决值映射为安全 HTML 徽章（未知值统一回退占位符）。"""
+    return _VERIFY_BADGE.get(v, "<span class='note'>—</span>")
+
+
 def _badge(label="实体"):
     return f'<span class="lay l-phy">{label}</span>'
 

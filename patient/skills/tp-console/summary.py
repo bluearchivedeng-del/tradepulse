@@ -9,12 +9,15 @@ from pathlib import Path
 
 
 def _serialize_anomaly(item) -> dict:
-    """将 _render_anomalies 收集的异常元组转为结构化字典。"""
+    """将 _reg 登记的异常字典投影为纯结构化字段（剔除 HTML fig 与内部排序键 dev）。"""
     if isinstance(item, dict):
-        return item
-    if isinstance(item, (list, tuple)):
-        keys = ("section", "name", "metric", "latest", "pct", "yoy", "chart", "priority")
-        return {k: v for k, v in zip(keys, item)}
+        st = item.get("st")
+        return {
+            "cat": item.get("cat"),
+            "title": item.get("title"),
+            "pri": item.get("pri"),
+            "st": dict(st) if isinstance(st, dict) else st,
+        }
     return {"raw": str(item)}
 
 

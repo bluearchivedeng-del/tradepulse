@@ -236,7 +236,7 @@ def _fig(rows, title, fname, note, zoom_cutoff=None, zoom_label=None, ma_window=
     """画主图 + 可选的近窗放大图(同一数据截尾)。"""
     blocks = []
     p = CHARTS / fname
-    if charts.line_chart(rows, title, p):
+    if charts.line_chart(rows, title, p, ma_window=ma_window):
         blocks.append(
             f"<figure><figcaption><b>{title}</b><br>"
             f"<span class='note'>{note}</span></figcaption>"

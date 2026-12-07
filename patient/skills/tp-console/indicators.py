@@ -56,15 +56,20 @@ def stats(rows, window=WINDOW, seasonal=False):
 
     yoy = None
     if len(latest_date) == 7:
-        # 月度序列:与去年同月(±1 个月容差)比较
+        # 月度序列:优先精确匹配去年同月，缺失时再回退 ±1 个月容差
         y, m = int(latest_date[:4]), int(latest_date[5:7])
         target_key = (y - 1) * 12 + m
+        base = None
         for d, v in obs:
             if len(d) == 7 and v:
-                key = int(d[:4]) * 12 + int(d[5:7])
-                if abs(key - target_key) <= 1:
-                    yoy = 100.0 * (latest_value - v) / v
+                diff = abs(int(d[:4]) * 12 + int(d[5:7]) - target_key)
+                if diff == 0:
+                    base = v
                     break
+                if diff == 1 and base is None:
+                    base = v
+        if base is not None:
+            yoy = 100.0 * (latest_value - base) / base
     else:
         # 日度序列：近 window 日均值 vs 去年同窗均值（双端平滑，避免单日零值伪影）
         target = date.fromisoformat(latest_date) - timedelta(days=365)

@@ -3,7 +3,7 @@ from collections import defaultdict as _dd
 
 from tp import charts, krzh
 
-from .common import _badge, _f, _flow_gate, _mend, _pmm, _render_mom_matrix
+from .common import _badge, _f, _flow_gate, _mend, _pmm, _render_mom_matrix, _verify_cell
 
 _SEG_LBL = {"P1": "上旬 1-10", "P2": "累计 1-20", "M": "全月"}
 
@@ -22,14 +22,6 @@ def render_korea(conn, charts_dir):
         " CASE basis WHEN 'final' THEN 2 ELSE 1 END DESC LIMIT 60").fetchall()
     kv = {(r[0], r[1], r[2]): r[3] for r in conn.execute(
         "SELECT period, seg, basis, verdict FROM korea_verify")}
-
-    def _vcell(key):
-        v = kv.get(key)
-        if not v or v == "unreachable":
-            return "<span class='note'>—</span>"
-        return {"verified": "✓", "semis_only": "△", "none": "·",
-                "corrected": "✓*", "mismatch": "<b>✗</b>",
-                "needs_review": "<b>✗</b>"}.get(v, v[:2])
 
     A("<h4>进出口变化 ①:总量</h4>")
     if not kf:
@@ -66,7 +58,7 @@ def render_korea(conn, charts_dir):
               f"<td>{_f(r[3] / 100.0, 1)}</td>{_mm_cell(r, 3)}"
               f"<td>{_f(r[4] / 100.0, 1)}</td>{_mm_cell(r, 4)}"
               f"<td>{_f(r[5] / 100.0, 1) if r[5] is not None else '—'}</td>"
-              f"<td>{_vcell((r[0], r[1], r[2]))}</td></tr>"
+              f"<td>{_verify_cell(kv.get((r[0], r[1], r[2])))}</td></tr>"
               for r in _slim)
           + "</table>")
 

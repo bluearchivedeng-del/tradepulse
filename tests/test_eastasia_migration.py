@@ -158,8 +158,9 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path):
     vn = sec[sec.index("id='ea-vn'"):]
     assert "<td>7.8</td>" in tw
     assert "全月·初" in vn and "全月·确" in vn
-    # 外部验证列:未知 verdict 不得把原样文本送上屏
+    # 外部验证列:未知 verdict 不得把原样文本或截断实体送上屏
     assert "javascript:" not in html_out
+    assert "<td>&l</td>" not in html_out
     for svg in (tmp_path / "charts").glob("ea_*.svg"):
         assert "<script>alert(1)" not in svg.read_text(encoding="utf-8"), svg.name
     # 三国子块齐全、标题层级落在 §八 之内(h3 国别 / h4 小节)，且排在 §九 发布状态之前

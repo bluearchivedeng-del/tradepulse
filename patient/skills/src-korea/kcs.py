@@ -200,11 +200,14 @@ def _blocks(op, months, fetch, name):
                 got = fetch(op, chunk)
                 break
             except Exception as e:  # noqa: BLE001
-                print(f"[koreakcs] {name} 第{i // _CHUNK + 1}块失败({e}),"
-                      f"冷却 {_COOLDOWN:.0f}s 重试 {attempt}/{_RETRIES - 1}")
                 if attempt < _RETRIES:
+                    print(f"[koreakcs] {name} 第{i // _CHUNK + 1}块失败({e}),"
+                          f"冷却 {_COOLDOWN:.0f}s 重试 {attempt}/{_RETRIES - 1}")
                     time.sleep(_COOLDOWN)
                     op = _opener()   # 会话可能过期,重握手
+                else:
+                    print(f"[koreakcs] {name} 第{i // _CHUNK + 1}块失败({e}),"
+                          f"已达最大重试次数({_RETRIES})")
         if got is None:
             raise RuntimeError(
                 f"koreakcs {name} 月块 {chunk[0]}~ 连续 {_RETRIES} 次失败")

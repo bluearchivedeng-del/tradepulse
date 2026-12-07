@@ -43,10 +43,8 @@ def render_sections(payload: dict) -> str:
     """payload → XML 分节文本(同名闭合标签 </key> 防注入转义)。"""
     parts = []
     for key, val in payload.items():
-        if isinstance(val, str):
-            body = val.replace(f"</{key}>", f"&lt;/{key}&gt;")
-        else:
-            body = json.dumps(val, ensure_ascii=False, indent=1)
+        body = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, indent=1)
+        body = body.replace(f"</{key}>", f"&lt;/{key}&gt;")
         parts.append(f"<{key}>\n{body}\n</{key}>")
     return "\n".join(parts)
 

@@ -255,14 +255,14 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
     for pts, col in ((pa, cols[0]), (pb, cols[1])):
         path = " ".join(f"{X(xo):.1f},{Y(v):.1f}" for _, xo, v in pts)
         parts.append(f'<polyline points="{path}" fill="none" stroke="{col}" stroke-width="1.6"/>')
-    marks = [[X(pts[-1][1]), Y(pts[-1][2]), col,
+    marks = [[X(pts[-1][1]), Y(pts[-1][2]), Y(pts[-1][2]) - 6, col,
               f"{pts[-1][2]:.1f}{html.escape(unit)} ({_short_date(pts[-1][0])})"]
              for pts, col in ((pa, cols[0]), (pb, cols[1]))]
-    if abs(marks[0][1] - marks[1][1]) < 13:
-        marks[1 if marks[0][1] < marks[1][1] else 0][1] += 15
-    for mx_, my_, col, txt in marks:
+    if abs(marks[0][2] - marks[1][2]) < 13:
+        marks[1 if marks[0][2] < marks[1][2] else 0][2] += 15
+    for mx_, my_, ty_, col, txt in marks:
         parts.append(f'<circle cx="{mx_:.1f}" cy="{my_:.1f}" r="3" fill="{col}"/>')
-        parts.append(f'<text x="{mx_ + 6:.1f}" y="{my_ - 6:.1f}" font-size="11" '
+        parts.append(f'<text x="{mx_ + 6:.1f}" y="{ty_:.1f}" font-size="11" '
                      f'fill="{col}" font-weight="bold">{txt}</text>')
     return _write_svg(parts, out_path)
 

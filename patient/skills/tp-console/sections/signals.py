@@ -164,7 +164,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         "<h2 id='s9'>九、生成时钟与数据源发布状态</h2>"
         "<table><tr><th>数据源</th><th>发布节奏</th><th>数据至</th><th>状态</th><th>消费节区</th></tr>"
         + "".join(
-            f"<tr><td>{n}</td><td class='note'>{r}</td><td class='note'>{(v or '—')[:10]}</td>"
+            f"<tr><td>{n}</td><td class='note'>{r}</td><td class='note'>{_esc((v or '—')[:10])}</td>"
             f"<td>{st}</td><td class='note'>{sec}</td></tr>"
             for n, r, v, st, sec in src_rows)
         + "</table>"

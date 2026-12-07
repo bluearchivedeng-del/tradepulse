@@ -4,7 +4,7 @@ import json
 
 from tp import charts, krzh
 
-from .common import _badge, _f, _flow_gate, _mend, _mx_last, _pmm, _render_mom_matrix
+from .common import _badge, _f, _flow_gate, _mend, _mx_last, _pmm, _render_mom_matrix, _verify_cell
 
 # ---- 台湾 / 越南适配器 ----
 _TW_CANON = {
@@ -239,9 +239,7 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
             _br = _exr.get("balance")
             if _br is None and code == "VN" and r[1] is not None and r[2] is not None:
                 _br = r[1] - r[2]
-            vcell = {"verified": "✓", "none": "·", "corrected": "✓*",
-                     "mismatch": "<b>✗</b>"}.get(
-                _vv.get(r[0]), "<span class='note'>—</span>")
+            vcell = _verify_cell(_vv.get(r[0]))
             out.append(
                 f"<tr><td>{r[0]}</td>"
                 f"<td class='note'>全月·{_basis_tag(r, r is rows[-1])}</td>"

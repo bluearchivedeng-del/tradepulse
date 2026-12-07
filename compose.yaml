@@ -76,6 +76,7 @@ services:
   # 跨模块确定性守门与控制台/快照收口容器（无网络、无密钥，与采集提取解耦）
   verifier:
     image: tradepulse:latest
+    network_mode: none
     user: "1000:1000"
     cap_drop:
       - ALL
