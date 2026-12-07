@@ -125,7 +125,7 @@ def test_engine_anchor_kerning_and_xml_escape():
     assert "&lt;/announcement&gt;" in user_p
 
 
-def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports(tmp_path):
+def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports():
     """纯 LLM 从 text_archive 新建 korea_flash 行，完整记录输入输出并支持审计导出。"""
     runner = _load_extract_runner()
     conn = sqlite3.connect(":memory:")
@@ -158,7 +158,7 @@ def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports(tmp_path):
         }}
 
     res = runner.run(conn, sources=["korea_flash"], llm=fake_llm, model_name="glm-5.3-flash",
-                     sleep_s=0, report_dir=tmp_path)
+                     sleep_s=0)
     assert res and res[0]["verdict"] == "extracted"
     row = conn.execute(
         "SELECT exp_usd, exp_yoy, imp_usd, imp_yoy, balance_usd FROM korea_flash"
@@ -187,7 +187,6 @@ def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports(tmp_path):
     assert "原始公告正文" in audit_md and "缩减后 Markdown" in audit_md and "LLM 原始输出" in audit_md
     audit_js = json.loads(runner.export_audit(conn, source="korea_flash", fmt="json"))
     assert len(audit_js) == 1 and audit_js[0]["model"] == "glm-5.3-flash"
-    assert (tmp_path / "extract_report.json").exists()
     conn.close()
 
 

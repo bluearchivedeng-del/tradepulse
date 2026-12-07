@@ -1,4 +1,4 @@
-# tradepulse 容器编排：agent（只读故障诊断）与 collector（数据采集与控制台生成）。
+# tradepulse 容器编排：agent（只读故障诊断）、collector（数据采集）、extractor（公告语义提取）与 verifier（确定性守门）。
 # 项目名固定为品牌名,不再随仓库目录名(历史遗留 tp-agent)变化
 name: tradepulse
 services:
@@ -71,9 +71,9 @@ services:
       TPA_LLM_API_KEY: "${DEEPSEEK_API_KEY:-}"
       TPA_LLM_BASE_URL: "${TPA_BASE_URL:-}"
       TPA_LLM_MODEL: "${TPA_MODEL:-}"
-    command: bash -c "python3 skills/tp-extract/runner.py && python3 skills/tp-console/reality_console.py && python3 main.py backup"
+    command: bash -c 'python3 skills/tp-extract/runner.py && if [ "$${TPA_SKIP_POST:-0}" != "1" ]; then python3 skills/tp-console/reality_console.py && python3 main.py backup; fi'
 
-  # 跨模块确定性守门与控制台抽检容器（与采集提取解耦）
+  # 跨模块确定性守门与控制台/快照收口容器（无网络、无密钥，与采集提取解耦）
   verifier:
     image: tradepulse:latest
     user: "1000:1000"
@@ -91,4 +91,4 @@ services:
     environment:
       HOME: /tmp
       TZ: UTC
-    command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py"
+    command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py && python3 main.py backup"

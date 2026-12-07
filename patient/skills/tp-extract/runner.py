@@ -10,7 +10,6 @@
   5. 未配置 TPA_LLM_API_KEY 时优雅降级退出 0（text_archive 原文完整保留，待补配后自动提取）。
 """
 import argparse
-import datetime as _dtm
 import json
 import os
 from pathlib import Path
@@ -107,9 +106,8 @@ def _save_badge_mirror(conn, mirror, verdict, evidence, checked_at):
     conn.commit()
 
 
-def run(conn, cfg=None, *, sources=None, keys=None, limit=12, include_legacy=False,
-        retry_review=False, force=False, llm=None, model_name=None, sleep_s=1.0,
-        report_dir=None):
+def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
+        retry_review=False, force=False, llm=None, model_name=None, sleep_s=1.0):
     """增量运行通用公告文本语义提取。
 
     sources:        限定提取源列表（None=全部已注册 specs.SPECS）
@@ -203,16 +201,6 @@ def run(conn, cfg=None, *, sources=None, keys=None, limit=12, include_legacy=Fal
               f" (写入 {len(rec['updates'])} 项, 拦截 {len(rejected)} 项)")
         if sleep_s > 0:
             net.polite_sleep(sleep_s)
-
-    if report_dir and Path(report_dir).exists():
-        summary = {
-            "generated_utc": _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "model": eff_model, "processed": len(results),
-            "changes": all_changes,
-            "needs_review": [r for r in results if r["verdict"] == "needs_review"],
-        }
-        (Path(report_dir) / "extract_report.json").write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print(f"[tp-extract] 完成: 处理 {len(results)} 篇（写入变更 {len(all_changes)} 项，"
           f"待审 {sum(1 for r in results if r['verdict'] == 'needs_review')} 篇）")
@@ -342,7 +330,7 @@ def main():
         keys = [k.strip() for k in args.keys.split(",") if k.strip()] or None
         run(conn, sources=srcs, keys=keys, limit=args.limit,
             include_legacy=args.include_legacy, retry_review=args.retry_review,
-            force=args.force, report_dir=db.REPO_ROOT / "reality_console")
+            force=args.force)
     finally:
         conn.close()
 

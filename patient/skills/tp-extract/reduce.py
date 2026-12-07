@@ -151,11 +151,9 @@ class _TableState:
 
 
 class _HTMLToMarkdown(HTMLParser):
-    def __init__(self, *, collect_tables=False):
+    def __init__(self):
         super().__init__(convert_charrefs=True)
         self.out = []
-        self.tables = []
-        self._collect_tables = collect_tables
         self._skip_stack = []
         self._table_stack = []
 
@@ -210,8 +208,6 @@ class _HTMLToMarkdown(HTMLParser):
         if t == "table" and self._table_stack:
             st = self._table_stack.pop()
             st.end_row()
-            if self._collect_tables and st.rows and not st.has_nested_table:
-                self.tables.append([[_clean_inline(c) for c in r] for r in st.rows])
             rendered = (_render_layout_table(st.rows)
                         if st.has_nested_table else _render_md_table(st.rows))
             if rendered:
@@ -238,16 +234,6 @@ class _HTMLToMarkdown(HTMLParser):
         if self._skip_stack or not data:
             return
         self._emit(data)
-
-
-def extract_html_tables(html_text):
-    """HTML → 所有非空二维表格矩阵列表 [[row, ...], ...]（处理 colspan/rowspan）。"""
-    if not html_text:
-        return []
-    parser = _HTMLToMarkdown(collect_tables=True)
-    parser.feed(html_text)
-    parser.close()
-    return parser.tables
 
 
 def html_to_md(raw):

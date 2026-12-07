@@ -17,8 +17,8 @@ description: 跨模块确定性数据守门技能（无网络、无模型密钥�
 ## 运行方式
 
 ```bash
-make verify                                                  # verifier 容器执行守门并刷新控制台徽章
-python3 skills/tp-verify/verifier.py                         # 等价直跑
+make verify                                                  # verifier 容器执行守门、刷新控制台徽章并更新本地库备份
+python3 skills/tp-verify/verifier.py                         # 等价直跑（仅执行守门写表与报告）
 python3 skills/tp-verify/verifier.py --modules korea_flash,taiwan  # 限定守门模块
 ```
 

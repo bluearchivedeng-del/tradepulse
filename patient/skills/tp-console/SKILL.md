@@ -47,7 +47,7 @@ bash skills/tp-console/scripts/accept.sh
 | 六 | 全球粮食供需与库存时钟（PSD 6 品种 + WASDE 修订考古 + 滚动修订 + 官方报告） | `psd_annual`, `psd_vintage`, `circular_issue` | `usda` |
 | 七 | 事件守望哨兵与乌克兰主权债 | `news_event`, `bond_daily` | `newswatch`, `ukrbonds` |
 | 八 | 生成时钟与数据源发布状态表 | 各现役表 `MAX(date)` | 全体采集器 |
-| 九 | 东亚外贸晴雨表（韩国·台湾·越南） | `korea_flash`, `korea_verify`, `korea_motie`, `korea_kcs_*`, `partner_monthly`, `tw_verify`, `tw_item*`, `vn_item_monthly`, `vn_fast_monthly` | `koreacustoms`, `koreamotie`, `koreakcs`, `taiwan`, `taiwanitem`, `vietnam`, `vnfast` |
+| 九 | 东亚外贸晴雨表（韩国·台湾·越南） | `korea_flash`, `korea_verify`, `korea_motie`, `korea_kcs_*`, `partner_monthly`, `tw_verify`, `tw_item*`, `vn_item_monthly`, `vn_fast_monthly` | `koreacustoms` / `koreamotie` / `vnfast`（原文→`tp-extract` 提数）, `koreakcs`, `taiwan`, `taiwanitem`, `vietnam`; 徽章由 `tp-extract` & `tp-verify` 维护 |
 
 ## 维护约定
 
@@ -55,4 +55,4 @@ bash skills/tp-console/scripts/accept.sh
 - **品种列序**：`config.json` 中 `psd` 数组顺序即 §六 矩阵与总表的列序。
 - **图表命名**：全部 SVG 统一输出至 `reality_console/charts/`，命名规范为 `{节区码}_{主体}[_变体].svg`（如 `cp`/`cn`/`tn`/`esr`/`fgis`/`ukr`/`ea`，变体 `zoom`/`full`/`6m`）。
 - **§九 安全与健壮性约定**：`sections/eastasia/` 内所有查询结果的文本列经 `_EscapedConn` 在 DB 边界统一 HTML 转义（JSON 列逐叶子转义后再序列化），新增查询须走该连接、不得另开原生 `conn`；`reality_console.py` 对 `render_section` 做了故障隔离（§九 异常只降级为提示，不拖垮其余八节）。回归用例见 `tests/test_eastasia_migration.py`（全字段 XSS 探针、半份数据、故障隔离）。
-- **自动化调用**：日常生成由 `tools/daily.sh`（经顶层 `make daily` 或 GitHub Actions `daily.yml`）在采集完成后自动触发。
+- **自动化调用**：日常生成由顶层 `make daily`（`extractor` 收口）、`make verify`（`verifier` 收口）或 GitHub Actions `daily.yml` 在采集、提取与守门完成后自动触发；独立执行 `tools/daily.sh` 时亦会自动生成。

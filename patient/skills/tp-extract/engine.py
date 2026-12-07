@@ -480,11 +480,8 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
 
     if candidate_updates:
         applied = spec.write_values(conn, item_key, candidate_updates, md_text)
-        had_overwrite = False
         for fk, (old_val, new_val) in applied.items():
             updates[fk] = new_val
-            if old_val is not None:
-                had_overwrite = True
             old_s = "NULL" if old_val is None else f"{old_val:.10g}"
             q = quotes.get(fk, "")
             evid_parts.append(f"{fk}: {old_s} → {new_val:.10g} ← {q}")
@@ -493,7 +490,7 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
                 "field": fk, "old": old_val, "new": new_val, "evidence": q,
             })
         if updates:
-            target_v = "corrected" if had_overwrite else ("extracted" if is_new_row else "corrected")
+            target_v = "extracted" if is_new_row else "corrected"
             verdict = max(verdict, target_v, key=_RANK.get)
 
     return {

@@ -5,6 +5,7 @@ set -u
 cd "$(dirname "$0")/.."
 mkdir -p data/logs data/backup
 PROXY="${TPA_DAILY_PROXY:-}"
+SKIP_POST="${TPA_SKIP_POST:-0}"
 FAIL=0
 COLLECT_LOG="$(mktemp)"
 trap 'rm -f "$COLLECT_LOG"' EXIT
@@ -36,20 +37,19 @@ if [ -n "$PROXY" ]; then
   _proxy_leg taiwanitem taiwanitem run "[daily] taiwanitem 代理补跑失败(代理不可达?),跳过"
 fi
 
-# 3. 生成 HTML 控制台与图表
-if ! python3 skills/tp-console/reality_console.py; then
-  echo "[daily] reality_console.py 生成失败" >&2
-  FAIL=1
-fi
-
-# 4. 通用公告文本语义提取(tp-extract)在独立 extractor 容器内紧随本脚本执行(make daily):
-#    collector 容器无模型密钥;extractor 持有 TPA_LLM_* 读取 text_archive 提取落库并刷新控制台与备份。
-#    跨模块确定性守门(tp-verify)在独立 verifier 容器运行(make verify)。
-
-# 5. 在线数据库快照备份（原子写入 + 滚动保留最近 14 份）
-if ! python3 main.py backup; then
-  echo "[daily] 数据库备份失败(采集结果不受影响)" >&2
-  FAIL=1
+# 3. 通用公告文本语义提取(tp-extract)在独立 extractor 容器内紧随本脚本执行(make daily):
+#    collector 容器无模型密钥;extractor 持有 TPA_LLM_* 读取 text_archive 提取落库。
+#    当以 make daily 串联调用时由 TPA_SKIP_POST=1 跳过本脚本的控制台生成与库备份，避免重复执行；
+#    独立直跑本脚本时仍完整执行控制台生成与在线库备份。
+if [ "$SKIP_POST" != "1" ]; then
+  if ! python3 skills/tp-console/reality_console.py; then
+    echo "[daily] reality_console.py 生成失败" >&2
+    FAIL=1
+  fi
+  if ! python3 main.py backup; then
+    echo "[daily] 数据库备份失败(采集结果不受影响)" >&2
+    FAIL=1
+  fi
 fi
 
 python3 main.py status || FAIL=1

@@ -337,11 +337,10 @@ def main():
                          "motie,korea_cross,freight)")
     args = ap.parse_args()
 
-    cfg = json.loads((db.REPO_ROOT / "config.json").read_text(encoding="utf-8"))
     mods = [m.strip() for m in args.modules.split(",") if m.strip()] or None
     conn = db.connect()
     try:
-        run(conn, cfg, modules=mods)
+        run(conn, modules=mods)
     finally:
         conn.close()
 

@@ -2,11 +2,13 @@
 
 本文记录 `tradepulse` 的核心架构决策、纵深安全边界与只读断源诊断链路。
 
-## 1. 同仓异权：被诊目标与只读诊断 Agent 分离
+## 1. 同仓异权：四容器职责与密钥隔离
 
-被诊目标（`patient/`，粮食·海运·东亚外贸观测系统）与只读诊断 Agent（`src/`）同仓部署，运行时通过容器挂载维持严格的物理隔离：
+被诊目标（`patient/`，粮食·海运·东亚外贸观测系统）与只读诊断 Agent（`src/`）同仓部署，运行时通过四类最小权限容器维持严格的挂载与密钥隔离：
 
-- **`collector` 容器**：负责执行 `patient/tools/daily.sh`，仅对 `patient/data/` 与 `patient/reality_console/` 挂载读写权限，其余代码树只读；`compose.yaml` 仅显式透传 `FAS_API_KEY` 与代理环境变量，模型密钥不进入采集容器。
+- **`collector` 容器**：负责执行 `patient/tools/daily.sh`，仅对 `patient/data/` 与 `patient/reality_console/` 挂载读写权限，其余代码树只读；`compose.yaml` 仅显式透传 `FAS_API_KEY` 与代理环境变量，模型密钥不进入采集容器。12 个结构化源直接写入业务表；3 条公告文本采集腿（`koreacustoms` / `koreamotie` / `vnfast`）仅抓取去脚本后的完整原文落 `text_archive`。
+- **`extractor` 容器（`patient/skills/tp-extract/`）**：纯 Python 标准库，紧随 `collector` 在 `make daily` 内运行；仅由 `compose.yaml` 显式透传 `TPA_LLM_*`（映射自 `.env` 模型配置），不持有 `FAS_API_KEY`。从 `text_archive` 读取原文，经 HTML→GFM Markdown 表格缩减、零锚定盲提（XML 隔离 + 闭合标签转义 + SSE 流式保活）与三道硬守门（单位线索与量级界、逐字引文与词边界原值/符号锚定、源级业务不变式）写入业务表，并将完整输入/输出/守门结果留痕于 `llm_extract_log`（支持 `--export-audit` 离线导出供强模型定期抽检）。未配置模型密钥时优雅跳过，不阻塞采集产出。
+- **`verifier` 容器（`patient/skills/tp-verify/`）**：无网络、无任何密钥、零成本；事后执行跨表与表内确定性守门，刷新 `cross_verify` 及控制台徽章镜像（`korea_verify` / `tw_verify`，保留 `tp-extract` 写入的 `corrected` / `needs_review` 徽章），并在每日流水线收口阶段统一生成最终 HTML 控制台与当日数据库快照。
 - **`agent` 容器**：将 `./patient` 与 `./src` 均以 `:ro` 只读挂载进容器，仅可写入 `scratch/` 运行时目录。任何诊断或复现操作都无法修改生产数据库、源码或配置，仅产出结构化根因报告与定位建议供人工调试修复。
 - **采集器注册表（`src/registry.py`）**：作为全部 15 个现役采集器的单一事实源，统一声明入口函数、日志别名、源主机端点与次级官方主机、代理需求、监控表容忍天数、共享表国别分区、复现超时与技能路径，供诊断图、探针白名单、新鲜度哨兵与日志解析器共享。
 
@@ -59,7 +61,8 @@
 
 ## 7. 持久化与可观测性
 
-- **无服务器持久化（`scripts/snapshot.sh`、`.github/workflows/daily.yml`）**：GitHub Actions 单 Job 顺序完成快照恢复 → 增量采集与控制台生成 → 故障扫描、哨兵巡检与 LangGraph 诊断 → 快照与报告发布。滚动 Release `snapshots` 保存每日压缩数据库快照 `db-YYYYMMDD.gz`（滚动保留 14 天）、诊断史 `incidents.db` 与控制台归档 `console-YYYYMMDD.tar.gz`（排除页面未引用的 `ports_daily.csv`）。
-- **产物与脱敏留档（`src/llm/trace.py`）**：
+- **无服务器持久化（`scripts/snapshot.sh`、`.github/workflows/daily.yml`）**：GitHub Actions 单 Job 顺序完成快照恢复 → 增量采集与公告语义提取（`make daily TPA_SKIP_POST=1`）→ 跨模块确定性守门、控制台生成与库备份（`make verify`）→ 故障扫描、哨兵巡检与 LangGraph 诊断（`make agent-day`）→ 快照与报告发布。整轮流水线仅生成一次最终控制台与一次含守门结果的压缩库快照 `db-YYYYMMDD.gz`：公开 Release `snapshots` 仅展示最新 1 期（`db-YYYYMMDD.gz`、`console-YYYYMMDD.tar.gz`（排除页面未引用的 `ports_daily.csv`）与诊断史 `incidents.db`），近 14 天历史 `db-YYYYMMDD.gz` 滚动留档于对外隐藏的草稿 Release `snapshots-archive`（不占用 Actions 存储配额，支持按日期恢复）。
+- **产物与脱敏留档（`src/llm/trace.py`、`llm_extract_log`）**：
   - 每日诊断报告（`daily-YYYYMMDD.md`、`ATTENTION-YYYYMMDD.md` 与单事件报告）及控制台产物通过 Actions Artifacts 保留，核心摘要同步写入 GitHub Step Summary。
-  - 公共模型调用引擎将每次真实 API 调用的完整请求与响应（含校验重试与错误详情）经纵深密钥脱敏后按日落盘为可读 Markdown（`scratch/llm-traces/llm-<tag>-YYYYMMDD.md`）；在 Actions 中默认上传至短期 Artifact `llm-traces-YYYYMMDD`（不发布至公开 Release），便于开发者审查推理输入输出。
+  - 诊断侧公共模型调用引擎将每次真实 API 调用的完整请求与响应（含校验重试与错误详情）经纵深密钥脱敏后按日落盘为可读 Markdown（`scratch/llm-traces/llm-<tag>-YYYYMMDD.md`）；在 Actions 中默认上传至短期 Artifact `llm-traces-YYYYMMDD`（不发布至公开 Release），便于开发者审查推理输入输出。
+  - 公告提取侧（`tp-extract`）在 SQLite 的 `llm_extract_log` 留存每篇公告的模型名、Prompt、原始 JSON 输出与守门裁决（密钥仅经 `Authorization` 请求头传递，不入库不落盘），支持通过 `skills/tp-extract/runner.py --export-audit` 导出审计包供更强模型离线复核。

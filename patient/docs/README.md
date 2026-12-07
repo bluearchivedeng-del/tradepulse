@@ -1,6 +1,6 @@
 # tradepulse 观测台（`patient/`）说明文档
 
-`patient/` 是贸易流的物理现实观测系统（粮食·海运·东亚伙伴侧外贸快源），零第三方依赖（纯 Python 3.10+ 标准库），定时采集 15 个公开数据源写入 SQLite（24 张现役表），并生成静态 HTML 观测台 `reality_console/index.html`（含 9 个分析章节、SVG 趋势图与 10 张 CSV 数据导出）。上游各接口的手工验证命令见 [接口复现手册.md](接口复现手册.md)。
+`patient/` 是贸易流的物理现实观测系统（粮食·海运·东亚伙伴侧外贸快源），零第三方依赖（纯 Python 3.10+ 标准库），定时采集 15 个公开数据源写入 SQLite（27 张表：24 张业务/验证表 + `cross_verify`、`text_archive`、`llm_extract_log`），并生成静态 HTML 观测台 `reality_console/index.html`（含 9 个分析章节、SVG 趋势图、10 张 CSV 数据导出与 `summary.json` 结构化摘要）。上游各接口的手工验证命令见 [接口复现手册.md](接口复现手册.md)。
 
 ---
 
@@ -14,11 +14,13 @@ patient/
 ├── tp/__init__.py           # 懒加载装载器（skills/ 内代码映射为 tp.<装载名>）
 ├── config.json              # 监控海峡、中国港口、品种、国别、WASDE 日历、哨兵规则与东亚快源配置
 ├── skills/
-│   ├── src-*/               # 15 个数据源技能（SKILL.md + collector.py）：粮食/海运 8 个 + 东亚外贸快源 7 个
-│   ├── kernel/              # db / biffread / net / parse / news_verify：数据层、HTTP/ODS/BIFF8 解析与 RSS 核验公共内核
-│   ├── tp-console/          # 控制台生成器（reality_console / sections / charts / indicators / krzh）
+│   ├── src-*/               # 8 个数据源域技能目录（承载 15 个采集器）：粮食/海运 8 个 + 东亚外贸快源 7 个
+│   ├── kernel/              # db / biffread / net / parse / llmc：数据层、HTTP/ODS/BIFF8 解析与 SSE 流式 JSON 客户端公共内核
+│   ├── tp-extract/          # 通用公告文本语义提取（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门 + 审计导出）
+│   ├── tp-verify/           # 跨模块确定性守门（表内不变式与跨表对账，刷新 cross_verify / 控制台徽章）
+│   ├── tp-console/          # 控制台生成器（reality_console / sections / summary / charts / indicators / krzh）
 │   └── tp-collect/          # 断源排障指南、采集器速查表与单源复现脚本
-├── tools/daily.sh           # 每日采集、可选代理补跑、控制台生成与库快照编排
+├── tools/daily.sh           # 每日采集编排脚本（独立运行时含控制台生成与库快照）
 ├── data/                    # 运行时 SQLite 库、每日快照与日志（不入库）
 └── reality_console/         # 生成的静态 HTML、SVG 图表与 CSV 数据（不入库）
 ```
@@ -26,10 +28,12 @@ patient/
 ### 常用命令
 
 ```bash
-python3 main.py backfill                       # 首次全量历史回填
+python3 main.py backfill                       # 首次全量历史回填（结构化源直接落表，公告文本源留档 text_archive）
 python3 main.py collect                        # 每日增量采集（单源异常自动隔离）
+python3 skills/tp-extract/runner.py            # 通用公告文本语义提取（需配置 TPA_LLM_*；无密钥自动跳过）
+python3 skills/tp-verify/verifier.py           # 跨模块确定性守门与徽章刷新
 python3 main.py status                         # 查看各表数据新鲜度
-python3 skills/tp-console/reality_console.py   # 生成 reality_console/index.html
+python3 skills/tp-console/reality_console.py   # 生成 reality_console/index.html 与 summary.json
 python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本地预览 → http://127.0.0.1:8642/
 ```
 
@@ -55,7 +59,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 - **滚动均值与同月分位**（`skills/tp-console/indicators.py`）：日度取 7 天均、周度取 4 周均、月度取 3 月均；默认采用**同月季节分位**以剔除农产品南北半球季节波动；样本不足 30 期标注「样本积累中」不出分位。
 - **状态灯**：🔴 极端（分位 `<5%` 或 `>95%`）/ 🟠 偏离（`<20%` 或 `>80%`）/ 🟢 正常 / ⚠️ 数据不足。
 - **方向色系**：采用红涨绿跌（如签约净买入向上为红、洗船向下为绿；库存变薄为绿、变厚为红）。
-- **图表与导出**（`skills/tp-console/charts.py`）：所有 SVG 统一输出至 `reality_console/charts/`；原始全量数据按主键 `ORDER BY` 导出 10 张 CSV 至 `reality_console/data/`（`chokepoints_daily`、`ports_daily`、`tradenow_monthly`、`fgis_weekly`、`esr_weekly`、`psd_annual`、`psd_vintage`、`circular_issue`、`news_events`、`freight_daily`；东亚快源各表暂未导出）。
+- **图表与导出**（`skills/tp-console/charts.py` / `summary.py`）：所有 SVG 统一输出至 `reality_console/charts/`；原始全量数据按主键 `ORDER BY` 导出 10 张 CSV 至 `reality_console/data/`（`chokepoints_daily`、`ports_daily`、`tradenow_monthly`、`fgis_weekly`、`esr_weekly`、`psd_annual`、`psd_vintage`、`circular_issue`、`news_events`、`freight_daily`；东亚快源各表暂未导出），并同步输出机器可读摘要 `reality_console/summary.json`。
 
 ---
 
@@ -84,7 +88,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 ### §三、国别月度物量（TradeNow）
 
 - **功能**：追踪 13 个主要贸易国干散货与集装箱月度进出口吨位（34 条序列），作为国家级贸易量变化的硬基准（全港覆盖、跨境口径、免受汇率与价格波动干扰）。
-- **数据源与落表**：IMF PortWatch `Monthly_TradeNow`（`src-tradenow` → `wto_monthly`，`TN_` 前缀，月度发布滞后 3–4 周）。
+- **数据源与落表**：IMF PortWatch `Monthly_TradeNow`（`src-portwatch/tradenow.py` → `wto_monthly`，`TN_` 前缀，月度发布滞后 3–4 周）。
 - **读法**：状态灯与分位基于近 3 月均值的同月历史分位。对中、巴、澳、俄、日、韩、印等矿煤占干散货主导的国家，干散货异常更多反映黑色系周期，注册至 §四 时自动降级排序；纯粮食流与集装箱流保持高优先级。
 - **维护**：`config.json` 中 `tradenow`。
 
@@ -100,7 +104,7 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
   - **L0 判定横幅**：自动合成当前三品种双腿状态结论。
   - **L1 双腿矩阵**：展示周净签约（含近 8 周微柱与近 4 周同季中秩分位及量级门槛）、在手未装进度条、FGIS 装船微折线与双腿传导诊断。
   - **L2 折叠抽屉**：近 12 周全链对齐表、指标计算口径说明与完整序列图。
-- **数据源与落表**：USDA FAS ESR 周度 API（`src-esr` → `esr_weekly`）；USDA FGIS 周度 CSV（`src-fgis` / 装载名 `context` → `fgis_weekly`）。
+- **数据源与落表**：USDA FAS ESR 周度 API（`src-usda/esr.py` / 装载名 `exportsales` → `esr_weekly`）；USDA FGIS 周度 CSV（`src-usda/fgis.py` / 装载名 `context` → `fgis_weekly`）。
 - **读法**：签约看意图、检验看兑现；负净签约代表洗船/解约；「未知目的地（9990）」在手未装激增常领先于对华买盘披露；出口承诺进度持续落后 5 年均值往往预示下期 WASDE 下调美国出口预估。
 
 ### §六、全球粮食供需与库存时钟（PSD / WASDE）
@@ -133,9 +137,9 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 - **功能**：以伙伴侧官方快源观察中国外贸——韩国关税厅旬报（当月内最快，滞后 1–2 天）、韩国 MOTIE 月报与 KCS 关税统计门户的 HS/品目/国别分解、台湾 MOF 与越南 NSO 的月度进出口；三国规格同构：总量表与暂/确月度图 → 环比增量矩阵（谁在推动/拖累，行门槛 |Δ|≥3 亿$）→ 本月贡献第一 → 品类自同比榜。
 - **定位**：中国海关月度快讯次月 7 日才发布，韩（旬报 T+1~2 天）、越（月末当天 + 快报 M+6 天）、台（每月 7–8 号）构成当月先行代理，并覆盖「韩→中→美 + 台→中」芯片转口链的伙伴侧读数。只陈述事实与分位，不做外推。
 - **数据源与落表**：
-  - 韩国：关税厅旬报（`src-koreacustoms` → `korea_flash`；`korea_verify` 徽章由 tp-verify 复核腿写入）；MOTIE 月报（`src-koreamotie` → `korea_motie`）；KCS 门户快月腿（`src-koreakcs` → `korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`，T+6 周）。
-  - 台湾：MOF 月度总量与品目级（`src-taiwan` / `src-taiwanitem` → `partner_monthly`、`tw_item`、`tw_item_partner`、`tw_verify`）。
-  - 越南：NSO 月度表与快报（`src-vietnam` / `src-vnfast` → `partner_monthly`、`vn_item_monthly`、`vn_fast_monthly`，快报以 `extra.basis='fast'` 补位、终值到达即覆盖）。
+  - 韩国：关税厅旬报（`src-korea/customs.py` 归档原文至 `text_archive` → `tp-extract` 提取写 `korea_flash` 与 `korea_verify` 徽章，`tp-verify` 守门保徽章）；MOTIE 月报（`src-korea/motie.py` 归档原文至 `text_archive` → `tp-extract` 提取写 `korea_motie`）；KCS 门户快月腿（`src-korea/kcs.py` → `korea_kcs_monthly`、`korea_kcs_item`、`korea_kcs_partner`，T+6 周）。
+  - 台湾：MOF 月度总量与品目级（`src-taiwan/{monthly,items}.py` → `partner_monthly`、`tw_item`、`tw_item_partner`；`tw_verify` 徽章由 `tp-verify` 跨表对账写入）。
+  - 越南：NSO 月度表与快报（`src-vietnam/monthly.py` → `partner_monthly`、`vn_item_monthly`；`src-vietnam/fast.py` 归档原文至 `text_archive` → `tp-extract` 提取写 `vn_fast_monthly` 并以 `extra.basis='fast'` 补位 `partner_monthly`，终值到达即覆盖）。
 - **读法与内建约束**：
   - 控制台零韩文：库内保留韩文原名，渲染时经 `skills/tp-console/krzh.py` 译中文。
   - 暂/确并存仅展确报；台湾最新月恒为初步值；越南快报补位行口径列标「初」。
@@ -148,17 +152,17 @@ python3 -m http.server 8642 --bind 127.0.0.1 --directory reality_console   # 本
 
 | 公告文本源 | 原文形态 | 采集器职责（`collector`，无密钥） | 语义提取与落表（`tp-extract`，`extractor` 容器） |
 |---|---|---|---|
-| 韩关税厅旬/月报（`src-koreacustoms`） | 韩语公告正文 + 百万美元汇总表 | 列表发现、标题/发布日定界、去脚本原文落 `text_archive` | HTML→MD 表格缩减 → LLM 盲提 + 三道守门 → `korea_flash` |
-| 韩 MOTIE 月报（`src-koreamotie`） | 韩语月报（2025 散文 / 2026 20 品目表） | 列表过滤、月份定界、去脚本原文落 `text_archive` | 裁剪 `【 품목 】` 章节 → LLM 盲提 + 白名单/缩写映射 → `korea_motie` |
-| 越 NSO 月报帖（`src-vnfast`） | 越语综合月报散文 | 列表翻页、slug/目录定界、去脚本原文落 `text_archive` | 裁剪货物贸易章节 → LLM 盲提 + 守门 → `vn_fast_monthly` + 补位 `partner_monthly` |
+| 韩关税厅旬/月报（`src-korea/customs.py` / `koreacustoms`） | 韩语公告正文 + 百万美元汇总表 | 列表发现、标题/发布日定界、去脚本原文落 `text_archive` | HTML→MD 表格缩减 → LLM 盲提 + 三道守门 → `korea_flash` + `korea_verify` |
+| 韩 MOTIE 月报（`src-korea/motie.py` / `koreamotie`） | 韩语月报（2025 散文 / 2026 20 品目表） | 列表过滤、月份定界、去脚本原文落 `text_archive` | 裁剪 `【 품목 】` 章节 → LLM 盲提 + 白名单/缩写映射 → `korea_motie` |
+| 越 NSO 月报帖（`src-vietnam/fast.py` / `vnfast`） | 越语综合月报散文 | 列表翻页、slug/目录定界、去脚本原文落 `text_archive`（含老帖 URL 补档） | 裁剪货物贸易章节 → LLM 盲提 + 守门 → `vn_fast_monthly` + 补位 `partner_monthly` |
 
 两层职责彻底解耦，后续接入新公告文本源无需写提数正则（只需在 `tp-extract/reduce.py` 与 `tp-extract/specs.py` 声明配置）：
 
 1. **采集 + 语义提取（`make daily`：`collector` → `extractor`）**：
    - `collector`（零模型密钥）把去脚本后的完整原文存入 `text_archive.raw_content`；
-   - `extractor`（仅持 `TPA_LLM_*`）运行 `skills/tp-extract/runner.py`：先将原文转为紧凑 Markdown（保留 `<table>` 管道表）写回 `text_archive.content`，再以零锚定盲提 Prompt 调 OpenAI 兼容接口（SSE 流式保活），经「单位线索/量级、逐字引文+词边界数字锚定、源级不变式」三道硬守门后直接写入业务表，并将完整原文、缩减文、Prompt 输入、LLM 原始输出与守门结果留痕至 `llm_extract_log`（支持 `--export-audit` 一键导出给更强模型定期复查）。无密钥时自动跳过，原文留在 `text_archive` 不丢失。
-2. **跨模块确定性守门（`make verify`：`tp-verify`）**：
-   - 无网络、无密钥，专注表内不变式与跨表对账（`korea_flash` `balance`/单调/暂确漂移、TW ↔ `tw_item`、VN `vn_fast` ↔ E01/E02、MOTIE 覆盖率、`korea_cross`、BDI 跳变），刷新 `cross_verify` / 控制台徽章与 `verify_report.json`。
+   - `extractor`（仅持 `TPA_LLM_*`）运行 `skills/tp-extract/runner.py`：先将原文转为紧凑 Markdown（保留 `<table>` 管道表）写回 `text_archive.content`，再以零锚定盲提 Prompt 调 OpenAI 兼容接口（SSE 流式保活），经「单位线索/量级、逐字引文+词边界数字与正负号锚定、源级不变式」三道硬守门后直接写入业务表，并将完整原文、缩减文、Prompt 输入、LLM 原始输出与守门结果留痕至 `llm_extract_log`（支持 `--export-audit` 一键导出给更强模型定期复查）。无密钥时自动跳过，原文留在 `text_archive` 不丢失。
+2. **跨模块确定性守门与产物收口（`make verify`：`tp-verify`）**：
+   - 无网络、无密钥，专注表内不变式与跨表对账（`korea_flash` `balance`/单调/暂确漂移、TW ↔ `tw_item`、VN `vn_fast` ↔ E01/E02、MOTIE 覆盖率、`korea_cross`、BDI 跳变），刷新 `cross_verify` / 控制台徽章（保留 `tp-extract` 写入的 `corrected` / `needs_review` 徽章）与 `verify_report.json`，并统一生成最终 HTML 控制台与当日数据库备份。
 
 ---
 

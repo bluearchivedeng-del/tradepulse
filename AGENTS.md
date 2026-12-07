@@ -14,10 +14,10 @@
   - `src/evals/`：离线判例回归夹具（`fixtures/`）与回放评测入口。
   - `src/daily_ops.py` & `src/cli.py`：日常诊断编排与命令行入口（`check` / `agent-day` / `replay` / `incident`）。
 - **`patient/`（被观测与采集的目标系统）**：
-  - `patient/skills/`：15 个公开数据源采集技能（`src-*`：原 8 个粮食/海运源 + 2026-12-01 迁自 ship-pulse 的 7 个现役东亚外贸快源 `src-korea*`/`src-taiwan*`/`src-vietnam`/`src-vnfast`，`src-koreahs` 与 `src-koreaten` 已于 2026-12-02 退役）、`kernel/` 纯标准库公共内核、`tp-extract/` 通用公告文本语义提取技能（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门 + 全链路审计留痕 `llm_extract_log`，独立 `extractor` 容器在 `make daily` 内运行）、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器、`tp-verify/` 跨模块确定性数据守门技能（表内不变式与跨表对账，刷新 `cross_verify` 与控制台徽章）。
+  - `patient/skills/`：8 个数据源域技能目录（`src-*`，承载 15 个公开数据源采集器：原 8 个粮食/海运源 + 2026-12-01 迁自 ship-pulse 的 7 个现役东亚外贸快源，`src-koreahs` 与 `src-koreaten` 已于 2026-12-02 退役）、`kernel/` 纯标准库公共内核（含 `llmc.py`）、`tp-extract/` 通用公告文本语义提取技能（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门 + 全链路审计留痕 `llm_extract_log`，独立 `extractor` 容器运行）、`tp-collect/` 排障脚本、`tp-console/` 静态 HTML 控制台生成器、`tp-verify/` 跨模块确定性数据守门技能（表内不变式与跨表对账，刷新 `cross_verify` / 控制台徽章并在流水线收口生成最终控制台与库备份）。
   - `patient/tp/__init__.py`：采集器与核心模块的懒加载桥接层。
   - `patient/config.json`：监控海峡、港口、品种、国别与哨兵配置。
-  - `patient/tools/daily.sh`：每日采集与控制台构建脚本。
+  - `patient/tools/daily.sh`：每日采集编排脚本（支持 `TPA_SKIP_POST=1` 在多容器串联流水线中跳过重复的控制台生成与库备份）。
 - **`tests/`**：单元测试与安全加固回归测试。
 
 ## 2. 工程约束与安全红线

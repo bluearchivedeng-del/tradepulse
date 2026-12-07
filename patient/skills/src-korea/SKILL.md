@@ -1,6 +1,6 @@
 ---
 name: src-korea
-description: 韩国外贸快源三腿采集技能（customs.py 关税厅旬报与验证、motie.py MOTIE 20品目月报、kcs.py KCS 门户 HS6/品目/国别月报），供控制台 §九.1 消费。
+description: 韩国外贸快源三腿采集技能（customs.py 关税厅旬报原文留档、motie.py MOTIE 月报原文留档、kcs.py KCS 门户 HS6/品目/国别月报），供 tp-extract 提取与控制台 §九.1 消费。
 ---
 
 # src-koreacustoms：韩国关税厅旬报采集器
@@ -8,7 +8,7 @@ description: 韩国外贸快源三腿采集技能（customs.py 关税厅旬报�
 - **上游接口**：`https://www.customs.go.kr`（新闻列表 `bbsId=1362`）；本采集器负责抓取去脚本原文落 `text_archive`，语义提取落 `korea_flash` 由 `tp-extract` 完成，跨表守门由 `tp-verify` 执行
 - **目标表**：`text_archive`（采集阶段）→ `korea_flash`（`tp-extract` 提取写入）、`korea_verify`
 - **更新节奏**：旬度（每月 10/20 日后 T+1~2 天）及月度初/终值
-- **配置键**：`koreacustoms`（`proxy` 留空 = 跟随环境变量 `http(s)_proxy`）
+- **配置键**：`koreacustoms`（`start`、`pages_per_increment`）
 - **消费节区**：§九 东亚外贸晴雨表（韩国）
 
 ## 单跑与修复流程

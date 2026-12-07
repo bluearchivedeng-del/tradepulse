@@ -33,7 +33,7 @@ def render_korea(conn, charts_dir):
 
     A("<h4>进出口变化 ①:总量</h4>")
     if not kf:
-        A("<p class='note'>⏳ 旬报待采集(skills/src-koreacustoms)。</p>")
+        A("<p class='note'>⏳ 旬报待采集(skills/src-korea/customs.py)。</p>")
     else:
         _spos = {}
         for _r in kf:
@@ -115,7 +115,7 @@ def render_korea(conn, charts_dir):
         _si_name[_c] = _n
 
     if not _si:
-        A("<p class='note'>⏳ 性质分类品目数据待采集(skills/src-koreakcs)。</p>")
+        A("<p class='note'>⏳ 性质分类品目数据待采集(skills/src-korea/kcs.py)。</p>")
     else:
         _tot = {}
         for _lst in _si.values():

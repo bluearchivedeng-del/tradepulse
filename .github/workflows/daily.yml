@@ -1,4 +1,4 @@
-# 每日流水线：快照恢复 → 增量采集与控制台生成 → 故障感知与 LangGraph 诊断 → 发布快照与报告。
+# 每日流水线：快照恢复 → 增量采集与公告语义提取 → 确定性守门/控制台生成/库备份 → 故障感知与 LangGraph 诊断 → 发布快照与报告。
 name: daily
 on:
   schedule:
@@ -47,8 +47,8 @@ jobs:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
-          # 未配 secret 时自动回退：诊断走规则模式，采集回退 DEMO_KEY。
-          # compose.yaml 仅向 collector 透传 FAS_API_KEY 与代理，模型密钥不进入采集容器。
+          # 未配 secret 时自动回退：诊断走规则模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
+          # compose.yaml 严格隔离各容器密钥：collector 仅持 FAS_API_KEY 与代理，extractor 仅持 TPA_LLM_*，verifier 无密钥。
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
                   -e '^TPA_LLM_TRACE=' -e '^TPA_LLM_TRACE_TAG=' -e '^FAS_API_KEY=' \
                   .env.example \
@@ -74,14 +74,14 @@ jobs:
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
           find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
 
-      - name: 增量采集与控制台生成
-        run: make daily
+      - name: 增量采集与公告语义提取
+        run: make daily TPA_SKIP_POST=1
+
+      - name: 跨模块确定性守门、控制台生成与库备份
+        run: make verify
 
       - name: 故障扫描、哨兵巡检与 LangGraph 诊断
         run: make agent-day
-
-      - name: 跨模块确定性守门与控制台徽章刷新
-        run: make verify
 
       - name: 暂存控制台
         if: always()

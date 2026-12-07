@@ -189,7 +189,7 @@ def _tw_selfyoy(conn, last):
 
 _FAST_CFG = {
     "TW": dict(cname="台湾", series=_tw_series, dest=_tw_dest, nm=_tw_name,
-               empty="⏳ 品目级待采集(skills/src-taiwanitem,端点判例见 tp-collect/collectors.md)。"),
+               empty="⏳ 品目级待采集(skills/src-taiwan/items.py,端点判例见 tp-collect/collectors.md)。"),
     "VN": dict(cname="越南", series=_vn_series, dest=_vn_dest, nm=lambda k: k,
                empty="⏳ 品目级待采集(skills/src-vietnam 的 E04-E07 表,端点判例见 tp-collect/collectors.md)。"),
 }
