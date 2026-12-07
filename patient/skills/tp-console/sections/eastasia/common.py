@@ -84,6 +84,29 @@ def _f(v, dig=0, suffix=""):
     return indicators.fmt(v, dig, suffix)
 
 
+def _fmt_eok(v):
+    """百万美元值 → 亿美元字符串（None 安全兜底为 '—'）。"""
+    return _f(v / 100.0, 1) if v is not None else "—"
+
+
+def _top1_table(rows_html, *, imp=False, with_hs=False):
+    """三国共用的「本月贡献第一」表格外壳。"""
+    hs_cols = "<th>HS 商品</th><th>码</th>" if with_hs else ""
+    return (
+        "<p class='note' style='border-top:1px solid #e5e7eb;"
+        "padding-top:4px;margin-bottom:2px'><b>本月贡献第一</b></p>"
+        f"<table class='mtx' style='width:auto'><tr><th>品类</th>{hs_cols}"
+        f"<th>环比Δ</th><th>{'本期进口' if imp else '本期出口'}</th>"
+        f"<th>{'主要来源(亿$)' if imp else '主要去向(亿$)'}</th></tr>"
+        + "".join(rows_html) + "</table>"
+    )
+
+
+def _selfyoy_split(rows):
+    """升序自同比行列表 → (跌幅前3, 涨幅前3)。"""
+    return [r for r in rows if r[0] < 0][:3], [r for r in reversed(rows) if r[0] > 0][:3]
+
+
 def _pmm(ym, k=1):
     """'YYYY-MM' 往前推移 k 个月。"""
     t = int(ym[:4]) * 12 + int(ym[5:7]) - 1 - k

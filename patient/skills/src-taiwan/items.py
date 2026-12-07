@@ -5,23 +5,18 @@ Table 8/9（选定品目×伙伴矩阵，仅保留 CHN/USA，写入 tw_item_part
 ODS 表格（单位 US$ 千 ×1000 存 USD），枢纽页未挂链时按民国期号直探 service 域兜底。
 """
 import re
-import time
 
-from . import db, net, parse, taiwan
+from . import db, parse, taiwan
 
-_HUB = taiwan._HUB
-_SLEEP = taiwan._SLEEP
 _date_from_title = taiwan._date_from_title
 _http = taiwan._http
-_hub_months = taiwan._hub_months
-_shift = parse.shift_ym
 
 # 月页目录行匹配: 表号前缀 × 副标题(t6/7 与 t8/9 靠 'and Country' 区分)
 _TABLES = [
-    ("t6", "060", re.compile(r"^Table 6\b"), "Selected Commodity", False, "X"),
-    ("t7", "070", re.compile(r"^Table 7\b"), "Selected Commodity", False, "M"),
-    ("t8", "080", re.compile(r"^Table 8\b"), "and Country", True, "X"),
-    ("t9", "090", re.compile(r"^Table 9\b"), "and Country", True, "M"),
+    ("060", re.compile(r"^Table 6\b"), "Selected Commodity", False, "X"),
+    ("070", re.compile(r"^Table 7\b"), "Selected Commodity", False, "M"),
+    ("080", re.compile(r"^Table 8\b"), "and Country", True, "X"),
+    ("090", re.compile(r"^Table 9\b"), "and Country", True, "M"),
 ]
 
 # T8/9 伙伴白名单: 控制台 §八.2 仅消费大陆(CHN)与美国(USA)
@@ -43,24 +38,14 @@ def _page_table_links(html, pat, keyword, want_country):
         if (keyword not in txt) or (("and Country" in txt) != want_country):
             continue
         hrefs = [h for h in re.findall(r'href="([^"]+)"', tr)
-                 if re.search(r"(\.ods$|\.xls$|/eng/download/pub\d+$)", h)]
+                 if re.search(r"(\.ods$|/eng/download/pub\d+$)", h)]
         return sorted(hrefs, key=lambda u: 0 if u.endswith(".ods") else 1)
     return []
 
 
-def _fetch_ods(hrefs, cfg, retries=3):
-    for dl in hrefs:
-        try:
-            data = _http(taiwan._normalize_url(dl), binary=True,
-                         retries=retries, cfg=cfg)
-            if data[:2] != b"PK":
-                continue
-            return [rows for _, rows in parse.ods_tables(data)]
-        except Exception:  # noqa: BLE001
-            continue
-        finally:
-            net.polite_sleep(_SLEEP)
-    return None
+def _fetch_ods(hrefs, retries=3):
+    data = taiwan._fetch_ods_bytes(hrefs, retries=retries)
+    return [rows for _, rows in parse.ods_tables(data)] if data else None
 
 
 def _parse_t67(tables):
@@ -107,10 +92,10 @@ def _parse_t89(tables):
     return out
 
 
-def _collect_four(date_m, links_fn, cfg, retries=3):
+def _collect_four(date_m, links_fn, retries=3):
     items, partners = [], []
-    for _key, tn, pat, kw, want_c, flow in _TABLES:
-        tables = _fetch_ods(links_fn(tn, pat, kw, want_c), cfg, retries=retries)
+    for tn, pat, kw, want_c, flow in _TABLES:
+        tables = _fetch_ods(links_fn(tn, pat, kw, want_c), retries=retries)
         if tables is None:
             return None
         if want_c:
@@ -133,55 +118,31 @@ def _store(conn, items, partners):
     return len(items) + len(partners)
 
 
-def _month(conn, url, date_hint, cfg):
-    html = _http("https://www.mof.gov.tw" + url, cfg=cfg)
+def _month(conn, url, date_hint):
+    html = _http("https://www.mof.gov.tw" + url)
     date_m = _date_from_title(html) or date_hint
     if not date_m:
         return 0
     res = _collect_four(
-        date_m, lambda _tn, pat, kw, wc: _page_table_links(html, pat, kw, wc), cfg)
+        date_m, lambda _tn, pat, kw, wc: _page_table_links(html, pat, kw, wc))
     return _store(conn, *res) if res is not None else 0
 
 
-def _direct_month(conn, date_m, cfg):
+def _direct_month(conn, date_m):
     """枢纽页未挂链时按期号直探 service 域四表；四表齐才入库。"""
-    per = taiwan._roc_period(date_m)
-    base = ("https://service.mof.gov.tw/public/Data/statistic/trade/"
-            f"monthly_e/{per}/")
     res = _collect_four(
-        date_m, lambda tn, *_a: [f"{base}t{tn}_{per}.ods"], cfg, retries=1)
+        date_m, lambda tn, *_a: [taiwan._service_ods_url(date_m, tn)], retries=1)
     return _store(conn, *res) if res is not None else 0
 
 
 def run(conn, cfg, backfill=False):
-    tcfg = cfg.get("taiwan") or {}
-    start = tcfg.get("start", "2019-01")
-    months = _hub_months(_http(_HUB, cfg=cfg))
-    if backfill:
-        want = [x for x in months if x[0] >= start]
-    else:
-        cur = conn.execute("SELECT MAX(month) FROM tw_item").fetchone()[0] or start
-        want = [x for x in months if x[0] >= _shift(cur, -2)]
-    n, missing = 0, []
-    for date_m, url in want:
-        try:
-            got = _month(conn, url, date_m, cfg)
-        except Exception as e:  # noqa: BLE001
-            print(f"[taiwanitem] {date_m} 失败: {e}")
-            got = 0
-        if got:
-            n += 1
-        else:
-            missing.append(date_m)
-        net.polite_sleep(_SLEEP)
-    if not backfill and months:
-        probe = max(m[0] for m in months)
-        now_ym = time.strftime("%Y-%m")
-        while probe < now_ym:
-            probe = _shift(probe, 1)
-            if got := _direct_month(conn, probe, cfg):
-                n += 1
-                print(f"[taiwanitem] {probe} service 直链兜底入库 {got} 行(枢纽页未挂链)")
+    n, want, missing = taiwan._run_months(
+        conn, cfg, backfill,
+        tag="taiwanitem",
+        max_sql="SELECT MAX(month) FROM tw_item",
+        page_fn=_month,
+        direct_fn=_direct_month,
+    )
     ni = conn.execute("SELECT COUNT(*) FROM tw_item").fetchone()[0]
     np_ = conn.execute("SELECT COUNT(*) FROM tw_item_partner").fetchone()[0]
     print(f"[taiwanitem] 处理 {n}/{len(want)} 个月"

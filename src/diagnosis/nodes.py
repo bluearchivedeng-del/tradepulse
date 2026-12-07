@@ -62,9 +62,9 @@ def _trim_reproduce_tail(tail: str, kind: str, limit: int = 1800) -> str:
     return raw[-limit:]
 
 
-def _has_silent_degradation(tail: str) -> str | None:
-    """检查单跑采集输出（剔除末尾新鲜度段）是否暗藏静默 0 写入或吞错标记。"""
-    return run_one.detect_silent_failure(tail, include_zero_write=True)
+def _investigate_budget(state) -> int:
+    """单事件 ReAct 取证最大步数预算（保底至少 1 步）。"""
+    return max(1, min(state.get("max_steps", config.MAX_STEPS), config.INVESTIGATE_MAX_STEPS))
 
 
 def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[str]:
@@ -236,9 +236,9 @@ def node_reproduce(state):
           f"{_reproduce_status_line(r, include_exit=False)}(exit={r['exit_code']}{dur})"]
     if not r["ok"]:
         ev.append("[复现·输出尾]\n" + r["tail"][-1200:])
-    elif degrade := _has_silent_degradation(r.get("tail", "")):
+    elif degrade := run_one.detect_silent_failure(r.get("tail", ""), include_zero_write=True):
         ev.append(f"[复现·静默异常告警] {degrade}，放行完整诊断")
-    if fast_close := post_reproduce_transient_close(inc, r):
+    elif fast_close := post_reproduce_transient_close(inc, r):
         return {
             "reproduce": r,
             "hypothesis": fast_close["hypothesis"],
@@ -302,7 +302,7 @@ def node_investigate(state, llm):
     if not react_active:
         return {"evidence": ev, "steps": steps + 1, "investigate_done": True}
 
-    budget = max(1, min(state.get("max_steps", config.MAX_STEPS), config.INVESTIGATE_MAX_STEPS))
+    budget = _investigate_budget(state)
     if steps >= budget:
         return {"evidence": ev, "steps": steps, "investigate_done": True}
 
@@ -412,7 +412,6 @@ def route_after_reproduce(state) -> str:
 
 
 def route_after_investigate(state) -> str:
-    budget = min(state.get("max_steps", config.MAX_STEPS), config.INVESTIGATE_MAX_STEPS)
-    if not state.get("investigate_done") and state.get("steps", 0) < budget:
+    if not state.get("investigate_done") and state.get("steps", 0) < _investigate_budget(state):
         return "investigate"
     return "step_report"

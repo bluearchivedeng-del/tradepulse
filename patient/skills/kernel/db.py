@@ -220,6 +220,28 @@ def upsert_many(conn, table, columns, rows):
     return len(rows)
 
 
+def upsert_verify_mirror(conn, mirror, verdict, evidence, checked_at, *,
+                         dom=None, preserve_extract=False):
+    """写入控制台徽章镜像表（korea_verify / tw_verify），由调用方控制 commit。"""
+    if not mirror:
+        return
+    tbl, key_cols, key_vals = mirror
+    cols = list(key_cols) + ["verdict", "evidence", "dom", "checked_at"]
+    ph = ",".join("?" * len(cols))
+    conflict = ",".join(key_cols)
+    where = (
+        f" WHERE {tbl}.verdict NOT IN ('corrected', 'needs_review')"
+        " OR excluded.verdict IN ('mismatch', 'needs_review')"
+        if preserve_extract else ""
+    )
+    conn.execute(
+        f"INSERT INTO {tbl}({','.join(cols)}) VALUES({ph}) "
+        f"ON CONFLICT({conflict}) DO UPDATE SET "
+        "verdict=excluded.verdict, evidence=excluded.evidence, "
+        f"dom=excluded.dom, checked_at=excluded.checked_at{where}",
+        (*key_vals, verdict, evidence, dom, checked_at))
+
+
 def table_freshness(conn):
     """查询各现役表的最新日期与行数。"""
     out = {}

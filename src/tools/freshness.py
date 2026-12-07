@@ -111,17 +111,13 @@ def chain_alive() -> tuple[bool, str]:
                    f"尾部{'含' if marked else '无'}开始标记")
 
 
-def age_text(finding: dict) -> str:
-    """超龄发现的距今天数文案(哨兵事件与 cli watchdog 共用)。"""
-    return f"{finding['age']} 天" if finding["age"] is not None else "无数据"
-
-
 def watchdog_incidents(today: _dt.date | None = None) -> list[dict]:
     """哨兵发现 → 诊断图事件(data_quality 型,与内洞判例同通道)。"""
     incidents = []
     for f in evaluate(collect(), today):
+        age_str = f"{f['age']} 天" if f["age"] is not None else "无数据"
         incidents.append({
             "module": f["module"], "kind": "data_quality", "source": "watchdog",
             "error": f"新鲜度哨兵:{f['table']} 最新 {f['latest']}"
-                     f"(距今 {age_text(f)},容忍 ≤{f['max_age']} 天)"})
+                     f"(距今 {age_str},容忍 ≤{f['max_age']} 天)"})
     return incidents

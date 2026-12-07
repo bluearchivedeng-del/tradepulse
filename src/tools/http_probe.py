@@ -39,11 +39,6 @@ def _allowed(url: str) -> bool:
     return bool(host) and host in allowed_hosts()
 
 
-def _proxy_hosts() -> frozenset[str]:
-    """需代理模块的源主机(含其次级官方主机)。"""
-    return PROXY_HOSTS
-
-
 def probe_status_note(url: str, status: int) -> str:
     if status < 400:
         return ""
@@ -166,7 +161,7 @@ def probe(
     if not _allowed(url):
         return {"url": url, "replayed": False, "status": None,
                 "error": "目标不在出站白名单(端点主机 ∪ TPA_PROBE_EXTRA_HOSTS)"}
-    proxy = (config.PROXY or None) if (urlparse(url).hostname or "") in _proxy_hosts() else None
+    proxy = (config.PROXY or None) if (urlparse(url).hostname or "") in PROXY_HOSTS else None
     try:
         with httpx.Client(follow_redirects=False, timeout=timeout, proxy=proxy) as c:
             r = c.get(url, headers=PROBE_HEADERS)

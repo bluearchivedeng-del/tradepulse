@@ -37,26 +37,26 @@ def _kf_load_item(conn, item_key):
         return None
     period, seg, basis = parts
     row = conn.execute(
-        "SELECT title, url, exp_usd, exp_yoy, imp_usd, imp_yoy, balance_usd,"
+        "SELECT title, exp_usd, exp_yoy, imp_usd, imp_yoy, balance_usd,"
         " dayavg_exp_yoy, semis_usd, content FROM korea_flash"
         " WHERE period=? AND seg=? AND basis=?",
         (period, seg, basis)).fetchone()
     arch = conn.execute(
-        "SELECT raw_content, content, title, url FROM text_archive"
+        "SELECT raw_content, content, title FROM text_archive"
         " WHERE source='korea_flash' AND item_key=?",
         (item_key,)).fetchone()
     raw_text = None
     if arch:
         raw_text = arch[0] or arch[1]
     if not raw_text and row:
-        raw_text = row[9]
+        raw_text = row[8]
     if not raw_text:
         return None
     seg_desc = {"P1": "1~10일(上旬)", "P2": "1~20일(上中旬累计)",
                 "M": "월간(全月)"}.get(seg, seg)
     basis_desc = "확정치(终值)" if basis == "final" else "잠정치(暂定值)"
     title = (arch[2] if arch and arch[2] else (row[0] if row else "")) or ""
-    db_vals = dict(zip(_KF_COLS, row[2:9])) if row else {c: None for c in _KF_COLS}
+    db_vals = dict(zip(_KF_COLS, row[1:8])) if row else {c: None for c in _KF_COLS}
     return {
         "meta": {"目标期间": f"{period}（{seg_desc} / {basis_desc}）", "标题": title},
         "raw_text": raw_text,
@@ -268,7 +268,6 @@ SPECS = {
     "korea_flash": SourceSpec(
         source="korea_flash",
         description="韩国关税厅(KCS)旬/月度进出口快报",
-        shape="record",
         reduce_spec=_reduce.PRESETS["korea_flash"],
         fields=(
             FieldSpec("exp_usd", "当期出口总额", units=_KR_AMT_UNITS,
@@ -316,7 +315,6 @@ SPECS = {
     "vnfast": SourceSpec(
         source="vnfast",
         description="越南统计总局(NSO)越语月度社会经济报告货物贸易快报",
-        shape="record",
         reduce_spec=_reduce.PRESETS["vnfast"],
         fields=(
             FieldSpec("exp_b", "当月单月货物出口额(十亿美元)",

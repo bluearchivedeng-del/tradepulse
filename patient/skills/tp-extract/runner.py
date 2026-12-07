@@ -93,16 +93,7 @@ def _save_audit_log(conn, *, source, item_key, chash, model_name,
 def _save_badge_mirror(conn, mirror, verdict, evidence, checked_at):
     if not mirror:
         return
-    tbl, key_cols, key_vals = mirror
-    cols = list(key_cols) + ["verdict", "evidence", "dom", "checked_at"]
-    ph = ",".join("?" * len(cols))
-    conflict = ",".join(key_cols)
-    conn.execute(
-        f"INSERT INTO {tbl}({','.join(cols)}) VALUES({ph}) "
-        f"ON CONFLICT({conflict}) DO UPDATE SET "
-        "verdict=excluded.verdict, evidence=excluded.evidence, "
-        "dom=excluded.dom, checked_at=excluded.checked_at",
-        (*key_vals, verdict, evidence, None, checked_at))
+    db.upsert_verify_mirror(conn, mirror, verdict, evidence, checked_at)
     conn.commit()
 
 
@@ -167,7 +158,6 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
         queue = queue[:limit]
 
     results = []
-    all_changes = []
     for src, key, item, md, chash in queue:
         spec = specs.SPECS[src]
         _sync_reduced_archive(conn, src, key, md)
@@ -191,7 +181,6 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
             badge_v = "verified" if rec["verdict"] == "extracted" else rec["verdict"]
             _save_badge_mirror(conn, spec.mirror_key(key), badge_v, rec["evidence"], checked_at)
 
-        all_changes.extend(rec["changes"])
         results.append({
             "source": src, "item_key": key, "verdict": rec["verdict"],
             "updates": len(rec["updates"]), "rejected": len(rejected),
@@ -202,7 +191,8 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
         if sleep_s > 0:
             net.polite_sleep(sleep_s)
 
-    print(f"[tp-extract] 完成: 处理 {len(results)} 篇（写入变更 {len(all_changes)} 项，"
+    total_updates = sum(r["updates"] for r in results)
+    print(f"[tp-extract] 完成: 处理 {len(results)} 篇（写入变更 {total_updates} 项，"
           f"待审 {sum(1 for r in results if r['verdict'] == 'needs_review')} 篇）")
     return results
 

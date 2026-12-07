@@ -8,8 +8,6 @@ from ..llm.provider import LLMProvider, call_openai_json, new_usage
 from .prompts import PROMPTS
 from .schema import validate_decision
 
-_FAST_NODES = frozenset({"classify", "investigate"})
-
 
 class DeepSeekLLM:
     name = "deepseek"
@@ -21,11 +19,10 @@ class DeepSeekLLM:
     def decide(self, node: str, payload: dict) -> dict:
         if node not in PROMPTS:
             raise ValueError(f"未知决策点: {node}")
-        is_fast = node in _FAST_NODES
-        model = (config.FAST_MODEL or config.MODEL) if is_fast else config.MODEL
+        model = config.FAST_MODEL or config.MODEL
         extra_body = (
             {"reasoning_effort": config.FAST_REASONING_EFFORT}
-            if is_fast and config.FAST_REASONING_EFFORT
+            if config.FAST_REASONING_EFFORT
             else None
         )
         return call_openai_json(
@@ -37,9 +34,9 @@ class DeepSeekLLM:
             validator=lambda out: validate_decision(node, out),
             usage=self.usage,
             label=f"决策点 {node}",
-            timeout=120.0 if is_fast else 180.0,
+            timeout=120.0,
             stream=True,
-            max_stream_seconds=300.0 if is_fast else 600.0,
+            max_stream_seconds=300.0,
             extra_body=extra_body,
         )
 

@@ -31,9 +31,6 @@ _POS_SUFFIX_RE = re.compile(
     r"^\s*(?:%|억\s*달러|백만\s*달러|tỷ\s*usd|tỉ\s*usd|billion\s*usd)?"
     r"\s*(?:\([^)]{0,40}\)\s*)?(?:증가|흑자|상승|↑)", re.I)
 
-_RANK = {"verified": 0, "none": 0, "unverified": 0, "extracted": 1,
-         "corrected": 2, "mismatch": 3, "needs_review": 4}
-
 
 @dataclass(frozen=True)
 class FieldSpec:
@@ -55,14 +52,11 @@ class SourceSpec:
     """单个公告文本数据源的完整声明式规约。"""
     source: str
     description: str
-    shape: str                         # "record" | "items"
     reduce_spec: object                # reduce.ReduceSpec
     fields: tuple                      # tuple[FieldSpec, ...]
     list_keys: object                  # (conn, include_legacy=False) -> list[str]
     load_item: object                  # (conn, item_key) -> dict | None
     write_values: object               # (conn, item_key, updates, md_text) -> {k: (old, new)}
-    item_vocab: tuple = ()
-    min_items: int = 0
     prompt_rules: tuple = ()
     anti_examples: tuple = ()
     check_invariants: object = None    # (conn, item_key, merged) -> list[str]
@@ -115,23 +109,12 @@ def build_prompt(spec, meta, md_text):
         u_str = ", ".join(f.units.keys())
         lines.append(f"| {f.name} | {f.label} | {u_str} | {'是' if f.allow_negative else '否'} |")
 
-    if spec.shape == "items":
-        if spec.item_vocab:
-            lines += ["", "## 目标品目白名单（仅提取下表品目，键名须完全一致）",
-                      ", ".join(spec.item_vocab)]
-        lines += [
-            "", "## 输出 JSON 格式",
-            '{"items": {"<品目名>": {"<字段名>": {"value": <无符号数字|null>, '
-            '"unit": "<单位>", "sign": "pos|neg|zero", "quote": "<原文引文>"}}}}',
-        ]
-    else:
-        lines += [
-            "", "## 输出 JSON 格式",
-            '{"fields": {"<字段名>": {"value": <无符号数字|null>, '
-            '"unit": "<单位>", "sign": "pos|neg|zero", "quote": "<原文引文>"}}}',
-        ]
-
-    lines += ["", "<announcement>", _escape_xml(md_text, "announcement"), "</announcement>"]
+    lines += [
+        "", "## 输出 JSON 格式",
+        '{"fields": {"<字段名>": {"value": <无符号数字|null>, '
+        '"unit": "<单位>", "sign": "pos|neg|zero", "quote": "<原文引文>"}}}',
+        "", "<announcement>", _escape_xml(md_text, "announcement"), "</announcement>",
+    ]
     return system, "\n".join(lines)
 
 
@@ -357,112 +340,64 @@ def parse_and_validate(spec, raw_out, md_text):
     extracted, quotes, rejected = {}, {}, {}
     if not isinstance(raw_out, dict):
         return extracted, quotes, {"_root": "LLM 输出非 JSON 对象"}
-    fmap = spec.field_map()
-
-    if spec.shape == "record":
-        container = raw_out.get("fields")
-        if not isinstance(container, dict):
-            return extracted, quotes, {"_root": "缺少 fields 对象"}
-        for fname, fspec in fmap.items():
-            if fname not in container:
-                continue
-            val, q, err = _parse_single_entry(fspec, container.get(fname), md_text)
-            if err:
-                rejected[fname] = err
-            elif val is not None:
-                extracted[fname] = val
-                quotes[fname] = q
-        return extracted, quotes, rejected
-
-    if spec.shape == "items":
-        container = raw_out.get("items")
-        if not isinstance(container, dict):
-            return extracted, quotes, {"_root": "缺少 items 对象"}
-        vocab = set(spec.item_vocab) if spec.item_vocab else None
-        req_fields = [f.name for f in spec.fields if f.required]
-        valid_items = set()
-        for item_name, row in container.items():
-            if vocab is not None and item_name not in vocab:
-                rejected[f"item:{item_name}"] = "不在允许品目白名单内"
-                continue
-            if not isinstance(row, dict):
-                rejected[f"item:{item_name}"] = "品目行非对象"
-                continue
-            got_fields = set()
-            for fname, fspec in fmap.items():
-                if fname not in row:
-                    continue
-                fkey = f"item:{item_name}:{fname}"
-                val, q, err = _parse_single_entry(fspec, row.get(fname), md_text)
-                if err:
-                    rejected[fkey] = err
-                elif val is not None:
-                    extracted[fkey] = val
-                    quotes[fkey] = q
-                    got_fields.add(fname)
-            if got_fields and all(rf in got_fields for rf in req_fields):
-                valid_items.add(item_name)
-        if spec.min_items and len(valid_items) < spec.min_items:
-            rejected["_min_items"] = f"有效品目不足({len(valid_items)}<{spec.min_items})"
-        return extracted, quotes, rejected
-
-    return extracted, quotes, {"_root": f"未知 shape={spec.shape!r}"}
+    container = raw_out.get("fields")
+    if not isinstance(container, dict):
+        return extracted, quotes, {"_root": "缺少 fields 对象"}
+    for fname, fspec in spec.field_map().items():
+        if fname not in container:
+            continue
+        val, q, err = _parse_single_entry(fspec, container.get(fname), md_text)
+        if err:
+            rejected[fname] = err
+        elif val is not None:
+            extracted[fname] = val
+            quotes[fname] = q
+    return extracted, quotes, rejected
 
 
 # ==================== 界内裁决与落库 ====================
-
-def _field_spec_for_flat_key(spec, flat_key):
-    fmap = spec.field_map()
-    if flat_key in fmap:
-        return fmap[flat_key]
-    if flat_key.startswith("item:") and flat_key.count(":") == 2:
-        return fmap.get(flat_key.split(":")[2])
-    return None
-
 
 def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejected, md_text):
     """执行不变式守门并落库（支持新建行、补缺 NULL 与界内修正）。
 
     返回 dict:
       verdict:     extracted | verified | corrected | needs_review
-      updates:     {flat_key: new_val}
-      changes:     [{source, item_key, field, old, new, evidence}]
+      updates:     {field: new_val}
       evidence:    人类可读汇总串
     """
     verdict = "verified"
     evid_parts = []
     updates = {}
-    changes = []
 
     if rejected:
-        verdict = max(verdict, "needs_review", key=_RANK.get)
+        verdict = "needs_review"
         for fk, why in rejected.items():
             evid_parts.append(f"{fk}: 拦截({why})")
 
     if not extracted:
-        verdict = max(verdict, "needs_review", key=_RANK.get)
         if not evid_parts:
             evid_parts.append("LLM 未提取到任何有效字段")
-        return {"verdict": verdict, "updates": {}, "changes": [],
+        return {"verdict": "needs_review", "updates": {},
                 "evidence": "; ".join(evid_parts)[:500]}
 
-    if "_min_items" in rejected or "_root" in rejected:
-        return {"verdict": "needs_review", "updates": {}, "changes": [],
+    if "_root" in rejected:
+        return {"verdict": "needs_review", "updates": {},
                 "evidence": "; ".join(evid_parts)[:500]}
 
     # 校验必填字段是否齐全（针对新建行；既有行允许单列补全）
     is_new_row = all(v is None for v in db_values.values()) if db_values else True
-    if is_new_row and spec.shape == "record":
+    if is_new_row:
         missing_req = [f.name for f in spec.fields if f.required and f.name not in extracted]
         if missing_req:
             evid_parts.append(f"缺少必填字段({','.join(missing_req)})")
-            return {"verdict": "needs_review", "updates": {}, "changes": [],
+            return {"verdict": "needs_review", "updates": {},
                     "evidence": "; ".join(evid_parts)[:500]}
 
+    fmap = spec.field_map()
     proposed = dict(db_values)
     candidate_updates = {}
     for fk, new_val in extracted.items():
-        fspec = _field_spec_for_flat_key(spec, fk)
+        fspec = fmap.get(fk)
         tol = fspec.agree_tol if fspec else 0.05
         old_val = db_values.get(fk)
         if old_val is None or abs(new_val - old_val) > tol:
@@ -472,10 +407,9 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
     inv_errs = (spec.check_invariants(conn, item_key, proposed)
                 if spec.check_invariants else [])
     if inv_errs:
-        verdict = max(verdict, "needs_review", key=_RANK.get)
         for err in inv_errs:
             evid_parts.append(f"不变式拦截({err})")
-        return {"verdict": verdict, "updates": {}, "changes": [],
+        return {"verdict": "needs_review", "updates": {},
                 "evidence": "; ".join(evid_parts)[:500]}
 
     if candidate_updates:
@@ -485,17 +419,11 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
             old_s = "NULL" if old_val is None else f"{old_val:.10g}"
             q = quotes.get(fk, "")
             evid_parts.append(f"{fk}: {old_s} → {new_val:.10g} ← {q}")
-            changes.append({
-                "source": spec.source, "item_key": item_key,
-                "field": fk, "old": old_val, "new": new_val, "evidence": q,
-            })
-        if updates:
-            target_v = "extracted" if is_new_row else "corrected"
-            verdict = max(verdict, target_v, key=_RANK.get)
+        if updates and verdict != "needs_review":
+            verdict = "extracted" if is_new_row else "corrected"
 
     return {
         "verdict": verdict,
         "updates": updates,
-        "changes": changes,
         "evidence": "; ".join(evid_parts)[:500] or None,
     }

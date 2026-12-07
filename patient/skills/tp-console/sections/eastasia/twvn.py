@@ -4,7 +4,18 @@ import json
 
 from tp import charts, krzh
 
-from .common import _badge, _f, _flow_gate, _mend, _mx_last, _pmm, _render_mom_matrix, _verify_cell
+from .common import (
+    _badge,
+    _flow_gate,
+    _fmt_eok,
+    _mend,
+    _mx_last,
+    _pmm,
+    _render_mom_matrix,
+    _selfyoy_split,
+    _top1_table,
+    _verify_cell,
+)
 
 # ---- 台湾 / 越南适配器 ----
 _TW_CANON = {
@@ -135,17 +146,13 @@ def _kr2_top(meta, chn, usa, nm, flow):
     tag = f"<span class='{'tag-topn' if d < 0 else 'tag-top'}'>贡献第1</span>"
     cur = dict(meta["series"][c]).get(meta["last"])
     dest = _dest_cell(chn, usa, nm(c), imp)
-    return [
-        "<p class='note' style='border-top:1px solid #e5e7eb;"
-        "padding-top:4px;margin-bottom:2px'><b>本月贡献第一</b></p>"
-        "<table class='mtx' style='width:auto'>"
-        f"<tr><th>品类</th><th>环比Δ</th><th>{'本期进口' if imp else '本期出口'}</th>"
-        f"<th>{'主要来源(亿$)' if imp else '主要去向(亿$)'}</th></tr>"
+    row_html = (
         f"<tr><td style='text-align:left'><b>{nm(c)}</b> {tag}</td>"
         f"<td>{d / 1e8:+.1f}</td>"
         + (f"<td>{cur / 1e8:.1f}</td>" if cur is not None else "<td>—</td>")
-        + f"<td style='text-align:left'>{dest}</td></tr></table>"
-    ]
+        + f"<td style='text-align:left'>{dest}</td></tr>"
+    )
+    return [_top1_table([row_html], imp=imp)]
 
 
 def _tw_selfyoy(conn, last):
@@ -160,8 +167,7 @@ def _tw_selfyoy(conn, last):
     rows = sorted((100.0 * (cur[i] - prev[i]) / prev[i], i)
                   for i in set(cur) & set(prev)
                   if prev[i] >= 0.05e8 and i != "Total")
-    dn3 = [r for r in rows if r[0] < 0][:3]
-    up3 = [r for r in reversed(rows) if r[0] > 0][:3]
+    dn3, up3 = _selfyoy_split(rows)
     if not dn3 and not up3:
         return []
 
@@ -238,11 +244,11 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
             out.append(
                 f"<tr><td>{r[0]}</td>"
                 f"<td class='note'>全月·{_basis_tag(_exr, r is rows[-1])}</td>"
-                f"<td>{_f(r[1] / 100.0, 1)}</td>"
+                f"<td>{_fmt_eok(r[1])}</td>"
                 + _mom_cell(r[1], _p[1] if _p else None)
-                + f"<td>{_f(r[2] / 100.0, 1)}</td>"
+                + f"<td>{_fmt_eok(r[2])}</td>"
                 + _mom_cell(r[2], _p[2] if _p else None)
-                + (f"<td>{_f(_br / 100.0, 1)}</td>" if _br is not None else "<td>—</td>")
+                + f"<td>{_fmt_eok(_br)}</td>"
                 + f"<td>{vcell}</td></tr>")
         out.append("</table>")
 

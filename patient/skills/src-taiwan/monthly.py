@@ -21,11 +21,9 @@ _MONTH_FIX = {"sept": 9, "sep": 9, "jan": 1, "feb": 2, "mar": 3, "apr": 4,
 _shift = parse.shift_ym
 
 
-def _http(url, binary=False, retries=3, cfg=None):
-    proxy = ((cfg or {}).get("taiwan") or {}).get("proxy") or None
+def _http(url, binary=False, retries=3):
     try:
-        return net.fetch(url, binary=binary, retries=retries, backoff=2,
-                         timeout=60, proxy=proxy)
+        return net.fetch(url, binary=binary, retries=retries, backoff=2, timeout=60)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"MOF 请求失败 {url}: {e}") from None
 
@@ -41,6 +39,27 @@ def _normalize_url(dl):
 def _roc_period(date_m):
     """YYYY-MM → MOF 民国期号(民国年×100+月: 2026-10 → 11510)。"""
     return (int(date_m[:4]) - 1911) * 100 + int(date_m[5:7])
+
+
+def _service_ods_url(date_m, tbl_code):
+    """按期号与表号构造 service.mof.gov.tw 静态 ODS 直链。"""
+    per = _roc_period(date_m)
+    return (f"https://service.mof.gov.tw/public/Data/statistic/trade/"
+            f"monthly_e/{per}/t{tbl_code}_{per}.ods")
+
+
+def _fetch_ods_bytes(hrefs, retries=3):
+    """按候选链接顺序拉取有效 ODS(ZIP/PK 头)字节，供 monthly/items 共享。"""
+    for dl in hrefs:
+        try:
+            data = _http(_normalize_url(dl), binary=True, retries=retries)
+            if data[:2] == b"PK":
+                return data
+        except Exception:  # noqa: BLE001
+            continue
+        finally:
+            net.polite_sleep(_SLEEP)
+    return None
 
 
 def _hub_months(html):
@@ -63,9 +82,8 @@ def _hub_months(html):
 
 
 def _parse_table2(zbytes):
-    """ODS Table 2 → (date, totals, mainland, usa); 只取当月首个块。"""
+    """ODS Table 2 → (totals, mainland, usa); 只取当月首个块。"""
     rows = parse.ods_rows(zbytes)
-    date_m = None
     got = {}
 
     def grab(row):
@@ -74,15 +92,11 @@ def _parse_table2(zbytes):
 
     for row in rows:
         lab = str(row[0]).strip() if row else ""
-        if date_m is None and (m := re.match(
-                r"(Jan|Feb|Mar|Apr|May|June|July|Aug|Sep|Oct|Nov|Dec)"
-                r"[a-z]*\.? (\d{4})", lab)):
-            date_m = f"{m.group(2)}-{_MONTH[m.group(1)]:02d}"
         for target, key in (("Total", "total"), ("Mainland China", "chn"),
                             ("U.S.A.", "us")):
             if lab == target and key not in got:
                 got[key] = grab(row)
-    return date_m, got.get("total"), got.get("chn"), got.get("us")
+    return got.get("total"), got.get("chn"), got.get("us")
 
 
 def _date_from_title(html):
@@ -97,28 +111,21 @@ def _date_from_title(html):
     return f"{m.group(2)}-{mon:02d}" if mon else None
 
 
-def _month_page(url, cfg):
-    html = _http("https://www.mof.gov.tw" + url, cfg=cfg)
+def _month_page(conn, url, _date_hint):
+    html = _http("https://www.mof.gov.tw" + url)
     date_m = _date_from_title(html)
     row = next((tr for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
                 if "Table 2" in tr and "Major Country" in tr), None)
-    if row is None:
-        return None
+    if not date_m or row is None:
+        return 0
     hrefs = [h for h in re.findall(r'href="([^"]+)"', row)
              if re.search(r"(\.ods$|/eng/download/pub\d+$)", h)]
     hrefs.sort(key=lambda u: 0 if u.endswith(".ods") else 1)
-    for dl in hrefs:
-        try:
-            data = _http(_normalize_url(dl), binary=True, cfg=cfg)
-            if data[:2] != b"PK":
-                continue
-            res = _parse_table2(data)
-            return (date_m, res[1], res[2], res[3]) if res[1] else None
-        except Exception:  # noqa: BLE001
-            continue
-        finally:
-            net.polite_sleep(_SLEEP)
-    return None
+    data = _fetch_ods_bytes(hrefs)
+    if not data:
+        return 0
+    tot, chn, us = _parse_table2(data)
+    return _write_month(conn, date_m, tot, chn, us) if tot else 0
 
 
 def _write_month(conn, date_m, tot, chn, us):
@@ -144,52 +151,56 @@ def _write_month(conn, date_m, tot, chn, us):
     return 1
 
 
-def _direct_month(conn, date_m, cfg):
+def _direct_month(conn, date_m):
     """枢纽页未挂链时按期号直探 service 域 t020；404/非 ODS 返回 0。"""
-    per = _roc_period(date_m)
-    url = (f"https://service.mof.gov.tw/public/Data/statistic/trade/"
-           f"monthly_e/{per}/t020_{per}.ods")
-    try:
-        data = _http(url, binary=True, retries=1, cfg=cfg)
-    except Exception:  # noqa: BLE001 404=未发布
+    data = _fetch_ods_bytes([_service_ods_url(date_m, "020")], retries=1)
+    if not data:
         return 0
-    if data[:2] != b"PK":
-        return 0
-    _, tot, chn, us = _parse_table2(data)
+    tot, chn, us = _parse_table2(data)
     return _write_month(conn, date_m, tot, chn, us)
 
 
-def run(conn, cfg, backfill=False):
-    tcfg = cfg.get("taiwan") or {}
-    start = tcfg.get("start", "2019-01")
-    months = _hub_months(_http(_HUB, cfg=cfg))
+def _run_months(conn, cfg, backfill, *, tag, max_sql, page_fn, direct_fn):
+    """台湾月度/品目双采集器共享的枢纽页窗口遍历与 service 域直链兜底流程。"""
+    start = (cfg.get("taiwan") or {}).get("start", "2019-01")
+    months = _hub_months(_http(_HUB))
     if backfill:
         want = [x for x in months if x[0] >= start]
     else:
-        cur = conn.execute(
-            "SELECT MAX(date) FROM partner_monthly WHERE country='TW'"
-        ).fetchone()[0] or start
+        cur = conn.execute(max_sql).fetchone()[0] or start
         want = [x for x in months if x[0] >= _shift(cur, -2)]
     n, missing = 0, []
     for date_m, url in want:
         try:
-            res = _month_page(url, cfg)
+            got = page_fn(conn, url, date_m)
         except Exception as e:  # noqa: BLE001
-            print(f"[taiwan] {date_m} 失败: {e}")
-            res = None
-        if not res or not res[0]:
+            print(f"[{tag}] {date_m} 失败: {e}")
+            got = 0
+        if got:
+            n += 1
+        else:
             missing.append(date_m)
-            continue
-        n += _write_month(conn, res[0], res[1], res[2], res[3])
         net.polite_sleep(_SLEEP)
     if not backfill and months:
         probe = max(m[0] for m in months)
         now_ym = time.strftime("%Y-%m")
         while probe < now_ym:
             probe = _shift(probe, 1)
-            if _direct_month(conn, probe, cfg):
+            if got := direct_fn(conn, probe):
                 n += 1
-                print(f"[taiwan] {probe} service 直链兜底入库(枢纽页未挂链)")
+                detail = f" {got} 行" if tag == "taiwanitem" else ""
+                print(f"[{tag}] {probe} service 直链兜底入库{detail}(枢纽页未挂链)")
+    return n, want, missing
+
+
+def run(conn, cfg, backfill=False):
+    n, want, missing = _run_months(
+        conn, cfg, backfill,
+        tag="taiwan",
+        max_sql="SELECT MAX(date) FROM partner_monthly WHERE country='TW'",
+        page_fn=_month_page,
+        direct_fn=_direct_month,
+    )
     print(f"[taiwan] 处理 {n} 个月页(目标 {len(want)} 个)")
     if missing:
         print(f"[taiwan] 缺失 {len(missing)} 月(重跑幂等续采): {', '.join(missing)}")

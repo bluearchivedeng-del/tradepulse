@@ -53,7 +53,7 @@ def _seed_db():
 def test_det_gate_catches_annual_balance_and_mirrors_badges(tmp_path):
     ver = _load_verifier()
     conn = _seed_db()
-    out = ver.run(conn, {}, modules=["korea_flash", "taiwan"], report_dir=tmp_path)
+    out = ver.run(conn, modules=["korea_flash", "taiwan"], report_dir=tmp_path)
     by_key = {r["item_key"]: r for r in out}
     bad = by_key["2019-12-31|M|prelim"]
     assert bad["verdict"] == "mismatch"
@@ -84,7 +84,7 @@ def test_det_gate_catches_monotonic_and_prelim_final_drift(tmp_path):
         "INSERT INTO korea_flash(period,seg,basis,exp_usd,imp_usd,balance_usd)"
         " VALUES('2025-10-31','M','final',60000,45000,15000)")
     conn.commit()
-    out = ver.run(conn, {}, modules=["korea_flash"], report_dir=tmp_path)
+    out = ver.run(conn, modules=["korea_flash"], report_dir=tmp_path)
     metrics = {(r["item_key"], r["metric"]): r["verdict"] for r in out}
     assert metrics[("2025-10-monotonic|prelim", "monotonic")] == "needs_review"
     assert metrics[("2025-10-drift", "prelim_vs_final")] == "needs_review"
@@ -105,7 +105,7 @@ def test_vietnam_det_gate_checks_both_internal_and_e01_e02(tmp_path):
     conn.execute("INSERT INTO vn_fast_monthly(month, exp_b, imp_b) VALUES('2099-07', 46.93, 99.07)")
     conn.commit()
 
-    out = ver.run(conn, {}, modules=["vietnam"], report_dir=tmp_path)
+    out = ver.run(conn, modules=["vietnam"], report_dir=tmp_path)
     by_m = {r["item_key"]: r["verdict"] for r in out}
     assert by_m["2099-05"] == "verified"
     assert by_m["2099-06"] == "mismatch"
@@ -138,7 +138,7 @@ def test_verifier_preserves_extract_corrected_and_needs_review_badges(tmp_path):
         " VALUES('2019-12-31','M','prelim','corrected','stale','2026-12-01')")
     conn.commit()
 
-    ver.run(conn, {}, modules=["korea_flash"], report_dir=tmp_path)
+    ver.run(conn, modules=["korea_flash"], report_dir=tmp_path)
     kv = {
         f"{p}|{s}|{b}": (v, ev)
         for p, s, b, v, ev in conn.execute(

@@ -208,15 +208,14 @@ def _month_floor(today, back):
     return _date(t // 12, t % 12 + 1, 1)
 
 
-def _stats_note(rows=None, window=7, seasonal=False, unit="", st=None):
-    s = st if st is not None else indicators.stats(rows, window=window, seasonal=seasonal)
-    if not s.get("latest_date"):
+def _stats_note(st, unit=""):
+    if not st or not st.get("latest_date"):
         return "无数据"
-    parts = [f"最新 {s['latest_date']} = {indicators.fmt(s['latest_value'], 1)}{unit}"]
-    if s.get("pct") is not None:
-        parts.append(f"分位 {s['pct']:.0f}%")
-        parts.append(f"同比 {indicators.fmt_yoy(s.get('yoy'))}")
-    parts.append(s.get("status", ""))
+    parts = [f"最新 {st['latest_date']} = {indicators.fmt(st['latest_value'], 1)}{unit}"]
+    if st.get("pct") is not None:
+        parts.append(f"分位 {st['pct']:.0f}%")
+        parts.append(f"同比 {indicators.fmt_yoy(st.get('yoy'))}")
+    parts.append(st.get("status", ""))
     return " ｜ ".join(parts)
 
 

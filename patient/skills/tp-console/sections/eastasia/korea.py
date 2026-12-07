@@ -3,7 +3,17 @@ from collections import defaultdict as _dd
 
 from tp import charts, krzh
 
-from .common import _badge, _f, _flow_gate, _mend, _pmm, _render_mom_matrix, _verify_cell
+from .common import (
+    _badge,
+    _flow_gate,
+    _fmt_eok,
+    _mend,
+    _pmm,
+    _render_mom_matrix,
+    _selfyoy_split,
+    _top1_table,
+    _verify_cell,
+)
 
 _SEG_LBL = {"P1": "上旬 1-10", "P2": "累计 1-20", "M": "全月"}
 
@@ -55,9 +65,9 @@ def render_korea(conn, charts_dir):
           + "".join(
               f"<tr><td>{r[0]}</td>"
               f"<td class='note'>{_SEG_LBL.get(r[1], r[1])}·{'暂' if r[2] == 'prelim' else '确'}</td>"
-              f"<td>{_f(r[3] / 100.0, 1)}</td>{_mm_cell(r, 3)}"
-              f"<td>{_f(r[4] / 100.0, 1)}</td>{_mm_cell(r, 4)}"
-              f"<td>{_f(r[5] / 100.0, 1) if r[5] is not None else '—'}</td>"
+              f"<td>{_fmt_eok(r[3])}</td>{_mm_cell(r, 3)}"
+              f"<td>{_fmt_eok(r[4])}</td>{_mm_cell(r, 4)}"
+              f"<td>{_fmt_eok(r[5])}</td>"
               f"<td>{_verify_cell(kv.get((r[0], r[1], r[2])))}</td></tr>"
               for r in _slim)
           + "</table>")
@@ -134,14 +144,13 @@ def render_korea(conn, charts_dir):
             _kmv2i[(_h, _m2)] = _i2
 
         _pd, _pdi = {}, {}
-        for _h, _cy, _v in conn.execute(
-                "SELECT hs, cnty_nm, exp_usd FROM korea_kcs_partner "
-                "WHERE month=? AND exp_usd IS NOT NULL", (_last,)):
-            _pd.setdefault(_h, []).append((_v, _cy))
-        for _h, _cy, _v in conn.execute(
-                "SELECT hs, cnty_nm, imp_usd FROM korea_kcs_partner "
-                "WHERE month=? AND imp_usd IS NOT NULL", (_last,)):
-            _pdi.setdefault(_h, []).append((_v, _cy))
+        for _h, _cy, _ev, _iv in conn.execute(
+                "SELECT hs, cnty_nm, exp_usd, imp_usd FROM korea_kcs_partner "
+                "WHERE month=?", (_last,)):
+            if _ev is not None:
+                _pd.setdefault(_h, []).append((_ev, _cy))
+            if _iv is not None:
+                _pdi.setdefault(_h, []).append((_iv, _cy))
 
         def _dest(h, imp=False):
             lst = (_pdi if imp else _pd).get(h)
@@ -151,16 +160,16 @@ def render_korea(conn, charts_dir):
                 f"{krzh.item_cn(_cy)} {_v / 1e8:.1f}"
                 for _v, _cy in sorted(lst, reverse=True)[:2])
 
-        def _hs3(c, base_m, vals, cmap):
+        def _hs3(c, vals, cmap):
             _mv = []
             for _h in (cmap.get(c) or ()):
-                _a, _b = vals.get((_h, _last)), vals.get((_h, base_m))
+                _a, _b = vals.get((_h, _last)), vals.get((_h, _pm1))
                 if _a is not None and _b is not None and _a != _b:
                     _mv.append((_a - _b, _h, _a))
             _mv.sort(key=lambda t: abs(t[0]), reverse=True)
             return _mv[:3]
 
-        def _top_tbl(momw, si_map, nm_fn, base_m, imp=False):
+        def _top_tbl(momw, si_map, nm_fn, imp=False):
             _rank = sorted((c for c in momw if momw[c][-1] is not None),
                            key=lambda c: -abs(momw[c][-1]))
             if not _rank:
@@ -169,7 +178,7 @@ def render_korea(conn, charts_dir):
             _top = _rank[0]
             _cls = "tag-top" if momw[_top][-1] >= 0 else "tag-topn"
             _tag = f"<span class='{_cls}'>贡献第1</span>"
-            _mv = _hs3(_top, base_m, _vals, _cmap)
+            _mv = _hs3(_top, _vals, _cmap)
             _rows = []
             if not _mv:
                 _cv = dict(si_map[_top]).get(_last)
@@ -188,15 +197,9 @@ def render_korea(conn, charts_dir):
                         f"<td class='note'>{_h}</td><td>{_d2 / 1e8:+.1f}</td>"
                         f"<td>{_a2 / 1e8:.1f}</td>"
                         f"<td style='text-align:left'>{_dest(_h, imp)}</td></tr>")
-            A("<p class='note' style='border-top:1px solid #e5e7eb;"
-              "padding-top:4px;margin-bottom:2px'><b>本月贡献第一</b></p>"
-              "<table class='mtx' style='width:auto'><tr><th>品类</th>"
-              + ("<th>HS 商品</th><th>码</th>" if _mv else "")
-              + f"<th>环比Δ</th><th>{'本期进口' if imp else '本期出口'}</th>"
-              f"<th>{'主要来源(亿$)' if imp else '主要去向(亿$)'}</th></tr>"
-              + "".join(_rows) + "</table>")
+            A(_top1_table(_rows, imp=imp, with_hs=bool(_mv)))
 
-        _top_tbl(_momw, _si, _cn, _pm1)
+        _top_tbl(_momw, _si, _cn)
 
         # 品类自同比榜(HS4 去年同月 >= 1 亿$)
         _h4c, _h4p = {}, {}
@@ -210,8 +213,7 @@ def render_korea(conn, charts_dir):
             (100.0 * (_h4c[_h4] - _h4p[_h4]) / _h4p[_h4], _h4,
              _h4c[_h4], _h4c[_h4] - _h4p[_h4])
             for _h4 in set(_h4c) & set(_h4p) if _h4p[_h4] >= 1e8)
-        _dn3 = [r for r in _sy if r[0] < 0][:3]
-        _up3 = [r for r in reversed(_sy) if r[0] > 0][:3]
+        _dn3, _up3 = _selfyoy_split(_sy)
         if _dn3 or _up3:
             def _syrow(y, h4, cv, dv, lab):
                 _t3 = (f" <span class='{'tag-top' if y > 0 else 'tag-topn'}'>{lab}</span>"
@@ -307,7 +309,7 @@ def render_korea(conn, charts_dir):
         if _totM:
             _mi_html, _meta_m = _render_mom_matrix(_siM, _cnM, _totM, "进口", tms=_tms)
             H.extend(_mi_html)
-            _top_tbl(_meta_m["momw"], _siM, _cnM, _pm1, imp=True)
+            _top_tbl(_meta_m["momw"], _siM, _cnM, imp=True)
         else:
             A("<p class='note'>⏳ 进口侧品目级待采集。</p>")
 

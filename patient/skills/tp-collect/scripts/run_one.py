@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """单源采集器执行脚本，运行结束后回显各表新鲜度。"""
 import argparse
-import inspect
-import json
 import os
 import sys
 from pathlib import Path
@@ -11,10 +9,11 @@ from urllib.parse import urlsplit, urlunsplit
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
+import main as _main  # noqa: E402
 import tp  # noqa: E402
 
 PROXY = (os.environ.get("TPA_DAILY_PROXY") or os.environ.get("HTTPS_PROXY") or "").strip()
-ENTRY = {"ukrbonds": "run_mi"}
+_PROXY_MODS = ("newswatch", "ukrbonds", "taiwan", "taiwanitem")
 
 
 def _redact_proxy(url):
@@ -37,7 +36,7 @@ def main():
     ap.add_argument("module", nargs="?", help="采集器装载名（见 --list）")
     ap.add_argument("--list", action="store_true", help="列出可用采集器")
     ap.add_argument("--proxy", action="store_true",
-                    help="启用代理环境变量（受限网络下 newswatch / ukrbonds / taiwan / taiwanitem 可选）")
+                    help=f"启用代理环境变量（受限网络下 {' / '.join(_PROXY_MODS)} 可选）")
     ap.add_argument("--backfill", action="store_true", help="传入 backfill=True（支持该参数的采集器）")
     args = ap.parse_args()
 
@@ -45,7 +44,7 @@ def main():
     if args.list or not args.module:
         print("可跑模块:", " ".join(mods))
         if not args.module:
-            print("可选代理: newswatch ukrbonds taiwan taiwanitem")
+            print("可选代理:", " ".join(_PROXY_MODS))
         return
     if args.module not in mods:
         sys.exit(f"未知采集器 {args.module}(可跑: {' '.join(mods)})")
@@ -57,16 +56,11 @@ def main():
             os.environ[k] = PROXY
         print(f"[run_one] 代理已设置 {_redact_proxy(PROXY)}")
 
-    with open(ROOT / "config.json", encoding="utf-8") as f:
-        cfg = json.load(f)
+    cfg = _main.load_config()
     conn = tp.db.connect()
-    mod = getattr(tp, args.module)
-    entry = ENTRY.get(args.module, "run")
-    fn = getattr(mod, entry)
+    fn = _main._resolve_fn(args.module)
     try:
-        kwargs = {}
-        if args.backfill and "backfill" in inspect.signature(fn).parameters:
-            kwargs["backfill"] = True
+        kwargs = {"backfill": True} if (args.backfill and _main._supports_backfill(fn)) else {}
         fn(conn, cfg, **kwargs)
     finally:
         print("\n[run_one] 各表新鲜度:")

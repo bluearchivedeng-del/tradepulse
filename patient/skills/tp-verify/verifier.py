@@ -49,26 +49,23 @@ def _det_korea_flash(conn):
     for period, seg, basis, exp, imp, bal in rows:
         key = f"{period}|{seg}|{basis}"
         mirror = ("korea_verify", ("period", "seg", "basis"), (period, seg, basis))
-        if bal is not None and exp is not None and imp is not None:
+        if bal is not None and exp is not None and imp is not None and abs(bal - (exp - imp)) > 150.0:
             expected = exp - imp
-            if abs(bal - expected) > 150.0:
-                out[key] = {
-                    "module": "korea_flash", "item_key": key, "metric": "balance",
-                    "db_value": f"{bal:.0f}", "verdict": "mismatch",
-                    "evidence": (f"不变式 exp−imp={expected:,.0f} 与存储 balance"
-                                 f"={bal:,.0f} 差 {abs(bal - expected):,.0f}(>150)"),
-                    "mirror": mirror,
-                }
-            elif key not in out:
-                out.setdefault(key, _ok_kf(key, mirror))
+            out[key] = {
+                "module": "korea_flash", "item_key": key, "metric": "balance",
+                "db_value": f"{bal:.0f}", "verdict": "mismatch",
+                "evidence": (f"不变式 exp−imp={expected:,.0f} 与存储 balance"
+                             f"={bal:,.0f} 差 {abs(bal - expected):,.0f}(>150)"),
+                "mirror": mirror,
+            }
         else:
             out.setdefault(key, _ok_kf(key, mirror))
-        by_month_basis.setdefault((period[:7], basis), {})[seg] = (exp, imp)
+        by_month_basis.setdefault((period[:7], basis), {})[seg] = exp
         if seg == "M":
-            by_month_m.setdefault(period[:7], {})[basis] = (period, exp, imp)
+            by_month_m.setdefault(period[:7], {})[basis] = (exp, imp)
 
     for (ym, basis), segs in by_month_basis.items():
-        vals = {s: segs.get(s, (None, None))[0] for s in ("P1", "P2", "M")}
+        vals = {s: segs.get(s) for s in ("P1", "P2", "M")}
         if all(v is not None for v in vals.values()) and not (
                 vals["P1"] <= vals["P2"] + 150.0 <= vals["M"] + 300.0):
             key = f"{ym}-monotonic|{basis}"
@@ -83,8 +80,8 @@ def _det_korea_flash(conn):
     for ym, bases in by_month_m.items():
         if "prelim" not in bases or "final" not in bases:
             continue
-        _pp, pe, pi = bases["prelim"]
-        _fp, fe, fi = bases["final"]
+        pe, pi = bases["prelim"]
+        fe, fi = bases["final"]
         drifts = []
         if pe and fe and abs(pe - fe) / fe > 0.10:
             drifts.append(f"exp prelim={pe:.0f} vs final={fe:.0f}")
@@ -245,24 +242,15 @@ def _save_result(conn, res, checked_at):
         (res["module"], res["item_key"], res["metric"], res["db_value"],
          res["verdict"], res["evidence"], res.get("dom"), checked_at))
     if res.get("mirror"):
-        tbl, key_cols, key_vals = res["mirror"]
-        cols = list(key_cols) + ["verdict", "evidence", "dom", "checked_at"]
-        ph = ",".join("?" * len(cols))
-        conflict = ",".join(key_cols)
         # 保留 tp-extract 写入的 corrected / needs_review 徽章与证据；仅在更高严重度
         # （mismatch / needs_review）或原状态非二者时才更新镜像行
-        conn.execute(
-            f"INSERT INTO {tbl}({','.join(cols)}) VALUES({ph}) "
-            f"ON CONFLICT({conflict}) DO UPDATE SET "
-            "verdict=excluded.verdict, evidence=excluded.evidence, "
-            "dom=excluded.dom, checked_at=excluded.checked_at "
-            f"WHERE {tbl}.verdict NOT IN ('corrected', 'needs_review')"
-            " OR excluded.verdict IN ('mismatch', 'needs_review')",
-            (*key_vals, res["verdict"], res["evidence"], res.get("dom"), checked_at))
+        db.upsert_verify_mirror(
+            conn, res["mirror"], res["verdict"], res["evidence"], checked_at,
+            dom=res.get("dom"), preserve_extract=True)
     conn.commit()
 
 
-def run(conn, cfg=None, *, modules=None, report_dir=None):
+def run(conn, *, modules=None, report_dir=None):
     """执行跨模块确定性守门并输出 verify_report.json。"""
     db.ensure_schema(conn)
     checked_at = time.strftime("%Y-%m-%d %H:%M:%S")

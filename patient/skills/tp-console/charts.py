@@ -171,6 +171,26 @@ def _dodge(b, occ, up, dn, top, bot):
              else max(o[1] for o in h_) + up + 0.01)
 
 
+def _make_axes(xs, ys, *, w=W, h=H, t_pad=PAD["t"], r_pad=PAD["r"]):
+    """计算带 6% 纵向留白的坐标范围与 (X, Y) 线性映射函数（三类折线图共用）。"""
+    x0, x1 = min(xs), max(xs)
+    if x1 == x0:
+        x1 = x0 + 1
+    ylo, yhi = min(ys), max(ys)
+    if yhi == ylo:
+        yhi = ylo + 1
+    pad = (yhi - ylo) * 0.06
+    ylo, yhi = ylo - pad, yhi + pad
+
+    def X(x):
+        return PAD["l"] + (x - x0) / (x1 - x0) * (w - PAD["l"] - r_pad)
+
+    def Y(y):
+        return t_pad + (yhi - y) / (yhi - ylo) * (h - t_pad - PAD["b"])
+
+    return x0, x1, ylo, yhi, X, Y
+
+
 def line_chart(series, title, out_path, ma_window=7, unit=""):
     """series: [(date_str, value)] 任意顺序；生成折线 + 均线 SVG。"""
     pts = sorted((d, v) for d, v in series if v is not None)
@@ -179,21 +199,7 @@ def line_chart(series, title, out_path, ma_window=7, unit=""):
     xs = [_dord(d, "01") for d, _ in pts]
     ys = [v for _, v in pts]
     ma = _ma(ys, ma_window)
-
-    x0, x1 = min(xs), max(xs)
-    if x1 == x0:
-        x1 = x0 + 1
-    ylo, yhi = min(min(ys), min(ma)), max(max(ys), max(ma))
-    if yhi == ylo:
-        yhi = ylo + 1
-    pad = (yhi - ylo) * 0.06
-    ylo, yhi = ylo - pad, yhi + pad
-
-    def X(x):
-        return PAD["l"] + (x - x0) / (x1 - x0) * (W - PAD["l"] - PAD["r"])
-
-    def Y(y):
-        return PAD["t"] + (yhi - y) / (yhi - ylo) * (H - PAD["t"] - PAD["b"])
+    x0, x1, ylo, yhi, X, Y = _make_axes(xs, ys + ma)
 
     path = " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in zip(xs, ys))
     ma_path = " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in zip(xs, ma))
@@ -221,21 +227,9 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
     if len(pa) < 2 or len(pb) < 2:
         return None
     all_pts = pa + pb
-    x0, x1 = min(x for _, x, _ in all_pts), max(x for _, x, _ in all_pts)
-    if x1 == x0:
-        x1 = x0 + 1
-    ylo, yhi = min(v for _, _, v in all_pts), max(v for _, _, v in all_pts)
-    if yhi == ylo:
-        yhi = ylo + 1
-    pad = (yhi - ylo) * 0.06
-    ylo, yhi = ylo - pad, yhi + pad
     t0 = 46
-
-    def X(x):
-        return PAD["l"] + (x - x0) / (x1 - x0) * (W - PAD["l"] - PAD["r"])
-
-    def Y(y):
-        return t0 + (yhi - y) / (yhi - ylo) * (H - t0 - PAD["b"])
+    x0, x1, ylo, yhi, X, Y = _make_axes(
+        [x for _, x, _ in all_pts], [v for _, _, v in all_pts], t_pad=t0)
 
     cols = ("#2563eb", "#7c3aed")
     parts = _svg_head(title)
@@ -276,20 +270,7 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
     r_pad = PAD["r"] if w >= 700 else 56
     xs = [_dord(d, "15") for d, _ in allp]
     ys = [v for _, v in allp]
-    x0, x1 = min(xs), max(xs)
-    if x1 == x0:
-        x1 = x0 + 1
-    ylo, yhi = min(ys), max(ys)
-    if yhi == ylo:
-        yhi = ylo + 1
-    pad = (yhi - ylo) * 0.06
-    ylo, yhi = ylo - pad, yhi + pad
-
-    def X(x):
-        return PAD["l"] + (x - x0) / (x1 - x0) * (w - PAD["l"] - r_pad)
-
-    def Y(y):
-        return PAD["t"] + (yhi - y) / (yhi - ylo) * (h - PAD["t"] - PAD["b"])
+    x0, x1, ylo, yhi, X, Y = _make_axes(xs, ys, w=w, h=h, r_pad=r_pad)
 
     parts = _svg_head(title, w=w, h=h, title_fs=14)
     parts.extend(_y_grid(ylo, yhi, Y, w=w, r_pad=r_pad, fs=12.5))

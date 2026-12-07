@@ -272,7 +272,6 @@ def test_generalizable_custom_source_spec_and_hash_dedup():
     spec = eng.SourceSpec(
         source="demo_jp",
         description="示例新源：日本财务省月度贸易快报",
-        shape="record",
         reduce_spec=red.ReduceSpec(max_chars=2000),
         fields=(eng.FieldSpec("exp_jpy_t", "当月出口额(万亿日元)",
                               units={"trillion_jpy": 1.0}, min_val=1.0, max_val=30.0, required=True),),

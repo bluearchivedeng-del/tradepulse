@@ -81,6 +81,33 @@ def _extract_title(html, fallback=""):
     return parse.strip_html(m.group(1), unescape=True) if m else fallback
 
 
+def _archive_post(conn, month, url, now, err_label):
+    """抓取单期越语快报并幂等归档至 text_archive（原文未变时保留已缩减 Markdown）。"""
+    try:
+        html = _get(url)
+    except Exception as e:  # noqa: BLE001 单帖失败不拖垮整轮
+        print(f"[vnfast] {month} {err_label},跳过: {e}")
+        return False
+    raw = parse.strip_scripts(html).strip()
+    if not raw:
+        return False
+    title = _extract_title(html, fallback=f"NSO {month}")
+    # 原文未变时保留 tp-extract 已写回的缩减 Markdown（content），避免每日覆写回原始 HTML
+    conn.execute(
+        "INSERT INTO text_archive"
+        "(source, item_key, content, url, fetched_at, title, raw_content)"
+        " VALUES('vnfast', ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(source, item_key) DO UPDATE SET "
+        "url=excluded.url, fetched_at=excluded.fetched_at, title=excluded.title, "
+        "raw_content=excluded.raw_content, "
+        "content=CASE WHEN text_archive.raw_content = excluded.raw_content "
+        "THEN text_archive.content ELSE excluded.content END",
+        (month, raw, url, now, title, raw))
+    conn.commit()
+    net.polite_sleep(_SLEEP)
+    return True
+
+
 def run(conn, cfg, backfill=False):
     db.ensure_schema(conn)
     known_vn = {r[0] for r in conn.execute("SELECT month FROM vn_fast_monthly")}
@@ -97,55 +124,20 @@ def run(conn, cfg, backfill=False):
     fetched_n = 0
     now = time.strftime("%Y-%m-%d %H:%M")
     for month, url in target_posts:
-        try:
-            html = _get(url)
-        except Exception as e:  # noqa: BLE001 单帖失败不拖垮整轮
-            print(f"[vnfast] {month} 抓取失败,跳过: {e}")
-            continue
-        raw = parse.strip_scripts(html).strip()
-        if not raw:
-            continue
-        title = _extract_title(html, fallback=f"NSO {month}")
-        # 原文未变时保留 tp-extract 已写回的缩减 Markdown（content），避免每日覆写回原始 HTML
-        conn.execute(
-            "INSERT INTO text_archive"
-            "(source, item_key, content, url, fetched_at, title, raw_content)"
-            " VALUES('vnfast', ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(source, item_key) DO UPDATE SET "
-            "url=excluded.url, fetched_at=excluded.fetched_at, title=excluded.title, "
-            "raw_content=excluded.raw_content, "
-            "content=CASE WHEN text_archive.raw_content = excluded.raw_content "
-            "THEN text_archive.content ELSE excluded.content END",
-            (month, raw, url, now, title, raw))
-        conn.commit()
-        fetched_n += 1
-        net.polite_sleep(_SLEEP)
+        if _archive_post(conn, month, url, now, "抓取失败"):
+            known_arch.add(month)
+            fetched_n += 1
     # 老帖原文补档:列表分页够不到的历史帖按 vn_fast_monthly 记录 URL 直抓补 text_archive
-    archived = {r[0] for r in conn.execute(
-        "SELECT item_key FROM text_archive WHERE source='vnfast'")}
     listed = dict(posts)
     for month, url in conn.execute(
             "SELECT month, url FROM vn_fast_monthly"
             " WHERE url IS NOT NULL ORDER BY month"):
-        if month in archived or month in listed:
+        if month in known_arch or month in listed:
             continue
-        try:
-            html = _get(url)
-        except Exception as e:  # noqa: BLE001 补档单帖失败不拖垮整轮
-            print(f"[vnfast] {month} 老帖补档失败,跳过: {e}")
-            continue
-        raw = parse.strip_scripts(html).strip()
-        if not raw:
-            continue
-        title = _extract_title(html, fallback=f"NSO {month}")
-        db.upsert_many(
-            conn, "text_archive",
-            ["source", "item_key", "content", "url", "fetched_at", "title", "raw_content"],
-            [("vnfast", month, raw, url, now, title, raw)])
-        conn.commit()
-        fetched_n += 1
-        print(f"[vnfast] {month} 老帖原文补档(列表页够不到,按库内 URL)")
-        net.polite_sleep(_SLEEP)
+        if _archive_post(conn, month, url, now, "老帖补档失败"):
+            known_arch.add(month)
+            fetched_n += 1
+            print(f"[vnfast] {month} 老帖原文补档(列表页够不到,按库内 URL)")
 
     print(f"[vnfast] 归档 {fetched_n} 期原文(目标 {len(target_posts)} 期，待 tp-extract 提取)")
     return {"fetched": fetched_n}

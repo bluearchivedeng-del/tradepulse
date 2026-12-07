@@ -24,8 +24,8 @@ _COLS = ["commodity_code", "country_code", "week_end", "market_year",
          "accum_exports", "nextmy_net", "nextmy_outstanding"]
 
 
-def _resolve_key(cfg_key):
-    """按环境变量 FAS_API_KEY → 仓根 .env → config api_key → DEMO_KEY 顺序解析 API Key。"""
+def _resolve_key():
+    """按环境变量 FAS_API_KEY → 仓根 .env → DEMO_KEY 顺序解析 API Key。"""
     env_k = (os.environ.get("FAS_API_KEY") or "").strip()
     if env_k:
         return env_k, "环境变量个人 key"
@@ -39,8 +39,6 @@ def _resolve_key(cfg_key):
                         return k, ".env 个人 key"
         except OSError:
             pass
-    if cfg_key and cfg_key != "DEMO_KEY":
-        return cfg_key, "config api_key"
     return "DEMO_KEY", "DEMO_KEY(公共测试 key)"
 
 
@@ -89,7 +87,7 @@ def _rows(cc, pc, my, payload):
 
 def run(conn, cfg, backfill=False):
     es = cfg.get("exportsales") or {}
-    key, key_src = _resolve_key(es.get("api_key"))
+    key, key_src = _resolve_key()
     start = int(es.get("start_year", 2019))
     recent = int(es.get("recent_years", 2))
     # 营销年标签=结束年,跨年领先当前日历年最多 1(小麦 6 月起/谷物 9 月起)

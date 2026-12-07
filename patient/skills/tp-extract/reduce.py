@@ -72,17 +72,21 @@ def _render_layout_table(rows):
     return "\n\n".join(blocks)
 
 
-def _clean_cell_block(parts):
-    """单元格文本按行归一：保留内层表格与段落换行，避免 <span> 拆字。"""
-    raw = "".join(parts).replace("\r\n", "\n").replace("\r", "\n")
+def _normalize_lines(text):
+    """按行归一文本：折叠行内空白、去首尾空白并合并连续空行。"""
     lines = []
-    for ln in raw.split("\n"):
+    for ln in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         s = _clean_inline(ln)
         if s:
             lines.append(s)
         elif lines and lines[-1] != "":
             lines.append("")
     return "\n".join(lines).strip()
+
+
+def _clean_cell_block(parts):
+    """单元格文本按行归一：保留内层表格与段落换行，避免 <span> 拆字。"""
+    return _normalize_lines("".join(parts))
 
 
 class _TableState:
@@ -247,14 +251,7 @@ def html_to_md(raw):
         text = "".join(parser.out)
     else:
         text = html_mod.unescape(raw)
-    lines = []
-    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = re.sub(r"[\xa0\t ]+", " ", raw_line).strip()
-        if line:
-            lines.append(line)
-        elif lines and lines[-1] != "":
-            lines.append("")
-    return "\n".join(lines).strip()
+    return _normalize_lines(text)
 
 
 @dataclass(frozen=True)

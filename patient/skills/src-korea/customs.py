@@ -111,7 +111,7 @@ def _year_from_pub(pub_date, month):
 
 
 def _list_page(page):
-    """列表页 → ([(nttSn, nttSnUrl, title), ...], 最旧日期, 最新日期)。"""
+    """列表页 → ([(nttSn, nttSnUrl, title), ...], 最旧日期)。"""
     url = LIST_URL + "?" + urllib.parse.urlencode(
         {"bbsId": "1362", "mi": "2891", "currPage": str(page)})
     html = _fetch(url)
@@ -124,7 +124,7 @@ def _list_page(page):
         if d_id and d_url and t:
             out.append((d_id.group(1), d_url.group(1), t.group(1)))
     dates = re.findall(r'data-table="date">([\d.]+)<', html)
-    return out, (dates[-1] if dates else None), (dates[0] if dates else None)
+    return out, (dates[-1] if dates else None)
 
 
 def _fetch_article(ntt_sn, ntt_url, title):
@@ -151,16 +151,19 @@ def run(conn, cfg, backfill=False):
     kc = (cfg or {}).get("koreacustoms") or {}
     start = kc.get("start", "2019-01-01")
     results = {"articles": 0, "failed": []}
-    known_flash = {f"{r[0]}|{r[1]}|{r[2]}" for r in conn.execute(
-        "SELECT period, seg, basis FROM korea_flash")}
-    known_arch = {r[0] for r in conn.execute(
-        "SELECT item_key FROM text_archive WHERE source='korea_flash'")}
-    known = set() if backfill else (known_flash | known_arch)
+    if backfill:
+        known = set()
+    else:
+        known_flash = {f"{r[0]}|{r[1]}|{r[2]}" for r in conn.execute(
+            "SELECT period, seg, basis FROM korea_flash")}
+        known_arch = {r[0] for r in conn.execute(
+            "SELECT item_key FROM text_archive WHERE source='korea_flash'")}
+        known = known_flash | known_arch
     max_pages = 999999 if backfill else int(kc.get("pages_per_increment", 3))
     page, empty_streak, page_fail = 1, 0, 0
     while page <= max_pages:
         try:
-            items, oldest, _newest = _list_page(page)
+            items, oldest = _list_page(page)
         except Exception as e:  # noqa: BLE001 页面失败冷却重试(限流态)
             page_fail += 1
             if page_fail >= 3:

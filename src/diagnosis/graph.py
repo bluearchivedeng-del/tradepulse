@@ -15,8 +15,6 @@ from .nodes import (
 from .schema import IncidentState
 
 
-
-
 def build_graph(llm=None):
     """返回 (compiled_graph, llm_name)。"""
     from langgraph.graph import END, START, StateGraph
@@ -55,33 +53,28 @@ class SupervisorState(TypedDict, total=False):
 
 async def _diagnose_one(state):
     inc = dict(state["incident"])
-    base = {"module": inc.get("module", "?"), "kind": inc.get("kind", "error")}
+    mod = inc.get("module", "?")
     try:
-        graph, llm_name = build_graph()
+        graph, _ = build_graph()
         final = await graph.ainvoke({"incident": inc, "evidence": []},
                                     config={"recursion_limit": 20})
         u = final.get("usage") or {}
-        rep = final.get("reproduce")
         return {"results": [{
-            **base,
+            "module": mod,
             "error": (inc.get("error") or "")[:120],
-            "full_error": inc.get("error") or "",
             "hypothesis": final.get("hypothesis") or "-",
             "verdict": final.get("verdict", "?"),
-            "reproduce_ok": bool(rep.get("ok")) if isinstance(rep, dict) else False,
-            "reproduce_ran": rep is not None,
-            "conclusion": final.get("conclusion") or "",
-            "llm": llm_name,
             "tokens": u.get("total_tokens", 0),
             "calls": u.get("calls", 0),
-            "report": (final.get("report") or "").splitlines()[1:3],  # 头两行做摘要
         }]}
     except Exception as e:  # noqa: BLE001——单 worker 崩溃不炸整批,降级为 error 结果
         return {"results": [{
-            **base,
+            "module": mod,
             "error": f"worker 异常: {type(e).__name__}: {str(e)[:160]}",
-            "hypothesis": "-", "verdict": "error", "llm": "-",
-            "tokens": 0, "calls": 0, "report": [],
+            "hypothesis": "-",
+            "verdict": "error",
+            "tokens": 0,
+            "calls": 0,
         }]}
 
 
@@ -89,7 +82,7 @@ def _fan_out(state):
     """按事件列表扇出并行诊断 worker。"""
     from langgraph.constants import Send
     return [
-        Send("diagnose_one", {"incident": inc, "evidence": []})
+        Send("diagnose_one", {"incident": inc})
         for inc in state.get("incidents", [])
     ]
 

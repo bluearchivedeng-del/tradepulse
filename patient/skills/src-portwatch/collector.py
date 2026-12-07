@@ -156,6 +156,17 @@ def _collect_merged(conn, service, table, id_col, ids, read_keys, db_cols,
     return n
 
 
+def _collect_chunked(conn, service, table, id_col, ids, read_keys, db_cols,
+                     since, chunk_size):
+    """分块查询控制单查分页深度，避免深分页触发 400/504（海峡/港口回填共用）。"""
+    n = 0
+    for chunk in _chunks(ids, chunk_size):
+        where = f"{id_col} IN ({_quote(chunk)}) AND date >= '{since}'"
+        n += db.upsert_many(conn, table, db_cols, _pull(service, where, read_keys))
+        conn.commit()
+    return n
+
+
 def collect_chokepoints(conn, names, since, merged=False):
     """海峡层。merged=True 增量合并路径(全海峡一个 IN,长窗口升序切片,
     遇错即停保尾形缺口);默认 False 为回填路径(3 海峡/块,深分页保险)。"""
@@ -164,14 +175,8 @@ def collect_chokepoints(conn, names, since, merged=False):
             "capacity_container", "capacity_tanker", "capacity_dry_bulk",
             "capacity_roro"]
     if not merged:
-        # 分块查询控制单查分页深度，避免深分页触发 400/504
-        n = 0
-        for chunk in _chunks(names, 3):
-            where = f"portname IN ({_quote(chunk)}) AND date >= '{since}'"
-            n += db.upsert_many(conn, "chokepoints_daily", cols,
-                                _pull("Daily_Chokepoints_Data", where, cols))
-            conn.commit()
-        return n
+        return _collect_chunked(conn, "Daily_Chokepoints_Data", "chokepoints_daily",
+                                "portname", names, cols, cols, since, 3)
     return _collect_merged(conn, "Daily_Chokepoints_Data", "chokepoints_daily",
                            "portname", names, cols, cols, since, "海峡")
 
@@ -195,13 +200,8 @@ def collect_ports(conn, port_ids, since, merged=False):
     read_keys = [k for k, _ in field_map]
     db_cols = [c for _, c in field_map]
     if not merged:
-        n = 0
-        for chunk in _chunks(port_ids, 2):
-            where = f"portid IN ({_quote(chunk)}) AND date >= '{since}'"
-            n += db.upsert_many(conn, "ports_daily", db_cols,
-                                _pull("Daily_Ports_Data", where, read_keys))
-            conn.commit()
-        return n
+        return _collect_chunked(conn, "Daily_Ports_Data", "ports_daily",
+                                "portid", port_ids, read_keys, db_cols, since, 2)
     return _collect_merged(conn, "Daily_Ports_Data", "ports_daily",
                            "portid", port_ids, read_keys, db_cols, since, "港口")
 
@@ -215,8 +215,7 @@ def collect_ports_meta(conn):
             "industry_top1", "industry_top2", "industry_top3",
             "share_country_maritime_import", "share_country_maritime_export",
             "LOCODE"]
-    rows = [tuple(att.get(c) for c in cols)
-            for att in _iter_rows("PortWatch_ports_database", "1=1")]
+    rows = _pull("PortWatch_ports_database", "1=1", cols)
     n = db.upsert_many(conn, "ports_meta", cols, rows)
     conn.commit()
     print(f"[portwatch] 港口静态属性写入 {n} 行(全量,含未监控港)")

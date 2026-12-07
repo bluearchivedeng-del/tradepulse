@@ -19,29 +19,30 @@ import tp  # noqa: E402
 from tp import db  # noqa: E402
 
 # 声明式采集分组清单：同主机同组串行、不同主机并行；collect 与 backfill 同源派生
-# 每组: (组名, ((日志名, 装载名, 入口函数名, 是否支持 backfill), ...))
+# 每组: (组名, ((日志名, 装载名, 入口函数名), ...))
 _GROUPS = (
     ("portwatch+tradenow", (
-        ("portwatch", "portwatch", "run", True),
-        ("tradenow", "tradenow", "run", False),
+        ("portwatch", "portwatch", "run"),
+        ("tradenow", "tradenow", "run"),
     )),
-    ("usda", (("usda", "usda", "run", False),)),
-    ("context", (("context", "context", "run", False),)),
-    ("exportsales", (("exportsales", "exportsales", "run", True),)),
-    ("ukrbonds-mi", (("ukrbonds-mi", "ukrbonds", "run_mi", False),)),
-    ("freight", (("freight", "freight", "run", False),)),
-    ("newswatch", (("newswatch", "newswatch", "run", False),)),
-    ("koreacustoms", (("koreacustoms", "koreacustoms", "run", True),)),
-    ("koreakcs", (("koreakcs", "koreakcs", "run", True),)),
+    ("usda", (("usda", "usda", "run"),)),
+    ("context", (("context", "context", "run"),)),
+    ("exportsales", (("exportsales", "exportsales", "run"),)),
+    ("ukrbonds-mi", (("ukrbonds-mi", "ukrbonds", "run_mi"),)),
+    ("freight", (("freight", "freight", "run"),)),
+    ("newswatch", (("newswatch", "newswatch", "run"),)),
+    ("koreacustoms", (("koreacustoms", "koreacustoms", "run"),)),
+    ("koreakcs", (("koreakcs", "koreakcs", "run"),)),
     ("taiwan", (
-        ("taiwan", "taiwan", "run", True),
-        ("taiwanitem", "taiwanitem", "run", True),
+        ("taiwan", "taiwan", "run"),
+        ("taiwanitem", "taiwanitem", "run"),
     )),
     ("vietnam", (
-        ("vietnam", "vietnam", "run", True),
-        ("vnfast", "vnfast", "run", True),
+        ("vietnam", "vietnam", "run"),
+        ("vnfast", "vnfast", "run"),
     )),
 )
+_DEFAULT_ENTRY = {mod: entry for _, legs in _GROUPS for _, mod, entry in legs if entry != "run"}
 
 
 def _safe(name, fn, *args, **kwargs):
@@ -76,8 +77,13 @@ class _LaneStdout:
         self._real.flush()
 
 
-def _resolve_fn(module_name, entry_name):
-    return getattr(getattr(tp, module_name), entry_name)
+def _resolve_fn(module_name, entry_name=None):
+    entry = entry_name or _DEFAULT_ENTRY.get(module_name, "run")
+    return getattr(getattr(tp, module_name), entry)
+
+
+def _supports_backfill(fn):
+    return "backfill" in inspect.signature(fn).parameters
 
 
 def _run_collect_group(lane, legs, cfg):
@@ -86,7 +92,7 @@ def _run_collect_group(lane, legs, cfg):
     try:
         conn = db.connect(init_schema=False)
         try:
-            for name, mod_name, entry, _bf in legs:
+            for name, mod_name, entry in legs:
                 _safe(name, _resolve_fn(mod_name, entry), conn, cfg)
         finally:
             conn.close()
@@ -107,9 +113,10 @@ def cmd_backfill(_args):
     try:
         for group_label, legs in _GROUPS:
             print(f"== {group_label} ==")
-            for name, mod_name, entry, has_bf in legs:
-                kw = {"backfill": True} if has_bf else {}
-                _safe(name, _resolve_fn(mod_name, entry), conn, cfg, **kw)
+            for name, mod_name, entry in legs:
+                fn = _resolve_fn(mod_name, entry)
+                kw = {"backfill": True} if _supports_backfill(fn) else {}
+                _safe(name, fn, conn, cfg, **kw)
     finally:
         conn.close()
 
@@ -140,11 +147,11 @@ def cmd_collect(_args):
 
 def cmd_run(args):
     """执行单个采集器入口（供 daily.sh 代理补跑与排障复用）。"""
+    if args.module not in tp._COLLECTORS:
+        sys.exit(f"未知采集器 {args.module}(可跑: {' '.join(sorted(tp._COLLECTORS))})")
     cfg = load_config()
     fn = _resolve_fn(args.module, args.entry)
-    kw = {}
-    if args.backfill and "backfill" in inspect.signature(fn).parameters:
-        kw["backfill"] = True
+    kw = {"backfill": True} if (args.backfill and _supports_backfill(fn)) else {}
     conn = db.connect()
     try:
         fn(conn, cfg, **kw)
@@ -197,7 +204,7 @@ def main():
     sub.add_parser("collect", help="每日增量采集")
     p_run = sub.add_parser("run", help="执行单个采集器入口")
     p_run.add_argument("module", help="采集器装载名")
-    p_run.add_argument("--entry", default="run", help="入口函数名（默认 run）")
+    p_run.add_argument("--entry", default=None, help="入口函数名（默认按模块派生）")
     p_run.add_argument("--backfill", action="store_true", help="开启回填模式")
     sub.add_parser("backup", help="在线数据库快照备份")
     sub.add_parser("status", help="数据新鲜度")

@@ -29,21 +29,6 @@ def _psd_cons(d, my):
         return None
 
 
-def _psd_stu_series(by_country):
-    """PSD 品种全球库销比年度序列：期末库存 ÷ 国内消费，返回 [(my, 库销比%), ...]。"""
-    world = by_country.get("World", {})
-    mys = sorted(set(world.get("ending_stocks", {}))
-                 & set(world.get("total_supply", {}))
-                 & set(world.get("exports", {})))
-    out = []
-    for my in mys:
-        cons = _psd_cons(world, my)
-        st = world["ending_stocks"].get(my)
-        if cons is not None and cons > 0 and st is not None:
-            out.append((my, 100.0 * st / cons))
-    return out
-
-
 def _wasde_rel_avail(rel_date):
     """WASDE 发布日(美东 12:00)的北京数据可见日=次日凌晨起,故 +1 天。"""
     y, m, d = map(int, rel_date.split("-"))
@@ -66,9 +51,20 @@ def _wasde_window(cfg, snap_dates):
             "v1": r_cur[:7] if r_cur else None, "pending": pending}
 
 
+def _midrank_pct(cur, dist):
+    """中秩分位（并列计半）：返回 0~100 浮点分位，样本 <3 返回 None。"""
+    if len(dist) < 3:
+        return None
+    return 100.0 * (sum(1 for v in dist if v < cur) + 0.5 * sum(1 for v in dist if v == cur)) / len(dist)
+
+
+def _esr_latest_week(c):
+    return c.execute("SELECT market_year, week_end FROM esr_weekly ORDER BY week_end DESC LIMIT 1").fetchone()
+
+
 def _esr_season_pct(c, cc):
     """营销年 9/1 至最新周的对华累计净签约在历史同进度累计中的中秩分位(int | None)。"""
-    g = c.execute("SELECT market_year, week_end FROM esr_weekly ORDER BY week_end DESC LIMIT 1").fetchone()
+    g = _esr_latest_week(c)
     if not g:
         return None
     my_cur, w_cur = g
@@ -89,11 +85,8 @@ def _esr_season_pct(c, cc):
                        (cc, m)).fetchone()[0]
         if mx and mx >= end:
             dist.append(s)
-    if len(dist) < 3:
-        return None
-    cur_s = _cum(my_cur)[0]
-    pct = 100.0 * (sum(1 for v in dist if v < cur_s) + 0.5 * sum(1 for v in dist if v == cur_s)) / len(dist)
-    return round(pct)
+    pct = _midrank_pct(_cum(my_cur)[0], dist)
+    return round(pct) if pct is not None else None
 
 
 def _esr_win4(c, cc):
@@ -101,7 +94,7 @@ def _esr_win4(c, cc):
     rows = c.execute(
         "SELECT market_year, week_end, net_sales FROM esr_weekly WHERE commodity_code=? "
         "AND country_code=5700 ORDER BY week_end", (cc,)).fetchall()
-    g = c.execute("SELECT market_year, week_end FROM esr_weekly ORDER BY week_end DESC LIMIT 1").fetchone()
+    g = _esr_latest_week(c)
     if not g:
         return None
     my_cur, w_cur = g
@@ -126,9 +119,9 @@ def _esr_win4(c, cc):
         if mx and (_date.fromisoformat(mx) - start_of(m)).days >= D:
             dh = min(D, 361)
             base.append(sum(_win(m, dh - 25, dh + 3)))
-    if len(base) < 3:
+    pct = _midrank_pct(s_cur, base)
+    if pct is None:
         return None
-    pct = 100.0 * (sum(1 for s in base if s < s_cur) + 0.5 * sum(1 for s in base if s == s_cur)) / len(base)
     if s_cur < 0:
         word = "净洗船"
     elif s_cur == 0:
@@ -473,7 +466,7 @@ def _render_psd(c, cfg, today):
 
         psd_items = []
         for e in cfg.get("psd", []):
-            wser = _psd_stu_series(cache.get(e["id"], {}))
+            wser = _mo_series(e["id"], "World")
             if not wser:
                 continue
             my = wser[-1][0]
@@ -481,13 +474,13 @@ def _render_psd(c, cfg, today):
             excn_hist = [v for _, v in excn_pairs]
             excn_m = dict(excn_pairs).get(my)
             psd_items.append({
-                "id": e["id"], "name": e["name"], "my": my, "wser": wser,
+                "id": e["id"], "name": e["name"], "my": my, "first_my": wser[0][0],
                 "excn": excn_m, "excn_hist": excn_hist,
                 "excn_pct": (indicators.percentile_of(excn_m, excn_hist)
                              if excn_m and len(excn_hist) >= 6 else None),
             })
         psd_my = max((it["my"] for it in psd_items), default=None)
-        psd_first = min((it["wser"][0][0] for it in psd_items), default="—")
+        psd_first = min((it["first_my"] for it in psd_items), default="—")
         by_id = {it["id"]: it for it in psd_items}
         cols = [e["id"] for e in cfg.get("psd", []) if e["id"] in by_id]
         cn_of = {x: by_id[x]["name"] for x in cols}
@@ -538,6 +531,22 @@ def _render_psd(c, cfg, today):
         mtx.append("</table></div>")
         return psd_items, psd_my, psd_first, "".join(mtx)
 
+    def _vintage_diff_count(d_new, d_old, *, marketing_year=None, min_rel_diff=0.0):
+        sql = (
+            "SELECT COUNT(*) FROM psd_vintage a JOIN psd_vintage b "
+            "ON b.snapshot_date=? AND b.commodity=a.commodity AND b.attribute=a.attribute "
+            "AND b.country=a.country AND b.marketing_year=a.marketing_year "
+            "WHERE a.snapshot_date=? AND a.value <> b.value"
+        )
+        params = [d_old, d_new]
+        if marketing_year is not None:
+            sql += " AND a.marketing_year=?"
+            params.append(marketing_year)
+        if min_rel_diff > 0:
+            sql += " AND ABS(a.value - b.value) >= ABS(b.value) * ?"
+            params.append(min_rel_diff)
+        return c.execute(sql, params).fetchone()[0]
+
     snap_dates = [r[0] for r in c.execute("SELECT DISTINCT snapshot_date FROM psd_vintage ORDER BY snapshot_date")]
     win = _wasde_window(cfg, snap_dates) if snap_dates else None
     sync = None
@@ -549,23 +558,13 @@ def _render_psd(c, cfg, today):
                 continue
             if a_next and s >= a_next:
                 break
-            if c.execute(
-                    "SELECT COUNT(*) FROM psd_vintage a JOIN psd_vintage b "
-                    "ON b.snapshot_date=? AND b.commodity=a.commodity AND b.attribute=a.attribute "
-                    "AND b.country=a.country AND b.marketing_year=a.marketing_year "
-                    "WHERE a.snapshot_date=? AND a.value <> b.value", (win["base"], s)).fetchone()[0]:
+            if _vintage_diff_count(s, win["base"]):
                 sync = s
                 break
 
-    psd_live = _psd_view(None) if sync else None
     psd_items, psd_my, psd_first, mtx_html = _psd_view(sync)
-    pend_n = (c.execute(
-        "SELECT COUNT(*) FROM psd_vintage a JOIN psd_vintage b "
-        "ON b.snapshot_date=? AND b.commodity=a.commodity AND b.attribute=a.attribute "
-        "AND b.country=a.country AND b.marketing_year=a.marketing_year "
-        "WHERE a.snapshot_date=? AND a.marketing_year=? "
-        "AND a.value <> b.value AND ABS(a.value - b.value) >= ABS(b.value) * 0.001",
-        (win["last"], sync, psd_my)).fetchone()[0] if (sync and win and psd_my) else 0)
+    pend_n = (_vintage_diff_count(win["last"], sync, marketing_year=psd_my, min_rel_diff=0.001)
+              if (sync and win and psd_my) else 0)
 
     out = [
         "<h2 id='s6'>六、全球粮食供需与库存时钟</h2>"
@@ -681,11 +680,7 @@ def _render_psd(c, cfg, today):
                     "AND ABS(a.value-b.value) >= ABS(b.value)*(CASE WHEN a.country='World' THEN 0.03 ELSE 0.10 END) "
                     "ORDER BY (a.country<>'World'), ABS(a.value-b.value)/ABS(b.value) DESC LIMIT 12",
                     (sp, s, psd_my)).fetchall()
-                n_all = c.execute(
-                    "SELECT COUNT(*) FROM psd_vintage a JOIN psd_vintage b "
-                    "ON b.snapshot_date=? AND b.commodity=a.commodity AND b.attribute=a.attribute "
-                    "AND b.country=a.country AND b.marketing_year=a.marketing_year "
-                    "WHERE a.snapshot_date=? AND a.value <> b.value", (sp, s)).fetchone()[0]
+                n_all = _vintage_diff_count(s, sp)
                 if movers:
                     by_com = {}
                     for com, ct, at, _ in movers:
@@ -698,7 +693,8 @@ def _render_psd(c, cfg, today):
                     batches.append(f"📄 {s} 批次:仅历史营销年微调({n_all} 行)")
             out.append(f"<p class='note'>{'<br>'.join(batches)}</p>" if batches
                        else "<p class='note'>📋 当前 PSD 与定稿一致,无滚动修订。</p>")
-            if psd_live and pend_n:
+            if pend_n:
+                psd_live = _psd_view(None)
                 out.append("<p class='note'>下表=同一矩阵,数据源切换为当前 PSD(数据库最新状态,含未发布修订):</p>")
                 out.append(psd_live[3])
     else:
