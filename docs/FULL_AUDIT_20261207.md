@@ -257,3 +257,61 @@
 ### 9.3 下次会话可直接使用的开场指令
 
 > 请先完整阅读 `docs/FULL_AUDIT_20261207.md` 与 `AGENTS.md`。本轮按路线图执行 **Commit 1（P0）+ Commit 2（L1）**（或改为你选的范围），要求：修改每个文件前先完整重读该文件，严守文档第七节的隐性契约红线，每完成一个 Commit 运行 `make test` 验证并汇报 `git diff --stat`。
+
+
+---
+
+## 十、执行记录、决策汇总与收尾 TODO（2026-12-07 补录）
+
+> 说明：上文（§一～§九）保留原始全量审计基线一字未改；本节记录 P0 + L1 + L2 + L3 全部落地提交、9 项工程决策依据、验证结果与剩余收尾 TODO，便于统一审计。
+
+### 10.1 执行批次与 Commit 对照（`fef199f..6d4a0d3`，共 6 批）
+
+| 批次 | Commit | 变更量 | 落地内容摘要 |
+|---|---|---:|---|
+| Commit 1（P0） | `77eb66e` | `16 files, +280/-56` | 修复全部 9 项 P0（月度同比精确匹配同月、`_fig` 透传 `ma_window`、`summary.json` 去 HTML/内部键、东亚徽章统一且防实体截断、`verifier` 强制 `network_mode: none`、`signals.py` 与 `provider.py` 转义补齐、双折线圆点防偏移、`kcs.py` 末次重试日志校准、`config.json` 补 2027 WASDE 日历与 `krzh_dict.json` 修正），新增 `tests/test_console_p0.py` |
+| Commit 2（L1） | `c819a2b` | `43 files, +95/-149` | 移除全部 18 处 `F401` 未用导入与 2 处 `E741`；修复 `nodes.py` docstring 位置；清理 `biffread.py`/`esr.py`/`src-vietnam/monthly.py`/`grain.py`/`twvn.py`/`maritime.py` 等处确定性死码、未关句柄与重复 CSS；对齐全仓过时注释与文档 |
+| Commit 3（L2·代码） | `204fffa` | `33 files, +511/-624` | 收口 `src/` 退役死分支与工具重复；删 `tp-extract/engine.py` 无用 `shape == "items"` 子系统与 `_RANK`；在 `kernel/db.py` 抽共享 `upsert_verify_mirror`；收敛台湾双采集器、PortWatch、越南快报、韩国关税厅与 `main.py`/`run_one.py`；收敛控制台多处重复查询并加固 `accept.sh` |
+| Commit 4（L2·基建测试） | `19ecfc3` | `17 files, +274/-424` | `compose.yaml` 抽 `x-base`/`x-patient` YAML 锚点（各服务 `environment` 保持完全独立）；`daily.yml` 保持 `.env.example` 为单一事实源；`Dockerfile` 移除冗余 `COPY tests/`；`snapshot.sh` 进程内缓存草稿归档 ID 与去重 `latest_db_gz`；新增 `tests/conftest.py` 收口 12 个测试文件重复样板 |
+| Commit 5（L3·结构） | `9d73e36` | `7 files, +836/-828` | 将原 726 行 `sections/grain.py` 拆分为 `sections/grain/{__init__,china,psd}.py` 并扁平化 `_render_psd` 全部嵌套闭包；将单节私有常量（`FGIS_CN`、`_FREIGHT_META`、`_REGION_KEY`、`_TN_DRY_MIXED`、`_GRAN_*`、`_ATTR_CN`、`_CTY_CN`、`_CIR_CN`）及 `_s6_spark` 从 `console_ui.py` 下沉至对应 section；同步更新 `tp-console/SKILL.md` |
+| Commit 6（L3·卫生） | `6d4a0d3` | `31 files, +125/-148` | 清理跨仓失效设计文档章节号（`附录 C`/`§7b`/`§8 判例`/`§5`），完整保留全部判例事实；`src/` 与 `patient/` 内核/采集器微量卫生收敛；补强 `tests/test_freshness.py` 非日历键用例、去 2 处 `models as deepseek`、`test_annual_context_guard.py` 重命名为 `test_announcement_archive.py`、补齐 `003`/`010` fixture 末尾换行；`.devcontainer/devcontainer.json` 对齐 Python 3.14 |
+
+> 累计代码改动（`fef199f..6d4a0d3`）：`93 files changed, 2049 insertions(+), 2157 deletions(-)`（含新增回归测试 `tests/test_console_p0.py` 与 `tests/conftest.py` 后仍净减 108 行）。
+
+### 10.2 全过程 9 项自主决策明细（供集中审计）
+
+| # | 决策项 | 裁决 | 涉及文件 | 决策依据与审计说明 |
+|---|---|---|---|---|
+| 1 | `tp-extract/engine.py` 的 `shape == "items"` 子系统 | **删除** | `patient/skills/tp-extract/engine.py`、`runner.py` | 经全仓核查零 `SourceSpec` 声明、零调用方、零测试覆盖，系已退役 `koreamotie` 残留死代码，按“确认无用即删”原则移除（见 Commit 3 `204fffa`）。 |
+| 2 | `patient/config.json` 占位键 `exportsales.api_key` 与 `taiwan.proxy` | **删除** | `patient/config.json`、`src-usda/esr.py`、`src-taiwan/monthly.py`、`.env.example`、`tp-collect/collectors.md` | 两个历史占位键（`"DEMO_KEY"` 与 `""`）在现役采集器与控制台均无真实依赖；移除后密钥/代理完全以环境变量与 `.env` 为单一事实源，无 Key 时 `esr.py` 仍内置回退 `DEMO_KEY`（见 Commit 3 `204fffa`）。 |
+| 3 | `scripts/snapshot.sh` 双层 Release 存量迁移分支与 `llm-*.md` 正则 | **暂留迁移逻辑，收口重复 API 调用** | `scripts/snapshot.sh` | 双层 Release 提交 `6e7411f` 刚于 2026-12-07 `08:02 UTC` 合入（晚于当日 `02:33 UTC` 定时任务），为防首次切换丢失 14 天历史快照，本次保留 `prune_latest()` 存量迁移分支与遗留 `llm-*.md` 正则；同时改为进程内缓存 `load_archive_release_id` 并复用 `db_gz`，消除单次发布中的重复分页 API 查询（见 Commit 4 `19ecfc3`）。 |
+| 4 | `console_ui.py` 旧节号 CSS 类名（`.s6-*` / `.s7-*`） | **保留未改名** | `patient/skills/tp-console/console_ui.py`、`sections/grain/{china,psd}.py` | `.s6-*`（§五）与 `.s7-*`（§六）类名虽源自历史节号，但全仓自洽；改名仅引入大面积纯样式 HTML diff 且会破坏 `accept.sh` 基线比对，收益为负，故维持现状。 |
+| 5 | `tp-verify/verifier.py` `_VERDICTS` 6 键计数结构 | **保留 6 键，改为单遍统计** | `patient/skills/tp-verify/verifier.py` | 保留 `verify_report.json` 中 `counts` 的 6 个固定键以保证下游消费 schema 兼容；同步将 8 次重复列表扫描优化为单遍计数，并将逐行 `commit` 合并为按模块提交（见 Commit 6 `6d4a0d3`）。 |
+| 6 | `kernel/net.py` `direct=False` 与 `tp-extract/reduce.py` `drop_line_patterns` | **删除** | `patient/skills/kernel/net.py`、`patient/skills/tp-extract/reduce.py` | 全仓核验均无任何调用方、无预设配置、无单测依赖，属于未启用的死分支与冗余配置项（见 Commit 6 `6d4a0d3`）。 |
+| 7 | `src/tools/incident_store.py` 未消费查询字段（`by_verdict`/`by_module`/`active_days`） | **删除** | `src/tools/incident_store.py` | `daily_ops.py` 与全部单测仅读取 `stats()` 的 `total`/`tokens` 及 `recurrence()` 的 `module`/`count`/`last`/`hypothesis`；精简后 `stats()` 减少 2 次无用 `GROUP BY` 查询（见 Commit 6 `6d4a0d3`）。 |
+| 8 | `tests/test_annual_context_guard.py` 文件名与内容漂移 | **重命名为 `tests/test_announcement_archive.py`** | `tests/test_announcement_archive.py` | 原文件全部 4 条用例均测 `koreacustoms`/`vnfast` 公告抓取与原文留档，与旧文件名无关；全仓无任何脚本/CI 硬引用旧路径，重命名实现 100% 语义对齐（见 Commit 6 `6d4a0d3`）。 |
+| 9 | `.dockerignore` 的 `docs/` 与 `.gitignore` 的 `.zcode/` | **保留** | `.dockerignore`、`.gitignore` | `docs/` 当前仍存放本审计报告，保留可防止审计文档打入镜像；`.zcode/` 属个人 IDE 忽略配置，不擅自移除。 |
+
+### 10.3 最终验证记录
+
+- **Docker 全量回归（`make test`）**：`131 passed, 1 skipped`（容器内未挂载 `compose.yaml` 导致 `test_verifier_service_enforces_network_none` 跳过，该断言已在宿主机单独核验通过）；离线判例回放 `7/7` 通过（`0 token`）。
+- **单文件隔离兼容**：12 个接入 `tests/conftest.py` 的测试文件均已逐一单文件运行 `pytest <file> -q` 全部通过。
+- **静态与边界校验**：
+  - `flake8 --select=F,E711,E712,E713,E714,E721,E722,E741,W605 src patient tests`：0 告警；
+  - `patient/` 全量 Python AST 校验：100% 仅依赖 Python 标准库（零第三方依赖）；
+  - `sections/grain/` 拆分验证：合成多表数据库渲染输出 `33,351` 字节 HTML 逐字节一致；
+  - `compose.yaml` 锚点验证：`docker compose config` 展开后全部 4 个服务配置逐行一致；
+  - `bash -n scripts/snapshot.sh` 与 `patient/skills/tp-console/scripts/accept.sh`：全部通过；
+  - `src/evals/fixtures/*.json`：全部合法 JSON 且含末尾换行，全仓无残留失效设计文档章节号。
+
+### 10.4 剩余收尾 TODO
+
+#### A. 人工审计与合入阶段（待你确认）
+- [ ] 对照本报告与 `git log --stat fef199f..6d4a0d3` 审阅 6 个提交及 §10.2 中的 9 项决策，确认是否需要调整或回退任一项；
+- [ ] （可选）在有生产库 `patient/data/trade_pulse.db` 的环境中跑一次 `bash patient/skills/tp-console/scripts/accept.sh` 核验真实控制台页面；
+- [ ] 审计完成后删除本临时审计文档 `docs/FULL_AUDIT_20261207.md`（若 `docs/` 目录为空，同步移除 `.dockerignore` 第 2 行的 `docs/`）；
+- [ ] 确认无误后推送至远端仓库（当前 6 个提交仅在本地 `main`，尚未 `git push`）。
+
+#### B. 线上定时任务切换完成后的延后收尾
+- [ ] 待 `.github/workflows/daily.yml` 至少跑通一次双层 Release 发布、并确认公开 Release `snapshots` 不再含存量旧 `db-*.gz` 与历史 `llm-*.md` 资产后，移除 `scripts/snapshot.sh` 中 `prune_latest()` 的一次性存量迁移分支与遗留 `llm-*.md` 清理正则；
+- [ ] 若不再使用个人 IDE 目录，按需清理 `.gitignore` 中的 `.zcode/`。
