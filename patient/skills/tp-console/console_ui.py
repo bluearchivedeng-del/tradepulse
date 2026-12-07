@@ -19,58 +19,6 @@ DATA = ROOT / "data"
 _IMF_START = "2019-01-01"
 _WT = 1e4  # 吨 → 万吨
 
-# FGIS 品种英文名到中文映射
-FGIS_CN = {
-    "SOYBEANS": "大豆", "CORN": "玉米", "WHEAT": "小麦",
-    "SORGHUM": "高粱", "BARLEY": "大麦", "CANOLA": "油菜籽",
-    "OATS": "燕麦", "FLAXSEED": "亚麻籽", "SUNFLOWER": "葵花籽",
-    "MIXED": "混合谷",
-}
-
-_FREIGHT_META = (
-    ("BDTI", "原油轮运价指数 BDTI",
-     "波罗的海原油轮即期运价加权(点);与海峡油轮通行并读的运价对照——通行塌而本值极端高≈真实断流/绕行"),
-    ("BCTI", "成品油轮运价指数 BCTI", "成品油(汽油/柴油等白油)轮即期运价加权(点)"),
-    ("BSI", "超灵便型干散船运价指数 BSI", "粮食海运主力船型之一(点);粮运研判优先本列与 BCI"),
-    ("BCI", "好望角型干散船运价指数 BCI", "大宗干散(铁矿/煤炭为主兼粮食,点);读数多由矿煤驱动"),
-    ("BDI", "干散货综合运价指数 BDI", "全船型加权(点);含铁矿权重大,粮价运价研判勿单独依赖"),
-)
-
-_REGION_KEY = {
-    "环渤海": "bohai", "长三角": "yangtze", "东南沿海": "seast",
-    "珠三角": "prd", "西南沿海": "swest",
-}
-
-_TN_DRY_MIXED = frozenset({"CHN", "BRA", "AUS", "IDN", "RUS", "JPN", "KOR", "IND"})
-
-_GRAN_B = (
-    ("United States", "美国", "玉米·大豆"), ("Brazil", "巴西", "大豆·食糖"),
-    ("Argentina", "阿根廷", "大豆·玉米"), ("European Union", "欧盟", "小麦主产"),
-    ("Russia", "俄罗斯", "小麦出口锚"), ("Ukraine", "乌克兰", "小麦·玉米"),
-    ("Australia", "澳大利亚", "小麦出口"),
-)
-_GRAN_C = (("India", "印度", "政策市"), ("China", "中国", "国储池"))
-_GRAN_D = (
-    ("Indonesia", "印尼", "棕榈主产", frozenset({"palmoil", "rice", "sugar"})),
-    ("Malaysia", "马来西亚", "棕榈主产", frozenset({"palmoil"})),
-)
-
-_ATTR_CN = {"production": "产量", "ending_stocks": "库存", "imports": "进口", "exports": "出口"}
-_CTY_CN = {
-    "World": "世界", "China": "中国", "United States": "美国", "Brazil": "巴西",
-    "India": "印度", "European Union": "欧盟", "Russia": "俄罗斯", "Ukraine": "乌克兰",
-    "Australia": "澳大利亚", "Argentina": "阿根廷", "Indonesia": "印尼", "Malaysia": "马来西亚",
-    "Thailand": "泰国", "Vietnam": "越南", "Pakistan": "巴基斯坦", "Turkey": "土耳其",
-    "Mexico": "墨西哥", "Canada": "加拿大", "Japan": "日本", "South Korea": "韩国",
-    "Egypt": "埃及", "Iran": "伊朗", "Nigeria": "尼日利亚", "Bangladesh": "孟加拉国",
-    "Philippines": "菲律宾", "Algeria": "阿尔及利亚",
-}
-_CIR_CN = {
-    "grain": "谷物业(麦/玉米/稻米/大麦)",
-    "oilseeds": "油籽业(大豆/棕榈油)",
-    "sugar": "食糖(半年刊)",
-}
-
 _CSV_EXPORTS = (
     ("chokepoints_daily", "*", "chokepoints_daily.csv", "", " ORDER BY date, portid"),
     ("ports_daily", "*", "ports_daily.csv", "", " ORDER BY date, portid"),
@@ -252,46 +200,6 @@ def _fig(rows, title, fname, note, zoom_cutoff=None, zoom_label=None, ma_window=
                 f"<br><span class='note'>同图截尾;标注同上图</span>"
                 f"</figcaption><img src='charts/{zp.name}' loading='lazy'></figure>")
     return "".join(blocks)
-
-
-def _s6_spark(vals, width=76, height=26):
-    """近 N 周净签约正负双向微柱：正=红柱向上(红涨)，负=洗船绿柱向下，零=灰点。"""
-    n = len(vals)
-    if not n:
-        return ""
-    mx = max((v for v in vals if v > 0), default=1.0) or 1.0
-    mn = abs(min((v for v in vals if v < 0), default=0.0))
-    if mn == 0 and max(vals) == 0:
-        y0 = height // 2
-    elif mn == 0:
-        y0 = height - 4
-    else:
-        y0 = int(height * (1.0 - max(0.32, min(0.65, mn / (mx + mn)))))
-    up, dn = max(y0 - 2, 4), max(height - y0 - 2, 4)
-    step = width // n
-    bw = max(step - 3, 4)
-    el = [f'<line x1="0" y1="{y0}" x2="{width}" y2="{y0}" '
-          'stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2,1"/>']
-    for i, v in enumerate(vals):
-        x = i * step + 2
-        last = i == n - 1
-        if v > 0:
-            h = max(2, int(v / mx * up))
-            col = "#b91c1c" if last else ("#ef4444" if v > mx * 0.6 else "#fca5a5")
-            el.append(f'<rect x="{x}" y="{y0 - h}" width="{bw + (1 if last else 0)}"'
-                      f' height="{h}" fill="{col}" rx="1"/>')
-        elif v < 0:
-            h = max(4, int(abs(v) / max(mn, 1e-9) * dn))
-            col = "#15803d" if last else "#4ade80"
-            el.append(f'<rect x="{x}" y="{y0}" width="{bw + (1 if last else 0)}"'
-                      f' height="{h}" fill="{col}" rx="1"/>')
-        else:
-            el.append(f'<circle cx="{x + bw // 2}" cy="{y0}" '
-                      f'r="{2.5 if last else 1.8}" '
-                      f'fill="{"#94a3b8" if last else "#cbd5e1"}"/>')
-    return (f'<svg width="{width}" height="{height}" '
-            f'viewBox="0 0 {width} {height}" style="flex-shrink:0;">'
-            + "".join(el) + "</svg>")
 
 
 def _spark_line(vals, w=48, h=20, stroke="#0284c7", dot=False):

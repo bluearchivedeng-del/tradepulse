@@ -7,6 +7,6 @@ description: 贸易现实控制台（九节静态 HTML、SVG 图表、CSV 与 su
 
 - **`reality_console.py`**：控制台生成入口，编排九大章节输出 `reality_console/index.html`、`charts/*.svg`、`data/*.csv` 与 `summary.json`（含全字段 XSS 转义与禁脚本 CSP 头）。
 - **`console_ui.py`**：公共样式、HTML/URL 安全转义、10 张 CSV 导出与 `〇、本次运行动态` 备份对比。
-- **`sections/`**：分节渲染模块——`maritime.py`（§一~§四 海峡/港口/TradeNow/异常聚焦）、`grain.py`（§五~§六 对华粮食与全球 PSD 库存时钟）、`eastasia/`（§八 东亚外贸晴雨表：韩/台/越）、`signals.py`（§七 事件与乌债、§九 发布状态时钟）。
+- **`sections/`**：分节渲染模块——`maritime.py`（§一~§四 海峡/港口/TradeNow/异常聚焦）、`grain/`（§五~§六 对华粮食与全球 PSD 库存时钟）、`eastasia/`（§八 东亚外贸晴雨表：韩/台/越）、`signals.py`（§七 事件与乌债、§九 发布状态时钟）。
 - **`charts.py` / `indicators.py` / `krzh.py` + `krzh_dict.json`**：纯标准库 SVG 绘图、滚动均值/季节分位计算与韩/越中译词典。
 - **`summary.py` & `scripts/accept.sh`**：结构化观测摘要 `summary.json` 导出与生成结果基线验收脚本。

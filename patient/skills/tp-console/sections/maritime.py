@@ -2,16 +2,23 @@
 from datetime import timedelta as _td
 
 from tp import indicators, portwatch
-from console_ui import (
-    _FREIGHT_META,
-    _IMF_START,
-    _REGION_KEY,
-    _TN_DRY_MIXED,
-    _WT,
-    _fig,
-    _reg,
-    _stats_note,
+from console_ui import _IMF_START, _WT, _fig, _reg, _stats_note
+
+_FREIGHT_META = (
+    ("BDTI", "原油轮运价指数 BDTI",
+     "波罗的海原油轮即期运价加权(点);与海峡油轮通行并读的运价对照——通行塌而本值极端高≈真实断流/绕行"),
+    ("BCTI", "成品油轮运价指数 BCTI", "成品油(汽油/柴油等白油)轮即期运价加权(点)"),
+    ("BSI", "超灵便型干散船运价指数 BSI", "粮食海运主力船型之一(点);粮运研判优先本列与 BCI"),
+    ("BCI", "好望角型干散船运价指数 BCI", "大宗干散(铁矿/煤炭为主兼粮食,点);读数多由矿煤驱动"),
+    ("BDI", "干散货综合运价指数 BDI", "全船型加权(点);含铁矿权重大,粮价运价研判勿单独依赖"),
 )
+
+_REGION_KEY = {
+    "环渤海": "bohai", "长三角": "yangtze", "东南沿海": "seast",
+    "珠三角": "prd", "西南沿海": "swest",
+}
+
+_TN_DRY_MIXED = frozenset({"CHN", "BRA", "AUS", "IDN", "RUS", "JPN", "KOR", "IND"})
 
 def _render_chokepoints_and_freight(c, cfg, cp_min, cp_edge, zoom6, anomalies):
     """§一、海峡日度通行与航贸运价参考。"""
