@@ -1,7 +1,7 @@
-"""§九 东亚外贸晴雨表章节包（韩国·台湾·越南）。
+"""§八 东亚外贸晴雨表章节包（韩国·台湾·越南）。
 
 对外暴露 EASTASIA_CSS 与 render_section(conn, cfg, charts_dir)，由 reality_console.py 调用；
-内部拆为 common（公共渲染内核/边界转义）、korea（九.1）、twvn（九.2·九.3）。
+内部拆为 common（公共渲染内核/边界转义）、korea（八.1）、twvn（八.2·八.3）。
 """
 import re
 from pathlib import Path
@@ -53,14 +53,14 @@ def render_section(conn, cfg, charts_dir=None):
     H = []
     A = H.append
 
-    A("<h2 id='eastasia'>九、东亚外贸晴雨表（韩国·台湾·越南）</h2>")
+    A("<h2 id='eastasia'>八、东亚外贸晴雨表（韩国·台湾·越南）</h2>")
     A("<p class='note'>以伙伴侧官方快源观察中国外贸（韩国关税厅旬报/MOTIE/KCS、台湾 MOF、越南 NSO）。"
       "指标渲染时现算不落库，只陈述事实与分位。</p>")
     A("<nav class='ea-nav'>"
       "<b>东亚快源：</b>"
-      "<a href='#ea-kr'>九.1 韩国</a>"
-      "<a href='#ea-tw'>九.2 台湾</a>"
-      "<a href='#ea-vn'>九.3 越南</a>"
+      "<a href='#ea-kr'>八.1 韩国</a>"
+      "<a href='#ea-tw'>八.2 台湾</a>"
+      "<a href='#ea-vn'>八.3 越南</a>"
       "</nav>")
 
     H.extend(render_korea(conn, charts_root))

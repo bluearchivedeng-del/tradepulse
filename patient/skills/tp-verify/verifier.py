@@ -3,7 +3,7 @@
 
 职责边界（与 tp-extract 解耦）：
   - 公告文本的语义提取由独立技能 tp-extract（make daily 阶段）完成；
-  - 本技能专注事后表内不变式与跨表对账守门，为控制台 §九 徽章与人工审计提供告警：
+  - 本技能专注事后表内不变式与跨表对账守门，为控制台 §八 徽章与人工审计提供告警：
       * korea_flash：balance≈exp−imp（±150M）、同月 P1≤P2≤M、M 段 prelim↔final 漂移 >10%；
       * taiwan：partner_monthly ↔ tw_item Total（±1%，镜像 tw_verify）；
       * vietnam：vn_fast_monthly 表内 exp!=imp 与单月量级带 + vn_fast ↔ E01/E02 双边终值（±3%）；

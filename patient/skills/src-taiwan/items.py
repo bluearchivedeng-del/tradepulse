@@ -24,7 +24,7 @@ _TABLES = [
     ("t9", "090", re.compile(r"^Table 9\b"), "and Country", True, "M"),
 ]
 
-# T8/9 伙伴白名单: 控制台 §九.2 仅消费大陆(CHN)与美国(USA)
+# T8/9 伙伴白名单: 控制台 §八.2 仅消费大陆(CHN)与美国(USA)
 _PARTNERS = [("Mainland China", "CHN"), ("U.S.A.", "USA")]
 _SKIP_T67 = re.compile(
     r"^(Table|Selected Commodity|Unit|Year|Amount|Comparison|%|"

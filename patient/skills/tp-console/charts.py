@@ -1,4 +1,4 @@
-"""纯标准库 SVG 图表生成器（控制台 §一–§七 与 §九 东亚板块共用，零第三方依赖）。"""
+"""纯标准库 SVG 图表生成器（控制台 §一–§七 与 §八 东亚板块共用，零第三方依赖）。"""
 import html
 from datetime import date as _date, timedelta as _td
 from pathlib import Path
@@ -269,7 +269,7 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
 
 def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
                        shade=None, legend=True, color=None):
-    """多序列时间比例折线图（§九 东亚板块暂/确双线、月度单线通用）。"""
+    """多序列时间比例折线图（§八 东亚板块暂/确双线、月度单线通用）。"""
     allp = [(d, v) for s in series_map.values() for d, v in s if v is not None]
     if len(allp) < 4:
         return None

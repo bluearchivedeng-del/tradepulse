@@ -1,4 +1,4 @@
-"""§九.1 韩国外贸晴雨表：旬报总量、KCS 性质分类环比矩阵、HS 分解与 MOTIE 先行归因。"""
+"""§八.1 韩国外贸晴雨表：旬报总量、KCS 性质分类环比矩阵、HS 分解与 MOTIE 先行归因。"""
 from collections import defaultdict as _dd
 
 from tp import charts, indicators, krzh
@@ -9,11 +9,11 @@ _SEG_LBL = {"P1": "上旬 1-10", "P2": "累计 1-20", "M": "全月"}
 
 
 def render_korea(conn, charts_dir):
-    """九.1 韩国板块（① 旬报总量 → ② KCS 矩阵/HS 分解/自同比/崩塌榜 → ③ MOTIE 归因）。"""
+    """八.1 韩国板块（① 旬报总量 → ② KCS 矩阵/HS 分解/自同比/崩塌榜 → ③ MOTIE 归因）。"""
     H = []
     A = H.append
 
-    A(f"<h3 id='ea-kr'>九.1、韩国外贸晴雨表{_badge()}</h3>")
+    A(f"<h3 id='ea-kr'>八.1、韩国外贸晴雨表{_badge()}</h3>")
 
     kf = conn.execute(
         "SELECT period, seg, basis, exp_usd, imp_usd, balance_usd FROM korea_flash "

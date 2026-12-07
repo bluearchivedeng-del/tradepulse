@@ -1,4 +1,4 @@
-"""§七~§八：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
+"""§七、§九：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
 from datetime import date as _date, timedelta as _td
 import json
 
@@ -63,7 +63,7 @@ def _render_news_and_bonds(conn, c, cfg, today):
 
 
 def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all):
-    """§八、生成时钟与数据源发布状态。"""
+    """§九、生成时钟与数据源发布状态。"""
     def _mx(sql):
         try:
             r = c.execute(sql).fetchone()
@@ -153,17 +153,17 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
          bd_max, _lag(bd_max, 1, 4, "周末/假日窗"), "§七"),
         ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
          fr_max, _lag(fr_max, 1, 4, "周末/假日窗"), "§一"),
-        ("韩国关税厅 · 旬报快报", "旬度:1-10/1-20/全月,段后 1-2 天(直连)", kf_max, _lag(kf_max, 12, 22), "§九"),
-        ("韩国 MOTIE · 月报结构", "月度:次月 1-2 日发布上月(直连)", mt_max, _monthly(mt_max, 1), "§九"),
-        ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§九"),
-        ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§九"),
-        ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§九"),
-        ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§九"),
-        ("越南 NSO · 越语站快报(M+6)", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§九"),
-        ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§九"),
+        ("韩国关税厅 · 旬报快报", "旬度:1-10/1-20/全月,段后 1-2 天(直连)", kf_max, _lag(kf_max, 12, 22), "§八"),
+        ("韩国 MOTIE · 月报结构", "月度:次月 1-2 日发布上月(直连)", mt_max, _monthly(mt_max, 1), "§八"),
+        ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§八"),
+        ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§八"),
+        ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§八"),
+        ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
+        ("越南 NSO · 越语站快报(M+6)", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
+        ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
     )
     return [
-        "<h2 id='s8'>八、生成时钟与数据源发布状态</h2>"
+        "<h2 id='s9'>九、生成时钟与数据源发布状态</h2>"
         "<table><tr><th>数据源</th><th>发布节奏</th><th>数据至</th><th>状态</th><th>消费节区</th></tr>"
         + "".join(
             f"<tr><td>{n}</td><td class='note'>{r}</td><td class='note'>{(v or '—')[:10]}</td>"

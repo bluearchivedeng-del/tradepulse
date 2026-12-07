@@ -1,48 +1,9 @@
 ---
 name: src-vietnam
-description: 越南统计总局(NSO)月度贸易全系采集技能（monthly.py E01/E02/E04-E07 终值表、fast.py 越语站 M+6 快报补位），共享 nso.gov.vn 源站，供控制台 §九.3 消费。
+description: 越南统计总局（NSO）月度终值表与越语站 M+6 快报原文采集技能（供 tp-extract 与控制台 §八.3）。
 ---
 
-# src-vietnam：越南 NSO 月度进出口与品目采集器
+# src-vietnam
 
-- **上游接口**：`https://www.nso.gov.vn`（年度 WordPress 帖内 E01/E02/E04–E07 `.xls` 文件，跳过未消费的 E03）
-- **目标表**：`partner_monthly`（`country='VN'`）、`vn_item_monthly`（仅入库控制台 §九 消费的 `WORLD` / `China, PR` / `United States` 三目标）
-- **更新节奏**：月度（月末当天发布当月初步值，次月修订覆盖）
-- **配置键**：`vietnam`
-- **消费节区**：§九 东亚外贸晴雨表（越南）
-
-## 单跑与修复流程
-
-```bash
-python3 skills/tp-collect/scripts/run_one.py vietnam
-python3 skills/tp-collect/scripts/run_one.py vietnam --backfill
-```
-
-## 业务约束与不变式
-
-- `.xls`（BIFF8）通过纯标准库 `tp.biffread` 解析，不得引入第三方 Excel 库。
-- 年度帖路径优先从 `/en/import-export/` 列表动态发现并回退模板 URL；1–3 月当年新帖未建时 404 静默跳过，4–12 月若上年 12 月在 `partner_monthly` 与 `vn_item_monthly` 均已定稿则增量跳过上年重下。
-- E 表终值到达后会幂等覆盖 `vnfast` 写入的 `basis='fast'` 补位行。
-
----
-
-# src-vnfast：越南 NSO 越语站快报采集器
-
-- **上游接口**：`https://www.nso.gov.vn`（越语站《月度社会经济报告》HTML 正文）
-- **目标表**：`text_archive`（采集阶段）→ `vn_fast_monthly`、`partner_monthly`（`country='VN'`, `extra.basis='fast'` 补位，由 `tp-extract` 提取写入）
-- **更新节奏**：月度（M+6 天）
-- **配置键**：`vietnam`
-- **消费节区**：§九 东亚外贸晴雨表（越南快报补位）
-
-## 单跑与修复流程
-
-```bash
-python3 skills/tp-collect/scripts/run_one.py vnfast
-python3 skills/tp-collect/scripts/run_one.py vnfast --backfill
-```
-
-## 业务约束与不变式
-
-- 数据年基于 URL 文件夹年月（`/YYYY/MM/`）与月份号推导（`_infer_year`）：1–2 月发布的 12 月/四季度报告（`quy-iv`）自动回退至 `folder_year - 1`，避免跨年归错年，同时避免 slug 中偶发的 `nam-YYYY` 官方笔误。
-- 站点 `/page/N/` 深层列表页与首页同内容（分页失效），翻页仅覆盖最新约 10 帖窗口；更早的历史帖由 `run` 的老帖补档腿按 `vn_fast_monthly` 记录 URL 直抓补 `text_archive`（已留档月份零开销跳过）。
-- **增量模式与原文留档**：本采集器仅抓取缺月与近 2 月月报帖的去脚本完整原文写入 `text_archive(source='vnfast')`（原文未变时保留已缩减的 `content`）；贸易章节缩减、LLM 语义提取、写入 `vn_fast_monthly` 与 `basis='fast'` 补位（不覆盖 E 表终值）均由 `tp-extract` 完成。
+- **`monthly.py`（`tp.vietnam`）**：下载 NSO 年度帖 E01/E02/E04–E07 `.xls`（纯标准库 `tp.biffread` 解析），写入月度终值与品目/伙伴分解（→ `partner_monthly` `VN`、`vn_item_monthly`）。
+- **`fast.py`（`tp.vnfast`）**：抓取越语站《月度社会经济报告》去脚本原文落 `text_archive(source='vnfast')`（含老帖按库内 URL 自愈补档），由 `tp-extract` 提取写 `vn_fast_monthly` 并补位 `partner_monthly`。

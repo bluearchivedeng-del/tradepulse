@@ -1,4 +1,4 @@
-"""§九 公共渲染内核：DB 边界统一转义、日期/格式工具与三国共用的环比增量矩阵。"""
+"""§八 公共渲染内核：DB 边界统一转义、日期/格式工具与三国共用的环比增量矩阵。"""
 import calendar
 import html as _html
 import json

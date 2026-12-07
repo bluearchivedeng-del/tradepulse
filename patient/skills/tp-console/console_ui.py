@@ -99,13 +99,13 @@ _DELTA_TABLES = (
     ("fgis_weekly", "week_end", "五", "对华粮食装船", "FGIS 出口检验"),
     ("esr_weekly", "week_end", "五", "对华粮食装船", "ESR 周度签约"),
     ("bond_daily", "date", "七", "事件守望与乌主权债", "乌主权债收盘价"),
-    ("korea_flash", "period", "九", "东亚外贸晴雨表", "韩国旬报"),
-    ("korea_motie", "month", "九", "东亚外贸晴雨表", "韩国 MOTIE 月报"),
-    ("korea_kcs_monthly", "month", "九", "东亚外贸晴雨表", "韩国 KCS 月度"),
-    ("partner_monthly", "date", "九", "东亚外贸晴雨表", "台/越月度进出口"),
-    ("tw_item", "month", "九", "东亚外贸晴雨表", "台湾品目级"),
-    ("vn_item_monthly", "month", "九", "东亚外贸晴雨表", "越南品目表"),
-    ("vn_fast_monthly", "month", "九", "东亚外贸晴雨表", "越南快报"),
+    ("korea_flash", "period", "八", "东亚外贸晴雨表", "韩国旬报"),
+    ("korea_motie", "month", "八", "东亚外贸晴雨表", "韩国 MOTIE 月报"),
+    ("korea_kcs_monthly", "month", "八", "东亚外贸晴雨表", "韩国 KCS 月度"),
+    ("partner_monthly", "date", "八", "东亚外贸晴雨表", "台/越月度进出口"),
+    ("tw_item", "month", "八", "东亚外贸晴雨表", "台湾品目级"),
+    ("vn_item_monthly", "month", "八", "东亚外贸晴雨表", "越南品目表"),
+    ("vn_fast_monthly", "month", "八", "东亚外贸晴雨表", "越南快报"),
 )
 
 CONSOLE_CSS = (

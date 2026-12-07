@@ -1,4 +1,4 @@
-"""§九.2/九.3 台湾·越南板块：品目适配器与整国渲染（总量表 + 环比矩阵 + 贡献第一）。"""
+"""§八.2/八.3 台湾·越南板块：品目适配器与整国渲染（总量表 + 环比矩阵 + 贡献第一）。"""
 import html as _html
 import json
 
@@ -286,10 +286,10 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
 
 
 def render_tw_vn(conn, charts_dir):
-    """九.2 台湾 · 九.3 越南整国板块,返回拼接后的片段列表。"""
+    """八.2 台湾 · 八.3 越南整国板块,返回拼接后的片段列表。"""
     H = []
     for _code, _ttl, _figp, _aid in (
-            ("TW", "九.2、台湾外贸晴雨表", "tw", "ea-tw"),
-            ("VN", "九.3、越南外贸晴雨表", "vn", "ea-vn")):
+            ("TW", "八.2、台湾外贸晴雨表", "tw", "ea-tw"),
+            ("VN", "八.3、越南外贸晴雨表", "vn", "ea-vn")):
         H.extend(_fast_country_section(conn, _code, _ttl, _figp, _aid, charts_dir))
     return H

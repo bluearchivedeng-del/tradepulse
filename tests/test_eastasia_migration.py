@@ -1,7 +1,7 @@
-"""东亚外贸板块(§九,2026-12-01 迁自 ship-pulse)集成回归。
+"""东亚外贸板块(§八,2026-12-01 迁自 ship-pulse)集成回归。
 
 覆盖迁移时暴露的四类缺陷:外部字段 HTML 转义(原 console.py 零转义)、半份
-数据不得拖垮整页、§九 与其余八节的故障隔离、Agent 侧对东亚采集器的约定
+数据不得拖垮整页、§八 与其余八节的故障隔离、Agent 侧对东亚采集器的约定
 (出站白名单见 test_registry;此处覆盖静默失败措辞、哨兵阈值、密钥剥离与脱敏)。
 """
 import datetime as _dt
@@ -150,7 +150,7 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path):
     finally:
         conn.close()
 
-    sec = html_out[html_out.index("id='eastasia'"):]
+    sec = html_out[html_out.index("id='eastasia'"):html_out.index("id='s9'")]
     for raw in _RAWS:
         assert raw not in html_out, f"页面出现未转义载荷: {raw!r}"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in sec
@@ -165,10 +165,11 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path):
     assert "javascript:" not in html_out
     for svg in (tmp_path / "charts").glob("ea_*.svg"):
         assert "<script>alert(1)" not in svg.read_text(encoding="utf-8"), svg.name
-    # 三国子块齐全、标题层级落在 §九 之内(h3 国别 / h4 小节)
+    # 三国子块齐全、标题层级落在 §八 之内(h3 国别 / h4 小节)，且排在 §九 发布状态之前
     for aid in ("ea-kr", "ea-tw", "ea-vn"):
         assert f"<h3 id='{aid}'>" in sec
     assert "<h2 id='ea-" not in sec
+    assert html_out.index("id='eastasia'") < html_out.index("id='s9'")
 
 
 @pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
@@ -177,7 +178,7 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path):
     pytest.param("tw_x_only", id="台湾仅出口品目,无进口/Total 行"),
 ])
 def test_eastasia_partial_data_does_not_break_page(tmp_path, seed):
-    """半份数据(CI 快照丢失/单腿失败)下 §九 让位或降级,其余节区照常。"""
+    """半份数据(CI 快照丢失/单腿失败)下 §八 让位或降级,其余节区照常。"""
     db, _ = _load_console()
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
@@ -197,14 +198,15 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed):
         _, html_out = _build(tmp_path, conn)
     finally:
         conn.close()
-    assert "八、生成时钟与数据源发布状态" in html_out
-    assert "九、东亚外贸晴雨表" in html_out
+    assert "八、东亚外贸晴雨表" in html_out
+    assert "九、生成时钟与数据源发布状态" in html_out
+    assert html_out.index("八、东亚外贸晴雨表") < html_out.index("九、生成时钟与数据源发布状态")
     assert "东亚板块本次渲染失败" not in html_out
 
 
 @pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
 def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch):
-    """§九 渲染异常只降级为提示,其余八节与 CSP 头不受影响。"""
+    """§八 渲染异常只降级为提示,其余八节与 CSP 头不受影响。"""
     db, rc = _load_console()
 
     def boom(conn, cfg, charts_dir=None):
@@ -223,7 +225,7 @@ def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch)
         conn.close()
     html_out = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "Content-Security-Policy" in html_out
-    assert "八、生成时钟与数据源发布状态" in html_out
+    assert "九、生成时钟与数据源发布状态" in html_out
     assert "东亚板块本次渲染失败(ValueError)" in html_out
 
 

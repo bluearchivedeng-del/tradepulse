@@ -67,11 +67,12 @@ def build(conn, cfg):
         "<a href='#s1'>一、海峡与运价</a><a href='#s2'>二、中国港口</a>"
         "<a href='#s3'>三、国别物量</a><a href='#anomaly'>四、异常聚焦</a>"
         "<a href='#s5'>五、对华粮食</a><a href='#s6'>六、全球供需</a>"
-        "<a href='#s7'>七、事件与乌债</a><a href='#s8'>八、发布状态</a>"
-        "<a href='#eastasia'>九、东亚晴雨表</a>"
-        "<a class='tn-sub' href='#ea-kr'>九.1 韩</a>"
-        "<a class='tn-sub' href='#ea-tw'>九.2 台</a>"
-        "<a class='tn-sub' href='#ea-vn'>九.3 越</a></nav>",
+        "<a href='#s7'>七、事件与乌债</a>"
+        "<a href='#eastasia'>八、东亚晴雨表</a>"
+        "<a class='tn-sub' href='#ea-kr'>八.1 韩</a>"
+        "<a class='tn-sub' href='#ea-tw'>八.2 台</a>"
+        "<a class='tn-sub' href='#ea-vn'>八.3 越</a>"
+        "<a href='#s9'>九、发布状态</a></nav>",
     ]
     idx_after_overview = len(html)
 
@@ -86,18 +87,19 @@ def build(conn, cfg):
     psd_html, snap_dates, cir_all = _render_psd(c, cfg, today)
     html.extend(psd_html)
     html.extend(_render_news_and_bonds(conn, c, cfg, today))
-    html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all))
 
     eastasia_ok = True
     try:
         html.append(_eastasia.render_section(conn, cfg, CHARTS))
-    except Exception as e:  # noqa: BLE001 §九 为独立大板块：半份数据/上游改版不得拖垮其余八节
+    except Exception as e:  # noqa: BLE001 §八 为独立大板块：半份数据/上游改版不得拖垮其余八节
         eastasia_ok = False
-        print(f"[reality-console][WARN] §九 东亚板块渲染异常,已降级为提示: {type(e).__name__}: {e}")
+        print(f"[reality-console][WARN] §八 东亚板块渲染异常,已降级为提示: {type(e).__name__}: {e}")
         html.append(
-            "<h2 id='eastasia'>九、东亚外贸晴雨表（韩国·台湾·越南）</h2>"
+            "<h2 id='eastasia'>八、东亚外贸晴雨表（韩国·台湾·越南）</h2>"
             f"<p class='warnline'>⚠️ 东亚板块本次渲染失败({type(e).__name__}),"
             "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
+
+    html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all))
 
     html.append("</body></html>")
     html.insert(
