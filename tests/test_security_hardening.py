@@ -1,9 +1,7 @@
-"""开源安全加固回归单测：子进程环境清洗、密钥脱敏、AST 静态审计、XML 防逃逸与空错去重。"""
+"""开源安全加固回归单测：子进程环境清洗、密钥脱敏、XML 防逃逸、空错去重与控制台 XSS/CSP 防护。"""
 import importlib.util
 from pathlib import Path
 import sqlite3
-
-import pytest
 
 import src.config as config
 from src.llm import provider

@@ -2,7 +2,7 @@
 
 覆盖迁移时暴露的四类缺陷:外部字段 HTML 转义(原 console.py 零转义)、半份
 数据不得拖垮整页、§八 与其余八节的故障隔离、Agent 侧对东亚采集器的约定
-(出站白名单见 test_registry;此处覆盖静默失败措辞、哨兵阈值、密钥剥离与脱敏)。
+(出站白名单见 test_registry;此处覆盖哨兵阈值、密钥剥离与脱敏)。
 """
 import datetime as _dt
 import importlib.util
@@ -135,7 +135,7 @@ _RAWS = ("<script>alert(1)</script>", "<img src=x onerror=", "\"' onmouseover='a
 
 @pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
 def test_eastasia_external_fields_are_html_escaped(tmp_path):
-    """12 张现役东亚表的全部外部文本字段(含 JSON 叶子)注入探针后:页面与 SVG
+    """11 张现役东亚表的全部外部文本字段(含 JSON 叶子)注入探针后:页面与 SVG
     不得出现原样载荷;探针必须确实流到了页面(以转义形态)——证明走的是
     边界转义而非数据没渲染。"""
     db, _ = _load_console()
@@ -269,16 +269,8 @@ def test_subprocess_env_strips_eastasia_keys_and_redacts(monkeypatch):
 
 # ---------- 二轮深度优化回归（2026-12-02） ----------
 
-def _load_patient_tp():
-    if str(_PATIENT) not in sys.path:
-        sys.path.insert(0, str(_PATIENT))
-    import tp
-    return tp
-
-
 def test_freshness_partner_monthly_partitioned_by_country():
     """partner_monthly 提供分片键时,TW 与 VN 独立判超龄、互不遮蔽。"""
-    from src import registry
     from src.tools import freshness
     today = _dt.date(2026, 12, 1)
     base = {t: "2026-11-30" for t in registry.CADENCE}

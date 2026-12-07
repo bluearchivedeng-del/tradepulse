@@ -1,4 +1,4 @@
-"""在快照库上单跑采集器(排障剧本第 1 步:复现;第 3 步:验证)。
+"""在快照库上单跑采集器(排障剧本第 1 步:单跑复现)。
 
 安全模型:主线库 data/trade_pulse.db 处于只读挂载,物理不可写;
 复现 = 拷贝快照到 scratch → 子进程跑 module.run(conn, cfg)(conn 指向快照)。
@@ -7,7 +7,6 @@
 replay 模式:评测/离线场景直接采用给定输出,不触网不落盘——判例回放的前提。
 """
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess

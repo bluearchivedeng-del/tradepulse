@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths-ignore:
       - "README.md"
+      - "AGENTS.md"
       - "LICENSE"
       - ".gitignore"
   pull_request:
     paths-ignore:
       - "README.md"
+      - "AGENTS.md"
       - "LICENSE"
       - ".gitignore"
 

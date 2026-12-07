@@ -1,11 +1,10 @@
 """贸易现实控制台公共样式、常量与基础渲染/导出辅助函数。"""
 import csv
 import datetime as _dtm
-from datetime import date as _date, timedelta as _td
+from datetime import date as _date
 import gzip as _gz
 import html as _html
 import os as _os
-import re
 import shutil as _sh
 import sqlite3 as _sq
 import tempfile as _tf
@@ -399,7 +398,7 @@ def _delta_section(conn):
             pass
 
 
-# ---- CSV 导出与各章节渲染器 ----
+# ---- CSV 导出 ----
 
 def _export_csvs(c):
     """导出 10 张现役表 CSV（按主键排序保证输出确定性）。"""

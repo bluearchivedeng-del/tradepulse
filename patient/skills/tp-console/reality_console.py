@@ -130,7 +130,8 @@ def build(conn, cfg):
 
 
 if __name__ == "__main__":
-    cfg = json.load(open(db.REPO_ROOT / "config.json", encoding="utf-8"))
+    with open(db.REPO_ROOT / "config.json", encoding="utf-8") as f:
+        cfg = json.load(f)
     conn = db.connect()
     try:
         build(conn, cfg)

@@ -1,10 +1,9 @@
 """§七、§九：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
 from datetime import date as _date, timedelta as _td
-import json
 
 from tp import charts, indicators
 import console_ui as ui
-from console_ui import _esc, _fig, _month_floor, _safe_url
+from console_ui import _esc, _month_floor, _safe_url
 
 def _ukr_bonds_table(conn):
     """生成乌克兰主权债（2029/2035）交易所日收盘与近 4 周涨跌 HTML 表格。"""

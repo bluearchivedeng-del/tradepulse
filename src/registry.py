@@ -1,14 +1,16 @@
-"""采集器注册表(单一事实源):新采集器/新腿上线或退役只改此文件。
+"""Agent 侧采集器注册表(单一事实源):新增/调整采集器须同步更新 collectors.md、patient/config.json 与对应 SKILL.md。
 
-集中声明每个现役采集器的六项元数据:
-  1. entries       run_one 单跑复现入口(默认 ("run",))
-  2. leg_aliases   daily.log 腿名 → 装载名映射(read_log 归一化用)
-  3. endpoint      源主机 URL(http_probe 白名单与 supervisor 同源关联用)
-  4. need_proxy    是否必须走代理(run_one 子进程环境 / http_probe 共用)
-  5. tables        产出的现役表 → 最大容忍天数(CADENCE 哨兵巡检用)
-  6. skill         采集器文件(skills/ 下相对路径;不规则目录显式声明)
+集中声明每个现役采集器的元数据:
+  1. entries         run_one 单跑复现入口(默认 ("run",))
+  2. leg_aliases     daily.log 腿名 → 装载名映射(read_log 归一化用)
+  3. endpoint        源主机 URL(http_probe 白名单与 supervisor 同源关联用)
+  4. need_proxy      是否必须走代理(run_one 子进程环境 / http_probe 共用)
+  5. tables          产出的现役表 → 最大容忍天数(CADENCE 哨兵巡检用)
+  6. skill           采集器文件(skills/ 下相对路径;不规则目录显式声明)
+  7. replay_timeout  单跑复现子进程超时(秒)
+  8. extra_hosts     采集器合法访问的次级官方主机
 
-另烘焙 RETIRED(停采档案快照,源:trade-pulse collectors.md 2026-11-06 清库):
+另内置 RETIRED(停采档案快照,源:patient/skills/tp-collect/collectors.md):
 本仓库独立可运行——判例回放不依赖挂载;挂载在场时单测校验两侧同步
 (tests/test_registry.py 的 sync 用例)。
 """
@@ -25,7 +27,7 @@ class CollectorSpec:
     need_proxy: bool = False
     tables: dict[str, int] = field(default_factory=dict)
     skill: str = ""   # 空 = f"src-{module}/collector.py"
-    # 单跑复现/沙箱验证的子进程超时(秒);重采集器按增量实测放宽,见 REPLAY_TIMEOUT
+    # 单跑复现的子进程超时(秒);重采集器按增量实测放宽,见 REPLAY_TIMEOUT
     replay_timeout: int = 300
     # 采集器合法访问的次级官方主机(如台湾月表静态域 service.mof.gov.tw、wayback)
     extra_hosts: tuple[str, ...] = ()
@@ -132,7 +134,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     ),
 )
 
-# —— 派生视图(供 config / run_one / read_log / http_probe / freshness / read_runbook 直接引用)——
+# —— 派生视图(供 run_one / read_log / http_probe / freshness / read_runbook / diagnosis 直接引用)——
 ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
 HOSTS: dict[str, str] = {m: urlparse(u).hostname or "" for m, u in ENDPOINTS.items()}
 EXTRA_HOSTS: frozenset[str] = frozenset(h for c in COLLECTORS for h in c.extra_hosts)
@@ -171,17 +173,13 @@ TABLE_PARTITIONS: dict[str, tuple[tuple[str, str, int], ...]] = {
 SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
 }
-# 单跑复现(nodes.reproduce)的子进程超时(秒)。
+# 单跑复现(nodes.node_reproduce)的子进程超时(秒)。
 # 默认 300;东亚重腿按 2026-12-01 增量实测放宽——逼近默认值的腿在网络稍慢时会被
 # 误判为「[adapter] 超时」进而错走「故障稳定复现」
 REPLAY_TIMEOUT: dict[str, int] = {c.module: c.replay_timeout for c in COLLECTORS}
 
-# 停采档案快照(collectors.md 2026-11-06 清库;ONI 腿例外不计,context 仍现役;
-# freight 2026-11-22 新浪源复活出册、market/FRO 股价代理同日退役入册;
-# koreahs/UN Comtrade 韩国 HS 腿 2026-12-02 退役入册(§八 零消费且上游 2026 无数);
-# koreaten/韩国旬报多通道附件档案 2026-12-02 退役入册(§八 控制台零消费 korea_tenraw);
-# koreamotie/韩国产业部月报 2026-12-07 退役入册(常将表置 HWP/PDF 附件且月中完全被 KCS 覆盖)。
-# read_runbook.retired_modules() 由此派生;挂载在场时 sync 单测保证与档案同步。
+# 停采档案快照(与 patient/skills/tp-collect/collectors.md 停采档案保持同步;
+# read_runbook.retired_modules() 由此派生,挂载在场时由 tests/test_registry.py 校验同步)。
 RETIRED: tuple[str, ...] = (
     "comexstat", "comtrade", "cot", "dbnomics", "disruptions", "eucereals",
     "fao", "fx", "giews", "grainprices", "intlprices", "koreahs", "koreamotie",

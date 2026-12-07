@@ -34,8 +34,7 @@ upsert() {
 if [ ! -f .env ]; then
   cp .env.example .env
   chmod 600 .env
-  upsert .env TPA_PROXY ""
-  say "已生成 .env(TPA_PROXY 置空 = 直连形态)"
+  say "已从 .env.example 生成 .env（TPA_PROXY 默认空 = 直连形态）"
 else
   chmod 600 .env
 fi

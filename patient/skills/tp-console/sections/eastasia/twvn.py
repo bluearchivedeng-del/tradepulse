@@ -78,10 +78,9 @@ def _tw_dest(conn, lm, flow="X"):
             "WHERE flow=? AND month=? AND partner IN ('CHN','USA') "
             "AND value_usd IS NOT NULL", (flow, lm)):
         if it == "Total":
-            k = "全部品目合计"
-        else:
-            raw = _html.unescape(it)
-            k = _tw_name(_html.escape(_TW_CANON.get(raw, raw), quote=True))
+            continue
+        raw = _html.unescape(it)
+        k = _tw_name(_html.escape(_TW_CANON.get(raw, raw), quote=True))
         (chn if p_ == "CHN" else usa)[k] = v
     return chn, usa
 
@@ -210,14 +209,10 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
     else:
         by_date = {r[0]: r for r in rows}
 
-        def _basis_tag(r, is_newest):
+        def _basis_tag(exr, is_newest):
             if code == "TW":
                 return "初" if is_newest else "确"
-            try:
-                _bx = json.loads(r[3]).get("basis") if r[3] else None
-            except ValueError:
-                _bx = None
-            return "初" if _bx == "fast" else "确"
+            return "初" if exr.get("basis") == "fast" else "确"
 
         def _mom_cell(cur, prev):
             if prev is not None and prev and cur is not None:
@@ -242,7 +237,7 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
             vcell = _verify_cell(_vv.get(r[0]))
             out.append(
                 f"<tr><td>{r[0]}</td>"
-                f"<td class='note'>全月·{_basis_tag(r, r is rows[-1])}</td>"
+                f"<td class='note'>全月·{_basis_tag(_exr, r is rows[-1])}</td>"
                 f"<td>{_f(r[1] / 100.0, 1)}</td>"
                 + _mom_cell(r[1], _p[1] if _p else None)
                 + f"<td>{_f(r[2] / 100.0, 1)}</td>"

@@ -1,15 +1,13 @@
 """§一~§四：海峡通行与航贸运价、中国港口地域观察、国别月度物量与异常聚焦。"""
 from datetime import timedelta as _td
 
-from tp import charts, indicators, portwatch
-import console_ui as ui
+from tp import indicators, portwatch
 from console_ui import (
     _FREIGHT_META,
     _IMF_START,
     _REGION_KEY,
     _TN_DRY_MIXED,
     _WT,
-    _esc,
     _fig,
     _reg,
     _stats_note,
@@ -106,7 +104,7 @@ def _render_ports(conn, c, cfg, today, pt_min, pt_edge, zoom6):
                          indicators.stats(rows_d, seasonal=True),
                          indicators.stats(rows_b, seasonal=True),
                          indicators.stats(rows_c, seasonal=True)))
-    reg_list.sort(key=lambda x: -abs((x[5].get("pct") or 50) - 50))
+    reg_list.sort(key=lambda x: -abs((x[5]["pct"] if x[5].get("pct") is not None else 50) - 50))
     for region, plist, rows_d, rows_b, rows_c, st_d, st_b, st_c in reg_list:
         key = _REGION_KEY.get(region, "unloc")
         out.append(f"<h3 class='grp'>{region} <span class='note'>"
@@ -187,7 +185,7 @@ def _render_tradenow(c, cfg, tn_min, tn_max, zoom6m, anomalies):
     wt = lambda v: indicators.fmt(v / _WT, 1) if v is not None else "—"  # noqa: E731
     tbl = ["<table><tr><th>序列</th><th>最新月</th><th>月度(万吨)</th>"
            "<th>近3月均(万吨)</th><th>同月分位</th><th>同比</th><th>状态</th></tr>"]
-    for t, s, _ in sorted(tn_figs, key=lambda x: -abs((x[1].get("pct") or 50) - 50)):
+    for t, s, _ in sorted(tn_figs, key=lambda x: -abs((x[1]["pct"] if x[1].get("pct") is not None else 50) - 50)):
         tbl.append(
             f"<tr><td>{t.replace('TradeNow · ', '')}</td>"
             f"<td>{s.get('latest_date') or '—'}</td>"

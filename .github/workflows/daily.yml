@@ -91,7 +91,7 @@ jobs:
           if [ -f patient/reality_console/index.html ]; then
             bash scripts/snapshot.sh stage-console "$RUNNER_TEMP/console"
           else
-            echo "[daily] 控制台未生成(采集档未走到生成步),跳过暂存"
+            echo "[daily] 控制台未生成(守门/生成步未完成),跳过暂存"
           fi
 
       - name: 发布快照与诊断史到 Release

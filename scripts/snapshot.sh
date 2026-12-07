@@ -58,11 +58,11 @@ archive_release_id() {
   printf '%s\n' "${out%%$'\n'*}"
 }
 
-# 按 Release ID 列出全部资产：id \t name \t created_at
+# 按 Release ID 列出全部资产：id \t name
 release_assets_by_id() {
   local rel_id="$1"
   gh api --paginate "repos/{owner}/{repo}/releases/$rel_id/assets?per_page=100" \
-    --jq '.[] | "\(.id)\t\(.name)\t\(.created_at)"'
+    --jq '.[] | "\(.id)\t\(.name)"'
 }
 
 # 草稿刚创建后偶有数秒索引延迟，短轮询直至 gh release view 可见
@@ -209,10 +209,8 @@ gz 留在 backup/ 作控制台〇节的对比基线"
 
 list_archive() {
   echo "=== 公开最新快照（Release: $RELEASE_TAG）==="
-  if gh release view "$RELEASE_TAG" --json assets \
+  if ! gh release view "$RELEASE_TAG" --json assets \
       --jq '.assets | sort_by(.name) | reverse[] | "  \(.name)\t\((.size / 1048576 * 10 | round) / 10) MB\t\(.updatedAt[0:10])"' 2>/dev/null; then
-    :
-  else
     echo "  (不存在或无访问权限)"
   fi
   echo "=== 草稿历史归档（Draft Release: $ARCHIVE_TAG，保留 ${RETENTION_DAYS} 天）==="
@@ -248,7 +246,7 @@ stage_console() {
 # 清理旧 db-*.gz 前若其仍在 14 天窗口内且草稿归档尚未留存，先自动迁移到草稿归档再删除，避免首次切换丢失历史。
 prune_latest() {
   local keep_db="$1" keep_console="${2:-}"
-  local rel_id list arch_id arch_names cutoff mig_dir id name created
+  local rel_id list arch_id arch_names cutoff mig_dir id name
   rel_id="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" --jq '.id')"
   list="$(release_assets_by_id "$rel_id")"
   [ -n "$list" ] || return 0
@@ -266,7 +264,7 @@ prune_latest() {
   mig_dir="$(mktemp -d)"
   TMP_PATHS+=("$mig_dir")
 
-  while IFS=$'\t' read -r id name created; do
+  while IFS=$'\t' read -r id name; do
     # 仅处理带日期的快照/归档(含历史遗留的 llm-*.md);incidents.db 等非日期资产不动
     if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz|llm-[a-z0-9_-]+-[0-9]{8}\.md)$'; then
       continue
@@ -291,13 +289,13 @@ prune_latest() {
 
 # 草稿归档「snapshots-archive」滚动保留最近 RETENTION_DAYS 天 db-YYYYMMDD.gz
 prune_archive() {
-  local arch_id list cutoff id name created
+  local arch_id list cutoff id name
   arch_id="$(archive_release_id)"
   [ -n "$arch_id" ] || return 0
   list="$(release_assets_by_id "$arch_id")"
   [ -n "$list" ] || return 0
   cutoff="$(date -ud "-$RETENTION_DAYS days" +%s)"
-  while IFS=$'\t' read -r id name created; do
+  while IFS=$'\t' read -r id name; do
     if ! printf '%s\n' "$name" | grep -Eq '^db-[0-9]{8}\.gz$'; then
       continue
     fi

@@ -7,7 +7,7 @@
      - 纯 LLM 从 text_archive 新建业务表行（korea_flash / vn_fast_monthly + partner_monthly 同步）；
      - 全链路审计留痕（text_archive.raw_content/content + llm_extract_log 完整输入/输出/模型）与 --export-audit 导出；
      - content_hash 幂等跳重与原文变更自动重提；无 Key 优雅降级；
-     - 动态注册第 4 个全新公告源 SourceSpec（验证零框架改码扩展性）；
+     - 动态注册第 3 个全新公告源 SourceSpec（验证零框架改码扩展性）；
   4. llmc.py：JSON 代码块剥离与 SSE 流式拼接。
 """
 import importlib.util
@@ -252,7 +252,7 @@ def test_runner_rejects_hallucination_and_degrades_without_key():
 
 
 def test_generalizable_custom_source_spec_and_hash_dedup():
-    """动态注册第 4 个全新公告源：零框架改码，支持增量幂等与原文变更自动重提。"""
+    """动态注册第 3 个全新公告源：零框架改码，支持增量幂等与原文变更自动重提。"""
     runner = _load_extract_runner()
     eng, red = runner.engine, runner._reduce
     conn = sqlite3.connect(":memory:")

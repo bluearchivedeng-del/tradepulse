@@ -1,7 +1,9 @@
-"""P1/P2 诊断质量升级回归单测：
-- P1-a: ArcGIS 图层元数据精准探针（同主机白名单约束、JSON/截断摘要提取、replay 绝不触网）；
-- P1-b: investigate 针对 A/B/C 级按需注入带行号 collector_source（仅限注册模块）；
-- P2: 活事件 error + 单跑通过 + T_transient 确定性结案（零 LLM 调用、data_quality 与 replay 不短路）。
+"""诊断质量升级回归单测（5 项）：
+- ArcGIS 图层元数据精准探针（同主机白名单约束）；
+- 只读 config.json 配置节读取与越界拦截；
+- 活事件 error + 单跑通过 + T_transient 确定性 0-token 结案与静默 0 写入防护；
+- 受限只读 ReAct 取证循环（白名单探针/只读 SQL/读配置/去重/预算/降级）；
+- 分层快模型、reasoning_effort 透传与 HTTP 400 自动剥离扩展参数重试。
 """
 import json
 from pathlib import Path
@@ -216,9 +218,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
     assert "Suez Canal" in ev_blob
 
     # 校验：SQL 写语句被只读工具严格拒绝
-    bad_sql_ev = N.make_nodes(ScriptedReActLLM())  # 仅验证 query_db 直接拒绝写操作
     assert not query_db.query("DELETE FROM chokepoints_daily", db="live")["ok"]
-    assert bad_sql_ev  # keep lint clean
 
     # 校验：重复动作去重 + 自主取证异常时优雅降级进结案
     class DupAndFailLLM:

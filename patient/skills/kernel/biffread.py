@@ -1,4 +1,4 @@
-"""零依赖最小 BIFF8(.xls) 读取器——越南 NSO 月度表专用(2026-11-08)。
+"""零依赖最小 BIFF8(.xls) 读取器——越南 NSO 月度表专用。
 
 项目红线零第三方依赖;.xls 是 OLE2 复合文档容器 + BIFF8 记录流,
 本模块用 struct 实现恰好够用的子集:
@@ -169,8 +169,6 @@ def read_workbook(stream: bytes):
             r, c = struct.unpack_from("<HH", body, 0)
             if body[6] not in (0xFF, 0xFE):
                 cur[(r, c)] = struct.unpack_from("<d", body, 6)[0]
-    if pending:
-        sst = _parse_sst(b"".join(pending))
     return sheets
 
 

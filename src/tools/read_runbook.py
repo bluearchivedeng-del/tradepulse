@@ -5,7 +5,7 @@
 为空串(live 诊断前先 `make check` 自检挂载):
 
   collectors_row(module)  速查表一行(源/端点/落表/特殊注意)——classify 必备
-  docstring(module)       采集器模块 docstring(端点结构/解析坑/判例)——分级与提案依据
+  docstring(module)       采集器模块 docstring(端点结构/解析坑/判例)——分级与取证依据
 """
 import ast
 import json
@@ -20,7 +20,7 @@ from ..registry import COLLECTORS, RETIRED, SKILL_FILE
 def _tp():
     """trade-pulse 装载器(live 路径专用:freshness 读 kernel.table_freshness)。
 
-    回放/离线路径不再触碰:模块清单与路径已收口进 registry。"""
+    回放/离线路径不触碰:模块清单与路径统一由 registry 派生。"""
     tp_root_str = str(config.TP_ROOT)
     if tp_root_str not in sys.path:
         sys.path.insert(0, tp_root_str)
@@ -29,7 +29,7 @@ def _tp():
 
 
 def known_modules() -> list[str]:
-    """现役采集器模块(registry 派生;原从挂载 import tp 读 _SOURCES,已收口)。"""
+    """现役采集器模块列表(由 registry 派生)。"""
     return sorted(c.module for c in COLLECTORS)
 
 
@@ -48,7 +48,7 @@ def collector_source(module: str, max_chars: int = 36000) -> str:
     """按需读取目标采集器带行号源码(供 investigate 在 A/B/C 级故障中精准定位常量与函数)。
 
     仅允许读取在册模块对应的 SKILL_FILE，挂载缺失或文件不存在时优雅降级为空串。
-    展示型词典已归入 tp-console/krzh.py，全部现役采集器均在上限内完整返回；超限时保留头尾段。"""
+    展示型词典归属 tp-console/krzh_dict.json，全部现役采集器均在上限内完整返回；超限时保留头尾段。"""
     if module not in SKILL_FILE:
         return ""
     try:

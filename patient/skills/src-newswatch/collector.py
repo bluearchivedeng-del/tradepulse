@@ -5,7 +5,6 @@
 """
 import hashlib
 import json
-import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import date as _date, timedelta as _td

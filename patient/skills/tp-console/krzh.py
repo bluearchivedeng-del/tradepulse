@@ -11,8 +11,8 @@ HANGUL = re.compile(r"[\uac00-\ud7a3]")
 _DATA = json.loads((Path(__file__).resolve().parent / "krzh_dict.json").read_text(encoding="utf-8"))
 CAT_CN: dict[str, str] = _DATA["CAT_CN"]
 HS_CN: dict[str, str] = _DATA["HS_CN"]
-X_SI2HS: dict[str, str] = _DATA["X_SI2HS"]
-M_SI2HS: dict[str, str] = _DATA["M_SI2HS"]
+X_SI2HS: dict[str, list[str]] = _DATA["X_SI2HS"]
+M_SI2HS: dict[str, list[str]] = _DATA["M_SI2HS"]
 VN_GOODS_CN: dict[str, str] = _DATA["VN_GOODS_CN"]
 
 _CAT_KEYS = sorted(CAT_CN, key=len, reverse=True)

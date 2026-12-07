@@ -270,7 +270,7 @@ def export_audit(conn, *, source=None, since=None, limit=20, fmt="md"):
     for rec in records:
         ratio = (f"{(1 - rec['reduced_len'] / rec['raw_len']) * 100:.0f}%"
                  if rec["raw_len"] else "0%")
-        # Markdown 审计视图中先将原始 HTML 去噪转为完整 MD（不裁剪章节），避免前 8000 字符全是页头标签
+        # Markdown 审计视图中先将原始 HTML 去噪转为完整 MD（不裁剪章节），避免前 12000 字符全是页头标签
         raw_view = _reduce.html_to_md(rec["raw_content"])[:12000]
         f_raw = _md_fence(raw_view)
         f_red = _md_fence(rec["reduced_md"])

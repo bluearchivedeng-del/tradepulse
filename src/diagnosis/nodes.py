@@ -1,4 +1,3 @@
-from functools import partial
 """LangGraph 单事件诊断节点与条件边路由器（对应 tp-collect 剧本第 0~2 步 + 结案）。
 
 五个纯函数节点：
@@ -9,6 +8,7 @@ from functools import partial
   step_report     结案报告落盘 + 诊断史记账
 """
 import datetime
+from functools import partial
 import json
 import re
 import time
@@ -203,8 +203,7 @@ def _format_report_md(state: dict, ts: str) -> str:
     return config.redact_secrets("\n".join(lines))
 
 
-
-# ---- 六大节点独立实现（模块级纯函数，便于单测与按需复用）----
+# ---- 五大节点独立实现（模块级纯函数，便于单测与按需复用）----
 
 def node_ingest(state, llm):
     inc = dict(state["incident"])

@@ -8,8 +8,6 @@
 from datetime import date
 import json
 import re
-import time
-import urllib.error
 
 from . import biffread, db, net, parse
 
@@ -71,7 +69,7 @@ def _post_file_urls(year, discovered=None, optional=False):
         url = path if path.startswith("http") else _BASE + path
     try:
         html = _get(url, retries=1 if optional else 3)
-    except (RuntimeError, urllib.error.HTTPError) as e:
+    except RuntimeError as e:
         if optional and "404" in str(e):
             print(f"[vietnam] {year} 年帖尚未发布(404),跳过")
             return {}

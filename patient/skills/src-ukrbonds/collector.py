@@ -4,7 +4,6 @@
 （序列名 UKRBOND_<年>D，价格单位为美分/美元面值）。受限网络环境需配置代理。
 """
 import json
-import time
 from datetime import date as _date
 
 from . import db, net

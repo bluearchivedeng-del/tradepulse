@@ -17,7 +17,6 @@ EASTASIA_CSS = """
 .ea-nav a{color:#2563eb;text-decoration:none;white-space:nowrap}
 .ea-nav a:hover{text-decoration:underline}
 .RED{color:#dc2626;font-weight:bold}
-.dim{color:#94a3b8}
 .mtx{border-collapse:collapse;font-variant-numeric:tabular-nums}
 .mtx th,.mtx td{padding:5px 8px;text-align:right;white-space:nowrap}
 .mtx th:first-child,.mtx td:first-child{text-align:left}
@@ -69,9 +68,8 @@ def render_section(conn, cfg, charts_dir=None):
     body = "".join(H)
     if krzh.HANGUL.search(body):
         body = re.sub(
-            r"[^<>{}\"'=\n]*[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]"
-            r"[^<>{}\"'=\n]*",
+            r"[^<>{}\"'=\n]*[\uac00-\ud7a3][^<>{}\"'=\n]*",
             lambda m: krzh.translate(m.group(0)), body)
         if krzh.HANGUL.search(body):
-            print("[console][WARN] 东亚板块韩文兜底后仍有残字,请补 tp-console/krzh.py 词典")
+            print("[console][WARN] 东亚板块韩文兜底后仍有残字,请补 tp-console/krzh_dict.json 词典")
     return body

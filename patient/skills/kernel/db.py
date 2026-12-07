@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS circular_issue(
   series TEXT NOT NULL, published TEXT NOT NULL, fetched_at TEXT,
   PRIMARY KEY(series, published));
 
--- ===== 东亚外贸快源（韩国·台湾·越南，迁自 ship-pulse）=====
+-- ===== 东亚外贸快源（韩国·台湾·越南）=====
 CREATE TABLE IF NOT EXISTS korea_flash(
   period TEXT NOT NULL, seg TEXT NOT NULL, basis TEXT NOT NULL,
   start_day INTEGER, end_day INTEGER,

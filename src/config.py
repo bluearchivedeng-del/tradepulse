@@ -1,9 +1,8 @@
 """配置:.env → 环境变量 → 默认值。
 
 容器内路径由 compose.yaml 注入(TPA_TP_ROOT=/srv/trade-pulse,
-TPA_SCRATCH=/work/scratch);宿主机直跑时自动回退到仓内 patient/ 子树
-(被诊目标自含本仓,2026-11-16 继任落地)——两边行为一致,这是沙箱内外
-可互换的前提。
+TPA_SCRATCH=/work/scratch);宿主机直跑时自动回退到仓内 patient/ 子树——
+两边行为一致,这是沙箱内外可互换的前提。
 """
 import os
 from pathlib import Path
@@ -53,7 +52,7 @@ def _resolve_tp_root() -> Path:
     p = Path(_clean_env("TPA_TP_ROOT", "/srv/trade-pulse"))
     if p.exists():
         return p
-    internal = PROJECT_ROOT / "patient"            # 被诊目标自含本仓(继任落地)
+    internal = PROJECT_ROOT / "patient"            # 宿主机直跑回退到仓内 patient/
     if (internal / "tp" / "__init__.py").exists():
         return internal
     return p   # 不存在也原样返回,让工具层报可读的错误

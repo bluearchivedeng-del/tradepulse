@@ -2,8 +2,7 @@
 from datetime import date as _date, timedelta as _td
 import re
 
-from tp import charts, indicators
-import console_ui as ui
+from tp import indicators
 from console_ui import (
     FGIS_CN,
     _ATTR_CN,
@@ -16,7 +15,6 @@ from console_ui import (
     _esc,
     _fig,
     _s6_spark,
-    _safe_url,
     _spark_line,
 )
 
@@ -237,13 +235,6 @@ def _render_china_grain(c, zoom6):
             "SELECT week_end, net_sales, outstanding FROM esr_weekly "
             "WHERE commodity_code=? AND country_code=5700 ORDER BY week_end", (cc,)).fetchall()
         if not hist:
-            ever = c.execute(
-                "SELECT 1 FROM esr_weekly WHERE commodity_code=? AND country_code=5700 AND market_year >= ? LIMIT 1",
-                (cc, _date.today().year - 1)).fetchone()
-            if ever:
-                esr_data[fg_name] = dict(
-                    cc=cc, cn=cn, ns=0, net4=0, out=0, ns8=[],
-                    season_pct=_esr_season_pct(c, cc), win4=None)
             continue
         w, ns, out_v = hist[-1]
         unk = c.execute(
@@ -359,7 +350,7 @@ def _render_china_grain(c, zoom6):
         wk_u = dict(c.execute(
             "SELECT week_end, net_sales FROM esr_weekly WHERE commodity_code=? AND country_code=9990", (cc,)))
         fg_d = dict(fgis_by_grain.get(g) or [])
-        for w_end, ns, out_v, nmo in sorted(wk, reverse=True):
+        for w_end, ns, out_v, nmo in wk:
             wk_rows.append(
                 f"<tr><td class='note'>{w_end}</td><td><b>{e['cn']}</b></td>"
                 f"<td class='{'s6-neg' if (ns or 0) < 0 else 's6-pos' if ns else 's6-zero'}'>{(ns or 0) / _WT:+,.1f}</td>"
@@ -386,11 +377,7 @@ def _render_china_grain(c, zoom6):
         "</ul></details>")
 
     # L2 抽屉 3: 序列图
-    fig_order = [
-        f[0] for f in sorted(
-            (f for f in fgis_figs if f[0] in esr_data),
-            key=lambda x: x[2].get("pct") if x[2].get("pct") is not None else 50)
-    ]
+    fig_order = [g for g, _ in ordered if g in fg_by_g]
     all_figs = []
     for g in fig_order:
         all_figs.append(fg_by_g[g][4])
@@ -398,7 +385,7 @@ def _render_china_grain(c, zoom6):
     if all_figs:
         tagline = " · ".join(
             f"{esr_data[g]['cn']} {radar_info.get(esr_data[g]['cn'], {}).get('light', '—')}"
-            for g in fig_order if g in esr_data)
+            for g in fig_order)
         out.append(
             f"<details><summary>📊 {len(all_figs)} 张对华采购序列图"
             f"(异常在前,标题带状态;检验/在手/净签约 × 全史+近 6 月放大,4 周均线)——{tagline}</summary>"

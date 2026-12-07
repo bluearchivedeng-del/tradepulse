@@ -23,7 +23,7 @@ def run(conn, cfg):
     if not entries:
         return True
     text = _fetch_text()
-    lines = [l for l in text.splitlines() if l.strip()]
+    lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) < 2:
         raise RuntimeError(f"freight 响应行数异常(仅 {len(lines)} 行)")
     cols = [p.strip() for p in lines[1].split(", ")]
@@ -39,8 +39,8 @@ def run(conn, cfg):
             print(f"[freight] {e['index_id']} 列名未命中,跳过;表头={cols}")
             continue
         rows = []
-        for l in lines[2:]:
-            parts = [p.strip() for p in l.split(", ")]
+        for line in lines[2:]:
+            parts = [p.strip() for p in line.split(", ")]
             if len(parts) <= ci or len(parts) <= di or not parts[ci] or not parts[di]:
                 continue
             try:

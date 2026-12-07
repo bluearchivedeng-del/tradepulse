@@ -3,7 +3,7 @@
 日志行形态(main.py _safe / tools/daily.sh 补跑段):
   ===== 2026-11-12 10:30:00 本地日常采集开始 =====   # 日期段标记(daily.sh)
   [ERROR] <腿名> 采集失败,跳过: <异常>      # main.py _safe,腿名可带后缀
-  [daily] <模块> ...补跑失败(...),跳过     # daily.sh ②②b②c 代理补跑段
+  [daily] <模块> ...补跑失败(...),跳过     # daily.sh 代理补跑段
 腿名 → 装载名归一化(main.py collect 现役:ukrbonds-mi→ukrbonds;
 连字符后缀取首段兜底未来新腿,别名表由 registry.LEG_ALIASES 驱动)。
 同模块只保留最后一条(旧失败已被最新状态覆盖)。
@@ -73,14 +73,14 @@ def scan(limit: int = 20, path: Path | None = None,
                 "line_date": cur_date,
             }
             continue
-        # daily.sh 代理补跑段失败(newswatch/ukrbonds):
+        # daily.sh 代理补跑段失败(newswatch/ukrbonds/taiwan/taiwanitem):
         # 形如 "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过"
         m = _DAILY_RE.search(line)
         if m:
             last[m.group(1)] = {
                 "module": m.group(1),
                 "error": f"代理补跑失败:{m.group(2).strip()}"
-                         f"(daily.sh 代理段,常因代理不可达)",
+                         "(daily.sh 代理段,常因代理不可达)",
                 "raw": line.strip(),
                 "line_date": cur_date,
             }

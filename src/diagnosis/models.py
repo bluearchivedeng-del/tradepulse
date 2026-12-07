@@ -3,8 +3,6 @@
 底层通用 HTTP/SSE 调用由 src/llm/provider.py 提供；本模块仅封装诊断专属的
 Prompt、Schema 校验与规则回退实现。
 """
-import re
-
 from .. import config
 from ..llm.provider import LLMProvider, call_openai_json, new_usage
 from .prompts import PROMPTS

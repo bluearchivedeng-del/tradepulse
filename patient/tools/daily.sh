@@ -26,7 +26,7 @@ _proxy_leg() {
   if ! grep -qF "[ERROR] ${leg} 采集失败" "$COLLECT_LOG"; then
     return 0
   fi
-  http_proxy="$PROXY" https_proxy="$PROXY" HTTP_PROXY="$PROXY" HTTPS_PROXY="$PROXY"     python3 main.py run "$mod" --entry "$entry" || echo "$fail_msg"
+  http_proxy="$PROXY" https_proxy="$PROXY" HTTP_PROXY="$PROXY" HTTPS_PROXY="$PROXY" python3 main.py run "$mod" --entry "$entry" || echo "$fail_msg"
 }
 
 # 2. 可选代理补跑（仅当 TPA_DAILY_PROXY 非空且直连失败时执行）

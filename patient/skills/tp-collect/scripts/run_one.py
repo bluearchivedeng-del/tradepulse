@@ -57,7 +57,8 @@ def main():
             os.environ[k] = PROXY
         print(f"[run_one] 代理已设置 {_redact_proxy(PROXY)}")
 
-    cfg = json.load(open(ROOT / "config.json", encoding="utf-8"))
+    with open(ROOT / "config.json", encoding="utf-8") as f:
+        cfg = json.load(f)
     conn = tp.db.connect()
     mod = getattr(tp, args.module)
     entry = ENTRY.get(args.module, "run")

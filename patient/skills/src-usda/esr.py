@@ -59,8 +59,7 @@ def _fetch(cc, pc, my, key, retries=4):
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:  # noqa: BLE001
-            last = e
+        except urllib.error.HTTPError as e:
             if e.code == 429 and key != "DEMO_KEY" and attempt < retries:  # 限速:个人 key 等满窗口再试;公共 DEMO_KEY 快断防 300s 挂死
                 time.sleep(60 * attempt)
                 continue
@@ -71,8 +70,6 @@ def _fetch(cc, pc, my, key, retries=4):
             last = RuntimeError(_redact_key(f"{type(e).__name__}: {e}", key))
             if attempt < retries:
                 time.sleep(attempt * 3)
-    if isinstance(last, urllib.error.HTTPError):
-        raise RuntimeError(_redact_key(f"HTTP Error {last.code}: {last.reason}", key)) from None
     raise last
 
 
