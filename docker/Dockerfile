@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.15-slim
 ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /app
 RUN groupadd -g 1000 appuser && useradd -m -u 1000 -g 1000 appuser
