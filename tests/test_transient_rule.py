@@ -92,13 +92,6 @@ def test_ingest_retired_wins_over_transient(monkeypatch):
 
 # —— 剧集去重:同一错误在容忍窗内只报一次(2026-11-24 用户裁决) ——
 
-@pytest.fixture()
-def isolated_store(tmp_path, monkeypatch):
-    import src.config as config
-    monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(IS, "_CONN", None)
-
-
 def _record(error, verdict="diagnosed", hypothesis="T_transient", llm="rule"):
     IS.record({"module": "portwatch", "source": "scan", "error": error},
               {"verdict": verdict, "hypothesis": hypothesis, "llm": llm,

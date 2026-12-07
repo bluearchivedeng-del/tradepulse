@@ -1,18 +1,30 @@
 # tradepulse 容器编排：agent（只读故障诊断）、collector（数据采集）、extractor（公告语义提取）与 verifier（确定性守门）。
 name: tradepulse
+
+x-base: &base
+  image: tradepulse:latest
+  user: "1000:1000"
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp
+
+x-patient: &patient
+  <<: *base
+  working_dir: /srv/trade-pulse
+  volumes:
+    - ./patient:/srv/trade-pulse:ro
+    - ./patient/data:/srv/trade-pulse/data
+    - ./patient/reality_console:/srv/trade-pulse/reality_console
+
 services:
   agent:
+    <<: *base
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: tradepulse:latest
-    user: "1000:1000"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp
     env_file: .env
     environment:
       HOME: /tmp
@@ -28,19 +40,7 @@ services:
     command: python3 -m src.cli --help
 
   collector:
-    image: tradepulse:latest
-    user: "1000:1000"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp
-    working_dir: /srv/trade-pulse
-    volumes:
-      - ./patient:/srv/trade-pulse:ro
-      - ./patient/data:/srv/trade-pulse/data
-      - ./patient/reality_console:/srv/trade-pulse/reality_console
+    <<: *patient
     environment:
       HOME: /tmp
       TZ: UTC
@@ -51,19 +51,7 @@ services:
   # 通用公告文本语义提取容器:紧随 collector 在 make daily 内执行,唯一持模型密钥的采集提取腿
   # (不持 FAS_API_KEY;从 text_archive 读取原文→缩减 MD→LLM 盲提+三道守门入库→刷新控制台与备份)
   extractor:
-    image: tradepulse:latest
-    user: "1000:1000"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp
-    working_dir: /srv/trade-pulse
-    volumes:
-      - ./patient:/srv/trade-pulse:ro
-      - ./patient/data:/srv/trade-pulse/data
-      - ./patient/reality_console:/srv/trade-pulse/reality_console
+    <<: *patient
     environment:
       HOME: /tmp
       TZ: UTC
@@ -74,20 +62,8 @@ services:
 
   # 跨模块确定性守门与控制台/快照收口容器（无网络、无密钥，与采集提取解耦）
   verifier:
-    image: tradepulse:latest
+    <<: *patient
     network_mode: none
-    user: "1000:1000"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp
-    working_dir: /srv/trade-pulse
-    volumes:
-      - ./patient:/srv/trade-pulse:ro
-      - ./patient/data:/srv/trade-pulse/data
-      - ./patient/reality_console:/srv/trade-pulse/reality_console
     environment:
       HOME: /tmp
       TZ: UTC

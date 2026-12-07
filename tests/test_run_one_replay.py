@@ -75,14 +75,8 @@ def test_portwatch_page_size_fallback_without_poisoning_cache(monkeypatch):
     """PortWatch 元数据接口偶发报错或返回 error JSON 时，_page_size 应安全回退 1000 且不污染缓存。"""
     import io
     import json
-    from pathlib import Path
-    import sys
     import urllib.request
 
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    patient_path = local_patient if local_patient.exists() else config.TP_ROOT
-    if str(patient_path) not in sys.path:
-        sys.path.insert(0, str(patient_path))
     import tp
 
     pw = tp.portwatch

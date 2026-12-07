@@ -7,25 +7,20 @@ import sys
 
 import pytest
 
-import src.config as config
 from src.tools import run_one
 
-_REPO = Path(__file__).resolve().parents[1]
-_LOCAL = _REPO / "patient"
-_PATIENT = _LOCAL if _LOCAL.exists() else config.TP_ROOT
-_CONSOLE = _PATIENT / "skills" / "tp-console"
-_COMPOSE = _REPO / "compose.yaml"
+_COMPOSE = Path(__file__).resolve().parents[1] / "compose.yaml"
 
 
-def _ensure_paths():
-    for p in (str(_PATIENT), str(_CONSOLE)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+@pytest.fixture(autouse=True)
+def _ensure_console_path(patient_root):
+    console_dir = str(patient_root / "skills" / "tp-console")
+    if console_dir not in sys.path:
+        sys.path.insert(0, console_dir)
 
 
 def test_monthly_yoy_prefers_exact_same_month_over_13_months_ago():
     """P0-1: 连续月度序列同比须精确匹配去年同月（12 个月前），仅在同月缺失时回退 ±1 月。"""
-    _ensure_paths()
     from tp import indicators
 
     # 连续月度序列：2025-08 = 100（13 个月前）、2025-09 = 200（去年同月）、2026-09 = 250
@@ -49,7 +44,6 @@ def test_monthly_yoy_prefers_exact_same_month_over_13_months_ago():
 
 def test_fig_passes_ma_window_to_main_and_zoom_charts(tmp_path, monkeypatch):
     """P0-2: console_ui._fig 主图与近窗放大图须一致透传 ma_window。"""
-    _ensure_paths()
     import console_ui as ui
 
     calls = []
@@ -68,7 +62,6 @@ def test_fig_passes_ma_window_to_main_and_zoom_charts(tmp_path, monkeypatch):
 
 def test_summary_excludes_html_fig_and_internal_dev():
     """P0-3: summary.json 异常条目仅保留结构化字段，不得泄漏 <figure> HTML 或内部排序键 dev。"""
-    _ensure_paths()
     import console_ui as ui
     import summary
 
@@ -93,7 +86,6 @@ def test_summary_excludes_html_fig_and_internal_dev():
 
 def test_eastasia_verify_cell_uniform_and_no_entity_truncation():
     """P0-4: 东亚验证徽章统一支持 needs_review，且未知/转义值安全回退不截断实体。"""
-    _ensure_paths()
     from sections.eastasia.common import _verify_cell
 
     assert _verify_cell("verified") == "✓"
@@ -109,7 +101,6 @@ def test_eastasia_verify_cell_uniform_and_no_entity_truncation():
 
 def test_freshness_clock_escapes_external_dates():
     """P0-6: §九 生成时钟外部表日期列必须经 _esc 转义。"""
-    _ensure_paths()
     from datetime import date
     from sections.signals import _render_freshness_clock
     from tp import db
@@ -133,7 +124,6 @@ def test_freshness_clock_escapes_external_dates():
 
 def test_dual_line_chart_dodge_keeps_circle_on_polyline_endpoint(tmp_path):
     """P0-7: 双折线图避让标注仅移动文字，不得将末端圆点拉离折线。"""
-    _ensure_paths()
     from tp import charts
 
     sa = [("2026-01-01", 50.0), ("2026-02-01", 60.0)]
@@ -159,7 +149,6 @@ def test_dual_line_chart_dodge_keeps_circle_on_polyline_endpoint(tmp_path):
 
 def test_kcs_blocks_final_failure_log_no_false_retry_and_keeps_marker(monkeypatch, capsys):
     """P0-8: koreakcs 末次失败不再误报冷却重试 3/2，且保留 失败( 供静默失败检测识别。"""
-    _ensure_paths()
     from tp import koreakcs
 
     monkeypatch.setattr(koreakcs.time, "sleep", lambda _s: None)
@@ -179,12 +168,11 @@ def test_kcs_blocks_final_failure_log_no_false_retry_and_keeps_marker(monkeypatc
     assert run_one.detect_silent_failure(out, include_zero_write=False) is not None
 
 
-def test_p0_config_wasde_2027_and_krzh_dict_integrity():
+def test_p0_config_wasde_2027_and_krzh_dict_integrity(patient_root):
     """P0-9: config 含 2027 WASDE 日历；krzh 覆盖全部 HS4（含 7408）、854460 非光缆且 45100/45200 互斥。"""
-    _ensure_paths()
     from tp import koreakcs, krzh
 
-    cfg = json.loads((_PATIENT / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
     wasde_2027 = [d for d in cfg["wasde_release_dates"] if d.startswith("2027-")]
     assert len(wasde_2027) == 12
 

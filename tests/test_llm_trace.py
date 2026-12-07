@@ -20,43 +20,6 @@ def isolated_traces(tmp_path, monkeypatch):
     yield
 
 
-def _fake_client_cls(outcomes):
-    """按序返回响应对象或抛出异常的假 httpx.Client(支持上下文管理器)。"""
-    it = iter(outcomes)
-
-    class _Resp:
-        def __init__(self, body, status=200, text=""):
-            self._body = body
-            self.status_code = status
-            self.text = text
-
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                req = httpx.Request("POST", "https://example.invalid/chat/completions")
-                raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=req, response=self)
-
-        def json(self):
-            return self._body
-
-    class _Client:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, *a, **k):
-            nxt = next(it)
-            if isinstance(nxt, BaseException):
-                raise nxt
-            return _Resp(*nxt)
-
-    return _Client
-
-
 def _ok_body(content: str, *, reasoning: str = "", pt: int = 100, ct: int = 20):
     msg = {"content": content}
     if reasoning:
@@ -74,10 +37,25 @@ def _today_stamp() -> str:
     return time.strftime("%Y%m%d", time.gmtime())
 
 
-def test_writes_full_markdown_trace_without_api_key(monkeypatch):
+def _call_json(**overrides):
+    kw = {
+        "base_url": "https://api.z.ai/api/paas/v4",
+        "api_key": "sk-x",
+        "model": "glm-5.3",
+        "system_prompt": "sys",
+        "payload": {"a": 1},
+        "validator": lambda _d: "",
+        "usage": provider.new_usage(),
+        "label": "test",
+    }
+    kw.update(overrides)
+    return provider.call_openai_json(**kw)
+
+
+def test_writes_full_markdown_trace_without_api_key(monkeypatch, fake_httpx_client):
     monkeypatch.setenv("TPA_LLM_TRACE_TAG", "daily")
     secret = "sk-super-secret-do-not-log-999"
-    fake = _fake_client_cls([
+    fake = fake_httpx_client([
         _ok_body(
             '{"hypothesis": "A_endpoint", "rationale": "深分页 400"}',
             reasoning="先核对速查表再看错误码 400。",
@@ -88,10 +66,8 @@ def test_writes_full_markdown_trace_without_api_key(monkeypatch):
     monkeypatch.setattr(provider.httpx, "Client", fake)
     usage = provider.new_usage()
 
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
+    out = _call_json(
         api_key=secret,
-        model="glm-5.3",
         system_prompt="你是分级器。\n请只输出 JSON。",
         payload={
             "module": "portwatch",
@@ -117,17 +93,16 @@ def test_writes_full_markdown_trace_without_api_key(monkeypatch):
     assert secret not in text                   # 红线:绝不落盘 API key
 
 
-def test_records_validation_retry_and_self_correction(monkeypatch):
+def test_records_validation_retry_and_self_correction(monkeypatch, fake_httpx_client):
     monkeypatch.setenv("TPA_LLM_TRACE_TAG", "repair")
-    fake = _fake_client_cls([
+    fake = fake_httpx_client([
         _ok_body('{"target": "a.py"}', pt=200, ct=10),
         _ok_body('{"target": "a.py", "edits": [{"find": "x", "replace": "y", "why": "z"}]}', pt=250, ct=30),
     ])
     monkeypatch.setattr(provider.httpx, "Client", fake)
     usage = provider.new_usage()
 
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
+    out = _call_json(
         api_key="sk-test",
         model="glm-5.3-flash",
         system_prompt="改码执行人",
@@ -146,34 +121,20 @@ def test_records_validation_retry_and_self_correction(monkeypatch):
     assert "prompt=450 / completion=40 / total=490" in text
 
 
-def test_records_read_timeout_without_retrying(monkeypatch):
+def test_records_read_timeout_without_retrying(monkeypatch, fake_httpx_client):
     monkeypatch.setenv("TPA_LLM_TRACE_TAG", "repair")
     calls = {"n": 0}
-
-    class _TimeoutClient:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, *a, **k):
-            calls["n"] += 1
-            raise httpx.ReadTimeout("timed out after 300s")
-
-    monkeypatch.setattr(provider.httpx, "Client", _TimeoutClient)
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client([httpx.ReadTimeout("timed out after 300s")] * 3, calls=calls),
+    )
     with pytest.raises(RuntimeError, match=r"第 1/3 次调用失败.*ReadTimeout"):
-        provider.call_openai_json(
-            base_url="https://api.z.ai/api/paas/v4",
+        _call_json(
             api_key="sk-secret-timeout",
             model="glm-5.3-flash",
             system_prompt="改码系统提示",
             payload={"target_file": "BIG_SOURCE = 1"},
-            validator=lambda _d: "",
-            usage=provider.new_usage(),
             label="code agent",
             max_retries=3,
         )
@@ -186,38 +147,20 @@ def test_records_read_timeout_without_retrying(monkeypatch):
     assert "sk-secret-timeout" not in text
 
 
-def test_disabled_via_env_creates_no_file(monkeypatch):
+def test_disabled_via_env_creates_no_file(monkeypatch, fake_httpx_client):
     monkeypatch.setenv("TPA_LLM_TRACE", "0")
-    monkeypatch.setattr(provider.httpx, "Client", _fake_client_cls([_ok_body('{"ok": true}')]))
+    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client([_ok_body('{"ok": true}')]))
 
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
-        api_key="sk-x",
-        model="glm-5.3",
-        system_prompt="sys",
-        payload={"a": 1},
-        validator=lambda _d: "",
-        usage=provider.new_usage(),
-        label="disabled",
-    )
+    out = _call_json(label="disabled")
     assert out == {"ok": True}
     assert not config.llm_traces_dir().exists()
 
 
-def test_trace_write_failure_never_breaks_llm_call(monkeypatch):
-    monkeypatch.setattr(provider.httpx, "Client", _fake_client_cls([_ok_body('{"ok": 1}')]))
+def test_trace_write_failure_never_breaks_llm_call(monkeypatch, fake_httpx_client):
+    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client([_ok_body('{"ok": 1}')]))
     monkeypatch.setattr(provider, "_write_llm_trace", lambda **_k: (_ for _ in ()).throw(PermissionError("ro")))
 
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
-        api_key="sk-x",
-        model="glm-5.3",
-        system_prompt="sys",
-        payload={"a": 1},
-        validator=lambda _d: "",
-        usage=provider.new_usage(),
-        label="resilient",
-    )
+    out = _call_json(label="resilient")
     assert out == {"ok": 1}
 
 
@@ -306,8 +249,7 @@ def test_sse_stream_reassembles_reasoning_content_and_final_usage(monkeypatch):
     monkeypatch.setattr(provider.httpx, "Client", _fake_stream_client_cls([{"lines": sse_lines}], captured))
     usage = provider.new_usage()
 
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
+    out = _call_json(
         api_key=secret,
         model="glm-5.3-flash",
         system_prompt="改码执行人",
@@ -343,14 +285,9 @@ def test_sse_stream_midstream_disconnect_records_partial_and_does_not_retry(monk
     monkeypatch.setattr(provider.httpx, "Client", fake)
 
     with pytest.raises(RuntimeError, match=r"第 1/3 次调用失败.*RemoteProtocolError"):
-        provider.call_openai_json(
-            base_url="https://api.z.ai/api/paas/v4",
+        _call_json(
             api_key="sk-secret",
             model="glm-5.3-flash",
-            system_prompt="sys",
-            payload={"a": 1},
-            validator=lambda _d: "",
-            usage=provider.new_usage(),
             label="code agent",
             max_retries=3,
             stream=True,
@@ -370,13 +307,9 @@ def test_sse_stream_falls_back_to_json_response_when_gateway_ignores_stream(monk
     monkeypatch.setattr(provider.httpx, "Client", fake)
     usage = provider.new_usage()
 
-    out = provider.call_openai_json(
-        base_url="https://api.z.ai/api/paas/v4",
+    out = _call_json(
         api_key="sk-secret",
         model="glm-5.3-flash",
-        system_prompt="sys",
-        payload={"a": 1},
-        validator=lambda _d: "",
         usage=usage,
         label="fallback",
         stream=True,

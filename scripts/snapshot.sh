@@ -50,12 +50,18 @@ release_assets() {
   gh release view "$tag" --json assets --jq '.assets[].name' 2>&1
 }
 
-# 查草稿归档 Release ID（/releases/tags/<tag> 不返回草稿，须遍历 /releases）
-archive_release_id() {
-  local out
-  out="$(gh api --paginate "repos/{owner}/{repo}/releases?per_page=100" \
-    --jq ".[] | select(.draft == true and .tag_name == \"$ARCHIVE_TAG\") | .id")"
-  printf '%s\n' "${out%%$'\n'*}"
+ARCHIVE_REL_ID=""
+ARCHIVE_REL_ID_LOADED=0
+
+# 查草稿归档 Release ID（/releases/tags/<tag> 不返回草稿，须遍历 /releases；进程内缓存防重复分页 API 调用）
+load_archive_release_id() {
+  if [ "$ARCHIVE_REL_ID_LOADED" -eq 0 ]; then
+    local out
+    out="$(gh api --paginate "repos/{owner}/{repo}/releases?per_page=100" \
+      --jq ".[] | select(.draft == true and .tag_name == \"$ARCHIVE_TAG\") | .id")"
+    ARCHIVE_REL_ID="${out%%$'\n'*}"
+    ARCHIVE_REL_ID_LOADED=1
+  fi
 }
 
 # 按 Release ID 列出全部资产：id \t name
@@ -90,16 +96,18 @@ db-YYYYMMDD.gz、console-YYYYMMDD.tar.gz 与诊断史 incidents.db；近 ${RETEN
 
 # 将单个 db-YYYYMMDD.gz 上传至草稿归档「snapshots-archive」（不存在时随首个文件原子创建草稿）
 upload_archive_db() {
-  local file="$1" rel_id name
+  local file="$1" name
   name="$(basename "$file")"
-  rel_id="$(archive_release_id)"
-  if [ -z "$rel_id" ]; then
+  load_archive_release_id
+  if [ -z "$ARCHIVE_REL_ID" ]; then
     gh release create "$ARCHIVE_TAG" "$file" --draft \
       --target "${TPA_RELEASE_TARGET:-main}" \
       --title "历史快照归档(草稿·滚动保留 ${RETENTION_DAYS} 天)" \
       --notes "tradepulse 内部历史数据库快照归档（由 scripts/snapshot.sh 自动维护，Draft 草稿态对访客隐藏）：\
 滚动保留近 ${RETENTION_DAYS} 天 db-YYYYMMDD.gz；公开 Release「${RELEASE_TAG}」仅展示最新一期。"
     wait_archive_ready
+    ARCHIVE_REL_ID_LOADED=0
+    load_archive_release_id
     echo "[snapshot] 已创建草稿归档「$ARCHIVE_TAG」并归档 $name"
   else
     gh release upload "$ARCHIVE_TAG" "$file" --clobber
@@ -133,8 +141,8 @@ console_members_present() {
 }
 
 upload_db() {
-  local db_gz
-  db_gz="$(latest_db_gz)"
+  local db_gz="${1:-}"
+  [ -n "$db_gz" ] || db_gz="$(latest_db_gz)"
   [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily)"
   ensure_release
   gh release upload "$RELEASE_TAG" "$db_gz" --clobber
@@ -174,10 +182,10 @@ restore() {
     if printf '%s\n' "$assets" | grep -qx "$db_asset"; then
       source_tag="$RELEASE_TAG"
     else
-      local arch_id arch_assets=""
-      arch_id="$(archive_release_id)"
-      if [ -n "$arch_id" ]; then
-        arch_assets="$(release_assets_by_id "$arch_id" | cut -f2 || true)"
+      local arch_assets=""
+      load_archive_release_id
+      if [ -n "$ARCHIVE_REL_ID" ]; then
+        arch_assets="$(release_assets_by_id "$ARCHIVE_REL_ID" | cut -f2 || true)"
       fi
       if printf '%s\n' "$arch_assets" | grep -qx "$db_asset"; then
         source_tag="$ARCHIVE_TAG"
@@ -214,13 +222,12 @@ list_archive() {
     echo "  (不存在或无访问权限)"
   fi
   echo "=== 草稿历史归档（Draft Release: $ARCHIVE_TAG，保留 ${RETENTION_DAYS} 天）==="
-  local arch_id
-  arch_id="$(archive_release_id)"
-  if [ -z "$arch_id" ]; then
+  load_archive_release_id
+  if [ -z "$ARCHIVE_REL_ID" ]; then
     echo "  (尚未创建)"
     return 0
   fi
-  gh api --paginate --slurp "repos/{owner}/{repo}/releases/$arch_id/assets?per_page=100" \
+  gh api --paginate --slurp "repos/{owner}/{repo}/releases/$ARCHIVE_REL_ID/assets?per_page=100" \
     --jq 'add | sort_by(.name) | reverse[] | "  \(.name)\t\((.size / 1048576 * 10 | round) / 10) MB\t\(.updated_at[0:10])"'
 }
 
@@ -246,7 +253,7 @@ stage_console() {
 # 清理旧 db-*.gz 前若其仍在 14 天窗口内且草稿归档尚未留存，先自动迁移到草稿归档再删除，避免首次切换丢失历史。
 prune_latest() {
   local keep_db="$1" keep_console="${2:-}"
-  local rel_id list arch_id arch_names cutoff mig_dir id name
+  local rel_id list arch_names cutoff mig_dir id name
   rel_id="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" --jq '.id')"
   list="$(release_assets_by_id "$rel_id")"
   [ -n "$list" ] || return 0
@@ -255,10 +262,10 @@ prune_latest() {
     keep_console="$(printf '%s\n' "$list" | cut -f2 | grep -E '^console-[0-9]{8}\.tar\.gz$' | sort | tail -n 1 || true)"
   fi
 
-  arch_id="$(archive_release_id)"
+  load_archive_release_id
   arch_names=""
-  if [ -n "$arch_id" ]; then
-    arch_names="$(release_assets_by_id "$arch_id" | cut -f2 || true)"
+  if [ -n "$ARCHIVE_REL_ID" ]; then
+    arch_names="$(release_assets_by_id "$ARCHIVE_REL_ID" | cut -f2 || true)"
   fi
   cutoff="$(date -ud "-$RETENTION_DAYS days" +%s)"
   mig_dir="$(mktemp -d)"
@@ -289,10 +296,10 @@ prune_latest() {
 
 # 草稿归档「snapshots-archive」滚动保留最近 RETENTION_DAYS 天 db-YYYYMMDD.gz
 prune_archive() {
-  local arch_id list cutoff id name
-  arch_id="$(archive_release_id)"
-  [ -n "$arch_id" ] || return 0
-  list="$(release_assets_by_id "$arch_id")"
+  local list cutoff id name
+  load_archive_release_id
+  [ -n "$ARCHIVE_REL_ID" ] || return 0
+  list="$(release_assets_by_id "$ARCHIVE_REL_ID")"
   [ -n "$list" ] || return 0
   cutoff="$(date -ud "-$RETENTION_DAYS days" +%s)"
   while IFS=$'\t' read -r id name; do
@@ -308,9 +315,10 @@ prune_archive() {
 
 publish_db() {
   local db_gz db_name
-  upload_db
   db_gz="$(latest_db_gz)"
+  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily)"
   db_name="$(basename "$db_gz")"
+  upload_db "$db_gz"
   upload_archive_db "$db_gz"
   prune_latest "$db_name" ""
   prune_archive
@@ -318,11 +326,12 @@ publish_db() {
 
 publish() {
   local db_gz db_name stamp keep_console=""
-  upload_db
   db_gz="$(latest_db_gz)"
+  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily)"
   db_name="$(basename "$db_gz")"
   stamp="${db_name#db-}"
   stamp="${stamp%.gz}"
+  upload_db "$db_gz"
   upload_archive_db "$db_gz"
   if [ -f "$INCIDENTS_DB" ]; then
     gh release upload "$RELEASE_TAG" "$INCIDENTS_DB" --clobber

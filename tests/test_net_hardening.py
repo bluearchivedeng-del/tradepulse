@@ -1,23 +1,12 @@
 """网络层防封加固单测：403 立即熔断、429 Retry-After 收缩重试、浏览器头与 newswatch 翻译熔断。"""
 import io
 import sqlite3
-import sys
 import urllib.error
 import urllib.request
 from email.message import Message
-from pathlib import Path
 
-import src.config as config
-
-# 宿主机直跑=仓内 patient/;容器内挂载在 TPA_TP_ROOT(/srv/trade-pulse,只读)
-PATIENT = Path(__file__).resolve().parents[1] / "patient"
-if not PATIENT.exists():
-    PATIENT = config.TP_ROOT
-if str(PATIENT) not in sys.path:
-    sys.path.insert(0, str(PATIENT))
-
-import tp  # noqa: E402
-from tp import db, net  # noqa: E402
+import tp
+from tp import db, net
 
 
 def _http_err(code, retry_after=None):

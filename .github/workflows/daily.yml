@@ -49,16 +49,11 @@ jobs:
         run: |
           # 未配 secret 时自动回退：诊断走规则模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
           # compose.yaml 严格隔离各容器密钥：collector 仅持 FAS_API_KEY 与代理，extractor 仅持 TPA_LLM_*，verifier 无密钥。
-          grep -v -e '^DEEPSEEK_API_KEY=' -e '^TPA_BASE_URL=' -e '^TPA_MODEL=' \
-                  -e '^TPA_LLM_TRACE=' -e '^TPA_LLM_TRACE_TAG=' -e '^FAS_API_KEY=' \
-                  .env.example \
-            | sed 's#^TPA_PROXY=.*#TPA_PROXY=#' > .env
+          grep -v -e '^DEEPSEEK_API_KEY=' -e '^FAS_API_KEY=' .env.example > .env
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
-          printf 'TPA_BASE_URL=%s\n' 'https://api.z.ai/api/paas/v4' >> .env
-          printf 'TPA_MODEL=%s\n' 'glm-5.3-flash' >> .env
+          printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
           printf 'TPA_LLM_TRACE=1\n' >> .env
           printf 'TPA_LLM_TRACE_TAG=daily\n' >> .env
-          printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
           chmod 600 .env
 
       - name: 恢复数据库快照与诊断史

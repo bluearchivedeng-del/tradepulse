@@ -4,12 +4,7 @@ import pytest
 import src.config as config
 from src.tools import incident_store
 
-
-@pytest.fixture(autouse=True)
-def isolated_store(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(incident_store, "_CONN", None)
-    yield
+pytestmark = pytest.mark.usefixtures("isolated_store")
 
 
 def _final(verdict="needs_human", hypothesis="A_endpoint"):

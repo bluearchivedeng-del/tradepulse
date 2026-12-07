@@ -13,25 +13,17 @@
 import importlib.util
 import io
 import json
-from pathlib import Path
 import sqlite3
 import sys
 
 import pytest
 
-BASE = Path(__file__).resolve().parents[1]
-PATIENT = BASE / "patient"
-if not PATIENT.exists():
-    import src.config as config
-    PATIENT = config.TP_ROOT
-if str(PATIENT) not in sys.path:
-    sys.path.insert(0, str(PATIENT))
-
-from tp import db, llmc  # noqa: E402
+from tp import db, llmc
 
 
-def _load_extract_runner():
-    ext_dir = PATIENT / "skills" / "tp-extract"
+@pytest.fixture
+def runner(patient_root):
+    ext_dir = patient_root / "skills" / "tp-extract"
     if str(ext_dir) not in sys.path:
         sys.path.insert(0, str(ext_dir))
     spec = importlib.util.spec_from_file_location("tp_extract_runner", ext_dir / "runner.py")
@@ -46,8 +38,7 @@ def _no_llm_env(monkeypatch):
         monkeypatch.delenv(k, raising=False)
 
 
-def test_reduce_html_table_and_strip_scripts():
-    runner = _load_extract_runner()
+def test_reduce_html_table_and_strip_scripts(runner):
     red = runner._reduce
     html = """
     <html><head><style>.a{color:red}</style><script>alert('bad')</script></head>
@@ -73,8 +64,7 @@ def test_reduce_html_table_and_strip_scripts():
     assert "| 무역수지 | 9468 | 65289 | 48609 | 343598 |" in md
 
 
-def test_reduce_slices_vnfast_section():
-    runner = _load_extract_runner()
+def test_reduce_slices_vnfast_section(runner):
     red = runner._reduce
     vn_html = (
         "<html><body><header>NAV MENU</header>"
@@ -90,8 +80,7 @@ def test_reduce_slices_vnfast_section():
     assert "65,32 tỷ USD" in vn_md and len(vn_md) < 800
 
 
-def test_engine_anchor_kerning_and_xml_escape():
-    runner = _load_extract_runner()
+def test_engine_anchor_kerning_and_xml_escape(runner):
     eng = runner.engine
     md = "2025년 수출 457억 달러, 전년동기대비 5.2% 감소. 무역수지 20억 달러 적자."
     assert eng.anchor_ok(md, 5.2, "전년동기대비 5.2% 감소.")[0]
@@ -113,9 +102,8 @@ def test_engine_anchor_kerning_and_xml_escape():
     assert "&lt;/announcement&gt;" in user_p
 
 
-def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports():
+def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports(runner):
     """纯 LLM 从 text_archive 新建 korea_flash 行，完整记录输入输出并支持审计导出。"""
-    runner = _load_extract_runner()
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
     raw_html = (
@@ -178,8 +166,7 @@ def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports():
     conn.close()
 
 
-def test_runner_handles_vnfast_partner_sync_and_preserves_final():
-    runner = _load_extract_runner()
+def test_runner_handles_vnfast_partner_sync_and_preserves_final(runner):
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
 
@@ -228,8 +215,7 @@ def test_runner_handles_vnfast_partner_sync_and_preserves_final():
     conn.close()
 
 
-def test_runner_rejects_hallucination_and_degrades_without_key():
-    runner = _load_extract_runner()
+def test_runner_rejects_hallucination_and_degrades_without_key(runner):
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
     conn.execute(
@@ -251,9 +237,8 @@ def test_runner_rejects_hallucination_and_degrades_without_key():
     conn.close()
 
 
-def test_generalizable_custom_source_spec_and_hash_dedup():
+def test_generalizable_custom_source_spec_and_hash_dedup(runner):
     """动态注册第 3 个全新公告源：零框架改码，支持增量幂等与原文变更自动重提。"""
-    runner = _load_extract_runner()
     eng, red = runner.engine, runner._reduce
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
@@ -320,9 +305,8 @@ def test_llmc_fence_and_sse_streaming():
     assert llmc._decode_json_object(text) == {"fields": {"x": 1}}
 
 
-def test_reduce_survives_unclosed_option_form_head_and_toc():
+def test_reduce_survives_unclosed_option_form_head_and_toc(runner):
     """真实政府站 HTML 常见形态：未闭合 <option>、<form> 包正文、<head><title>、未闭合 <button> 与目录 TOC。"""
-    runner = _load_extract_runner()
     red = runner._reduce
 
     egov_html = (
@@ -359,9 +343,8 @@ def test_reduce_survives_unclosed_option_form_head_and_toc():
     assert "45,00 tỷ USD" in vn_md and "CPI tăng" not in vn_md and "Lúa gạo" not in vn_md
 
 
-def test_engine_sign_guard_decimal_zeros_ellipsis_meta_escape_and_semis_invariant():
+def test_engine_sign_guard_decimal_zeros_ellipsis_meta_escape_and_semis_invariant(runner):
     """守门加固回归：符号一致性、.00/,00 尾零、裸数字/跨行省略号拦截、<meta> 防注入与 semis<=exp 不变式。"""
-    runner = _load_extract_runner()
     eng = runner.engine
     kf = runner.specs.SPECS["korea_flash"]
     fmap = kf.field_map()
@@ -422,9 +405,8 @@ def test_engine_sign_guard_decimal_zeros_ellipsis_meta_escape_and_semis_invarian
     assert errs and "semis_usd" in errs[0]
 
 
-def test_runner_keys_retry_review_legacy_audit_and_vn_desc_resync():
+def test_runner_keys_retry_review_legacy_audit_and_vn_desc_resync(runner):
     """定向 --keys、--retry-review、legacy 审计回退与 vnfast 逆序写入次月 partner_monthly 联动重算。"""
-    runner = _load_extract_runner()
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
 

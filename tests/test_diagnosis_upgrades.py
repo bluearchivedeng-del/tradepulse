@@ -6,7 +6,6 @@
 - 分层快模型、reasoning_effort 透传与 HTTP 400 自动剥离扩展参数重试。
 """
 import json
-from pathlib import Path
 
 import src.config as config
 from src.diagnosis import nodes as N
@@ -36,10 +35,8 @@ def test_detail_probe_urls_stay_within_whitelist():
     assert any("Monthly_TradeNow/FeatureServer/0/query" in u for _, u in tn_urls)
 
 
-def test_read_config_section_readonly_and_safe(monkeypatch):
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    tp_root = local_patient if local_patient.exists() else config.TP_ROOT
-    monkeypatch.setattr(config, "TP_ROOT", tp_root)
+def test_read_config_section_readonly_and_safe(monkeypatch, patient_root):
+    monkeypatch.setattr(config, "TP_ROOT", patient_root)
 
     keys_res = read_runbook.read_config_section("")
     assert keys_res["ok"] and "chokepoints" in keys_res["keys"]
@@ -52,13 +49,11 @@ def test_read_config_section_readonly_and_safe(monkeypatch):
     assert not bad_res["ok"] and "available" in bad_res
 
 
-def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monkeypatch, tmp_path):
+def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monkeypatch, isolated_store):
     """天花板3：活事件 error 单跑通过且无静默异常 → 0 token 直结；静默 0 写入/data_quality/replay 均放行 LLM。"""
     from src.diagnosis.graph import build_graph
-    from src.tools import incident_store as IS, run_one
+    from src.tools import run_one
 
-    monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(IS, "_CONN", None)
     monkeypatch.setattr(N, "_module_fresh_enough", lambda m: True)
 
     llm_calls = []
@@ -130,23 +125,19 @@ def test_post_reproduce_zero_token_fast_close_and_silent_degradation_guard(monke
     ) is None
 
 
-def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_path):
+def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, isolated_store, patient_root):
     """天花板1：受限只读 ReAct 循环端到端校验（白名单探针/只读 SQL/读配置/防越权/去重/预算封顶/降级）。"""
     import sqlite3
 
     from src.diagnosis.graph import build_graph
-    from src.tools import incident_store as IS, query_db, run_one
+    from src.tools import query_db, run_one
 
-    monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(IS, "_CONN", None)
     monkeypatch.setenv("TPA_REACT_INVESTIGATE", "1")   # ReAct 循环默认关闭,本测试显式开启
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    tp_root = local_patient if local_patient.exists() else config.TP_ROOT
-    monkeypatch.setattr(config, "TP_ROOT", tp_root)
+    monkeypatch.setattr(config, "TP_ROOT", patient_root)
     monkeypatch.setattr(config, "INVESTIGATE_MAX_STEPS", 3)
 
     # 构造临时只读 SQLite 供 query_db 实测
-    db_file = tmp_path / "live.db"
+    db_file = isolated_store / "live.db"
     conn = sqlite3.connect(db_file)
     conn.execute("CREATE TABLE chokepoints_daily (date TEXT, portname TEXT)")
     conn.execute("INSERT INTO chokepoints_daily VALUES ('2026-11-22', 'Suez Canal')")
@@ -255,9 +246,8 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, tmp_pat
     assert any("自主取证跳过" in e for e in f_fail["evidence"])
 
 
-def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypatch, tmp_path):
+def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypatch, tmp_path, fake_httpx_client):
     """天花板2：classify/investigate 传递 reasoning_effort 与 FAST_MODEL；上游 400 拒扩展字段时自动剥离重发。"""
-    import httpx
     from src.diagnosis import models as deepseek
     from src.llm import provider
 
@@ -265,44 +255,20 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
     monkeypatch.setenv("TPA_LLM_TRACE", "0")
 
     sent_payloads = []
-
-    class _FakeResp:
-        def __init__(self, status, body, text=""):
-            self.status_code = status
-            self._body = body
-            self.text = text
-
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                req = httpx.Request("POST", "https://example.invalid/chat/completions")
-                raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=req, response=self)
-
-        def json(self):
-            return self._body
-
-    responses = iter([
-        _FakeResp(400, {}, text='{"error":"unknown field reasoning_effort"}'),
-        _FakeResp(200, {
-            "choices": [{"message": {"content": '{"hypothesis":"A_endpoint","rationale":"ok"}'}}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        }),
-    ])
-
-    class _FakeClient:
-        def __init__(self, *a, **k):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, headers=None, json=None):
-            sent_payloads.append(dict(json))
-            return next(responses)
-
-    monkeypatch.setattr(provider.httpx, "Client", _FakeClient)
+    fake_client = fake_httpx_client(
+        [
+            ({}, 400, '{"error":"unknown field reasoning_effort"}'),
+            (
+                {
+                    "choices": [{"message": {"content": '{"hypothesis":"A_endpoint","rationale":"ok"}'}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                },
+                200,
+            ),
+        ],
+        sent_payloads=sent_payloads,
+    )
+    monkeypatch.setattr(provider.httpx, "Client", fake_client)
     usage = provider.new_usage()
     out = provider.call_openai_json(
         base_url="https://example.invalid/v1",

@@ -1,6 +1,5 @@
 """开源安全加固回归单测：子进程环境清洗、密钥脱敏、XML 防逃逸、空错去重与控制台 XSS/CSP 防护。"""
-import importlib.util
-from pathlib import Path
+import json
 import sqlite3
 
 import src.config as config
@@ -62,9 +61,7 @@ def test_render_sections_escapes_closing_tag_in_structured_payload():
     assert "&lt;/past_incidents&gt;" in out
 
 
-def test_seen_recent_empty_error_does_not_match_nonempty(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(IS, "_CONN", None)
+def test_seen_recent_empty_error_does_not_match_nonempty(isolated_store):
     IS.record(
         {"module": "portwatch", "source": "scan", "error": "HTTPError: 400"},
         {"verdict": "needs_human", "hypothesis": "A_endpoint", "llm": "mock", "usage": {}, "evidence": ["e"]},
@@ -73,22 +70,8 @@ def test_seen_recent_empty_error_does_not_match_nonempty(tmp_path, monkeypatch):
     assert not IS.seen_recent("portwatch", "")
 
 
-def test_reality_console_xss_escaped_and_empty_db_safe(tmp_path):
-    import json
-    import sys
-
-    local_patient = Path(__file__).resolve().parents[1] / "patient"
-    patient_path = local_patient if local_patient.exists() else config.TP_ROOT
-    patient_dir = str(patient_path)
-    if patient_dir not in sys.path:
-        sys.path.insert(0, patient_dir)
-    from tp import db
-
-    spec = importlib.util.spec_from_file_location(
-        "rc_test_mod", patient_path / "skills" / "tp-console" / "reality_console.py"
-    )
-    rc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rc)
+def test_reality_console_xss_escaped_and_empty_db_safe(tmp_path, patient_root, load_reality_console):
+    db, rc = load_reality_console()
 
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
@@ -114,7 +97,7 @@ def test_reality_console_xss_escaped_and_empty_db_safe(tmp_path):
     rc.ROOT = tmp_path
     rc.CHARTS = tmp_path / "charts"
     rc.DATA = tmp_path / "data"
-    cfg = json.loads((Path(patient_dir) / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
     rc.build(conn, cfg)
     conn.close()
 

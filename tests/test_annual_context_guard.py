@@ -4,19 +4,9 @@
 text_archive 原文留档；语义提数与三道守门全部归属独立技能 tp-extract。
 """
 import sqlite3
-import sys
-from pathlib import Path
 
-BASE = Path(__file__).resolve().parents[1]
-PATIENT = BASE / "patient"
-if not PATIENT.exists():
-    import src.config as config
-    PATIENT = config.TP_ROOT
-if str(PATIENT) not in sys.path:
-    sys.path.insert(0, str(PATIENT))
-
-import tp  # noqa: E402
-from tp import db  # noqa: E402
+import tp
+from tp import db
 
 
 def test_kcs_title_and_year_parsing():

@@ -5,21 +5,13 @@
 (出站白名单见 test_registry;此处覆盖哨兵阈值、密钥剥离与脱敏)。
 """
 import datetime as _dt
-import importlib.util
 import json
-from pathlib import Path
 import sqlite3
-import sys
 
 import pytest
 
 import src.config as config
 from src import registry
-
-# 宿主机直跑=仓内 patient/;容器内挂载在 TPA_TP_ROOT(/srv/trade-pulse,只读)
-_LOCAL = Path(__file__).resolve().parents[1] / "patient"
-_PATIENT = _LOCAL if _LOCAL.exists() else config.TP_ROOT
-_has_mount = (_PATIENT / "skills" / "tp-console" / "sections" / "eastasia" / "__init__.py").exists()
 
 EASTASIA = ("koreacustoms", "koreakcs",
             "taiwan", "taiwanitem", "vietnam", "vnfast")
@@ -28,16 +20,11 @@ XSS = "<script>alert(1)</script><img src=x onerror=fetch('/.env')>"
 ATTR = "\"' onmouseover='alert(1)"          # 属性上下文逃逸探针
 
 
-def _load_console():
-    """与 test_security_hardening 同款装载:patient 入 sys.path,按路径加载生成器。"""
-    if str(_PATIENT) not in sys.path:
-        sys.path.insert(0, str(_PATIENT))
-    from tp import db
-    spec = importlib.util.spec_from_file_location(
-        "rc_eastasia_mod", _PATIENT / "skills" / "tp-console" / "reality_console.py")
-    rc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rc)
-    return db, rc
+@pytest.fixture
+def eastasia_console(patient_root, load_reality_console):
+    if not (patient_root / "skills" / "tp-console" / "sections" / "eastasia" / "__init__.py").exists():
+        pytest.skip("挂载不在场(独立运行/CI):跳过")
+    return load_reality_console("rc_eastasia_mod")
 
 
 def _months(n, end=(2099, 12)):
@@ -120,12 +107,11 @@ def _seed_eastasia(conn):
     conn.commit()
 
 
-def _build(tmp_path, conn):
-    _, rc = _load_console()
+def _build(rc, patient_root, tmp_path, conn):
     rc.ROOT = tmp_path
     rc.CHARTS = tmp_path / "charts"
     rc.DATA = tmp_path / "data"
-    cfg = json.loads((_PATIENT / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
     rc.build(conn, cfg)
     return rc, (tmp_path / "index.html").read_text(encoding="utf-8")
 
@@ -133,17 +119,16 @@ def _build(tmp_path, conn):
 _RAWS = ("<script>alert(1)</script>", "<img src=x onerror=", "\"' onmouseover='alert(1)")
 
 
-@pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
-def test_eastasia_external_fields_are_html_escaped(tmp_path):
+def test_eastasia_external_fields_are_html_escaped(tmp_path, patient_root, eastasia_console):
     """11 张现役东亚表的全部外部文本字段(含 JSON 叶子)注入探针后:页面与 SVG
     不得出现原样载荷;探针必须确实流到了页面(以转义形态)——证明走的是
     边界转义而非数据没渲染。"""
-    db, _ = _load_console()
+    db, rc = eastasia_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     _seed_eastasia(conn)
     try:
-        _, html_out = _build(tmp_path, conn)
+        _, html_out = _build(rc, patient_root, tmp_path, conn)
     finally:
         conn.close()
 
@@ -170,14 +155,13 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path):
     assert html_out.index("id='eastasia'") < html_out.index("id='s9'")
 
 
-@pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
 @pytest.mark.parametrize("seed", [
     pytest.param("flash_only", id="旬报先到,KCS 月度未到"),
     pytest.param("tw_x_only", id="台湾仅出口品目,无进口/Total 行"),
 ])
-def test_eastasia_partial_data_does_not_break_page(tmp_path, seed):
+def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, patient_root, eastasia_console):
     """半份数据(CI 快照丢失/单腿失败)下 §八 让位或降级,其余节区照常。"""
-    db, _ = _load_console()
+    db, rc = eastasia_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     cur = conn.cursor()
@@ -193,7 +177,7 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed):
                     (_months(3)[-1], "TW", 4e5, 3.5e5, 1.2e5, 9e4, "{}"))
     conn.commit()
     try:
-        _, html_out = _build(tmp_path, conn)
+        _, html_out = _build(rc, patient_root, tmp_path, conn)
     finally:
         conn.close()
     assert "八、东亚外贸晴雨表" in html_out
@@ -202,10 +186,9 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed):
     assert "东亚板块本次渲染失败" not in html_out
 
 
-@pytest.mark.skipif(not _has_mount, reason="挂载不在场(独立运行/CI):跳过")
-def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch):
+def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch, patient_root, eastasia_console):
     """§八 渲染异常只降级为提示,其余八节与 CSP 头不受影响。"""
-    db, rc = _load_console()
+    db, rc = eastasia_console
 
     def boom(conn, cfg, charts_dir=None):
         raise ValueError("上游改版")
@@ -214,14 +197,9 @@ def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch)
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     try:
-        rc.ROOT = tmp_path
-        rc.CHARTS = tmp_path / "charts"
-        rc.DATA = tmp_path / "data"
-        cfg = json.loads((_PATIENT / "config.json").read_text(encoding="utf-8"))
-        rc.build(conn, cfg)
+        _, html_out = _build(rc, patient_root, tmp_path, conn)
     finally:
         conn.close()
-    html_out = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "Content-Security-Policy" in html_out
     assert "九、生成时钟与数据源发布状态" in html_out
     assert "东亚板块本次渲染失败(ValueError)" in html_out
