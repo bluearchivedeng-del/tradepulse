@@ -184,12 +184,12 @@ def run(conn, cfg, backfill=False):
             continue
         empty_streak = 0
         done_this_page = 0
+        if not backfill and oldest and oldest.replace(".", "-")[:7] < start[:7]:
+            items = []
         for ntt_sn, ntt_url, title in items:
             parsed = _parse_title(title)
             partial = _parse_title_partial(title) if not parsed else None
             if not parsed and not partial:
-                continue
-            if not backfill and oldest and oldest.replace(".", "-")[:7] < start[:7]:
                 continue
             if parsed:
                 period, seg, basis, _d1, _d2 = parsed

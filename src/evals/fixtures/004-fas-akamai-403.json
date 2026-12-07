@@ -1,6 +1,6 @@
 {
   "id": "fas-akamai-403",
-  "title": "FAS 官网 Akamai 403——裸 curl 被拒,完整浏览器头三件套=合法 B 类(附录 C 判例)",
+  "title": "FAS 官网 Akamai 403——裸 curl 被拒,完整浏览器头三件套=合法 B 类",
   "given": {
     "module": "exportsales",
     "error": "HTTPError: 403 Forbidden",

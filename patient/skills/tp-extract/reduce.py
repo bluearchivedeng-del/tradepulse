@@ -259,7 +259,6 @@ class ReduceSpec:
     """声明式公告正文缩减规约（新源接入只需新增一份配置）。"""
     start_patterns: tuple = ()
     stop_patterns: tuple = ()
-    drop_line_patterns: tuple = ()
     lookback_chars: int = 160
     min_keep_chars: int = 80
     max_chars: int = 10000
@@ -282,12 +281,6 @@ def reduce_announcement(raw, spec=None):
     if not md:
         return ""
     spec = spec or ReduceSpec()
-
-    if spec.drop_line_patterns:
-        compiled = [re.compile(p, re.I) for p in spec.drop_line_patterns]
-        kept = [ln for ln in md.split("\n")
-                if not any(rx.search(ln) for rx in compiled)]
-        md = "\n".join(kept).strip()
 
     if spec.start_patterns:
         s_idx = _earliest_match(spec.start_patterns, md, 0)

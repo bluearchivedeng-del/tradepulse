@@ -43,7 +43,7 @@ def ods_tables(zbytes, max_repeat=200):
                     ps = ["".join(p.itertext()) for p in cell.findall(_TAG_P)]
                     v = " ".join(ps) if ps else " ".join(cell.itertext())
                 rep = min(int(cell.get(_ATTR_REP, "1")), max_repeat)
-                vals.extend([v.strip() if isinstance(v, str) else v] * rep)
+                vals.extend([v.strip()] * rep)
             rows.append(vals)
         sheets.append((name, rows))
     return sheets

@@ -248,7 +248,7 @@ def test_v15_react_investigate_loop_tools_guards_and_budget(monkeypatch, isolate
 
 def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypatch, tmp_path, fake_httpx_client):
     """天花板2：classify/investigate 传递 reasoning_effort 与 FAST_MODEL；上游 400 拒扩展字段时自动剥离重发。"""
-    from src.diagnosis import models as deepseek
+    from src.diagnosis import models
     from src.llm import provider
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
@@ -298,12 +298,12 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
             return {"action": "done", "args": {}, "reason": "r"}
         raise AssertionError(f"意外决策点: {kw['label']}")
 
-    monkeypatch.setattr(deepseek, "call_openai_json", fake_call)
+    monkeypatch.setattr(models, "call_openai_json", fake_call)
     monkeypatch.setattr(config, "MODEL", "glm-5.3-main")
     monkeypatch.setattr(config, "FAST_MODEL", "glm-5.3-fast")
     monkeypatch.setattr(config, "FAST_REASONING_EFFORT", "low")
 
-    llm = deepseek.DeepSeekLLM()
+    llm = models.DeepSeekLLM()
     llm.decide("classify", {"module": "portwatch"})
     llm.decide("investigate", {"module": "portwatch"})
 

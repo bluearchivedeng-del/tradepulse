@@ -15,7 +15,6 @@ from . import db, net, parse
 _BASE = "https://www.nso.gov.vn"
 _CAT = "/bao-cao-tinh-hinh-kinh-te-xa-hoi-hang-thang/"
 _SLEEP = 0.8
-_RETRIES = 3
 
 # slug → 数据月(thang-X 月名 / quy-X 季末月，含 quy-iv=12 月)
 _SLUG_MONTH = {
@@ -31,9 +30,9 @@ _RE_SLUG = re.compile(
     r"(?:-va|-nam|/|$)")
 
 
-def _get(url, binary=False, retries=_RETRIES):
+def _get(url):
     try:
-        return net.fetch(url, binary=binary, retries=retries, backoff=2, timeout=60)
+        return net.fetch(url, retries=3, backoff=2, timeout=60)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"NSO 快报请求失败 {url}: {e}") from None
 

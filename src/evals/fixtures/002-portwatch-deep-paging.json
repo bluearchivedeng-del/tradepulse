@@ -1,6 +1,6 @@
 {
   "id": "portwatch-deep-paging",
-  "title": "PortWatch 深分页 400——offset>1万必挂,分块≤3千行(附录 C)",
+  "title": "PortWatch 深分页 400——offset>1万必挂,分块≤3千行",
   "given": {
     "module": "portwatch",
     "error": "HTTPError: 400 Bad Request",

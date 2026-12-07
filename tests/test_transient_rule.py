@@ -1,6 +1,6 @@
 """已知瞬时形态规则结案单测(nodes.transient_close/_module_fresh_enough + ingest 接线)。
 
-对应 DESIGN §7b 扩展(2026-11-24):错误签名 ∈ 已知瞬时族 且该模块全部表在
+错误签名 ∈ 已知瞬时族 且该模块全部表在
 容忍窗内 → T_transient/diagnosed,零模型零复现;门槛不可知 / data_quality /
 replay 事件一律放行完整诊断——失败方向永远倒向"多诊断一次"。
 """
@@ -49,7 +49,7 @@ def test_gate_not_green_passes_through(fresh):
 
 
 def test_data_quality_never_shortcircuits():
-    # 数据缺口与错误形态正交(§7b):复现成功都不能关,签名更不能
+    # 数据缺口与错误形态正交:复现成功都不能关,签名更不能
     inc = _inc(ERR_499)
     inc["kind"] = "data_quality"
     assert N.transient_close(inc, True) is None
@@ -90,7 +90,7 @@ def test_ingest_retired_wins_over_transient(monkeypatch):
     assert "停采" in out["conclusion"]
 
 
-# —— 剧集去重:同一错误在容忍窗内只报一次(2026-11-24 用户裁决) ——
+# —— 剧集去重:同一错误在容忍窗内只报一次 ——
 
 def _record(error, verdict="diagnosed", hypothesis="T_transient", llm="rule"):
     IS.record({"module": "portwatch", "source": "scan", "error": error},

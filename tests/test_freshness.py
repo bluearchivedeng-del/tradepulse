@@ -52,8 +52,9 @@ def test_monthly_key_parsed_month_start():
 
 
 def test_non_calendar_key_skipped():
-    # psd_annual(营销年)不在哨兵节奏表——由同源 psd_vintage 覆盖
-    assert fw.evaluate(_full(), today=_today()) == []
+    # 非日历键(如营销年 2026/27)：无论表外键(psd_annual)还是在册表均安全跳过不误报
+    assert fw.evaluate(_full(psd_annual="2026/27"), today=_today()) == []
+    assert fw.evaluate(_full(psd_vintage="2026/27"), today=_today()) == []
 
 
 def test_missing_table_flagged():

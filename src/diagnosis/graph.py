@@ -158,7 +158,7 @@ def build_supervisor():
     from langgraph.graph import END, START, StateGraph
     g = StateGraph(SupervisorState)
     g.add_node("diagnose_one", _diagnose_one)
-    g.add_node("step_aggregate", _aggregate)   # 节点名不得与 state 键同名(§8 判例)
+    g.add_node("step_aggregate", _aggregate)   # 节点名不得与 state 键同名
     g.add_conditional_edges(START, _fan_out, ["diagnose_one"])
     g.add_edge("diagnose_one", "step_aggregate")
     g.add_edge("step_aggregate", END)

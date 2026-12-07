@@ -247,7 +247,6 @@ def _save_result(conn, res, checked_at):
         db.upsert_verify_mirror(
             conn, res["mirror"], res["verdict"], res["evidence"], checked_at,
             dom=res.get("dom"), preserve_extract=True)
-    conn.commit()
 
 
 def run(conn, *, modules=None, report_dir=None):
@@ -272,6 +271,16 @@ def run(conn, *, modules=None, report_dir=None):
             }
             results.append(res)
             _save_result(conn, res, checked_at)
+        conn.commit()
+
+    counts = {v: 0 for v in _VERDICTS}
+    flags = []
+    for r in results:
+        v = r["verdict"]
+        if v in counts:
+            counts[v] += 1
+        if v in ("mismatch", "needs_review"):
+            flags.append(r)
 
     out_dir = report_dir or (db.REPO_ROOT / "reality_console")
     if out_dir.exists():
@@ -279,16 +288,13 @@ def run(conn, *, modules=None, report_dir=None):
             "generated_utc": _dtm.datetime.now(_dtm.timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ"),
             "checked": len(results),
-            "counts": {v: sum(1 for r in results if r["verdict"] == v)
-                       for v in _VERDICTS},
-            "flags": [r for r in results if r["verdict"] in
-                      ("mismatch", "needs_review")],
+            "counts": counts,
+            "flags": flags,
         }
         (out_dir / "verify_report.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8")
-    n_flags = sum(1 for r in results if r["verdict"] in ("mismatch", "needs_review"))
-    print(f"[tp-verify] 确定性守门完成: {len(results)} 项(告警 {n_flags})")
+    print(f"[tp-verify] 确定性守门完成: {len(results)} 项(告警 {len(flags)})")
     return results
 
 

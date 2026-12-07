@@ -11,24 +11,20 @@ from .tools import freshness as fw, incident_store, read_log
 
 def default_trace_tag(tag: str) -> None:
     """未显式设 TPA_LLM_TRACE_TAG 时按子命令分档。"""
-    if not os.environ.get("TPA_LLM_TRACE_TAG", "").split("#", 1)[0].strip():
+    if not config._clean_env("TPA_LLM_TRACE_TAG"):
         os.environ["TPA_LLM_TRACE_TAG"] = tag
 
 
-def filter_scan_incidents(hits: list[dict], *, dedup: bool = True) -> list[dict]:
+def filter_scan_incidents(hits: list[dict]) -> list[dict]:
     """扫描结果统一过滤：停采过滤 + 24h 同错去重 + 已知瞬时剧集去重。"""
-    incidents = [
-        {"module": h["module"], "error": h["error"], "source": "scan"}
-        for h in hits
-        if h["module"] not in RETIRED
-    ]
-    if dedup:
-        incidents = [
-            i for i in incidents
-            if not incident_store.seen_recent(i["module"], i["error"])
-            and not N.transient_episode_reported(i)
-        ]
-    return incidents
+    out = []
+    for h in hits:
+        if h["module"] in RETIRED or incident_store.seen_recent(h["module"], h["error"]):
+            continue
+        inc = {"module": h["module"], "error": h["error"], "source": "scan"}
+        if not N.transient_episode_reported(inc):
+            out.append(inc)
+    return out
 
 
 def run_supervisor(incidents: list[dict]) -> tuple[str, list[dict]]:
@@ -46,7 +42,7 @@ def run_agent_day(_args) -> int:
     stamp = today_str.replace("-", "")
 
     hits = read_log.scan(limit=10, today_only=True)
-    incidents = filter_scan_incidents(hits, dedup=True)
+    incidents = filter_scan_incidents(hits)
 
     seen_mods = {i["module"] for i in incidents}
     wd = [

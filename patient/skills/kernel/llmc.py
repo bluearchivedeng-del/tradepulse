@@ -38,7 +38,7 @@ def _read_sse_content(resp, max_bytes, max_wall_s, t0):
         if time.monotonic() - t0 > max_wall_s:
             raise TimeoutError(f"SSE 总时长超 {max_wall_s:.0f}s")
         line = raw_line.decode("utf-8", "replace").strip()
-        if not line or line.startswith(":") or not line.startswith("data:"):
+        if not line.startswith("data:"):
             continue
         data = line[5:].strip()
         if not data:
@@ -75,7 +75,8 @@ def call_json(*, base_url, api_key, model, system, user,
         payload["stream"] = True
     body = json.dumps(payload).encode("utf-8")
     last_err = None
-    for attempt in range(max(1, retries)):
+    max_attempts = max(1, retries)
+    for attempt in range(max_attempts):
         t0 = time.monotonic()
         req = urllib.request.Request(
             url, data=body, method="POST",
@@ -96,10 +97,10 @@ def call_json(*, base_url, api_key, model, system, user,
             last_err = f"HTTP {e.code}"
             if e.code not in (408, 425, 429) and e.code < 500:
                 break
-            if attempt + 1 < max(1, retries):
+            if attempt + 1 < max_attempts:
                 time.sleep(min(45.0, 5.0 * (attempt + 1)))
         except Exception as e:  # noqa: BLE001 网络抖动/超时/坏 JSON 统一重试
             last_err = str(e)[:120]
-            if attempt + 1 < max(1, retries):
+            if attempt + 1 < max_attempts:
                 time.sleep(min(45.0, 3.0 * (attempt + 1)))
     raise RuntimeError(f"llmc: 调用失败({last_err})")

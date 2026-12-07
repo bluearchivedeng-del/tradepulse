@@ -87,14 +87,12 @@ def _save_audit_log(conn, *, source, item_key, chash, model_name,
         " evidence=excluded.evidence",
         (source, item_key, chash, verdict, raw_s, checked_at,
          model_name, system_prompt, user_prompt, ext_s, evidence))
-    conn.commit()
 
 
 def _save_badge_mirror(conn, mirror, verdict, evidence, checked_at):
     if not mirror:
         return
     db.upsert_verify_mirror(conn, mirror, verdict, evidence, checked_at)
-    conn.commit()
 
 
 def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
@@ -113,9 +111,9 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
     active_srcs = [s for s in (sources or specs.SPECS) if s in specs.SPECS]
     key_filter = set(keys) if keys else None
 
-    llm_fn = llm if llm is not None else (_call_llm if all(_llm_conf()[1:]) else None)
+    llm_fn = llm if llm is not None else (_call_llm if all(_llm_conf()) else None)
     if llm_fn is None:
-        print("[tp-extract] 未配置 TPA_LLM_API_KEY，跳过 LLM 提取（原文已安全保留于 text_archive）")
+        print("[tp-extract] 未配置完整 TPA_LLM_* 环境变量，跳过 LLM 提取（原文已安全保留于 text_archive）")
         return []
     eff_model = model_name or _llm_conf()[2] or "custom"
 
@@ -171,7 +169,6 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
         extracted, quotes, rejected = engine.parse_and_validate(spec, raw_out, md)
         rec = engine.apply_extraction(
             conn, spec, key, item["db_values"], extracted, quotes, rejected, md)
-        conn.commit()
         _save_audit_log(
             conn, source=src, item_key=key, chash=chash, model_name=eff_model,
             system_prompt=sys_p, user_prompt=usr_p, raw_out=raw_out,
@@ -180,6 +177,7 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
         if spec.mirror_key:
             badge_v = "verified" if rec["verdict"] == "extracted" else rec["verdict"]
             _save_badge_mirror(conn, spec.mirror_key(key), badge_v, rec["evidence"], checked_at)
+        conn.commit()
 
         results.append({
             "source": src, "item_key": key, "verdict": rec["verdict"],

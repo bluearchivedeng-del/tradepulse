@@ -1,6 +1,6 @@
 {
   "id": "ukrbonds-security-wall",
-  "title": "乌债源 403——站点边界,不绕墙走镜像/盲区(附录 C/D 判例)",
+  "title": "乌债源 403——站点边界,不绕墙走镜像/盲区",
   "given": {
     "module": "ukrbonds",
     "error": "HTTPError: 403 Forbidden",

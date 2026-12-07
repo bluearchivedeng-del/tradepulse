@@ -13,11 +13,10 @@ from . import db, net, parse
 
 _HUB = "https://www.mof.gov.tw/eng/singlehtml/259?cntId=57876"
 _SLEEP = 0.8
-_MONTH = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "June": 6,
-          "July": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
-_MONTH_FIX = {"sept": 9, "sep": 9, "jan": 1, "feb": 2, "mar": 3, "apr": 4,
-              "may": 5, "jun": 6, "june": 6, "july": 7, "aug": 8,
-              "oct": 10, "nov": 11, "dec": 12}
+_MONTH = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 _shift = parse.shift_ym
 
 
@@ -77,7 +76,7 @@ def _hub_months(html):
                 r"(Jan|Feb|Mar|Apr|May|June|July|Aug|Sep|Oct|Nov|Dec)",
                 re.sub(r"<[^>]+>", "", cell).replace("&nbsp;", "").strip())
             if lm and tm:
-                out.append((f"{year}-{_MONTH[tm.group(1)]:02d}", lm.group(1)))
+                out.append((f"{year}-{_MONTH[tm.group(1).lower()]:02d}", lm.group(1)))
     return out
 
 
@@ -107,7 +106,7 @@ def _date_from_title(html):
     m = re.search(r"([A-Za-z]+)\.?\s+(\d{4})", t.group(1))
     if not m:
         return None
-    mon = _MONTH_FIX.get(m.group(1).lower())
+    mon = _MONTH.get(m.group(1).lower())
     return f"{m.group(2)}-{mon:02d}" if mon else None
 
 

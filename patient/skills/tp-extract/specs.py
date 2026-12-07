@@ -8,6 +8,7 @@
 """
 import json
 
+from tp import parse
 from engine import FieldSpec, SourceSpec
 import reduce as _reduce
 
@@ -162,8 +163,7 @@ def _vn_check_invariants(conn, item_key, merged):
     if eb is not None and ib is not None and abs(eb - ib) < 1e-4:
         errs.append(f"当月出口与进口完全相等({eb:.2f}B)，疑似同句串读")
     if len(item_key) == 7 and not item_key.endswith("-01"):
-        y, m = int(item_key[:4]), int(item_key[5:7])
-        prev_ym = f"{y:04d}-{m - 1:02d}"
+        prev_ym = parse.shift_ym(item_key, -1)
         prow = conn.execute(
             "SELECT cum_exp_us_b, cum_imp_cn_b FROM vn_fast_monthly WHERE month=?",
             (prev_ym,)).fetchone()
@@ -197,8 +197,7 @@ def _vn_sync_partner_monthly(conn, month):
     base_us = 0.0 if is_jan else None
     base_cn = 0.0 if is_jan else None
     if not is_jan and len(month) == 7:
-        y, m = int(month[:4]), int(month[5:7])
-        prev_ym = f"{y:04d}-{m - 1:02d}"
+        prev_ym = parse.shift_ym(month, -1)
         pr = conn.execute(
             "SELECT cum_exp_us_b, cum_imp_cn_b FROM vn_fast_monthly WHERE month=?",
             (prev_ym,)).fetchone()
@@ -251,8 +250,7 @@ def _vn_write_values(conn, item_key, updates, md_text):
     _vn_sync_partner_monthly(conn, item_key)
     # 批量逆序(DESC)回填/修正上月累计后，若次月同属快报补位则联动重算次月单月美/华差值
     if len(item_key) == 7 and not item_key.endswith("-12"):
-        y, m = int(item_key[:4]), int(item_key[5:7])
-        next_ym = f"{y:04d}-{m + 1:02d}"
+        next_ym = parse.shift_ym(item_key, 1)
         if conn.execute("SELECT 1 FROM vn_fast_monthly WHERE month=?", (next_ym,)).fetchone():
             _vn_sync_partner_monthly(conn, next_ym)
     return applied
@@ -263,6 +261,7 @@ def _vn_write_values(conn, item_key, updates, md_text):
 _KR_AMT_UNITS = {"million_usd": 1.0, "eok_usd": 100.0}
 _KR_FORBID = {"million_usd": ("억",), "eok_usd": ("백만",)}
 _KR_REQUIRE = {"million_usd": ("백만",), "eok_usd": ("억",)}
+_VN_BILLION_REQUIRE = {"billion_usd": ("tỷ", "tỉ", "billion")}
 
 SPECS = {
     "korea_flash": SourceSpec(
@@ -320,19 +319,19 @@ SPECS = {
             FieldSpec("exp_b", "当月单月货物出口额(十亿美元)",
                       units={"billion_usd": 1.0}, allow_negative=False,
                       min_val=10.0, max_val=95.0, agree_tol=0.05, required=True,
-                      unit_require_in_doc={"billion_usd": ("tỷ", "tỉ", "billion")}),
+                      unit_require_in_doc=_VN_BILLION_REQUIRE),
             FieldSpec("imp_b", "当月单月货物进口额(十亿美元)",
                       units={"billion_usd": 1.0}, allow_negative=False,
                       min_val=10.0, max_val=95.0, agree_tol=0.05, required=True,
-                      unit_require_in_doc={"billion_usd": ("tỷ", "tỉ", "billion")}),
+                      unit_require_in_doc=_VN_BILLION_REQUIRE),
             FieldSpec("cum_exp_us_b", "年初至今对美累计出口额(十亿美元)",
                       units={"billion_usd": 1.0}, allow_negative=False,
                       min_val=3.0, max_val=400.0, agree_tol=0.1,
-                      unit_require_in_doc={"billion_usd": ("tỷ", "tỉ", "billion")}),
+                      unit_require_in_doc=_VN_BILLION_REQUIRE),
             FieldSpec("cum_imp_cn_b", "年初至今自华累计进口额(十亿美元)",
                       units={"billion_usd": 1.0}, allow_negative=False,
                       min_val=3.0, max_val=500.0, agree_tol=0.1,
-                      unit_require_in_doc={"billion_usd": ("tỷ", "tỉ", "billion")}),
+                      unit_require_in_doc=_VN_BILLION_REQUIRE),
         ),
         prompt_rules=(
             "exp_b 与 imp_b 必须为 <meta> 目标月份的**单月**货物出口/进口额（单位 tỷ USD，越语逗号小数如 65,32 请填标准数字 65.32，unit='billion_usd'）。",

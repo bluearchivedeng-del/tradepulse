@@ -144,8 +144,7 @@ def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
             "      AND i2.ts >= datetime('now', 'localtime', ?) "
             "      AND i2.hypothesis IS NOT NULL AND i2.hypothesis != '-' "
             "    ORDER BY i2.id DESC LIMIT 1"
-            "  ), '?') AS hypothesis, "
-            "  COUNT(DISTINCT date(i.ts)) AS active_days "
+            "  ), '?') AS hypothesis "
             "FROM incidents i "
             "WHERE i.ts >= datetime('now', 'localtime', ?) "
             "GROUP BY i.module HAVING count >= ? ORDER BY count DESC",
@@ -165,18 +164,9 @@ def recent(limit: int = 20) -> list[dict]:
 
 def stats() -> dict:
     with _LOCK:
-        conn = _conn()
-        by_verdict = dict(conn.execute(
-            "SELECT verdict, COUNT(*) FROM incidents GROUP BY verdict"
-        ).fetchall())
-        by_module = dict(conn.execute(
-            "SELECT module, COUNT(*) FROM incidents GROUP BY module "
-            "ORDER BY COUNT(*) DESC LIMIT 10"
-        ).fetchall())
-        row = conn.execute(
+        row = _conn().execute(
             "SELECT COUNT(*), SUM(total_tokens), SUM(api_calls) FROM incidents"
         ).fetchone()
     return {
         "total": row[0] or 0, "tokens": row[1] or 0, "api_calls": row[2] or 0,
-        "by_verdict": by_verdict, "by_module": by_module,
     }

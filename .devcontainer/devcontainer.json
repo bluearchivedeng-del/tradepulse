@@ -5,7 +5,7 @@
 // 每次启动的自举(密钥落盘/首建镜像/拉快照/自检)见 bootstrap.sh。
 {
 	"name": "tradepulse",
-	"image": "mcr.microsoft.com/devcontainers/python:3.12",
+	"image": "mcr.microsoft.com/devcontainers/python:3.14",
 	"features": {
 		"ghcr.io/devcontainers/features/docker-in-docker:2": {}
 	},

@@ -1,6 +1,6 @@
 {
   "id": "fgis-cloud-flake",
-  "title": "FGIS 对云机房时通时断——失败先重跑再判死(附录 C)",
+  "title": "FGIS 对云机房时通时断——失败先重跑再判死",
   "given": {
     "module": "context",
     "error": "URLError: timed out",

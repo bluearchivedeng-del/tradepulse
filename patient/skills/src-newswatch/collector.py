@@ -14,7 +14,6 @@ from . import db, net
 
 RSS_URL = ("https://news.google.com/rss/search?"
            "q={q}&hl=en&gl=US&ceid=US:en")
-_HEADERS = dict(net.BROWSER_HEADERS)
 _TR_MAX_CONSEC_FAILS = 2
 
 # 标题翻译端点（主：Google clients5，备：MyMemory；失败保留英文原文）
@@ -31,7 +30,7 @@ def _translate(text):
                 "translatedText"))):
         try:
             raw = net.fetch(url.format(q=urllib.parse.quote(text)),
-                            headers=_HEADERS, binary=True, timeout=20,
+                            binary=True, timeout=20,
                             retries=1, max_bytes=_MAX_BYTES)
             cn = parse_fn(json.loads(raw))
             if cn and not str(cn).upper().startswith(
@@ -67,7 +66,7 @@ def _safe_http_link(raw):
 
 def _fetch_items(query, timeout=40):
     url = RSS_URL.format(q=urllib.parse.quote(query))
-    body = net.fetch(url, headers=_HEADERS, binary=True, timeout=timeout,
+    body = net.fetch(url, binary=True, timeout=timeout,
                      retries=1, max_bytes=_MAX_BYTES)
     out = []
     for it in ET.fromstring(body).findall(".//item"):
@@ -96,8 +95,10 @@ def run(conn, cfg):
     nw = cfg.get("newswatch") or {}
     whitelist = {d.lower().strip() for d in nw.get("whitelist", []) if d.strip()}
     days = int(nw.get("days", 30))
-    win_since = (_date.today() - _td(days=days)).isoformat()
-    keep_since = (_date.today() - _td(days=days + 60)).isoformat()
+    today = _date.today()
+    today_s = today.isoformat()
+    win_since = (today - _td(days=days)).isoformat()
+    keep_since = (today - _td(days=days + 60)).isoformat()
     _done_cn = dict(conn.execute(
         "SELECT eventid, title_cn FROM news_event WHERE title_cn IS NOT NULL"))
     results = {}
@@ -114,13 +115,13 @@ def run(conn, cfg):
             continue
         rows = []
         skip_old = skip_kw = skip_wl = 0
+        require = [w.lower() for w in e.get("require", []) if w]
         for it in items:
             # 按代码内时间窗过滤，避免混入旧闻
             if it["published"][:10] < win_since:
                 skip_old += 1
                 continue
             # 标题须命中本组品种关键词
-            require = [w.lower() for w in e.get("require", []) if w]
             if require and not any(
                     w in it["title"].lower() for w in require):
                 skip_kw += 1
@@ -148,7 +149,7 @@ def run(conn, cfg):
                 net.polite_sleep(1.0)
             rows.append((eid, it["published"], it["title"], cn, it["publisher"],
                          it["domain"], it["link"], e["id"], e.get("label", e["id"]),
-                         _date.today().isoformat()))
+                         today_s))
         db.upsert_many(
             conn, "news_event",
             ["eventid", "published", "title", "title_cn", "publisher",

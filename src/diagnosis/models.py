@@ -70,7 +70,7 @@ class MockLLM:
             return {
                 "hypothesis": "T_transient",
                 "rationale": "单跑即成功:夜间批量失败但现已恢复 → 瞬时故障"
-                             "(判例:USDA/FGIS 端点对云机房时通时断,失败先重跑再判死,附录 C)",
+                             "(判例:USDA/FGIS 端点对云机房时通时断,失败先重跑再判死)",
             }
         if "403" in blob or "x-security" in blob or "access denied" in blob:
             if mod == "exportsales":
@@ -83,7 +83,7 @@ class MockLLM:
             return {
                 "hypothesis": "E_dead",
                 "rationale": "403/访问拒绝 = 站点边界信号(判例:乌债法兰克福 API "
-                             "X-Security 签名头,止步不绕墙,附录 C/D)",
+                             "X-Security 签名头,止步不绕墙)",
             }
         if "429" in blob:
             return {
@@ -96,14 +96,14 @@ class MockLLM:
             return {
                 "hypothesis": "A_endpoint",
                 "rationale": "4xx = 端点/请求参数级(判例:portwatch 深分页 offset>1万 "
-                             "必 400,单块≤3千行;或端点迁移,附录 C)",
+                             "必 400,单块≤3千行;或端点迁移)",
             }
         if "timeout" in blob or "timed out" in blob or "urlerror" in blob:
             if mod == "context":
                 return {
                     "hypothesis": "T_transient",
                     "rationale": "FGIS(装载名 context)超时属云机房抖动形态,"
-                                 "重跑优先(判例:失败先重跑再判死,附录 C)",
+                                 "重跑优先(判例:失败先重跑再判死)",
                 }
             return {
                 "hypothesis": "unknown",

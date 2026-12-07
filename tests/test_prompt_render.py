@@ -1,4 +1,4 @@
-"""render_sections:payload → XML 分节(§5 2026-11-18 修订)。
+"""render_sections:payload → XML 分节。
 
 长文本字段(源码/docstring/SKILL.md)以原始换行进标签,不再被 JSON
 字符串转义压扁;结构字段(列表/字典)在标签内以 JSON 保形。
@@ -34,8 +34,7 @@ def test_empty_string_and_none():
 def test_reproduce_polarity_wording_and_classify_tail_preserved():
     """防止 AI 把 reproduce_ok=True / 『复现成功』反向理解为故障稳定复现，
     且确保 11 张表新鲜度摘要不会把采集器写入日志截断。"""
-    from src.diagnosis import nodes as N
-    from src.diagnosis import models as deepseek
+    from src.diagnosis import models, nodes as N
 
     captured = {}
 
@@ -97,5 +96,5 @@ def test_reproduce_polarity_wording_and_classify_tail_preserved():
     })
     assert "单跑采集通过(原报错未复现/已恢复)" in rpt_out["report"]
 
-    assert "严禁理解反" in deepseek.PROMPTS["classify"]
-    assert "原报错未复现/已恢复" in deepseek.PROMPTS["classify"]
+    assert "严禁理解反" in models.PROMPTS["classify"]
+    assert "原报错未复现/已恢复" in models.PROMPTS["classify"]

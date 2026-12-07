@@ -78,7 +78,7 @@ def transient_signature(error: str) -> str | None:
 
 def module_fresh_enough(module: str) -> bool | None:
     """该模块全部在册表是否都在新鲜度容忍窗内（True/False/None 不可知）。"""
-    if not any(m == module for _, (m, _) in CADENCE.items()):
+    if not any(m == module for m, _ in CADENCE.values()):
         return None
     try:
         findings = freshness.evaluate(freshness.collect())
@@ -142,7 +142,7 @@ def try_ingest_transient_close(
     fresh_fn: Callable[[str], bool | None] = module_fresh_enough,
 ) -> dict | None:
     """ingest 节点入口瞬时短路（已知签名命中 + 表新鲜）。"""
-    if incident_store.is_replay_incident(incident):
+    if incident_store.is_replay_incident(incident) or incident.get("kind", "error") != "error":
         return None
     if not transient_signature(incident.get("error", "")):
         return None
@@ -150,7 +150,7 @@ def try_ingest_transient_close(
 
 
 def _episode_hours(module: str) -> int:
-    days = max((d for _, (m, d) in CADENCE.items() if m == module), default=0)
+    days = max((d for m, d in CADENCE.values() if m == module), default=0)
     return days * 24
 
 

@@ -66,7 +66,7 @@ def _post_file_urls(year, discovered=None, optional=False):
         path = _POSTS.get(
             year, f"/en/data-and-statistics/{year}/03/"
                   f"exports-and-imports-value-by-months-of-{year}/")
-        url = path if path.startswith("http") else _BASE + path
+        url = _BASE + path
     try:
         html = _get(url, retries=1 if optional else 3)
     except RuntimeError as e:

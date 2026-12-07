@@ -166,7 +166,7 @@ def probe(
         with httpx.Client(follow_redirects=False, timeout=timeout, proxy=proxy) as c:
             r = c.get(url, headers=PROBE_HEADERS)
             out = {"url": url, "replayed": False, "status": r.status_code,
-                   "final_url": str(r.url), "body_head": r.text[:max_body]}
+                   "body_head": r.text[:max_body]}
             if 300 <= r.status_code < 400:
                 out["location"] = r.headers.get("location", "")
             return out

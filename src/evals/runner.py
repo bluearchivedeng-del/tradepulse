@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 
 from .. import config
-from ..diagnosis.models import MockLLM
+from ..diagnosis.models import DeepSeekLLM, MockLLM
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
@@ -45,7 +45,6 @@ def incident_from_fixture(fid: str, source_prefix: str = "fixture") -> dict | No
 
 def _llm_for(provider: str):
     if provider == "deepseek":
-        from ..diagnosis.models import DeepSeekLLM
         return DeepSeekLLM()
     return MockLLM()
 

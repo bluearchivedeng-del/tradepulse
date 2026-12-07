@@ -33,19 +33,15 @@ def polite_sleep(base, jitter=0.35):
     time.sleep(random.uniform(lo, hi))
 
 
-def get_opener(proxy=None, direct=False):
-    """按 proxy/direct 返回缓存 opener；未指定时返回 None（直调 urlopen）。"""
-    if direct:
-        key, handlers = "", (urllib.request.ProxyHandler({}),)
-    elif proxy:
-        key = proxy
-        handlers = (urllib.request.ProxyHandler({"http": proxy, "https": proxy}),)
-    else:
+def get_opener(proxy=None):
+    """按 proxy 返回缓存 opener；未指定时返回 None（直调 urlopen）。"""
+    if not proxy:
         return None
-    op = _OPENERS.get(key)
+    op = _OPENERS.get(proxy)
     if op is None:
-        op = urllib.request.build_opener(*handlers)
-        _OPENERS[key] = op
+        op = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        _OPENERS[proxy] = op
     return op
 
 
@@ -66,7 +62,7 @@ def _parse_retry_after(err):
 
 def fetch(url, *, data=None, method=None, headers=None, binary=False,
           encoding="utf-8", errors="ignore", timeout=60, retries=3,
-          waits=None, backoff=3, proxy=None, direct=False,
+          waits=None, backoff=3, proxy=None,
           max_bytes=None, skip_4xx=False):
     """带重试退避与 403/429 防护的 HTTP 请求。"""
     if headers and any(k.lower() == "user-agent" for k in headers):
@@ -75,7 +71,7 @@ def fetch(url, *, data=None, method=None, headers=None, binary=False,
         hdrs = dict(BROWSER_HEADERS)
         if headers:
             hdrs.update(headers)
-    op = get_opener(proxy=proxy, direct=direct)
+    op = get_opener(proxy=proxy)
     last_err = None
     max_attempts = max(1, retries)
     attempt = 0

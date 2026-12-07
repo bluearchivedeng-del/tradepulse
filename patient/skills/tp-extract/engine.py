@@ -19,6 +19,8 @@ _SIGN_NEG = frozenset({"neg", "negative", "down", "decrease", "deficit", "-"})
 _SIGN_ZERO = frozenset({"zero", "flat", "unchanged", "0"})
 _CJK_SPACE_RE = re.compile(
     r"(?<=[\uac00-\ud7a3\u4e00-\u9fff])\s+|\s+(?=[\uac00-\ud7a3\u4e00-\u9fff])")
+_PUNCT_SPACE_RE = re.compile(r"\s*([()\[\],.%↑↓△])\s*")
+_ELLIPSIS_RE = re.compile(r"\.{2,}|…")
 _QUOTE_WORD_RE = re.compile(r"[^\d\s.,%+\-−△▲▼()\[\]|*`…:/~]")
 _PUNCT_TRANS = str.maketrans({"‘": "'", "’": "'", "′": "'", "“": '"', "”": '"', "∼": "~", "～": "~"})
 _ELLIPSIS_MAX_GAP = 200
@@ -120,24 +122,22 @@ def build_prompt(spec, meta, md_text):
 
 # ==================== 原文引文与词边界数字锚定 ====================
 
+def _norm_segment(s, ws_pat, compact_cjk):
+    s = re.sub(ws_pat, " ", s).strip().lower()
+    s = _PUNCT_SPACE_RE.sub(r"\1", s)
+    return _CJK_SPACE_RE.sub("", s) if compact_cjk else s
+
+
 def _norm_stream(text, *, compact_cjk=False, keep_nl=False):
     """归一化文本流用于引文匹配：去 Markdown 管道/修饰符、弯引号归一、折叠空白并归一标点紧邻空格。"""
     s = (text or "").translate(_PUNCT_TRANS).replace("|", " ").replace("*", " ").replace("`", " ")
     if keep_nl:
-        lines = []
-        for ln in s.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            ln = re.sub(r"[\xa0\t ]+", " ", ln).strip().lower()
-            ln = re.sub(r"\s*([()\[\],.%↑↓△])\s*", r"\1", ln)
-            if compact_cjk:
-                ln = _CJK_SPACE_RE.sub("", ln)
-            if ln:
-                lines.append(ln)
+        lines = [
+            ln for raw in s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            if (ln := _norm_segment(raw, r"[\xa0\t ]+", compact_cjk))
+        ]
         return "\n".join(lines)
-    s = re.sub(r"[\xa0\s]+", " ", s).strip().lower()
-    s = re.sub(r"\s*([()\[\],.%↑↓△])\s*", r"\1", s)
-    if compact_cjk:
-        s = _CJK_SPACE_RE.sub("", s)
-    return s
+    return _norm_segment(s, r"[\xa0\s]+", compact_cjk)
 
 
 def _num_candidates(abs_val):
@@ -180,15 +180,15 @@ def _num_candidates(abs_val):
     return cands
 
 
+def _num_pattern(cand):
+    return r"(?<![0-9])(?<![0-9][.,])" + re.escape(cand) + r"(?![0-9])(?![.,][0-9])"
+
+
 def _number_in_text(text, abs_val):
     """无符号原值是否在文本中以数字词边界精确出现（防止 '5' 命中 '2025'，允许句末标点）。"""
     if not text:
         return False
-    for cand in _num_candidates(abs_val):
-        pat = r"(?<![0-9])(?<![0-9][.,])" + re.escape(cand) + r"(?![0-9])(?![.,][0-9])"
-        if re.search(pat, text):
-            return True
-    return False
+    return any(re.search(_num_pattern(cand), text) for cand in _num_candidates(abs_val))
 
 
 def _ellipsis_match(nm_nl, parts, max_gap=_ELLIPSIS_MAX_GAP, max_newlines=1):
@@ -220,8 +220,8 @@ def _quote_in_text(md_text, quote):
             return False
         if nq in nm:
             return True
-        if re.search(r"\.{2,}|…", nq):
-            parts = [p.strip() for p in re.split(r"\.{2,}|…", nq) if len(p.strip()) >= 2]
+        if _ELLIPSIS_RE.search(nq):
+            parts = [p.strip() for p in _ELLIPSIS_RE.split(nq) if len(p.strip()) >= 2]
             if len(parts) >= 2:
                 nm_nl = _norm_stream(md_text, compact_cjk=compact, keep_nl=True)
                 if _ellipsis_match(nm_nl, parts):
@@ -236,8 +236,7 @@ def _quote_sign_cue(quote, abs_val):
     cues = set()
     matched = False
     for cand in _num_candidates(abs_val):
-        pat = r"(?<![0-9])(?<![0-9][.,])" + re.escape(cand) + r"(?![0-9])(?![.,][0-9])"
-        for m in re.finditer(pat, quote):
+        for m in re.finditer(_num_pattern(cand), quote):
             matched = True
             prefix = quote[max(0, m.start() - 6):m.start()]
             suffix = quote[m.end():m.end() + 56]
@@ -343,7 +342,8 @@ def parse_and_validate(spec, raw_out, md_text):
     container = raw_out.get("fields")
     if not isinstance(container, dict):
         return extracted, quotes, {"_root": "缺少 fields 对象"}
-    for fname, fspec in spec.field_map().items():
+    for fspec in spec.fields:
+        fname = fspec.name
         if fname not in container:
             continue
         val, q, err = _parse_single_entry(fspec, container.get(fname), md_text)
