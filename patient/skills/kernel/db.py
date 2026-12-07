@@ -86,11 +86,6 @@ CREATE TABLE IF NOT EXISTS korea_flash(
   title TEXT, url TEXT, content TEXT,
   PRIMARY KEY(period, seg, basis));
 
-CREATE TABLE IF NOT EXISTS korea_motie(
-  month TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
-  value_usd REAL, yoy REAL,
-  PRIMARY KEY(month, kind, name));
-
 CREATE TABLE IF NOT EXISTS korea_verify(
   period TEXT NOT NULL, seg TEXT NOT NULL, basis TEXT NOT NULL,
   verdict TEXT, evidence TEXT, dom TEXT, checked_at TEXT,
@@ -240,7 +235,6 @@ def table_freshness(conn):
                             ("esr_weekly", "week_end"),
                             ("bond_daily", "date"),
                             ("korea_flash", "period"),
-                            ("korea_motie", "month"),
                             ("korea_kcs_monthly", "month"),
                             ("korea_kcs_item", "month"),
                             ("korea_kcs_partner", "month"),

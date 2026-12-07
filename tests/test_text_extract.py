@@ -1,11 +1,10 @@
 """tp-extract 独立通用语义提取技能回归测试（纯标准库，全离线）。
 
 覆盖：
-  1. reduce.py：HTML → GFM Markdown 表格保留（含 colspan/rowspan）、脚本/页脚/章节缩减（KCS/MOTIE/VNFAST）；
+  1. reduce.py：HTML → GFM Markdown 表格保留（含 colspan/rowspan）、脚本/页脚/章节缩减（KCS/VNFAST）；
   2. engine.py：零锚定盲提 Prompt、XML 闭合标签防注入转义、词边界数字锚定（含韩语负数与散空格）、100 倍单位守卫；
   3. runner.py + specs.py：
-     - 纯 LLM 从 text_archive 新建业务表行（korea_flash / korea_motie / vn_fast_monthly + partner_monthly 同步）；
-     - MOTIE 同时兼容 2025 散文版（3~11 品目）与 2026 20 品目表；
+     - 纯 LLM 从 text_archive 新建业务表行（korea_flash / vn_fast_monthly + partner_monthly 同步）；
      - 全链路审计留痕（text_archive.raw_content/content + llm_extract_log 完整输入/输出/模型）与 --export-audit 导出；
      - content_hash 幂等跳重与原文变更自动重提；无 Key 优雅降级；
      - 动态注册第 4 个全新公告源 SourceSpec（验证零框架改码扩展性）；
@@ -74,7 +73,7 @@ def test_reduce_html_table_and_strip_scripts():
     assert "| 무역수지 | 9468 | 65289 | 48609 | 343598 |" in md
 
 
-def test_reduce_slices_vnfast_and_motie_sections():
+def test_reduce_slices_vnfast_section():
     runner = _load_extract_runner()
     red = runner._reduce
     vn_html = (
@@ -89,17 +88,6 @@ def test_reduce_slices_vnfast_and_motie_sections():
     vn_md = red.reduce_announcement(vn_html, red.PRESETS["vnfast"])
     assert "Lúa gạo" not in vn_md and "CPI tăng" not in vn_md
     assert "65,32 tỷ USD" in vn_md and len(vn_md) < 800
-
-    motie_raw = (
-        "서두 긴 문단 " * 80
-        + "【 품목 】 10월에는 20대 주력 수출품목 중 18개 품목 수출이 증가했다. "
-        + "【 10월 20대 주요품목별 수출액 (억 달러) 및 증감률 (%) 】 "
-        + "반도체 564 (+259) 디스플레이 19 (+29) 자동차 65 (+18) 바이오헬스 15 (+30) "
-        + "(IT) 반도체 세부 설명 " + ("긴 해설 " * 200)
-    )
-    mt_md = red.reduce_announcement(motie_raw, red.PRESETS["motie"])
-    assert "반도체 564 (+259)" in mt_md and "반도체 세부 설명" not in mt_md
-    assert len(mt_md) < 400
 
 
 def test_engine_anchor_kerning_and_xml_escape():
@@ -190,20 +178,10 @@ def test_runner_inserts_new_kcs_row_logs_full_audit_and_exports():
     conn.close()
 
 
-def test_runner_handles_motie_2025_prose_and_vnfast_partner_sync():
+def test_runner_handles_vnfast_partner_sync_and_preserves_final():
     runner = _load_extract_runner()
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
-
-    # MOTIE 2025 散文形态（仅 4 品目 + 缩写）
-    motie_txt = (
-        "【 품목 】 7월에는 15대 주력 수출품목 중 3개 품목 수출이 증가하였다. "
-        "* 수출·증감률 (억 달러, %): 반도체 147.1 (+31.6), 자동차 58.3 (+8.8), "
-        "선박 22.4 (+107.6), 석유제품 42.1 (△6.3) 【 지역 】"
-    )
-    conn.execute(
-        "INSERT INTO text_archive(source, item_key, content, title, raw_content)"
-        " VALUES('motie', '2025-07', ?, '25.7월 수출입동향', ?)", (motie_txt, motie_txt))
 
     # VNFAST 快报补位（新行写入 vn_fast_monthly 并同步 partner_monthly basis='fast'）
     vn_txt = (
@@ -225,25 +203,6 @@ def test_runner_handles_motie_2025_prose_and_vnfast_partner_sync():
     conn.commit()
 
     def fake_llm(system, user):
-        if "# 提取任务：motie" in user:
-            return {"items": {
-                "반도체": {
-                    "value_usd": {"value": 147.1, "unit": "eok_usd", "sign": "pos", "quote": "반도체 147.1 (+31.6)"},
-                    "yoy": {"value": 31.6, "unit": "pct", "sign": "pos", "quote": "반도체 147.1 (+31.6)"},
-                },
-                "자동차": {
-                    "value_usd": {"value": 58.3, "unit": "eok_usd", "sign": "pos", "quote": "자동차 58.3 (+8.8)"},
-                    "yoy": {"value": 8.8, "unit": "pct", "sign": "pos", "quote": "자동차 58.3 (+8.8)"},
-                },
-                "선박": {
-                    "value_usd": {"value": 22.4, "unit": "eok_usd", "sign": "pos", "quote": "선박 22.4 (+107.6)"},
-                    "yoy": {"value": 107.6, "unit": "pct", "sign": "pos", "quote": "선박 22.4 (+107.6)"},
-                },
-                "석유제품": {
-                    "value_usd": {"value": 42.1, "unit": "eok_usd", "sign": "pos", "quote": "석유제품 42.1 (△6.3)"},
-                    "yoy": {"value": 6.3, "unit": "pct", "sign": "neg", "quote": "석유제품 42.1 (△6.3)"},
-                },
-            }}
         if "2026-05" in user:
             return {"fields": {
                 "exp_b": {"value": 46.93, "unit": "billion_usd", "sign": "pos", "quote": "tháng 5 đạt 46,93 tỷ USD"},
@@ -255,10 +214,7 @@ def test_runner_handles_motie_2025_prose_and_vnfast_partner_sync():
             "imp_b": {"value": 48.8, "unit": "billion_usd", "sign": "pos", "quote": "nhập khẩu hàng hóa đạt 48,8 tỷ USD"},
         }}
 
-    runner.run(conn, sources=["motie", "vnfast"], llm=fake_llm, sleep_s=0)
-    motie_rows = dict(conn.execute(
-        "SELECT name, yoy FROM korea_motie WHERE month='2025-07' AND kind='item'").fetchall())
-    assert motie_rows["반도체"] == 31.6 and motie_rows["석유제품"] == -6.3
+    runner.run(conn, sources=["vnfast"], llm=fake_llm, sleep_s=0)
     # 2026-05 同步写入 partner_monthly(basis='fast')
     pm5 = conn.execute(
         "SELECT exp_total, imp_total, extra FROM partner_monthly WHERE country='VN' AND date='2026-05'"
@@ -425,13 +381,13 @@ def test_engine_sign_guard_decimal_zeros_ellipsis_meta_escape_and_semis_invarian
     md_curly = "무역흑자 43억 달러를 기록하여 ‘12.2월 이후 83개월 연속 흑자 달성"
     assert eng.anchor_ok(md_curly, 43, "무역흑자 43억 달러를 기록하여 '12.2월 이후 83개월 연속 흑자 달성")[0]
 
-    # 3. 裸数字引文与跨多行省略号被拒，同行及相邻双行表（MOTIE）省略号放行
+    # 3. 裸数字引文与跨多行省略号被拒，同行及相邻双行表省略号放行
     md_tbl = "| 수출 | 60000 | 121639 |\n| 수입 | 50000 | 73029 |\n| 무역수지 | 10000 | 48609 |"
     assert not eng.anchor_ok(md_tbl, 10000, "10000")[0]
     assert not eng.anchor_ok(md_tbl, 10000, "수출 ... 10000")[0]
     assert eng.anchor_ok(md_tbl, 121639, "수출 ... 121639")[0]
-    md_motie2 = "| 반도체 | | 자동차 | |\n| 630 | (+265) | 62 | (△3) |"
-    assert eng.anchor_ok(md_motie2, 62, "자동차 ... 62 (△3)")[0]
+    md_twoline = "| 반도체 | | 자동차 | |\n| 630 | (+265) | 62 | (△3) |"
+    assert eng.anchor_ok(md_twoline, 62, "자동차 ... 62 (△3)")[0]
 
     # 4. 正负号冲突与引文符号方向拦截
     md_sgn = "수출 457억 달러(전년동기대비 △5.2% 감소). 무역수지 20억 달러 흑자. 생활용품 8 (-13.0) 반도체 10 (+5.0)"

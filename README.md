@@ -4,8 +4,8 @@
 
 ## 核心功能
 
-- **贸易数据采集与控制台（`patient/`）**：零第三方依赖（纯 Python 标准库），定时采集 15 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，以及韩/台/越东亚外贸快源），写入 SQLite 并生成 9 节静态 HTML 观测台（`patient/reality_console/index.html`）与 `summary.json`。
-- **通用公告语义提取（`tp-extract`）**：对 3 条非结构化公告源（韩关税厅、韩 MOTIE、越 NSO 快报）执行 HTML→Markdown 表格缩减、零锚定 LLM 盲提与三道硬守门落库，并留痕 `llm_extract_log`。
+- **贸易数据采集与控制台（`patient/`）**：零第三方依赖（纯 Python 标准库），定时采集 14 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，以及韩/台/越东亚外贸快源），写入 SQLite 并生成 9 节静态 HTML 观测台（`patient/reality_console/index.html`）与 `summary.json`。
+- **通用公告语义提取（`tp-extract`）**：对 2 条非结构化公告源（韩关税厅旬/月报、越 NSO 快报）执行 HTML→Markdown 表格缩减、零锚定 LLM 盲提与三道硬守门落库，并留痕 `llm_extract_log`。
 - **跨模块确定性守门（`tp-verify`）**：无网络、无密钥执行表内不变式与跨表对账，刷新控制台徽章并收口生成最终控制台与快照。
 - **AI 断源诊断（`src/`）**：结合采集日志与表新鲜度哨兵感知故障，由 LangGraph 多 Agent 并行执行隔离快照复现、阶梯分级与只读取证，产出 `daily-YYYYMMDD.md` / `ATTENTION-YYYYMMDD.md`（纯诊断，不自动改码）。
 
@@ -18,7 +18,7 @@
 │   ├── tools/                  # 只读诊断工具（日志扫描、快照复现、只读 SQL、白名单 GET、哨兵、诊断史）
 │   ├── llm/                    # OpenAI 兼容流式调用与脱敏留档
 │   ├── evals/                  # 离线判例夹具与回放评测
-│   ├── registry.py             # 15 个现役采集器元数据单一事实源
+│   ├── registry.py             # 14 个现役采集器元数据单一事实源
 │   ├── daily_ops.py & cli.py   # 日常诊断编排与命令行入口（check / agent-day / replay / incident）
 ├── patient/                    # 贸易流观测与采集系统（纯标准库）
 │   ├── skills/                 # 8 个数据源域技能 + 5 个支撑技能（总览见 patient/skills/README.md）

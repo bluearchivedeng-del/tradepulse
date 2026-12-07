@@ -1,7 +1,7 @@
-"""§八.1 韩国外贸晴雨表：旬报总量、KCS 性质分类环比矩阵、HS 分解与 MOTIE 先行归因。"""
+"""§八.1 韩国外贸晴雨表：旬报总量、KCS 性质分类环比矩阵与 HS 分解。"""
 from collections import defaultdict as _dd
 
-from tp import charts, indicators, krzh
+from tp import charts, krzh
 
 from .common import _badge, _f, _flow_gate, _mend, _pmm, _render_mom_matrix
 
@@ -9,7 +9,7 @@ _SEG_LBL = {"P1": "上旬 1-10", "P2": "累计 1-20", "M": "全月"}
 
 
 def render_korea(conn, charts_dir):
-    """八.1 韩国板块（① 旬报总量 → ② KCS 矩阵/HS 分解/自同比/崩塌榜 → ③ MOTIE 归因）。"""
+    """八.1 韩国板块（① 旬报总量 → ② KCS 矩阵/HS 分解/自同比/崩塌榜）。"""
     H = []
     A = H.append
 
@@ -318,36 +318,5 @@ def render_korea(conn, charts_dir):
             _top_tbl(_meta_m["momw"], _siM, _cnM, _pm1, imp=True)
         else:
             A("<p class='note'>⏳ 进口侧品目级待采集。</p>")
-
-        # ③ MOTIE 20 品目月内先行归因(KCS 月度未到窗口期显示)
-        _mt_last = conn.execute(
-            "SELECT MAX(month) FROM korea_motie WHERE kind='item'"
-        ).fetchone()[0]
-        if _mt_last and _mt_last > _last:
-            _mi = [(n, v, y) for n, v, y in conn.execute(
-                "SELECT name, value_usd, yoy FROM korea_motie "
-                "WHERE month=? AND kind='item' AND value_usd IS NOT NULL",
-                (_mt_last,))]
-            _md = sorted(
-                ((v - v / (1 + y / 100.0), n, v, y)
-                 for n, v, y in _mi if y is not None and y > -100),
-                reverse=True)
-            _mdt = sum(d for d, *_ in _md)
-            _cov = (_mi and _tot.get(_last)
-                    and sum(v for _, v, _ in _mi) * 1e6 / _tot[_last]) or None
-            _md_show = _md[:5] + (_md[-2:] if len(_md) > 7 else [])
-            if _mdt:
-                A(f"<h4>进出口变化 ③:月内先行归因(MOTIE 20 品目行,{_mt_last})</h4>"
-                  "<table><tr><th>品目</th><th>出口(亿$/YoY)</th>"
-                  "<th>Δ亿$</th><th>贡献率</th></tr>"
-                  + "".join(
-                      f"<tr><td>{krzh.item_cn(n)}</td>"
-                      f"<td>{v / 100.0:.1f}<br><span class='note'>{indicators.fmt_yoy(y)}</span></td>"
-                      f"<td>{d / 100.0:+.1f}</td><td>{d / _mdt:+.0%}</td></tr>"
-                      for d, n, v, y in _md_show)
-                  + "</table>"
-                  "<p class='note'>注:MTI 产业分类≠海关分类,只作方向先行"
-                  + (f",覆盖总量约 {_cov:.0%}" if _cov else "")
-                  + ";KCS 月度约 12 日到后本块让位。</p>")
 
     return H

@@ -21,7 +21,7 @@ _LOCAL = Path(__file__).resolve().parents[1] / "patient"
 _PATIENT = _LOCAL if _LOCAL.exists() else config.TP_ROOT
 _has_mount = (_PATIENT / "skills" / "tp-console" / "sections" / "eastasia" / "__init__.py").exists()
 
-EASTASIA = ("koreacustoms", "koreamotie", "koreakcs",
+EASTASIA = ("koreacustoms", "koreakcs",
             "taiwan", "taiwanitem", "vietnam", "vnfast")
 
 XSS = "<script>alert(1)</script><img src=x onerror=fetch('/.env')>"
@@ -76,9 +76,6 @@ def _seed_eastasia(conn):
             _ins(cur, "korea_verify", period=d, seg=seg, basis=basis, verdict=XSS,
                  evidence=f"media {XSS}", dom=f"dom{ATTR}", checked_at="2099-12-31",
                  ai=json.dumps({"verdict": "ai_agree", "note": XSS}))
-    for m in ms + ["2100-01"]:          # 2100-01 晚于 KCS 最新月 → 触发 ③ MOTIE 块
-        _ins(cur, "korea_motie", month=m, kind="item", name=f"반도체{XSS}",
-             value_usd=5000.0 + len(m), yoy=3.0)
     for m in ms:                           # HS6 表双流同行,主键无 flow
         for hs in ("8542", "8541", f"9999{XSS}"):
             _ins(cur, "korea_kcs_monthly", month=m, hs=hs, exp_usd=2e9, imp_usd=1.5e9)
@@ -239,7 +236,6 @@ def test_freshness_thresholds_fit_eastasia_cadence():
     today = _dt.date(2026, 12, 1)
     healthy = {
         "korea_flash": "2026-11-30",
-        "korea_motie": "2026-11",                       # 12-01 当天已发 11 月
         "korea_kcs_monthly": "2026-09", "korea_kcs_item": "2026-09",
         "korea_kcs_partner": "2026-09",                 # T+6 周:10 月表约 12-12 到
         "partner_monthly": "2026-11", "tw_item": "2026-11", "tw_item_partner": "2026-11",
@@ -249,8 +245,8 @@ def test_freshness_thresholds_fit_eastasia_cadence():
     assert ea <= {c.module for c in registry.COLLECTORS}
     found = {f["module"] for f in freshness.evaluate(healthy, today)} & ea
     assert found == set(), found
-    stale = freshness.evaluate({**healthy, "korea_motie": "2025-12"}, today)
-    assert [f["table"] for f in stale if f["module"] == "koreamotie"] == ["korea_motie"]
+    stale = freshness.evaluate({**healthy, "vn_fast_monthly": "2025-12"}, today)
+    assert [f["table"] for f in stale if f["module"] == "vnfast"] == ["vn_fast_monthly"]
 
 
 def test_subprocess_env_strips_eastasia_keys_and_redacts(monkeypatch):

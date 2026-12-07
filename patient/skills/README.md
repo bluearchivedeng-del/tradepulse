@@ -1,6 +1,6 @@
 # tradepulse 技能包说明
 
-`patient/skills/` 按业务域划分为 **13 个自包含技能目录**（8 个数据源域技能 + 5 个公共支撑技能），每个目录包含面向 Agent/模型的标准 `SKILL.md` 及对应源码。`tp/` 作为按需懒加载装载器，保持全部 15 个运行时采集装载名（`tp.<装载名>`）不变。
+`patient/skills/` 按业务域划分为 **13 个自包含技能目录**（8 个数据源域技能 + 5 个公共支撑技能），每个目录包含面向 Agent/模型的标准 `SKILL.md` 及对应源码。`tp/` 作为按需懒加载装载器，暴露全部 14 个运行时采集装载名（`tp.<装载名>`）。
 
 ## 技能目录
 
@@ -11,7 +11,7 @@
 | `src-freight` | `collector.py` (`freight`) | 新浪财经宏观库航贸运价指数（BCI/BSI/BDI/BCTI/BDTI） |
 | `src-ukrbonds` | `collector.py` (`ukrbonds`) | Markets Insider 乌克兰主权债日频收盘价 |
 | `src-newswatch` | `collector.py` (`newswatch`) | Google News RSS 出口政策事件哨兵与标题翻译 |
-| `src-korea` | `customs.py` (`koreacustoms`) / `motie.py` (`koreamotie`) / `kcs.py` (`koreakcs`) | 韩国外贸三腿：关税厅旬报原文抓取、MOTIE 月报原文抓取、KCS 门户 HS6/品目/国别月报 |
+| `src-korea` | `customs.py` (`koreacustoms`) / `kcs.py` (`koreakcs`) | 韩国外贸双腿：关税厅旬报原文抓取、KCS 门户 HS6/品目/国别月报 |
 | `src-taiwan` | `monthly.py` (`taiwan`) / `items.py` (`taiwanitem`) | 台湾财政部(MOF) Table 2 月度总量与 Table 6–9 品目/伙伴表（共享枢纽页与 ODS 通道） |
 | `src-vietnam` | `monthly.py` (`vietnam`) / `fast.py` (`vnfast`) | 越南统计总局(NSO) E01/E02/E04–E07 终值表与越语站 M+6 快报原文抓取 |
 | `kernel` | `db` / `biffread` / `net` / `parse` / `llmc` | SQLite 数据层、纯标准库 HTTP/ODS/BIFF8 解析与 SSE 流式 JSON 模型客户端 |

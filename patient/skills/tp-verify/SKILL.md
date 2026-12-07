@@ -5,4 +5,4 @@ description: 跨模块确定性数据守门技能（无网络、无密钥）：�
 
 # tp-verify
 
-- **`verifier.py`**：离线执行 `korea_flash`（收支/单调/暂确漂移）、`taiwan`（总量↔`tw_item`）、`vietnam`（表内与 E01/E02 双边）、`motie`（覆盖率）、`korea_cross`（KCS L3 / 半导体 44300）与 `freight`（BDI 跳变）六项确定性守门，写入 `cross_verify`、`korea_verify` / `tw_verify` 徽章镜像与 `verify_report.json`（保留 `tp-extract` 写入的 `corrected` / `needs_review` 徽章）。
+- **`verifier.py`**：离线执行 `korea_flash`（收支/单调/暂确漂移）、`taiwan`（总量↔`tw_item`）、`vietnam`（表内与 E01/E02 双边）、`korea_cross`（KCS L3 / 半导体 44300）与 `freight`（BDI 跳变）五项确定性守门，写入 `cross_verify`、`korea_verify` / `tw_verify` 徽章镜像与 `verify_report.json`（保留 `tp-extract` 写入的 `corrected` / `needs_review` 徽章）。

@@ -352,26 +352,6 @@ PRESETS = {
         min_keep_chars=120,
         max_chars=6000,
     ),
-    "motie": ReduceSpec(
-        start_patterns=(
-            r"【\s*품목\s*】",
-            r"20\s*대\s*주요\s*품목별\s*수출",
-            r"증감률\s*\(\s*%\s*\)",
-        ),
-        stop_patterns=(
-            r"\(\s*IT\s*\)",
-            r"【\s*지역\s*】",
-            r"【\s*수입\s*】",
-            r"첨부파일",
-            r"담당\s*부서",
-            r"보도자료\s*문의",
-            r"만족도\s*조사",
-            r"이전글\s|다음글\s",
-        ),
-        lookback_chars=40,
-        min_keep_chars=120,
-        max_chars=2600,
-    ),
     "vnfast": ReduceSpec(
         start_patterns=(
             r"xuất[,\s]+nhập\s*khẩu\s*hàng\s*hóa",

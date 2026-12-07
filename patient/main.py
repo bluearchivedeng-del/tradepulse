@@ -32,7 +32,6 @@ _GROUPS = (
     ("freight", (("freight", "freight", "run", False),)),
     ("newswatch", (("newswatch", "newswatch", "run", False),)),
     ("koreacustoms", (("koreacustoms", "koreacustoms", "run", True),)),
-    ("koreamotie", (("koreamotie", "koreamotie", "run", True),)),
     ("koreakcs", (("koreakcs", "koreakcs", "run", True),)),
     ("taiwan", (
         ("taiwan", "taiwan", "run", True),

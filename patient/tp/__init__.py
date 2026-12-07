@@ -33,7 +33,6 @@ _COLLECTORS = {
     "newswatch":    "src-newswatch/collector.py",
     # 东亚外贸快源（按国别收拢为 3 个技能目录）
     "koreacustoms": "src-korea/customs.py",
-    "koreamotie":   "src-korea/motie.py",
     "koreakcs":     "src-korea/kcs.py",
     "taiwan":       "src-taiwan/monthly.py",
     "taiwanitem":   "src-taiwan/items.py",

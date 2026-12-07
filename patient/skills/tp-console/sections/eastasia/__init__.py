@@ -54,7 +54,7 @@ def render_section(conn, cfg, charts_dir=None):
     A = H.append
 
     A("<h2 id='eastasia'>八、东亚外贸晴雨表（韩国·台湾·越南）</h2>")
-    A("<p class='note'>以伙伴侧官方快源观察中国外贸（韩国关税厅旬报/MOTIE/KCS、台湾 MOF、越南 NSO）。"
+    A("<p class='note'>以伙伴侧官方快源观察中国外贸（韩国关税厅旬报/KCS、台湾 MOF、越南 NSO）。"
       "指标渲染时现算不落库，只陈述事实与分位。</p>")
     A("<nav class='ea-nav'>"
       "<b>东亚快源：</b>"

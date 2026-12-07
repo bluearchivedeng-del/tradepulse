@@ -4,8 +4,8 @@ AI 编程助手与自动化 Agent 的仓库边界、安全红线与验证入口�
 
 ## 模块边界
 
-- **`src/`（只读断源诊断 Agent）**：纯诊断，不起草修复方案、不改码/不改配置。含 `diagnosis/`（LangGraph 五节点图与并行 Supervisor）、`tools/`（白名单只读工具）、`llm/`（调用与脱敏留档）、`registry.py`（15 个采集器单一事实源）、`evals/`、`daily_ops.py`、`cli.py`。
-- **`patient/`（贸易观测与采集系统）**：`skills/` 含 8 个数据源域目录（15 个采集器）+ `kernel/`、`tp-extract/`、`tp-verify/`、`tp-collect/`、`tp-console/`（目录索引见 `patient/skills/README.md`）；`tp/__init__.py` 懒加载桥接；`config.json` 配置；`tools/daily.sh` 采集编排。
+- **`src/`（只读断源诊断 Agent）**：纯诊断，不起草修复方案、不改码/不改配置。含 `diagnosis/`（LangGraph 五节点图与并行 Supervisor）、`tools/`（白名单只读工具）、`llm/`（调用与脱敏留档）、`registry.py`（14 个采集器单一事实源）、`evals/`、`daily_ops.py`、`cli.py`。
+- **`patient/`（贸易观测与采集系统）**：`skills/` 含 8 个数据源域目录（14 个采集器）+ `kernel/`、`tp-extract/`、`tp-verify/`、`tp-collect/`、`tp-console/`（目录索引见 `patient/skills/README.md`）；`tp/__init__.py` 懒加载桥接；`config.json` 配置；`tools/daily.sh` 采集编排。
 - **`tests/`**：单元测试、判例回放与安全加固回归。
 
 ## 工程约束与安全红线

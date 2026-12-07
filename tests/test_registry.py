@@ -39,6 +39,7 @@ def test_retired_snapshot_mount_free():
     assert read_runbook.retired_modules() == sorted(registry.RETIRED)
     assert "comexstat" in registry.RETIRED
     assert "koreahs" in registry.RETIRED
+    assert "koreamotie" in registry.RETIRED
     assert "koreaten" in registry.RETIRED
     assert "context" not in registry.RETIRED
 

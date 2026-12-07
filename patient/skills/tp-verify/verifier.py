@@ -7,7 +7,6 @@
       * korea_flash：balance≈exp−imp（±150M）、同月 P1≤P2≤M、M 段 prelim↔final 漂移 >10%；
       * taiwan：partner_monthly ↔ tw_item Total（±1%，镜像 tw_verify）；
       * vietnam：vn_fast_monthly 表内 exp!=imp 与单月量级带 + vn_fast ↔ E01/E02 双边终值（±3%）；
-      * motie：品目数量与合计占 KCS 月出口覆盖率带；
       * korea_cross：flash(M,final) ↔ Σkcs_item lvl3 比率中位带（±2pp）、semis ↔ 44300（±5%）；
       * freight：BDI 日环比 |>15%| 跳变标记。
   - 产出：cross_verify（+ korea_verify / tw_verify 控制台徽章镜像）与 reality_console/verify_report.json。
@@ -169,30 +168,6 @@ def _det_vietnam(conn):
     return out
 
 
-def _det_motie(conn):
-    """MOTIE 品目表占 KCS 月出口覆盖率上限守门。"""
-    out = {}
-    for month, cnt, tot_v in conn.execute(
-            "SELECT month, COUNT(*), COALESCE(SUM(value_usd), 0) FROM korea_motie"
-            " WHERE kind='item' GROUP BY month ORDER BY month"):
-        issues = []
-        krow = conn.execute(
-            "SELECT exp_usd FROM korea_flash WHERE substr(period,1,7)=? AND seg='M'"
-            " ORDER BY CASE basis WHEN 'final' THEN 2 ELSE 1 END DESC LIMIT 1",
-            (month,)).fetchone()
-        if krow and krow[0] and tot_v:
-            ratio = tot_v / krow[0]
-            if ratio > 1.25 or (cnt >= 15 and ratio < 0.50):
-                issues.append(f"{cnt} 品目合计 {tot_v:.0f}M 占总出口比率 {ratio:.2f} 异常")
-        if issues:
-            out[month] = {
-                "module": "motie", "item_key": month, "metric": "motie_gate",
-                "db_value": f"{cnt}项/{tot_v:.0f}M", "verdict": "needs_review",
-                "evidence": "; ".join(issues), "mirror": None,
-            }
-    return out
-
-
 def _det_korea_cross(conn):
     """flash(M,final)↔Σkcs_item lvl3 比率带 + semis↔44300。"""
     out = {}
@@ -255,7 +230,6 @@ DET_CHECKS = {
     "korea_flash": _det_korea_flash,
     "taiwan": _det_taiwan,
     "vietnam": _det_vietnam,
-    "motie": _det_motie,
     "korea_cross": _det_korea_cross,
     "freight": _det_freight,
 }
@@ -334,7 +308,7 @@ def main():
     ap = argparse.ArgumentParser(description="tp-verify：跨模块确定性数据守门器")
     ap.add_argument("--modules", default="",
                     help="限定守门模块(逗号分隔: korea_flash,taiwan,vietnam,"
-                         "motie,korea_cross,freight)")
+                         "korea_cross,freight)")
     args = ap.parse_args()
 
     mods = [m.strip() for m in args.modules.split(",") if m.strip()] or None

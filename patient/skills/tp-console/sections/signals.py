@@ -129,7 +129,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     bd_max = _mx("SELECT MAX(date) FROM bond_daily WHERE series_id LIKE '%D'")
     fr_max = _mx("SELECT MAX(date) FROM freight_daily")
     kf_max = _mx("SELECT MAX(period) FROM korea_flash")
-    mt_max = _mx("SELECT MAX(month) FROM korea_motie")
     kc_max = _mx("SELECT MAX(month) FROM korea_kcs_monthly")
     tw_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='TW'")
     twi_max = _mx("SELECT MAX(month) FROM tw_item")
@@ -154,7 +153,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
          fr_max, _lag(fr_max, 1, 4, "周末/假日窗"), "§一"),
         ("韩国关税厅 · 旬报快报", "旬度:1-10/1-20/全月,段后 1-2 天(直连)", kf_max, _lag(kf_max, 12, 22), "§八"),
-        ("韩国 MOTIE · 月报结构", "月度:次月 1-2 日发布上月(直连)", mt_max, _monthly(mt_max, 1), "§八"),
         ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§八"),
         ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§八"),
         ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§八"),

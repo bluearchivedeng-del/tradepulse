@@ -11,14 +11,6 @@ import json
 from engine import FieldSpec, SourceSpec
 import reduce as _reduce
 
-# 韩国 MOTIE 20 品目标准白名单
-MOTIE_ITEMS = (
-    "반도체", "디스플레이", "무선통신기기", "컴퓨터", "자동차",
-    "자동차부품", "선박", "석유제품", "석유화학", "이차전지",
-    "일반기계", "전기기기", "철강", "비철금속", "농수산식품",
-    "화장품", "생활용품", "섬유", "가전", "바이오헬스",
-)
-
 
 # ==================== 1. 韩国关税厅旬/月报 (korea_flash) ====================
 
@@ -134,90 +126,7 @@ def _kf_mirror_key(item_key):
     return ("korea_verify", ("period", "seg", "basis"), tuple(parts))
 
 
-# ==================== 2. 韩国 MOTIE 月度品目出口结构 (motie) ====================
-
-def _motie_list_keys(conn, *, include_legacy=False):
-    return [k for (k,) in conn.execute(
-        "SELECT item_key FROM text_archive WHERE source='motie' ORDER BY item_key DESC")]
-
-
-def _motie_load_item(conn, item_key):
-    arch = conn.execute(
-        "SELECT raw_content, content, title FROM text_archive WHERE source='motie' AND item_key=?",
-        (item_key,)).fetchone()
-    if not arch:
-        return None
-    raw_text = arch[0] or arch[1]
-    if not raw_text:
-        return None
-    rows = conn.execute(
-        "SELECT name, value_usd, yoy FROM korea_motie WHERE kind='item' AND month=?",
-        (item_key,)).fetchall()
-    db_vals = {f"item:{nm}:{col}": v
-               for nm, val, yoy in rows
-               for col, v in (("value_usd", val), ("yoy", yoy))}
-    return {
-        "meta": {"目标月份": item_key, "标题": arch[2] or ""},
-        "raw_text": raw_text,
-        "db_values": db_vals,
-    }
-
-
-def _motie_check_invariants(conn, item_key, merged):
-    errs = []
-    vals = [v for k, v in merged.items()
-            if k.startswith("item:") and k.endswith(":value_usd") and v is not None]
-    if len(vals) < 3:
-        errs.append(f"有效品目金额不足 3 项({len(vals)})")
-        return errs
-    total_m = sum(vals)
-    row = conn.execute(
-        "SELECT exp_usd FROM korea_flash WHERE substr(period,1,7)=? AND seg='M'"
-        " ORDER BY CASE basis WHEN 'final' THEN 2 ELSE 1 END DESC LIMIT 1",
-        (item_key,)).fetchone()
-    if row and row[0]:
-        ratio = total_m / row[0]
-        if ratio > 1.25:
-            errs.append(f"品目合计 {total_m:.0f}M 超出 KCS 月总出口 {row[0]:.0f}M 合理上限({ratio:.2f})")
-        elif len(vals) >= 15 and ratio < 0.50:
-            errs.append(f"全量品目合计 {total_m:.0f}M 占 KCS 月总出口 {row[0]:.0f}M 比率过低({ratio:.2f})")
-    return errs
-
-
-def _motie_write_values(conn, item_key, updates, md_text):
-    by_item = {}
-    for fk, v in updates.items():
-        if fk.startswith("item:") and fk.count(":") == 2 and v is not None:
-            _, nm, col = fk.split(":")
-            if nm in MOTIE_ITEMS and col in ("value_usd", "yoy"):
-                by_item.setdefault(nm, {})[col] = float(v)
-    applied = {}
-    for nm, cols in by_item.items():
-        row = conn.execute(
-            "SELECT value_usd, yoy FROM korea_motie WHERE month=? AND kind='item' AND name=?",
-            (item_key, nm)).fetchone()
-        if row is None:
-            new_v = cols.get("value_usd")
-            new_y = cols.get("yoy")
-            if new_v is None:
-                continue
-            conn.execute(
-                "INSERT INTO korea_motie(month, kind, name, value_usd, yoy)"
-                " VALUES(?, 'item', ?, ?, ?)", (item_key, nm, new_v, new_y))
-            for col, val in cols.items():
-                applied[f"item:{nm}:{col}"] = (None, val)
-        else:
-            old_map = {"value_usd": row[0], "yoy": row[1]}
-            sets = ", ".join(f"{c}=?" for c in cols)
-            conn.execute(
-                f"UPDATE korea_motie SET {sets} WHERE month=? AND kind='item' AND name=?",
-                (*cols.values(), item_key, nm))
-            for col, val in cols.items():
-                applied[f"item:{nm}:{col}"] = (old_map[col], val)
-    return applied
-
-
-# ==================== 3. 越南 NSO 月度快报 (vnfast) ====================
+# ==================== 2. 越南 NSO 月度快报 (vnfast) ====================
 
 _VN_COLS = ("exp_b", "imp_b", "cum_exp_us_b", "cum_imp_cn_b")
 
@@ -402,39 +311,6 @@ SPECS = {
         check_invariants=_kf_check_invariants,
         write_values=_kf_write_values,
         mirror_key=_kf_mirror_key,
-    ),
-
-    "motie": SourceSpec(
-        source="motie",
-        description="韩国产业通商资源部(MOTIE)月度品目出口结构",
-        shape="items",
-        reduce_spec=_reduce.PRESETS["motie"],
-        item_vocab=MOTIE_ITEMS,
-        min_items=3,
-        fields=(
-            FieldSpec("value_usd", "该品目当月出口额", units={"eok_usd": 100.0, "million_usd": 1.0},
-                      allow_negative=False, min_val=50.0, max_val=150000.0,
-                      agree_tol=50.0, required=True,
-                      unit_forbid_in_quote=_KR_FORBID, unit_require_in_doc=_KR_REQUIRE),
-            FieldSpec("yoy", "该品目当月出口同比增减率(%)", units={"pct": 1.0},
-                      allow_negative=True, min_val=-99.0, max_val=2000.0,
-                      agree_tol=0.2, required=False),
-        ),
-        prompt_rules=(
-            "提取 <meta> 目标月份正文/表内明确给出金额与同比的白名单品目（新版为 20 品目表，旧版散文通常含 6~11 个品目）。",
-            "表头或正文若为 억 달러 则 unit='eok_usd'，若为 백만 달러 则 unit='million_usd'；括号内 △ 或 - 开头填 sign='neg'。",
-            "原文缩写须映射为白名单标准全称：차부품→자동차부품、무선통신→무선통신기기、바이오→바이오헬스；键名必须严格属于白名单。",
-            "只取目标当月主品目数值，严禁提取「월별 수출 추이（1월→2월→…）」历史月或子品类（如 메모리 반도체、중고차、하이브리드、바이오 의약품）。",
-            "若品目名与数值分占上下相邻两行（如双行 Markdown 表），quote 请写「<原文品目名> ... <数值> (<同比>)」以同时包含品目名与数值。",
-        ),
-        anti_examples=(
-            "「생활용품 8 (-13.0) 섬유 9 (+5.0)」中 생활용품 的 yoy 是 -13.0，不得跳过负号把 섬유 的 +5.0 错配给 생활용품。",
-            "「반도체 수출 147.1억 달러 … 메모리 반도체 94.7억 달러」中 반도체 应取 147.1，不可误取子项 94.7。",
-        ),
-        list_keys=_motie_list_keys,
-        load_item=_motie_load_item,
-        check_invariants=_motie_check_invariants,
-        write_values=_motie_write_values,
     ),
 
     "vnfast": SourceSpec(

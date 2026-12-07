@@ -180,7 +180,6 @@
     "start_year": 2019, "recent_years": 2
   },
   "koreacustoms": {"start": "2019-01-01", "pages_per_increment": 3},
-  "koreamotie": {"start": "2019-01", "pages_per_increment": 3},
   "koreakcs": {"start": "2019-01"},
   "taiwan": {"start": "2019-01", "proxy": ""},
   "vietnam": {"start": 2019}

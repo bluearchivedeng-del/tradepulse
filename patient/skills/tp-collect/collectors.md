@@ -1,8 +1,8 @@
 # 采集器速查表
 
-全部 15 个现役采集器按业务域组织于 `skills/src-*/`（8 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 3 条公告文本腿（`koreacustoms`、`koreamotie`、`vnfast`）仅负责抓网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
+全部 14 个现役采集器按业务域组织于 `skills/src-*/`（8 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 2 条公告文本腿（`koreacustoms`、`vnfast`）仅负责抓网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
 
-## 现役采集器（15 个）
+## 现役采集器（14 个）
 
 | 源技能(装载名) | 源·端点(主机) | 落表 | 关键约束与注意事项 |
 |---|---|---|---|
@@ -15,7 +15,6 @@
 | src-freight(freight) | 新浪财经宏观库 (`quotes.sina.cn/mac/view/vMacExcle.php`, 免 Key) | `freight_daily` | 航贸运价五指数（BCI/BSI/BDI/BCTI/BDTI）日度全量幂等；端点拼写为 `vMacExcle.php`、GBK 编码；勿使用需 Referer 的 jsonp 接口，勿引入受限镜像源 |
 | src-newswatch(newswatch) | Google News RSS (`news.google.com`) + 标题翻译 | `news_event` | 受限网络环境需代理；域名白名单 + 品种词 + 时间窗三道去噪；滚动窗口 `days=5` |
 | src-korea(koreacustoms) | 韩国关税厅新闻列表 (`www.customs.go.kr`, `bbsId=1362`) | `text_archive`（→ `tp-extract` 写 `korea_flash`、`korea_verify`） | 旬度发布；详情页 `nttSnUrl` 令牌每篇不同只能取自当次列表页；0.5s+ 间隔防 reset；采集器仅留档去脚本原文，提数由 `tp-extract` 完成，跨表守门由 `tp-verify` 执行 |
-| src-korea(koreamotie) | 韩国产业通商资源部 (`www.motir.go.kr`) | `text_archive`（→ `tp-extract` 写 `korea_motie`） | 月度发布；仅过滤并留档《수출입동향》去脚本原文，由 `tp-extract` 提取 20 品目出口（`kind='item'`，兼容 2025 散文与 2026 表）；增量翻页由 `pages_per_increment`（默认 3 页）控制，`--backfill` 补抓缺档原文 |
 | src-korea(koreakcs) | 韩国关税统计门户 (`tradedata.go.kr`, 匿名直连) | `korea_kcs_monthly`, `korea_kcs_item`, `korea_kcs_partner` | 先 GET `/cts/index.do` 取会话 cookie 再 POST；显式直连不走代理；성질별 仅采 `lvl=3`、分国别采 17 核心码；增量 4 个月滑窗，2–3 月逢周一及 1/15 日回刷上年修订 |
 | src-taiwan(taiwan) | 台湾财政部 (`www.mof.gov.tw` 枢纽页 + `service.mof.gov.tw` 月表静态文件，Table 2 `.ods`) | `partner_monthly`（TW） | 受限网络环境需代理（`taiwan.proxy` 留空=跟随环境变量）；月度 7-8 日发布；一律解析 `.ods`；增量=最新月起 3 个月 + service 域直链兜底；`tw_verify` 徽章由 `tp-verify` 跨表对账写入 |
 | src-taiwan(taiwanitem) | 台湾财政部 (`www.mof.gov.tw` / `service.mof.gov.tw`，Table 6-9 `.ods`) | `tw_item`, `tw_item_partner` | 受限网络环境需代理；品目标签须 `.itertext()` 深取；伙伴表仅落控制台消费的 `CHN`/`USA`；`Total` 行=对数锚 |
@@ -26,4 +25,4 @@
 
 ## 停采档案
 
-comexstat · comtrade · cot · dbnomics · disruptions · eucereals · fao · fx · giews · grainprices · intlprices · koreahs · koreaten · market · sovrates · weather
+comexstat · comtrade · cot · dbnomics · disruptions · eucereals · fao · fx · giews · grainprices · intlprices · koreahs · koreamotie · koreaten · market · sovrates · weather

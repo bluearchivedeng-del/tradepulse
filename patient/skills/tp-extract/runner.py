@@ -295,7 +295,7 @@ def export_audit(conn, *, source=None, since=None, limit=20, fmt="md"):
 def main():
     ap = argparse.ArgumentParser(description="tp-extract：通用公告文本语义提取与审计导出")
     ap.add_argument("--sources", default="",
-                    help="限定提取源（逗号分隔: korea_flash,motie,vnfast）")
+                    help="限定提取源（逗号分隔: korea_flash,vnfast）")
     ap.add_argument("--keys", default="",
                     help="限定具体 item_key（逗号分隔，用于定向清洗/复跑）")
     ap.add_argument("--limit", type=int, default=12,

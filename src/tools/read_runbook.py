@@ -114,7 +114,7 @@ def docstring(module: str, max_chars: int = 2500) -> str:
 
 
 def collectors_row(module: str) -> str:
-    """速查表(15 行现役采集器)中该模块的一行,格式 `src-xxx(装载名) | ...`。"""
+    """速查表(14 行现役采集器)中该模块的一行,格式 `src-xxx(装载名) | ...`。"""
     try:
         text = config.collectors_md().read_text(encoding="utf-8")
     except OSError:   # 挂载缺失:优雅降级
