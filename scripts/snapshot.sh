@@ -5,6 +5,7 @@
 #   - 草稿 Release「snapshots-archive」（Draft，对外隐藏）：滚动保留 14 天历史 db-YYYYMMDD.gz（14 天控制台由 Actions Artifacts 留存）。
 # 用法：
 #   restore [--force] [--date YYYYMMDD]  拉取最新（或指定日期归档）db-YYYYMMDD.gz 解压为生产库，并按需恢复 scratch/incidents.db
+#   backfill-changelog                   仅当生产库 console_changelog 为空时，从草稿归档拉取近 14 天快照冷启动回填 §〇 时间轴
 #   list-archive                         列出公开最新期与草稿归档中的历史数据库快照
 #   publish [staged_console_dir]         发布当日资产至「snapshots」、归档库快照至草稿「snapshots-archive」并双侧滚动清理
 #   publish-db                           仅发布当日 db-YYYYMMDD.gz（用于首次初始化或数据对齐）
@@ -40,7 +41,7 @@ die() {
 }
 
 usage() {
-  echo "用法: scripts/snapshot.sh restore [--force] [--date YYYYMMDD] | list-archive | publish [目录] | publish-db | stage-console <目录>" >&2
+  echo "用法: scripts/snapshot.sh restore [--force] [--date YYYYMMDD] | backfill-changelog | list-archive | publish [目录] | publish-db | stage-console <目录>" >&2
   exit 2
 }
 
@@ -215,6 +216,63 @@ gz 留在 backup/ 作控制台〇节的对比基线"
   fi
 }
 
+# 冷启动回填 console_changelog（仅当生产库无记录时从草稿归档拉取近 14 天 db-*.gz，首跑一次后不再下载）
+backfill_changelog() {
+  [ -s "$DB_FILE" ] || { echo "[snapshot] 生产库不存在，跳过更新日志冷启动回填"; return 0; }
+  local existing
+  existing="$(python3 -c '
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+try:
+    row = con.execute("SELECT COUNT(*) FROM console_changelog").fetchone()
+    print(row[0] if row else 0)
+except sqlite3.OperationalError:
+    print(0)
+finally:
+    con.close()
+' "$DB_FILE")"
+  if [ "$existing" -gt 0 ]; then
+    echo "[snapshot] console_changelog 已有 ${existing} 天记录，跳过冷启动回填"
+    return 0
+  fi
+
+  load_archive_release_id
+  if [ -z "$ARCHIVE_REL_ID" ]; then
+    echo "[snapshot] 草稿归档「$ARCHIVE_TAG」尚未创建，跳过冷启动回填"
+    return 0
+  fi
+
+  local names
+  names="$(release_assets_by_id "$ARCHIVE_REL_ID" | cut -f2 | grep -E '^db-[0-9]{8}\.gz$' | sort | tail -n 15 || true)"
+  if [ -z "$names" ] || [ "$(printf '%s\n' "$names" | wc -l)" -lt 2 ]; then
+    echo "[snapshot] 草稿归档不足 2 份历史快照，跳过冷启动回填"
+    return 0
+  fi
+
+  local hist_dir name today_ymd prev_name=""
+  hist_dir="$(mktemp -d)"
+  TMP_PATHS+=("$hist_dir")
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if [ -f "$BACKUP_DIR/$name" ]; then
+      cp "$BACKUP_DIR/$name" "$hist_dir/$name"
+    else
+      gh release download "$ARCHIVE_TAG" --pattern "$name" --dir "$hist_dir" --clobber
+    fi
+  done <<< "$names"
+
+  python3 patient/skills/tp-console/changelog.py --db "$DB_FILE" --backfill-dir "$hist_dir" --only-if-empty
+
+  # 同日手动重跑时 backup/ 仅含今日快照；顺手补齐前一日快照作实时 diff 基线
+  today_ymd="$(date -u +%Y%m%d)"
+  prev_name="$(printf '%s\n' "$names" | grep -vx "db-${today_ymd}.gz" | tail -n 1 || true)"
+  if [ -n "$prev_name" ] && [ ! -f "$BACKUP_DIR/$prev_name" ] && [ -f "$hist_dir/$prev_name" ]; then
+    mkdir -p "$BACKUP_DIR"
+    cp "$hist_dir/$prev_name" "$BACKUP_DIR/$prev_name"
+    echo "[snapshot] 已补齐昨日对比基线 $BACKUP_DIR/$prev_name"
+  fi
+}
+
 list_archive() {
   echo "=== 公开最新快照（Release: $RELEASE_TAG）==="
   if ! gh release view "$RELEASE_TAG" --json assets \
@@ -346,8 +404,9 @@ publish() {
 }
 
 case "${1:-}" in
-  restore)          shift; restore "$@" ;;
-  list-archive)     list_archive ;;
+  restore)            shift; restore "$@" ;;
+  backfill-changelog) backfill_changelog ;;
+  list-archive)       list_archive ;;
   publish)          shift; publish "${1:-}" ;;
   publish-db)       publish_db ;;
   stage-console)    shift; stage_console "${1:-}" ;;

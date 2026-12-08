@@ -12,6 +12,7 @@ for _p in (str(_PATIENT_ROOT), str(_CONSOLE_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import changelog as _changelog  # noqa: E402
 import console_ui as ui  # noqa: E402
 from sections import eastasia as _eastasia  # noqa: E402
 from sections.grain import _render_china_grain, _render_psd  # noqa: E402
@@ -60,7 +61,8 @@ def build(conn, cfg):
         "<meta name='color-scheme' content='light'>"
         "<meta http-equiv='Content-Security-Policy' "
         "content=\"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';\">"
-        "<title>贸易现实控制台</title><style>" + ui.CONSOLE_CSS + _eastasia.EASTASIA_CSS + "</style></head><body>"
+        "<title>贸易现实控制台</title><style>"
+        + ui.CONSOLE_CSS + _changelog.CHANGELOG_CSS + _eastasia.EASTASIA_CSS + "</style></head><body>"
         "<h1>贸易现实控制台</h1>",
         f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>",
         "<nav class='topnav' aria-label='章节目录'>"
@@ -102,11 +104,17 @@ def build(conn, cfg):
     html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all))
 
     html.append("</body></html>")
+    today_extremes = sorted({
+        a["title"] for a in tn_anoms + cp_anoms if isinstance(a, dict) and a.get("title")
+    })
     html.insert(
         idx_after_overview,
         f"<p class='warnline'>⚠️ <b>异常聚焦:</b>国家贸易量极端 {len(tn_anoms)} 项"
         f" ｜ 海峡极端 {len(cp_anoms)} 项 ——<a href='#anomaly'>直达「四、异常聚焦」</a></p>")
-    html.insert(idx_after_overview + 1, ui._delta_section(conn))
+    html.insert(
+        idx_after_overview + 1,
+        _changelog.record_and_render(conn, cfg, today_extremes=today_extremes, today=today),
+    )
 
     (ROOT / "index.html").write_text("\n".join(html), encoding="utf-8")
     write_summary(

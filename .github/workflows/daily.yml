@@ -61,6 +61,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/snapshot.sh restore
 
+      - name: 冷启动回填控制台近期更新日志(仅首跑空表时执行)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/snapshot.sh backfill-changelog
+
       - name: 修正运行时目录属主(容器用户 1000:1000)
         run: |
           mkdir -p patient/data/logs patient/data/backup scratch

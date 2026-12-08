@@ -1,13 +1,7 @@
 """贸易现实控制台公共样式、常量与基础渲染/导出辅助函数。"""
 import csv
-import datetime as _dtm
 from datetime import date as _date
-import gzip as _gz
 import html as _html
-import os as _os
-import shutil as _sh
-import sqlite3 as _sq
-import tempfile as _tf
 from urllib.parse import urlparse as _urlparse
 
 from tp import charts, db, indicators
@@ -32,26 +26,6 @@ _CSV_EXPORTS = (
     ("circular_issue", "*", "circular_issue.csv", "", " ORDER BY series, published"),
     ("news_event", "*", "news_events.csv", "", " ORDER BY eventid"),
     ("freight_daily", "*", "freight_daily.csv", "", " ORDER BY index_id, date"),
-)
-
-_DELTA_TABLES = (
-    ("chokepoints_daily", "date", "一", "海峡日度通行", "海峡 AIS 通行"),
-    ("ports_daily", "date", "二", "中国港口地域观察", "港口挂靠吞吐"),
-    ("wto_monthly", "date", "三", "国别月度物量", "TradeNow 国别物量"),
-    ("freight_daily", "date", "一", "海峡日度通行", "航贸运价指数"),
-    ("news_event", "published", "七", "事件守望与乌主权债", "新闻事件"),
-    ("psd_annual", "marketing_year", "六", "全球粮食供需与库存时钟", "PSD 年度数据"),
-    ("psd_vintage", "snapshot_date", "六", "全球粮食供需与库存时钟", "PSD 快照"),
-    ("circular_issue", "published", "六", "全球粮食供需与库存时钟", "官方报告 circular"),
-    ("fgis_weekly", "week_end", "五", "对华粮食装船", "FGIS 出口检验"),
-    ("esr_weekly", "week_end", "五", "对华粮食装船", "ESR 周度签约"),
-    ("bond_daily", "date", "七", "事件守望与乌主权债", "乌主权债收盘价"),
-    ("korea_flash", "period", "八", "东亚外贸晴雨表", "韩国旬报"),
-    ("korea_kcs_monthly", "month", "八", "东亚外贸晴雨表", "韩国 KCS 月度"),
-    ("partner_monthly", "date", "八", "东亚外贸晴雨表", "台/越月度进出口"),
-    ("tw_item", "month", "八", "东亚外贸晴雨表", "台湾品目级"),
-    ("vn_item_monthly", "month", "八", "东亚外贸晴雨表", "越南品目表"),
-    ("vn_fast_monthly", "month", "八", "东亚外贸晴雨表", "越南快报"),
 )
 
 CONSOLE_CSS = (
@@ -224,87 +198,6 @@ def _spark_line(vals, w=48, h=20, stroke="#0284c7", dot=False):
             f"points='{pts}'/>{tail}</svg>")
 
 
-def _delta_section(conn):
-    """〇、本次运行动态：对比当前库与上一份非今日日备份，列出发生变动的章节与数据。"""
-    cur = conn.cursor()
-    today = _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y%m%d")
-    cands = sorted(p for p in (db.REPO_ROOT / "data" / "backup").glob("db-????????.gz")
-                   if p.stem[3:] != today)
-    head = ("<section style='margin:14px 0;padding:10px 12px;"
-            "background:#f0fdf4;border-left:4px solid #16a34a'>"
-            "<h3 style='margin:0 0 6px'>〇、本次运行动态(相对上次备份 {})"
-            "</h3><p class='note' style='margin:4px 0'>只列变动的节与数据,"
-            "请至对应节阅读。</p>")
-    if not cands:
-        return head.format("—") + "<p class='note'>backup/ 无历史日备份,无对比基准。</p></section>"
-    base = cands[-1]
-    base_day = f"{base.stem[3:7]}-{base.stem[7:9]}-{base.stem[9:11]}"
-
-    def _snap(table, dcol):
-        return cur.execute(f"SELECT COUNT(*), IFNULL(MAX({dcol}),'') FROM {table}").fetchone()
-
-    tmp = _tf.NamedTemporaryFile(suffix=".db", delete=False)
-    tmp.close()
-    attached = False
-    try:
-        with _gz.open(base, "rb") as f, open(tmp.name, "wb") as o:
-            _sh.copyfileobj(f, o)
-        conn.execute("ATTACH DATABASE ? AS oldv", (tmp.name,))
-        attached = True
-        changed = []
-        for t, dcol, sec, sec_name, data in _DELTA_TABLES:
-            new = _snap(t, dcol)
-            try:
-                old = _snap(f"oldv.{t}", dcol)
-            except _sq.OperationalError:
-                old = (0, "")
-            if new != old:
-                changed.append((sec, sec_name, data))
-        out = [head.format(base_day)]
-        if any(d == "PSD 快照" for _, _, d in changed):
-            try:
-                n_upd = cur.execute(
-                    "SELECT COUNT(*) FROM psd_vintage a "
-                    "JOIN oldv.psd_vintage b ON a.commodity=b.commodity "
-                    "AND a.attribute=b.attribute AND a.country=b.country "
-                    "AND a.marketing_year=b.marketing_year "
-                    "WHERE a.snapshot_date=(SELECT MAX(snapshot_date) FROM psd_vintage) "
-                    "AND b.snapshot_date=(SELECT MAX(snapshot_date) FROM oldv.psd_vintage) "
-                    "AND a.value IS NOT b.value").fetchone()[0]
-                note = "零修订" if n_upd == 0 else f"改数 {n_upd} 处"
-                changed = [(s, n, d + f"({note})" if d == "PSD 快照" else d)
-                           for s, n, d in changed]
-            except _sq.OperationalError:
-                pass
-        if changed:
-            sec_order = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-            by_sec = {}
-            for sec, name, data in changed:
-                by_sec.setdefault((sec, name), []).append(data)
-            items = "".join(
-                f"<li><b>第{sec}节（{name}）</b>：{'、'.join(datas)}</li>"
-                for (sec, name), datas in sorted(
-                    by_sec.items(), key=lambda kv: sec_order.get(kv[0][0], 99)))
-            out.append("<p style='margin:4px 0'>本次变动：</p>"
-                       f"<ul style='margin:4px 0 0;padding-left:20px'>{items}</ul>")
-        else:
-            out.append("<p style='margin:4px 0'>各节均无数据变化。</p>")
-        out.append("</section>")
-        return "".join(out)
-    except Exception as e:  # noqa: BLE001
-        return head.format(base_day) + f"<p class='note'>对比失败:{_esc(e)}</p></section>"
-    finally:
-        if attached:
-            try:
-                conn.execute("DETACH DATABASE oldv")
-            except _sq.Error:
-                pass
-        try:
-            _os.unlink(tmp.name)
-        except OSError:
-            pass
-
-
 # ---- CSV 导出 ----
 
 def _export_csvs(c):
@@ -319,4 +212,3 @@ def _export_csvs(c):
             wcsv.writerows(rows)
         comments.append(f"<!-- {fname}: {len(rows)} 行 -->")
     return comments
-

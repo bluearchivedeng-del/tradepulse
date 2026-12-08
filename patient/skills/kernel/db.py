@@ -178,6 +178,15 @@ CREATE TABLE IF NOT EXISTS llm_extract_log(
   extracted_json TEXT,
   evidence       TEXT,
   PRIMARY KEY(source, item_key));
+
+-- 控制台 §〇 近期更新动态流水（随 db-*.gz 跨日持久化，支持多日异步回溯）:
+CREATE TABLE IF NOT EXISTS console_changelog(
+  run_date   TEXT PRIMARY KEY,
+  base_date  TEXT,
+  highlights TEXT NOT NULL,
+  routines   TEXT NOT NULL,
+  extremes   TEXT NOT NULL,
+  updated_at TEXT NOT NULL);
 """
 
 _MIGRATIONS = (
