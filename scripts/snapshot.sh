@@ -9,7 +9,7 @@
 #   publish [staged_console_dir]         发布当日资产至「snapshots」、归档库快照至草稿「snapshots-archive」并双侧滚动清理
 #   publish-db                           仅发布当日 db-YYYYMMDD.gz（用于首次初始化或数据对齐）
 #   stage-console <目录>                 将控制台产物暂存至目标目录（排除未引用的 ports_daily.csv）
-# 依赖：gh、gzip、GNU date；鉴权优先使用 GH_TOKEN，缺省回退 gh 登录态。
+# 依赖：gh、gzip、GNU date、python3；鉴权优先使用 GH_TOKEN，缺省回退 gh 登录态。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,7 +21,7 @@ DB_FILE="$DB_DIR/trade_pulse.db"
 CONSOLE_DIR="patient/reality_console"
 INCIDENTS_DB="scratch/incidents.db"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-14}"
-CONSOLE_MEMBERS=(index.html charts data)
+CONSOLE_MEMBERS=(index.html summary.json verify_report.json charts data)
 # ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
 CONSOLE_EXCLUDE="ports_daily.csv"
 TMP_PATHS=()
@@ -228,7 +228,16 @@ list_archive() {
     return 0
   fi
   gh api --paginate --slurp "repos/{owner}/{repo}/releases/$ARCHIVE_REL_ID/assets?per_page=100" \
-    --jq 'add | sort_by(.name) | reverse[] | "  \(.name)\t\((.size / 1048576 * 10 | round) / 10) MB\t\(.updated_at[0:10])"'
+    | python3 -c '
+import json, sys
+pages = json.load(sys.stdin)
+assets = [a for page in pages for a in (page if isinstance(page, list) else [])]
+for a in sorted(assets, key=lambda x: x.get("name", ""), reverse=True):
+    name = a.get("name", "")
+    mb = round(a.get("size", 0) / 1048576, 1)
+    day = (a.get("updated_at") or "")[:10]
+    print(f"  {name}\t{mb} MB\t{day}")
+'
 }
 
 stage_console() {
@@ -250,10 +259,10 @@ stage_console() {
 }
 
 # 公开 Release「snapshots」只留最新 1 期（db + console + incidents.db）；
-# 清理旧 db-*.gz 前若其仍在 14 天窗口内且草稿归档尚未留存，先自动迁移到草稿归档再删除，避免首次切换丢失历史。
+# 旧日期资产直接从公开页移除（历史 db-*.gz 已由 upload_archive_db 归档至草稿「snapshots-archive」）。
 prune_latest() {
   local keep_db="$1" keep_console="${2:-}"
-  local rel_id list arch_names cutoff mig_dir id name
+  local rel_id list id name
   rel_id="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" --jq '.id')"
   list="$(release_assets_by_id "$rel_id")"
   [ -n "$list" ] || return 0
@@ -262,32 +271,13 @@ prune_latest() {
     keep_console="$(printf '%s\n' "$list" | cut -f2 | grep -E '^console-[0-9]{8}\.tar\.gz$' | sort | tail -n 1 || true)"
   fi
 
-  load_archive_release_id
-  arch_names=""
-  if [ -n "$ARCHIVE_REL_ID" ]; then
-    arch_names="$(release_assets_by_id "$ARCHIVE_REL_ID" | cut -f2 || true)"
-  fi
-  cutoff="$(date -ud "-$RETENTION_DAYS days" +%s)"
-  mig_dir="$(mktemp -d)"
-  TMP_PATHS+=("$mig_dir")
-
   while IFS=$'\t' read -r id name; do
-    # 仅处理带日期的快照/归档(含历史遗留的 llm-*.md);incidents.db 等非日期资产不动
-    if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz|llm-[a-z0-9_-]+-[0-9]{8}\.md)$'; then
+    # 仅处理带日期的快照/归档;incidents.db 等非日期资产不动
+    if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz)$'; then
       continue
     fi
     if [ "$name" = "$keep_db" ] || { [ -n "$keep_console" ] && [ "$name" = "$keep_console" ]; }; then
       continue
-    fi
-    # 存量历史 db-*.gz 在保留窗内且草稿尚未归档时，先迁入草稿再从公开页移除
-    if printf '%s\n' "$name" | grep -Eq '^db-[0-9]{8}\.gz$'; then
-      if [ "$(db_asset_epoch "$name")" -ge "$cutoff" ] \
-          && ! printf '%s\n' "$arch_names" | grep -qx "$name"; then
-        gh release download "$RELEASE_TAG" --pattern "$name" --dir "$mig_dir" --clobber
-        upload_archive_db "$mig_dir/$name"
-        rm -f "$mig_dir/$name"
-        arch_names="${arch_names}"$'\n'"${name}"
-      fi
     fi
     gh api -X DELETE "repos/{owner}/{repo}/releases/assets/$id" >/dev/null
     echo "[snapshot] 已从公开「$RELEASE_TAG」移除旧资产 $name"

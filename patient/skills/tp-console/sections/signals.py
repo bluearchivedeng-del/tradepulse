@@ -146,7 +146,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("USDA PSD · 供需平衡(WASDE)", "月度:10-12 日发布;数值变更日追加快照", psd_max, _psd_stat(psd_max), "§六"),
         ("USDA FAS · 官方报告 circular", "月刊族随 WASDE 日出品;糖报 5/11 月半年刊(稀疏属正常)",
          cir_max, _lag(cir_max, 40, 46, "半年刊/月刊间隔"), "§六"),
-        ("Google News · 政策哨兵", "日度(受限网络需代理)", nw_max, _lag(nw_max, 1, 2), "§七"),
+        ("Google News · 政策哨兵", "日度(受限网络需代理)", nw_max, _lag(nw_max, 1, 4, "周末/新闻稀疏"), "§七"),
         ("Markets Insider · 乌债日频收盘", "日度:交易日收盘(周末/美债假日跳空属正常;受限网络需代理)",
          bd_max, _lag(bd_max, 1, 4, "周末/假日窗"), "§七"),
         ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
@@ -192,11 +192,13 @@ def _llm_extract_leg_status(c):
                  (src,))
         key, at, n = row or (None, None, 0)
         n = int(n or 0)
+        legacy_fb = False
         if src == "korea_flash" and n == 0:
             fb = _q("SELECT MAX(period), COUNT(*) FROM korea_flash")
             key, n = ((fb[0], int(fb[1] or 0)) if fb else (None, 0))
             at = None
-        return key, at, n
+            legacy_fb = n > 0
+        return key, at, n, legacy_fb
 
     legs = (
         ("korea_flash", "韩国关税厅 旬/月报公告"),
@@ -205,7 +207,7 @@ def _llm_extract_leg_status(c):
     has_log = _q("SELECT COUNT(*) FROM llm_extract_log") is not None
     rows = []
     for src, label in legs:
-        arch_key, arch_at, arch_n = _arch_of(src)
+        arch_key, arch_at, arch_n, legacy_fb = _arch_of(src)
         if has_log:
             cnt = _q("SELECT COUNT(*), SUM(verdict='needs_review') FROM llm_extract_log WHERE source=?",
                      (src,))
@@ -215,7 +217,11 @@ def _llm_extract_leg_status(c):
                 " ORDER BY substr(item_key, 1, 10) DESC, checked_at DESC LIMIT 1",
                 (src,))
             if n_ext == 0 or not latest:
-                stat, ext_key = "⏳ 待首跑提取", "—"
+                ext_key = "—"
+                if legacy_fb:
+                    stat = f"📜 历史已入库至 {_esc((arch_key or '')[:10])}(待新期首跑 LLM 提取)"
+                else:
+                    stat = "⏳ 待首跑提取"
             else:
                 ext_key, v = latest
                 stat = {
@@ -240,10 +246,15 @@ def _llm_extract_leg_status(c):
         "<table><tr><th>公告腿</th><th>原文留档至</th><th>留档期数</th><th>语义提取至</th><th>提取状态</th></tr>"
         + "".join(rows) + "</table>",
     ]
+    active_sources = tuple(src for src, _ in legs)
+    placeholders = ",".join("?" * len(active_sources))
     try:
         nr = c.execute(
             "SELECT source, item_key, substr(coalesce(evidence,''),1,80) FROM llm_extract_log"
-            " WHERE verdict='needs_review' ORDER BY source, item_key").fetchall()
+            f" WHERE verdict='needs_review' AND source IN ({placeholders})"
+            " ORDER BY source, item_key",
+            active_sources,
+        ).fetchall()
     except Exception:  # noqa: BLE001
         nr = []
     if nr:

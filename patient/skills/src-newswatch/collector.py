@@ -16,29 +16,30 @@ RSS_URL = ("https://news.google.com/rss/search?"
            "q={q}&hl=en&gl=US&ceid=US:en")
 _TR_MAX_CONSEC_FAILS = 2
 
-# 标题翻译端点（主：Google clients5，备：MyMemory；失败保留英文原文）
+# 标题翻译端点（仅使用 Google clients5；不回退 MyMemory 模糊 TM 避免国别/品种串改，失败保留英文原文）
 TR_PRIMARY = ("https://clients5.google.com/translate_a/t?client=dict-chrome-ex"
               "&sl=en&tl=zh-CN&q={q}")
-TR_FALLBACK = "https://api.mymemory.translated.net/get?langpair=en|zh-CN&q={q}"
 _MAX_BYTES = 10 * 1024 * 1024
 
 
+def _parse_google_tr(data):
+    """解析 clients5 返回的译文字符串（兼容 ["译文"] 与 [["译文", "en"]]）。"""
+    if not isinstance(data, list) or not data:
+        return None
+    head = data[0]
+    if isinstance(head, list):
+        head = head[0] if head else None
+    return head.strip() if isinstance(head, str) and head.strip() else None
+
+
 def _translate(text):
-    for url, parse_fn in (
-            (TR_PRIMARY, lambda d: d[0] if isinstance(d, list) and d else None),
-            (TR_FALLBACK, lambda d: (d.get("responseData") or {}).get(
-                "translatedText"))):
-        try:
-            raw = net.fetch(url.format(q=urllib.parse.quote(text)),
-                            binary=True, timeout=20,
-                            retries=1, max_bytes=_MAX_BYTES)
-            cn = parse_fn(json.loads(raw))
-            if cn and not str(cn).upper().startswith(
-                    ("MYMEMORY WARNING", "INVALID", "QUERY LENGTH")):
-                return str(cn).strip()
-        except Exception:  # noqa: BLE001 翻译失败不影响采集
-            continue
-    return None
+    try:
+        raw = net.fetch(TR_PRIMARY.format(q=urllib.parse.quote(text)),
+                        binary=True, timeout=20,
+                        retries=1, max_bytes=_MAX_BYTES)
+        return _parse_google_tr(json.loads(raw))
+    except Exception:  # noqa: BLE001 翻译失败不影响采集，保留英文原文
+        return None
 
 
 def _extract_host(raw):
@@ -99,8 +100,13 @@ def run(conn, cfg):
     today_s = today.isoformat()
     win_since = (today - _td(days=days)).isoformat()
     keep_since = (today - _td(days=days + 60)).isoformat()
-    _done_cn = dict(conn.execute(
-        "SELECT eventid, title_cn FROM news_event WHERE title_cn IS NOT NULL"))
+    # 翻译缓存须绑定 (eventid, title)：滚动专题页复用同一 URL 改标题时，原文变更必须重译
+    _done_cn = {
+        (eid, title): cn
+        for eid, title, cn in conn.execute(
+            "SELECT eventid, title, title_cn FROM news_event WHERE title_cn IS NOT NULL"
+        )
+    }
     results = {}
     queries = nw.get("queries", [])
     errs = []
@@ -132,14 +138,15 @@ def run(conn, cfg):
                 skip_wl += 1
                 continue
             eid = hashlib.sha1(it["link"].encode()).hexdigest()[:20]
-            if eid in _done_cn:
-                cn = _done_cn[eid]
+            cache_key = (eid, it["title"])
+            if cache_key in _done_cn:
+                cn = _done_cn[cache_key]
             elif tr_tripped:
                 cn = None
             else:
                 cn = _translate(it["title"])
                 if cn is not None:
-                    _done_cn[eid] = cn
+                    _done_cn[cache_key] = cn
                     tr_consec_fails = 0
                 else:
                     tr_consec_fails += 1

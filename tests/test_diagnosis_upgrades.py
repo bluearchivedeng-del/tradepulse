@@ -312,4 +312,16 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
     assert captured_calls[1]["model"] == "glm-5.3-fast"
     assert captured_calls[1]["extra_body"] == {"reasoning_effort": "low"}
 
+    # 报告头展示实际配置模型 ID，规则/mock 模式保留原标签
+    md_live = N._format_report_md(
+        {"incident": {"module": "ukrbonds", "source": "scan", "error": "403"}, "llm": "deepseek"},
+        "2026-12-08 02:42:30",
+    )
+    assert "模型: glm-5.3-fast" in md_live
+    md_rule = N._format_report_md(
+        {"incident": {"module": "ukrbonds", "source": "scan", "error": "403"}, "llm": "rule"},
+        "2026-12-08 02:42:30",
+    )
+    assert "模型: rule" in md_rule
+
 

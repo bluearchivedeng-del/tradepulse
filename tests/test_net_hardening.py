@@ -106,3 +106,76 @@ def test_newswatch_translate_circuit_breaker(monkeypatch):
     assert len(tr_calls) == 2, f"expected circuit breaker after 2 fails, got {len(tr_calls)}"
     cnt = conn.execute("SELECT COUNT(*) FROM news_event").fetchone()[0]
     assert cnt == 4
+
+
+def test_newswatch_translate_uses_google_only_and_no_mymemory_fallback(monkeypatch):
+    """newswatch 翻译仅走 Google clients5，不回退 MyMemory 模糊 TM（防国别/品种串改），失败回退英文。"""
+    nw = tp.newswatch
+    called_urls = []
+
+    def fake_fetch(url, **kw):
+        called_urls.append(url)
+        if "China" in url:
+            return b'[["\xe4\xb8\xad\xe5\x9b\xbd\xe9\x87\x87\xe8\xb4\xad\xe5\xa4\xa7\xe8\xb1\x86", "en"]]'
+        if "Soy" in url:
+            return b'["\xe5\xa4\xa7\xe8\xb1\x86\xe5\x87\xba\xe5\x8f\xa3"]'
+        raise RuntimeError("429 rate limited")
+
+    monkeypatch.setattr(net, "fetch", fake_fetch)
+    assert nw._translate("China buys soybeans") == "中国采购大豆"
+    assert nw._translate("Soy exports") == "大豆出口"
+    assert nw._translate("Failing headline") is None
+    assert len(called_urls) == 3
+    assert all("clients5.google.com" in u for u in called_urls)
+    assert not any("mymemory" in u for u in called_urls)
+
+
+def test_newswatch_retranslates_when_same_url_updates_title(monkeypatch):
+    """滚动专题页复用同一 link 更新英文标题时，翻译缓存必须失效并重译，不得沿用旧译文。"""
+    nw = tp.newswatch
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+
+    link = "https://news.google.com/rss/articles/same-living-url?oc=5"
+    batch = [
+        {"title": "USDA Exports: Spain buys soymeal - Farm Progress",
+         "link": link, "published": "2099-11-20T08:00",
+         "publisher": "Farm Progress", "domain": "farmprogress.com"}
+    ]
+    tr_map = {
+        "USDA Exports: Spain buys soymeal - Farm Progress": "美国农业部出口：西班牙购买豆粕 - Farm Progress",
+        "USDA Exports: China buys more soybeans - Farm Progress": "美国农业部出口：中国购买更多大豆 - Farm Progress",
+    }
+    tr_calls = []
+
+    monkeypatch.setattr(nw, "_fetch_items", lambda q: batch)
+    monkeypatch.setattr(nw, "_translate", lambda t: tr_calls.append(t) or tr_map[t])
+    monkeypatch.setattr(net, "polite_sleep", lambda *a, **kw: None)
+
+    cfg = {
+        "newswatch": {
+            "days": 30,
+            "whitelist": ["farmprogress.com"],
+            "queries": [{"id": "g1", "label": "USDA", "q": "usda", "require": ["usda"]}],
+        }
+    }
+    nw.run(conn, cfg)
+    assert conn.execute("SELECT title_cn FROM news_event").fetchone()[0] == tr_map[batch[0]["title"]]
+
+    # 同 URL 再次抓取且标题未变 → 命中缓存，不重复调用翻译
+    nw.run(conn, cfg)
+    assert len(tr_calls) == 1
+
+    # 同 URL 滚动改标题为「中国购买更多大豆」→ 缓存失效，重新翻译
+    batch[0] = {
+        "title": "USDA Exports: China buys more soybeans - Farm Progress",
+        "link": link, "published": "2099-12-04T08:00",
+        "publisher": "Farm Progress", "domain": "farmprogress.com",
+    }
+    nw.run(conn, cfg)
+    assert len(tr_calls) == 2
+    row = conn.execute("SELECT title, title_cn FROM news_event").fetchone()
+    assert row == (
+        "USDA Exports: China buys more soybeans - Farm Progress",
+        "美国农业部出口：中国购买更多大豆 - Farm Progress",
+    )

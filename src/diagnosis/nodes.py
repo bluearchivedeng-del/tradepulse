@@ -171,6 +171,14 @@ def _run_react_action(action: str, args: dict, reason: str, mod: str, step_no: i
     return f"[取证·跳过#{step_no}] 未知动作 {action!r}"
 
 
+def _report_model_label(state: dict) -> str:
+    """报告头模型显示：真模型通道展示实际配置的模型 ID，规则/回放保留原标签。"""
+    llm_name = state.get("llm") or "rule"
+    if llm_name == "deepseek":
+        return config.FAST_MODEL or config.MODEL or llm_name
+    return llm_name
+
+
 def _format_report_md(state: dict, ts: str) -> str:
     inc = state["incident"]
     u = state.get("usage")
@@ -185,7 +193,7 @@ def _format_report_md(state: dict, ts: str) -> str:
         token_line = "未触模型(规则短路)"
     lines = [
         f"# 断源诊断报告 · {inc.get('module')}",
-        f"- 生成: {ts} | 模型: {state.get('llm') or 'rule'} | 模式: {config.mode()}",
+        f"- 生成: {ts} | 模型: {_report_model_label(state)} | 模式: {config.mode()}",
         f"- token: {token_line}",
         f"- 事件来源: {inc.get('source')} | 错误: {inc.get('error', '')}",
         "",

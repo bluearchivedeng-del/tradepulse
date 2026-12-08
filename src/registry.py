@@ -144,7 +144,6 @@ COLLECTOR_SECONDARY_HOSTS: frozenset[str] = frozenset({
     "apps.fas.usda.gov",
     "api.fas.usda.gov",
     "clients5.google.com",
-    "api.mymemory.translated.net",
 }) | EXTRA_HOSTS
 NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
 PROXY_HOSTS: frozenset[str] = frozenset(

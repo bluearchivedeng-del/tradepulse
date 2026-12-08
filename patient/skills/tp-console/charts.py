@@ -142,10 +142,10 @@ def _write_svg(parts, out_path):
     return out_path
 
 
-def _tick_slots(h):
+def _tick_slots(h, t_pad=PAD["t"]):
     """右轴四个刻度值的纵向占位区间，用于末端期次标注纵向避让。"""
-    return [(PAD["t"] + (h - PAD["t"] - PAD["b"]) * i / 3 - 7.5,
-             PAD["t"] + (h - PAD["t"] - PAD["b"]) * i / 3 + 8.5)
+    return [(t_pad + (h - t_pad - PAD["b"]) * i / 3 - 7.5,
+             t_pad + (h - t_pad - PAD["b"]) * i / 3 + 8.5)
             for i in range(4)]
 
 
@@ -252,8 +252,11 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
     marks = [[X(pts[-1][1]), Y(pts[-1][2]), Y(pts[-1][2]) - 6, col,
               f"{pts[-1][2]:.1f}{html.escape(unit)} ({_short_date(pts[-1][0])})"]
              for pts, col in ((pa, cols[0]), (pb, cols[1]))]
-    if abs(marks[0][2] - marks[1][2]) < 13:
-        marks[1 if marks[0][2] < marks[1][2] else 0][2] += 15
+    occ = _tick_slots(H, t_pad=t0)
+    for m in sorted(marks, key=lambda x: x[2]):
+        ty = _dodge(m[2], occ, 10.0, 3.5, t0 + 4, H - PAD["b"] - 2.5)
+        m[2] = ty
+        occ.append((ty - 10.0, ty + 3.5))
     for mx_, my_, ty_, col, txt in marks:
         parts.append(f'<circle cx="{mx_:.1f}" cy="{my_:.1f}" r="3" fill="{col}"/>')
         parts.append(f'<text x="{mx_ + 6:.1f}" y="{ty_:.1f}" font-size="11" '

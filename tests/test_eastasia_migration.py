@@ -285,6 +285,11 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, pat
          verdict="needs_review", raw_json="{}", checked_at="2099-12-02 10:00:00",
          model="glm-5.3", system_prompt="s", user_prompt="u", extracted_json="{}",
          evidence=f"exp_b: 拦截({XSS})")
+    # 已退役的 motie 历史遗留 needs_review 行不得混入现役告警
+    _ins(cur, "llm_extract_log", source="motie", item_key="2025-06", content_hash="ef",
+         verdict="needs_review", raw_json="{}", checked_at="2026-12-06 02:41:51",
+         model="glm-5.3", system_prompt="s", user_prompt="u", extracted_json="{}",
+         evidence="_min_items: 拦截(有效品目不足(1<3))")
     conn.commit()
     try:
         _, html_out = _build(rc, patient_root, tmp_path, conn)
@@ -293,6 +298,7 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, pat
         assert "✅ 最新期提取通过" in html_out
         assert "⚠️ 最新期待复核(累计待复核 1)" in html_out
         assert "语义提取待复核 1 条" in html_out and "vnfast/2099-10" in html_out
+        assert "motie/2025-06" not in html_out
         assert XSS not in html_out
 
         # 未知 verdict 同样须经 HTML 转义，防止注入
@@ -301,5 +307,24 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, pat
         _, html_unk = _build(rc, patient_root, tmp_path, conn)
         assert XSS not in html_unk
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_unk
+        # 清掉现役待复核后，残留的退役 motie 不得阻止无待复核绿灯
+        assert "语义提取无待复核条目(needs_review=0)" in html_unk
+    finally:
+        conn.close()
+
+
+def test_freshness_section_korea_flash_legacy_fallback_status(tmp_path, patient_root, eastasia_console):
+    """korea_flash 尚未有新期进 text_archive/llm_extract_log 时，展示历史已入库状态而非误导待首跑。"""
+    db, rc = eastasia_console
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    cur = conn.cursor()
+    _ins(cur, "korea_flash", period="2099-11-30", seg="M", basis="prelim", start_day=1, end_day=30,
+         exp_usd=60000.0, exp_yoy=1.0, imp_usd=50000.0, imp_yoy=1.0, balance_usd=10000.0,
+         dayavg_exp_yoy=1.0, semis_usd=9000.0, title="T", url="https://x", content="body")
+    conn.commit()
+    try:
+        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        assert "历史已入库至 2099-11-30(待新期首跑 LLM 提取)" in html_out
     finally:
         conn.close()

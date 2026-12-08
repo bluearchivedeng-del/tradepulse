@@ -122,6 +122,39 @@ def test_freshness_clock_escapes_external_dates():
     assert "&lt;b&gt;x&lt;/b&gt;" in html_out
 
 
+def test_freshness_clock_newswatch_weekend_grace():
+    """§九 Google News 滞后阈值对齐哨兵 4 天窗口：跨周末(≤4 天)显 ⏳，超 4 天才转 ⚠️。"""
+    from datetime import date
+    from sections.signals import _render_freshness_clock
+    from tp import db
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    conn.execute(
+        "INSERT INTO news_event(eventid, published, title) VALUES ('e1', '2026-12-04T11:19', 'T')"
+    )
+    conn.commit()
+    try:
+        out_4d = "".join(_render_freshness_clock(
+            conn.cursor(), date(2026, 12, 8),
+            None, None, None, None, None, [], [],
+        ))
+        out_5d = "".join(_render_freshness_clock(
+            conn.cursor(), date(2026, 12, 9),
+            None, None, None, None, None, [], [],
+        ))
+    finally:
+        conn.close()
+    assert (
+        "Google News · 政策哨兵</td><td class='note'>日度(受限网络需代理)</td>"
+        "<td class='note'>2026-12-04</td><td>⏳ 周末/新闻稀疏</td>"
+    ) in out_4d
+    assert (
+        "Google News · 政策哨兵</td><td class='note'>日度(受限网络需代理)</td>"
+        "<td class='note'>2026-12-04</td><td>⚠️ 滞后(查采集)</td>"
+    ) in out_5d
+
+
 def test_dual_line_chart_dodge_keeps_circle_on_polyline_endpoint(tmp_path):
     """P0-7: 双折线图避让标注仅移动文字，不得将末端圆点拉离折线。"""
     from tp import charts
@@ -141,10 +174,37 @@ def test_dual_line_chart_dodge_keeps_circle_on_polyline_endpoint(tmp_path):
     assert len(circles) == 2
     assert circles == pytest.approx(end_ys, abs=0.15)
 
-    # 末端两段加粗标注文字已成功拉开 >= 13px
-    label_ys = [float(y) for y in re.findall(r'<text x="[^"]+" y="([^"]+)" font-size="11" fill="[^"]+" font-weight="bold">', svg)]
-    assert len(label_ys) == 2
+    # 末端两段加粗标注文字已成功拉开 >= 13px，且与右轴刻度文字保持 >= 10px 间距
+    label_pat = r'<text x="[^"]+" y="([^"]+)" font-size="11" fill="[^"]+" font-weight="bold">'
+    tick_pat = r'<text x="666" y="([^"]+)" font-size="10" fill="#6b7280">'
+    label_ys = [float(y) for y in re.findall(label_pat, svg)]
+    tick_ys = [float(y) for y in re.findall(tick_pat, svg)]
+    assert len(label_ys) == 2 and len(tick_ys) == 4
     assert abs(label_ys[0] - label_ys[1]) >= 13.0
+    for ly in label_ys:
+        for ty in tick_ys:
+            assert abs(ly - ty) >= 10.0, f"末端标签 y={ly} 与右轴刻度 y={ty} 重叠"
+
+
+def test_dual_line_chart_dodges_right_axis_tick_labels(tmp_path):
+    """复现 ukr_bond_full.svg(53.0 紧贴刻度 57)场景：末端标注须避让右轴刻度文字。"""
+    from tp import charts
+
+    sa = [("2024-09-06", 86.0), ("2026-12-04", 66.2)]
+    sb = [("2024-09-06", 43.0), ("2026-12-04", 53.0)]
+    out = tmp_path / "ukr.svg"
+    charts.dual_line_chart(sa, sb, ("2029", "2035"), "标题", "注", out, unit="¢")
+    svg = out.read_text(encoding="utf-8")
+
+    label_pat = r'<text x="[^"]+" y="([^"]+)" font-size="11" fill="[^"]+" font-weight="bold">'
+    tick_pat = r'<text x="666" y="([^"]+)" font-size="10" fill="#6b7280">'
+    label_ys = [float(y) for y in re.findall(label_pat, svg)]
+    tick_ys = [float(y) for y in re.findall(tick_pat, svg)]
+    assert len(label_ys) == 2 and len(tick_ys) == 4
+    assert abs(label_ys[0] - label_ys[1]) >= 13.0
+    for ly in label_ys:
+        for ty in tick_ys:
+            assert abs(ly - ty) >= 10.0, f"末端标签 y={ly} 与右轴刻度 y={ty} 重叠"
 
 
 def test_kcs_blocks_final_failure_log_no_false_retry_and_keeps_marker(monkeypatch, capsys):
