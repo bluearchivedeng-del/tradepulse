@@ -11,7 +11,7 @@
 | src-usda(usda) | USDA PSD (`apps.fas.usda.gov`) | `psd_annual`, `psd_vintage`, `circular_issue` | 月更（WASDE 10–12 日）；`psd_vintage` 双触发归档不可中断；新增品种须校验响应中的 `commodity` 实名；`circular_issue` 采用 `HEAD` 校验 `Last-Modified` 的外链模式 |
 | src-usda(context) | USDA FGIS 出口检验 (`fgisonline.ams.usda.gov/ExportGrainReport/CY{年}.csv`) | `fgis_weekly` | 周度（周四截止、周一更新，滞后约 4 天）；内置表头列位（0/8/14）与完整周数双守卫；上游偶发抖动时重试优先 |
 | src-usda(exportsales) | USDA FAS ESR (`api.fas.usda.gov`, Key 优先 环境变量 → `.env` → `DEMO_KEY`) | `esr_weekly` | 周报周四发布当日可得；429 递增退避（`DEMO_KEY` 429 快断），作物年断点续跑仅限 `backfill` 模式；负净签约代表洗船；`country_code` 5700=中国、9990=未知目的地 |
-| src-ukrbonds(ukrbonds) | Markets Insider 图表端点 (`markets.businessinsider.com`, `Chart_GetChartData`) | `bond_daily` | 入口为 `run_mi`（`UKRBOND_*D` 日频收盘序列，全量覆盖幂等）；受限网络环境需代理 |
+| src-ukrbonds(ukrbonds) | Onvista 公共快照接口 (`api.onvista.de`, `/api/v1/bonds/ISIN:{isin}/snapshot`) | `bond_daily` | 入口为 `run_onvista`（`UKRBOND_*D` 日频收盘序列，优先 BTP 斯图加特日终定价，单次覆盖近 2 交易日幂等写入）；勿触碰带 WAF 挑战的历史接口；受限网络可选代理 |
 | src-freight(freight) | 新浪财经宏观库 (`quotes.sina.cn/mac/view/vMacExcle.php`, 免 Key) | `freight_daily` | 航贸运价五指数（BCI/BSI/BDI/BCTI/BDTI）日度全量幂等；端点拼写为 `vMacExcle.php`、GBK 编码；勿使用需 Referer 的 jsonp 接口，勿引入受限镜像源 |
 | src-newswatch(newswatch) | Google News RSS (`news.google.com`) + 标题翻译 | `news_event` | 受限网络环境需代理；域名白名单 + 品种词 + 时间窗三道去噪；滚动窗口 `days=5` |
 | src-korea(koreacustoms) | 韩国关税厅新闻列表 (`www.customs.go.kr`, `bbsId=1362`) | `text_archive`（→ `tp-extract` 写 `korea_flash`、`korea_verify`） | 旬度发布；详情页 `nttSnUrl` 令牌每篇不同只能取自当次列表页；0.5s+ 间隔防 reset；采集器仅留档去脚本原文，提数由 `tp-extract` 完成，跨表守门由 `tp-verify` 执行 |

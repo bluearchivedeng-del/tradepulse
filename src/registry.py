@@ -68,9 +68,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     ),
     CollectorSpec(
         module="ukrbonds",
-        endpoint="https://markets.businessinsider.com",   # MI 日频独腿(EAVEX 周频 2026-11-11 停采)
-        entries=("run_mi",),
-        leg_aliases=("ukrbonds-mi",),
+        endpoint="https://api.onvista.de",   # Onvista 公开快照日频独腿(MI 2026-12-07 退役/EAVEX 11-11 停采)
+        entries=("run_onvista",),
+        leg_aliases=("ukrbonds-onvista", "ukrbonds-mi"),
         need_proxy=True,
         tables={"bond_daily": 10},
     ),

@@ -325,3 +325,31 @@ def test_call_openai_json_extra_body_and_400_fallback_and_tiered_model(monkeypat
     assert "模型: rule" in md_rule
 
 
+def test_probe_4xx_summarizes_html_error_page_in_baseline():
+    """4xx 基线探针应提炼 HTML <title>/<h1>/<h2>，区分端点退役假 403 与 WAF 拦截。"""
+    soft404_html = (
+        "<!doctype html><html><head><script>window.__BOOT__='noise';</script>"
+        "<title>Not Found - Markets Insider</title></head>"
+        "<body><h1>Whoops!</h1><h2>Something went wrong. (404 page not found)</h2></body></html>"
+    )
+    summary = http_probe.summarize_probe_body(soft404_html)
+    assert "HTML title=Not Found - Markets Insider" in summary
+    assert "h2=Something went wrong. (404 page not found)" in summary
+    assert "window.__BOOT__" not in summary
+
+    akamai_html = "<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1></body></html>"
+    assert http_probe.summarize_probe_body(akamai_html) == "HTML title=Access Denied"
+
+    ev = N._baseline_investigate(
+        {
+            "module": "ukrbonds",
+            "error": "HTTP Error 403: Forbidden",
+            "replay_probes": {
+                "https://api.onvista.de": {"status": 403, "body_head": soft404_html},
+            },
+        },
+        "E_dead",
+        react_active=False,
+    )
+    assert any("HTTP 403(源主机层面异常) | HTML title=Not Found - Markets Insider" in line for line in ev)
+

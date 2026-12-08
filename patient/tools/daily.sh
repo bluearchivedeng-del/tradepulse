@@ -32,7 +32,7 @@ _proxy_leg() {
 # 2. 可选代理补跑（仅当 TPA_DAILY_PROXY 非空且直连失败时执行）
 if [ -n "$PROXY" ]; then
   _proxy_leg newswatch newswatch run "[daily] newswatch 代理补跑失败(代理不可达?),跳过"
-  _proxy_leg ukrbonds-mi ukrbonds run_mi "[daily] ukrbonds MI 日频补跑失败(代理不可达?),跳过"
+  _proxy_leg ukrbonds-onvista ukrbonds run_onvista "[daily] ukrbonds Onvista 日频补跑失败(代理不可达?),跳过"
   _proxy_leg taiwan taiwan run "[daily] taiwan 代理补跑失败(代理不可达?),跳过"
   _proxy_leg taiwanitem taiwanitem run "[daily] taiwanitem 代理补跑失败(代理不可达?),跳过"
 fi

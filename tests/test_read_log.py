@@ -13,18 +13,19 @@ def _log(tmp_path: Path, text: str) -> Path:
 
 
 def test_leg_suffix_normalized(tmp_path, monkeypatch):
-    """main.py collect 腿名归一化:连字符后缀(ukrbonds-mi)与别名表均归一到装载名,同时保留原始 leg。"""
+    """main.py collect 腿名归一化:连字符后缀(ukrbonds-onvista / 历史 ukrbonds-mi)与别名表均归一到装载名。"""
     from src.tools import read_log
     monkeypatch.setitem(read_log.LEG_ALIASES, "esrsub", "exportsales")
     p = _log(tmp_path, "\n".join([
         "[ERROR] ukrbonds-mi 采集失败,跳过: HTTP Error 403: Forbidden",
+        "[ERROR] ukrbonds-onvista 采集失败,跳过: HTTP Error 502: Bad Gateway",
         "[ERROR] esrsub 采集失败,跳过: HTTP Error 429",
         "[ERROR] portwatch 采集失败,跳过: HTTP Error 500",
     ]))
     hits = {e["module"]: e for e in scan(path=p)}
     assert set(hits) == {"ukrbonds", "exportsales", "portwatch"}
     assert hits["exportsales"]["leg"] == "esrsub"
-    assert hits["ukrbonds"]["leg"] == "ukrbonds-mi"
+    assert hits["ukrbonds"]["leg"] == "ukrbonds-onvista"
     assert hits["portwatch"]["leg"] == "portwatch"
 
 

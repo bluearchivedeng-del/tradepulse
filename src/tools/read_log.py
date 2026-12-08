@@ -4,7 +4,7 @@
   ===== 2026-11-12 10:30:00 本地日常采集开始 =====   # 日期段标记(daily.sh)
   [ERROR] <腿名> 采集失败,跳过: <异常>      # main.py _safe,腿名可带后缀
   [daily] <模块> ...补跑失败(...),跳过     # daily.sh 代理补跑段
-腿名 → 装载名归一化(main.py collect 现役:ukrbonds-mi→ukrbonds;
+腿名 → 装载名归一化(main.py collect 现役:ukrbonds-onvista→ukrbonds,兼容历史 ukrbonds-mi;
 连字符后缀取首段兜底未来新腿,别名表由 registry.LEG_ALIASES 驱动)。
 同模块只保留最后一条(旧失败已被最新状态覆盖)。
 

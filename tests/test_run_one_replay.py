@@ -38,7 +38,7 @@ def test_custom_entry_dispatch_and_probe_routing(tmp_path, monkeypatch):
     from src.diagnosis import nodes as N
     from src.diagnosis.models import MockLLM
 
-    assert registry.ENTRIES["ukrbonds"] == ("run_mi",)
+    assert registry.ENTRIES["ukrbonds"] == ("run_onvista",)
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     fake_db = tmp_path / "live.db"
     fake_db.write_bytes(b"sqlite")
@@ -49,7 +49,7 @@ def test_custom_entry_dispatch_and_probe_routing(tmp_path, monkeypatch):
     def fake_run(cmd, **kw):
         captured_cmd.extend(cmd)
         class P:
-            stdout = "[adapter] run_mi() 完成"
+            stdout = "[adapter] run_onvista() 完成"
             stderr = ""
             returncode = 0
         return P()
@@ -57,18 +57,18 @@ def test_custom_entry_dispatch_and_probe_routing(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", fake_run)
     res = run_collector("ukrbonds")
     assert res["ok"]
-    assert captured_cmd[-1] == "run_mi" and "run" not in captured_cmd[4:]
+    assert captured_cmd[-1] == "run_onvista" and "run" not in captured_cmd[4:]
 
     nodes = N.make_nodes(MockLLM())
     inv_out = nodes["investigate"]({
         "incident": {
             "module": "ukrbonds",
             "error": "HTTP Error 403: Forbidden",
-            "replay_probes": {"https://markets.businessinsider.com": {"status": 403}},
+            "replay_probes": {"https://api.onvista.de": {"status": 403}},
         },
         "hypothesis": "E_dead",
     })
-    assert any("https://markets.businessinsider.com → HTTP 403" in e for e in inv_out["evidence"])
+    assert any("https://api.onvista.de → HTTP 403" in e for e in inv_out["evidence"])
 
 
 def test_portwatch_page_size_fallback_without_poisoning_cache(monkeypatch):

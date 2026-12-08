@@ -52,7 +52,7 @@ def _render_news_and_bonds(conn, c, cfg, today):
     charts.generate(conn, charts_dir=ui.CHARTS)
     bond_tbl = _ukr_bonds_table(conn)
     out.append("<h3>乌主权债</h3>")
-    out.append(bond_tbl or "<p class='note'>乌债数据待采集(src-ukrbonds MI 日频腿)。</p>")
+    out.append(bond_tbl or "<p class='note'>乌债数据待采集(src-ukrbonds Onvista 日频腿)。</p>")
     for slug, cap in (("ukr_bond_full", "全史 2024-09 上市起"), ("ukr_bond_6m", "近6月")):
         if (ui.CHARTS / f"{slug}.svg").exists():
             out.append(
@@ -147,7 +147,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("USDA FAS · 官方报告 circular", "月刊族随 WASDE 日出品;糖报 5/11 月半年刊(稀疏属正常)",
          cir_max, _lag(cir_max, 40, 46, "半年刊/月刊间隔"), "§六"),
         ("Google News · 政策哨兵", "日度(受限网络需代理)", nw_max, _lag(nw_max, 1, 4, "周末/新闻稀疏"), "§七"),
-        ("Markets Insider · 乌债日频收盘", "日度:交易日收盘(周末/美债假日跳空属正常;受限网络需代理)",
+        ("Onvista (斯图加特) · 乌债日频收盘", "日度:交易日收盘(周末/欧洲假日跳空属正常;受限网络可选代理)",
          bd_max, _lag(bd_max, 1, 4, "周末/假日窗"), "§七"),
         ("新浪财经 · 航贸运价指数(波罗的海族转载)", "工作日发布,当日可得(直连免 Key)",
          fr_max, _lag(fr_max, 1, 4, "周末/假日窗"), "§一"),

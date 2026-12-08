@@ -7,6 +7,7 @@
 ENDPOINTS 单一事实源在 registry.py。
 """
 import datetime
+import html
 import json
 import re
 from urllib.parse import urlparse
@@ -86,6 +87,34 @@ def detail_probe_urls(module: str, error: str) -> list[tuple[str, str]]:
     return []
 
 
+def _summarize_html_body(text: str) -> str:
+    """从 HTML 异常页提炼 <title> 与 <h1>/<h2>，避开前置 <script>/<meta> 噪声。"""
+    if "<" not in text or ">" not in text:
+        return ""
+    parts: list[str] = []
+    seen_lower: list[str] = []
+    for label, pat in (
+        ("title", r"(?is)<title\b[^>]*>(.*?)</title>"),
+        ("h1", r"(?is)<h1\b[^>]*>(.*?)</h1>"),
+        ("h2", r"(?is)<h2\b[^>]*>(.*?)</h2>"),
+    ):
+        m = re.search(pat, text)
+        if not m:
+            continue
+        clean = re.sub(r"<[^>]+>", " ", m.group(1))
+        clean = re.sub(r"\s+", " ", html.unescape(clean)).strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if any(low in prev for prev in seen_lower):
+            continue
+        parts.append(f"{label}={clean[:100]}")
+        seen_lower.append(low)
+    if not parts:
+        return ""
+    return config.redact_secrets("HTML " + " | ".join(parts))[:260]
+
+
 def summarize_probe_body(body: str) -> str:
     """将探针响应体提炼为紧凑的单行结构化证据（优先提取 ArcGIS 元数据/错误字段）。"""
     text = config.redact_secrets(body or "").strip()
@@ -146,6 +175,8 @@ def summarize_probe_body(body: str) -> str:
     ]
     if extracted:
         return " | ".join(extracted)[:260]
+    if html_summary := _summarize_html_body(text):
+        return html_summary
     return re.sub(r"\s+", " ", text)[:180]
 
 

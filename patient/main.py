@@ -28,7 +28,7 @@ _GROUPS = (
     ("usda", (("usda", "usda", "run"),)),
     ("context", (("context", "context", "run"),)),
     ("exportsales", (("exportsales", "exportsales", "run"),)),
-    ("ukrbonds-mi", (("ukrbonds-mi", "ukrbonds", "run_mi"),)),
+    ("ukrbonds-onvista", (("ukrbonds-onvista", "ukrbonds", "run_onvista"),)),
     ("freight", (("freight", "freight", "run"),)),
     ("newswatch", (("newswatch", "newswatch", "run"),)),
     ("koreacustoms", (("koreacustoms", "koreacustoms", "run"),)),

@@ -75,11 +75,18 @@ def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[st
     ev: list[str] = []
 
     if hyp in ("A_endpoint", "E_dead", "D_spa") and url:
-        r = http_probe.probe(url, replay=probes.get(url))
+        r = http_probe.probe(url, replay=probes.get(url), max_body=8192)
         if r.get("status") is not None:
+            loc = f" Location={config.redact_url(r['location'])}" if r.get("location") else ""
+            body_tail = ""
+            if r["status"] >= 400:
+                if summary := http_probe.summarize_probe_body(r.get("body_head", "")):
+                    body_tail = f" | {summary}"
             ev.append(
                 f"[探针] {url} → HTTP {r['status']}"
                 + http_probe.probe_status_note(url, r["status"])
+                + loc
+                + body_tail
             )
             if hyp == "A_endpoint" and r["status"] < 400:
                 is_replay = incident_store.is_replay_incident(inc)
@@ -106,9 +113,11 @@ def _baseline_investigate(inc: dict, hyp: str, *, react_active: bool) -> list[st
         else:
             ev.append(f"[探针] {url} → {r.get('error', '无响应')}(连接层故障,支持瞬时/网络侧判断)")
     elif hyp == "B_config" and url:
-        r = http_probe.probe(url, replay=probes.get(url))
+        r = http_probe.probe(url, replay=probes.get(url), max_body=8192)
         if r.get("status") == 403:
-            ev.append(f"[探针] {url} 直连 403——符合『同意墙』判例形态，支持代理腿未生效判断")
+            summary = http_probe.summarize_probe_body(r.get("body_head", ""))
+            tail = f" | {summary}" if summary else ""
+            ev.append(f"[探针] {url} 直连 403——符合『同意墙』判例形态，支持代理腿未生效判断{tail}")
         else:
             ev.append("[取证] 配置级:对照 config.json 对应节与 docstring 声明的"
                       " id/行号/列名(只读比对,修改需人审)")

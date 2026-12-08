@@ -6,7 +6,7 @@
     "error": "HTTPError: 403 Forbidden",
     "replay_stdout": "[adapter] FAIL HTTPError: 403 Forbidden",
     "replay_probes": {
-      "https://markets.businessinsider.com": {
+      "https://api.onvista.de": {
         "status": 403,
         "body_head": "Access Denied"
       }
