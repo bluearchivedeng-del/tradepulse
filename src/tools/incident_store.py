@@ -153,12 +153,22 @@ def recurrence(days: int = 7, min_count: int = 3) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def recent(limit: int = 20) -> list[dict]:
+def recent(limit: int = 20, days: int | None = None) -> list[dict]:
     with _LOCK:
-        rows = _conn().execute(
-            "SELECT id,ts,module,kind,hypothesis,verdict,llm,total_tokens,"
-            "report_path FROM incidents ORDER BY id DESC LIMIT ?", (limit,),
-        ).fetchall()
+        if days is not None:
+            rows = _conn().execute(
+                "SELECT id,ts,module,kind,hypothesis,verdict,llm,total_tokens,"
+                "report_path FROM incidents "
+                "WHERE ts >= datetime('now', 'localtime', ?) "
+                "ORDER BY id DESC LIMIT ?",
+                (f"-{int(days)} days", limit),
+            ).fetchall()
+        else:
+            rows = _conn().execute(
+                "SELECT id,ts,module,kind,hypothesis,verdict,llm,total_tokens,"
+                "report_path FROM incidents ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
     return [dict(r) for r in rows]
 
 

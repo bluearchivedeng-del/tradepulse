@@ -34,6 +34,34 @@ def run_supervisor(incidents: list[dict]) -> tuple[str, list[dict]]:
     return final.get("aggregate", ""), final.get("results", [])
 
 
+def select_unresolved_recent(
+    active_problem_mods: set[str],
+    *,
+    chain_alive: bool,
+    days: int = 7,
+    limit: int = 10,
+) -> list[dict]:
+    """筛选近 N 日未恢复的诊断记录（已恢复、超期或停采模块不再展示）。
+
+    - 仅回看最近 ``days`` 天；
+    - 始终排除已停采模块（RETIRED）；
+    - 当日采集链正常运行时（chain_alive=True），仅保留今日仍有报错或哨兵滞后的模块；
+    - 当日采集链未运行时（chain_alive=False），无法确认是否恢复，保留近 N 日非停采记录。
+    """
+    rows = incident_store.recent(limit=max(limit * 5, 50), days=days)
+    out = []
+    for r in rows:
+        mod = r.get("module")
+        if mod in RETIRED:
+            continue
+        if chain_alive and mod not in active_problem_mods:
+            continue
+        out.append(r)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def run_agent_day(_args) -> int:
     """日常诊断入口：扫描 + 哨兵 → 并行诊断 → 采集链与复发检查 → 日报/ATTENTION。"""
     default_trace_tag("daily")
@@ -45,8 +73,9 @@ def run_agent_day(_args) -> int:
     incidents = filter_scan_incidents(hits)
 
     seen_mods = {i["module"] for i in incidents}
+    raw_wd = fw.watchdog_incidents()
     wd = [
-        i for i in fw.watchdog_incidents()
+        i for i in raw_wd
         if i["module"] not in seen_mods
         and not incident_store.seen_recent(i["module"], i["error"])
     ]
@@ -66,7 +95,7 @@ def run_agent_day(_args) -> int:
             "error": f"daily.log 断链迹象:{evidence}——查采集档运行记录与 daily.sh",
         })
 
-    error_mods_today = {h["module"] for h in hits} | {w["module"] for w in wd}
+    error_mods_today = {h["module"] for h in hits} | {w["module"] for w in raw_wd}
     rec = [
         r for r in incident_store.recurrence()
         if r["module"] not in RETIRED
@@ -80,11 +109,19 @@ def run_agent_day(_args) -> int:
         })
 
     s = incident_store.stats()
+    unresolved = select_unresolved_recent(
+        error_mods_today, chain_alive=alive, days=7, limit=10,
+    )
     recent_lines = [
         f"- #{r['id']} {r['ts']} {r['module']} → {r['verdict']}({r['hypothesis']})"
-        for r in incident_store.recent(10)
+        for r in unresolved
     ]
     chain_tag = "" if alive else " + 采集链断链"
+    recent_heading = (
+        "## 近 7 日未恢复诊断"
+        if alive
+        else "## 近 7 日未恢复诊断（今日采集链未运行，无法确认恢复）"
+    )
     lines = [
         f"# tradepulse 日常汇总 · {today_str}",
         f"- 断源 {len(hits)} 个 | 哨兵 {len(wd)} 项{chain_tag} | 今日批 {len(results)} 例"
@@ -92,11 +129,10 @@ def run_agent_day(_args) -> int:
         "",
         "## 今日断源(daily.log,同模块取最新)",
         *([f"- {h['module']}: {h['error'][:100]}" for h in hits] or ["- 无"]),
+        *(["", *aggregate.splitlines()] if aggregate else []),
         "",
-        *aggregate.splitlines(),
-        "",
-        "## 最近诊断(事件存储)",
-        *(recent_lines or ["- (空)"]),
+        recent_heading,
+        *(recent_lines or ["- 无"]),
     ]
 
     config.ensure_dirs()
