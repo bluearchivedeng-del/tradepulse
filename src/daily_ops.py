@@ -128,7 +128,7 @@ def run_agent_day(_args) -> int:
         f"(需关注 {len(attention)}) | 累计 {s['total']} 例 | token {s['tokens']}",
         "",
         "## 今日断源(daily.log,同模块取最新)",
-        *([f"- {h['module']}: {h['error'][:100]}" for h in hits] or ["- 无"]),
+        *([f"- {h['module']}: {config.redact_secrets(h['error'])[:100]}" for h in hits] or ["- 无"]),
         *(["", *aggregate.splitlines()] if aggregate else []),
         "",
         recent_heading,
@@ -138,17 +138,17 @@ def run_agent_day(_args) -> int:
     config.ensure_dirs()
     reports_dir = config.reports_dir()
     daily = reports_dir / f"daily-{stamp}.md"
-    daily.write_text("\n".join(lines), encoding="utf-8")
+    daily.write_text(config.redact_secrets("\n".join(lines)), encoding="utf-8")
     if attention:
         att = reports_dir / f"ATTENTION-{stamp}.md"
-        att.write_text(
+        att_text = (
             f"# 需要人关注 · {today_str}\n\n"
             + "\n".join(
                 f"- **{r['module']}** → {r['verdict']}({r.get('hypothesis')}): "
-                f"{r.get('error', '')[:120]}" for r in attention
-            ),
-            encoding="utf-8",
+                f"{config.redact_secrets(r.get('error', ''))[:120]}" for r in attention
+            )
         )
+        att.write_text(config.redact_secrets(att_text), encoding="utf-8")
         print(f"⚠ 需人关注 {len(attention)} 例 → {att}")
     print(f"汇总已写 {daily}")
     return 0

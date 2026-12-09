@@ -19,16 +19,27 @@ _ATTR_VAL = f"{{{_NS_O}}}value"
 _TAG_P = f"{{{_NS_X}}}p"
 
 
-def ods_tables(zbytes, max_repeat=200):
+_DEFAULT_MAX_ODS_XML_BYTES = 32 * 1024 * 1024
+
+
+def ods_tables(zbytes, max_repeat=200, max_xml_bytes=_DEFAULT_MAX_ODS_XML_BYTES):
     """ODS 字节 → [(sheet_name, rows), ...]。
 
     同时兼容 table-cell 与 covered-table-cell，段落间补空格避免标签粘连，
-    并对 number-columns-repeated 设上限防止异常空列膨胀。
+    并对 number-columns-repeated 及 content.xml 解压体积设上限，防空列膨胀与 zip 炸弹。
     """
     with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
-        if "content.xml" not in zf.namelist():
-            raise ValueError("非 ODS(无 content.xml)")
-        root = ET.fromstring(zf.read("content.xml"))
+        try:
+            info = zf.getinfo("content.xml")
+        except KeyError:
+            raise ValueError("非 ODS(无 content.xml)") from None
+        if info.file_size > max_xml_bytes:
+            raise ValueError(f"ODS content.xml 解压体积超限({info.file_size} > {max_xml_bytes})")
+        with zf.open(info, "r") as fp:
+            raw_xml = fp.read(max_xml_bytes + 1)
+        if len(raw_xml) > max_xml_bytes:
+            raise ValueError(f"ODS content.xml 实际解压体积超限(>{max_xml_bytes})")
+        root = ET.fromstring(raw_xml)
     sheets = []
     for tbl in root.iter(_TAG_TABLE):
         name = tbl.get(_ATTR_NAME, "")
@@ -49,9 +60,13 @@ def ods_tables(zbytes, max_repeat=200):
     return sheets
 
 
-def ods_rows(zbytes, max_repeat=200):
+def ods_rows(zbytes, max_repeat=200, max_xml_bytes=_DEFAULT_MAX_ODS_XML_BYTES):
     """ODS 字节 → 全部工作表扁平行列表。"""
-    return [row for _, rows in ods_tables(zbytes, max_repeat=max_repeat) for row in rows]
+    return [
+        row
+        for _, rows in ods_tables(zbytes, max_repeat=max_repeat, max_xml_bytes=max_xml_bytes)
+        for row in rows
+    ]
 
 
 def parse_num(v):

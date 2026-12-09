@@ -10,6 +10,7 @@
 """
 import json
 from pathlib import Path
+import re
 import time
 from typing import Callable, Protocol
 
@@ -40,11 +41,11 @@ def _add_usage(dst: dict[str, int], src: dict, *, add_call: bool = False) -> Non
 
 
 def render_sections(payload: dict) -> str:
-    """payload → XML 分节文本(同名闭合标签 </key> 防注入转义)。"""
+    """payload → XML 分节文本(同名闭合标签 </key> 大小写不敏感与空白容错防注入转义)。"""
     parts = []
     for key, val in payload.items():
         body = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, indent=1)
-        body = body.replace(f"</{key}>", f"&lt;/{key}&gt;")
+        body = re.sub(rf"</{re.escape(str(key))}\s*>", f"&lt;/{key}&gt;", body, flags=re.I)
         parts.append(f"<{key}>\n{body}\n</{key}>")
     return "\n".join(parts)
 
