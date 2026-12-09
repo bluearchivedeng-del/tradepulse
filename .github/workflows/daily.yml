@@ -1,12 +1,9 @@
-# 每日流水线：快照恢复 → 增量采集与公告语义提取 → 确定性守门/控制台生成/库备份 → 故障感知与 LangGraph 诊断 → 发布快照与报告。
+# 每日流水线：快照恢复 → 增量采集与公告语义提取 → 确定性守门/控制台生成/库备份 → 故障感知与 LangGraph 诊断 → 发布快照与报告 → 部署 GitHub Pages。
 name: daily
 on:
   schedule:
     - cron: "33 2 * * *"   # UTC 02:33（北京时间 10:33，美国/欧洲数据圈已闭圈，分钟错开整点洪峰）
   workflow_dispatch:
-
-permissions:
-  contents: write             # 发布 Release「snapshots」资产
 
 concurrency:
   group: daily
@@ -18,6 +15,10 @@ jobs:
     if: github.event_name != 'schedule' || !github.event.repository.fork
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write             # 发布 Release「snapshots」资产
+    outputs:
+      pages_ready: ${{ steps.upload_pages.outcome == 'success' }}
     env:
       GH_REPO: ${{ github.repository }}
       TPA_RELEASE_TARGET: ${{ github.sha }}
@@ -84,13 +85,16 @@ jobs:
         run: make agent-day
 
       - name: 暂存控制台
+        id: stage_console
         if: always()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           if [ -f patient/reality_console/index.html ]; then
             bash scripts/snapshot.sh stage-console "$RUNNER_TEMP/console"
+            echo "staged=true" >> "$GITHUB_OUTPUT"
           else
+            echo "staged=false" >> "$GITHUB_OUTPUT"
             echo "[daily] 控制台未生成(守门/生成步未完成),跳过暂存"
           fi
 
@@ -109,6 +113,13 @@ jobs:
           path: ${{ runner.temp }}/console
           retention-days: 14
           if-no-files-found: warn
+
+      - name: 上传 GitHub Pages 控制台产物
+        id: upload_pages
+        if: always() && !cancelled() && steps.stage_console.outputs.staged == 'true' && !github.event.repository.fork
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/console
 
       - name: 上传诊断报告 Artifact
         if: always()
@@ -147,3 +158,19 @@ jobs:
               out.append(f"- **AI 调用留档**: 已上传至本轮 Artifact `llm-traces-{stamp}` → `{tf.name}`")
           print("\n".join(out))
           PYEOF
+
+  deploy-pages:
+    # 独立部署作业：仅持 Pages 写权限，不接触任何业务密钥；仅当控制台已生成且非 fork 主仓时触发
+    needs: daily
+    if: always() && !cancelled() && needs.daily.outputs.pages_ready == 'true' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 部署控制台至 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

@@ -2,6 +2,8 @@
 
 面向全球粮食、海运与东亚外贸快源的**贸易流观测平台与 AI 断源诊断 Agent**。
 
+- **在线控制台**（GitHub Pages，每日 UTC 02:33 自动更新）：<https://bluearchivedeng-del.github.io/tradepulse/>
+
 ## 核心功能
 
 - **贸易数据采集与控制台（`patient/`）**：零第三方依赖（纯 Python 标准库），定时采集 14 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，以及韩/台/越东亚外贸快源），写入 SQLite 并生成 9 节静态 HTML 观测台（`patient/reality_console/index.html`）与 `summary.json`。
