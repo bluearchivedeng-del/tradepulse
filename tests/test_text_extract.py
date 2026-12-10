@@ -30,12 +30,6 @@ def runner(runtime_root):
     return mod
 
 
-@pytest.fixture(autouse=True)
-def _no_llm_env(monkeypatch):
-    for k in ("TPA_LLM_API_KEY", "TPA_LLM_BASE_URL", "TPA_LLM_MODEL"):
-        monkeypatch.delenv(k, raising=False)
-
-
 def test_reduce_html_table_and_strip_scripts(runner):
     red = runner._reduce
     html = """

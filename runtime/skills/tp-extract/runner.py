@@ -9,7 +9,6 @@
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -101,7 +100,7 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
     if llm_fn is None:
         print("[tp-extract] 未传入 llm 回调（生产提取请走 make daily / orchestrator 统一调用 src/llm/provider.py），跳过提取（原文已安全保留于 text_archive）")
         return []
-    eff_model = model_name or os.environ.get("TPA_LLM_MODEL", "") or "custom"
+    eff_model = model_name or "custom"
 
     done_hashes = {} if force else {
         (s, k): h for s, k, h, v in conn.execute(
@@ -267,44 +266,32 @@ def export_audit(conn, *, source=None, since=None, limit=20, fmt="md"):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="tp-extract：通用公告文本语义提取与审计导出")
-    ap.add_argument("--sources", default="",
-                    help="限定提取源（逗号分隔: korea_flash,vnfast）")
-    ap.add_argument("--keys", default="",
-                    help="限定具体 item_key（逗号分隔，用于定向清洗/复跑）")
-    ap.add_argument("--limit", type=int, default=12,
-                    help="单轮最多处理篇数（默认 12；0=不限）")
-    ap.add_argument("--include-legacy", action="store_true",
-                    help="连带扫描尚未入 text_archive 的历史 korea_flash.content")
-    ap.add_argument("--retry-review", action="store_true",
-                    help="重跑上次 verdict=needs_review 的条目")
-    ap.add_argument("--force", action="store_true",
-                    help="忽略 content_hash 强制重跑")
+    ap = argparse.ArgumentParser(description="tp-extract：通用公告文本语义提取全链路审计导出（生产提取请走 make daily）")
     ap.add_argument("--export-audit", action="store_true",
                     help="导出全链路审计文档供强模型复查")
-    ap.add_argument("--source", default="", help="导出审计时限定单一源")
+    ap.add_argument("--source", default="", help="导出审计时限定单一源（korea_flash / vnfast）")
     ap.add_argument("--since", default="", help="导出审计时限定起始 item_key（如 2026-01）")
+    ap.add_argument("--limit", type=int, default=20,
+                    help="导出审计最多条数（默认 20）")
     ap.add_argument("--fmt", choices=["md", "json"], default="md", help="审计导出格式")
     ap.add_argument("--out", default="", help="审计导出文件路径（空=打印到 stdout）")
     args = ap.parse_args()
 
+    if not args.export_audit:
+        print("[tp-extract] 生产提取请走 make daily（由 orchestrator + skill-runner 物理隔离执行）；"
+              "离线导出审计包请加 --export-audit")
+        return
+
     conn = db.connect()
     try:
-        if args.export_audit:
-            doc = export_audit(conn, source=args.source or None,
-                               since=args.since or None, limit=args.limit or 20,
-                               fmt=args.fmt)
-            if args.out:
-                Path(args.out).write_text(doc, encoding="utf-8")
-                print(f"[tp-extract] 审计包已导出至 {args.out}")
-            else:
-                print(doc)
-            return
-        srcs = [s.strip() for s in args.sources.split(",") if s.strip()] or None
-        keys = [k.strip() for k in args.keys.split(",") if k.strip()] or None
-        run(conn, sources=srcs, keys=keys, limit=args.limit,
-            include_legacy=args.include_legacy, retry_review=args.retry_review,
-            force=args.force)
+        doc = export_audit(conn, source=args.source or None,
+                           since=args.since or None, limit=args.limit or 20,
+                           fmt=args.fmt)
+        if args.out:
+            Path(args.out).write_text(doc, encoding="utf-8")
+            print(f"[tp-extract] 审计包已导出至 {args.out}")
+        else:
+            print(doc)
     finally:
         conn.close()
 
