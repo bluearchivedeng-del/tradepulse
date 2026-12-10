@@ -64,7 +64,7 @@ flowchart TD
     RUNNER -->|"采集落库 + 硬守门写入"| DB
     ORCH -.->|"只读查新鲜度/待提数"| DB
     ORCH -->|"摘要/ERRORS/完整留档/LLM Trace/失败记忆"| SCRATCH
-    ORCH -->|"标准错误行 tee"| DLOG
+    ORCH -->|"运行输出 tee"| DLOG
 
     MK --> VER
     VER <-->|"守门校验 & 备份"| DB
@@ -106,7 +106,7 @@ flowchart LR
 
 ## 3. LangGraph 双容器编排全过程详解（`make daily`）
 
-执行 `make daily`（或别名 `make orchestrate`）时，系统严格按以下 7 个阶段流转：
+执行 `make daily`（或别名 `make orchestrate`）时，系统严格按以下阶段（阶段 0–7）流转：
 
 ### 3.1 LangGraph 状态图拓扑（`src/orchestrator/graph.py`）
 
@@ -177,7 +177,7 @@ sequenceDiagram
     Make->>Run: trap EXIT 自动 stop & rm skill-runner
 ```
 
-### 3.3 七个阶段关键实现细节
+### 3.3 阶段 0–7 关键实现细节
 
 #### 阶段 0：一次性令牌启动与自动退场（`Makefile`）
 - 每次 `make daily` 用 `python3 -c 'import secrets; print(secrets.token_hex(32))'` 生成临时 256-bit 随机令牌 `TPA_RUNNER_TOKEN`，仅在该次命令的环境变量中同时传给 `skill-runner` 和 `orchestrator`。
@@ -311,7 +311,7 @@ sequenceDiagram
 | 模块 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
 | `src/cli.py` | 统一命令行入口（`check` / `orchestrate`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
-| `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接与查询）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/menu.py`、`orchestrator/graph.py` 与 `cli.py:cmd_check` 使用。 |
+| `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接与查询）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/menu.py`、`orchestrator/planner.py`、`orchestrator/graph.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 
 ---
@@ -321,7 +321,7 @@ sequenceDiagram
 | 产物路径 | 写入容器 / 模块 | 主要消费者 | 持久化去向 |
 |---|---|---|---|
 | `runtime/data/trade_pulse.db` | `skill-runner`（采集/提取）与 `verifier`（守门） | `orchestrator`（只读）、`verifier` | 发布至 Release `snapshots`（**绝不提交 Git**） |
-| `runtime/data/logs/daily.log` | `Makefile` `make daily`（重定向 `orchestrator` 输出） | 人工查阅本地运行日志 | 本地运行日志（忽略进 Git） |
+| `runtime/data/logs/daily.log`（同步 `scratch/logs/orchestrate.log`、`runtime/data/logs/verify.log`） | `Makefile` `make daily` / `make verify`（重定向容器输出） | 人工查阅本地运行日志 | 本地运行日志（忽略进 Git） |
 | `runtime/reality_console/*` | `verifier` 容器（`tp-verify` + `tp-console`） | GitHub Pages 静态站点 & 本地预览 | 上传 Pages Artifact 并部署在线站点 |
 | `scratch/reports/orchestrate-YYYYMMDD.md` | `orchestrator` 容器 `runlog.py` | 运维快览当日选单、执行与跳过结果 | Actions `reports-*` Artifact（30 天）& Step Summary |
 | `scratch/reports/ERRORS-YYYYMMDD.md` | `orchestrator` 容器 `runlog.py`（有错/超期才生成） | 人工直接 debug 原始报错现场与超期表 | Actions `reports-*` Artifact（30 天）& Step Summary |

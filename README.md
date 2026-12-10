@@ -22,7 +22,7 @@
 │   ├── tools/                  # 确定性只读观测与轻量失败记忆（freshness / query_db / failure_store）
 │   ├── llm/                    # 统一 OpenAI 兼容流式调用、外部文本围栏（fencing.py）与脱敏留档
 │   ├── registry.py             # 14 个现役采集器元数据、节律与主机组单一事实源
-│   ├── config.py & cli.py      # 配置脱敏与命令行入口（check / orchestrate）
+│   └── config.py & cli.py      # 配置脱敏与命令行入口（check / orchestrate）
 ├── runtime/                    # 贸易流观测与采集执行面（纯标准库，支持持续扩展新数据源与技能）
 │   ├── skills/                 # 8 个数据源域技能 + 5 个支撑技能（总览见 runtime/skills/README.md）
 │   ├── tp/__init__.py          # 技能懒加载装载器（tp.<模块名>）

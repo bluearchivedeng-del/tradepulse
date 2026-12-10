@@ -144,7 +144,7 @@ console_members_present() {
 upload_db() {
   local db_gz="${1:-}"
   [ -n "$db_gz" ] || db_gz="$(latest_db_gz)"
-  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily)"
+  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily && make verify)"
   ensure_release
   gh release upload "$RELEASE_TAG" "$db_gz" --clobber
   echo "[snapshot] 已上传 $(basename "$db_gz") → Release「$RELEASE_TAG」"
@@ -301,7 +301,7 @@ for a in sorted(assets, key=lambda x: x.get("name", ""), reverse=True):
 stage_console() {
   local dest="$1" members m
   [ -n "$dest" ] || usage
-  [ -f "$CONSOLE_DIR/index.html" ] || die "$CONSOLE_DIR/index.html 不存在(先跑 make daily)"
+  [ -f "$CONSOLE_DIR/index.html" ] || die "$CONSOLE_DIR/index.html 不存在(先跑 make verify)"
   mkdir -p "$dest"
   mapfile -t members < <(console_members_present)
   for m in "${members[@]}"; do
@@ -364,7 +364,7 @@ prune_archive() {
 publish_db() {
   local db_gz db_name
   db_gz="$(latest_db_gz)"
-  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily)"
+  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily && make verify)"
   db_name="$(basename "$db_gz")"
   upload_db "$db_gz"
   upload_archive_db "$db_gz"
@@ -375,7 +375,7 @@ publish_db() {
 publish() {
   local db_gz db_name stamp keep_console=""
   db_gz="$(latest_db_gz)"
-  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily)"
+  [ -n "$db_gz" ] || die "$BACKUP_DIR 内没有 db-YYYYMMDD.gz(先跑 make daily && make verify)"
   db_name="$(basename "$db_gz")"
   stamp="${db_name#db-}"
   stamp="${stamp%.gz}"
