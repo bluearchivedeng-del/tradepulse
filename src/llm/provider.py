@@ -17,7 +17,7 @@ from typing import Callable, Protocol
 import httpx
 
 from .. import config
-from . import trace as _trace
+from . import fencing, trace as _trace
 
 
 class LLMProvider(Protocol):
@@ -40,13 +40,32 @@ def _add_usage(dst: dict[str, int], src: dict, *, add_call: bool = False) -> Non
         dst["calls"] += 1
 
 
+def _escape_marker_for(key: str) -> Callable[[re.Match[str]], str]:
+    def _repl(m: re.Match[str]) -> str:
+        raw = m.group(0).lstrip("<").lstrip()
+        return f"&lt;/{key}&gt;" if raw.startswith("/") else f"&lt;{key}&gt;"
+    return _repl
+
+
 def render_sections(payload: dict) -> str:
-    """payload → XML 分节文本(同名闭合标签 </key> 大小写不敏感与空白容错防注入转义)。"""
+    """payload → XML 分节文本（字符消毒、特权标签与伪造轮次中和、同名标签防逃逸）。"""
     parts = []
-    for key, val in payload.items():
-        body = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, indent=1)
-        body = re.sub(rf"</{re.escape(str(key))}\s*>", f"&lt;/{key}&gt;", body, flags=re.I)
-        parts.append(f"<{key}>\n{body}\n</{key}>")
+    for raw_key, val in payload.items():
+        key = str(raw_key)
+        if fencing.is_valid_label(key):
+            fence = fencing.Fence(label=key)
+            parts.append(
+                fence.fence_payload(
+                    val,
+                    max_chars=None,
+                    json_indent=1,
+                    marker_repl=_escape_marker_for(key),
+                )
+            )
+        else:
+            body = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, indent=1)
+            body = re.sub(rf"</{re.escape(key)}\s*>", f"&lt;/{key}&gt;", body, flags=re.I)
+            parts.append(f"<{key}>\n{body}\n</{key}>")
     return "\n".join(parts)
 
 
