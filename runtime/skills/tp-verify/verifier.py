@@ -20,9 +20,9 @@ import sys
 import time
 
 _VERIFY_DIR = Path(__file__).resolve().parent
-_PATIENT_ROOT = _VERIFY_DIR.parent.parent
-if str(_PATIENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PATIENT_ROOT))
+_RUNTIME_ROOT = _VERIFY_DIR.parent.parent
+if str(_RUNTIME_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RUNTIME_ROOT))
 
 from tp import db  # noqa: E402
 

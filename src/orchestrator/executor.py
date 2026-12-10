@@ -16,7 +16,7 @@ import httpx
 
 from .. import config
 from ..llm.provider import call_openai_json, new_usage
-from ..registry import COLLECTOR_BY_MODULE, EXTRACT_SOURCES, REPLAY_TIMEOUT
+from ..registry import COLLECTOR_BY_MODULE, COLLECT_TIMEOUT, EXTRACT_SOURCES
 from .schema import SkillRunResult
 
 
@@ -29,7 +29,7 @@ def remote_runner_config() -> tuple[str, str]:
 
 
 def _load_extract_modules():
-    """从只读挂载的 patient/skills/tp-extract 加载声明式规约与 Prompt 编译器（不触库、不写盘）。"""
+    """从只读挂载的 runtime/skills/tp-extract 加载声明式规约与 Prompt 编译器（不触库、不写盘）。"""
     tp_root = str(config.TP_ROOT)
     ext_dir = str(config.TP_ROOT / "skills" / "tp-extract")
     for p in (tp_root, ext_dir):
@@ -99,7 +99,7 @@ class RemoteSkillRunner:
 
     def run_collector(self, module: str, *, timeout: int | None = None) -> SkillRunResult:
         spec = COLLECTOR_BY_MODULE[module]
-        eff_timeout = timeout if timeout is not None else REPLAY_TIMEOUT.get(module, 300)
+        eff_timeout = timeout if timeout is not None else COLLECT_TIMEOUT.get(module, 300)
         t0 = time.monotonic()
         code, data, err = self._post("/run", {"module": module, "timeout": eff_timeout}, timeout=float(eff_timeout) + 30.0)
         elapsed = round(time.monotonic() - t0, 1)

@@ -16,8 +16,8 @@ import sys
 import time
 
 _EXTRACT_DIR = Path(__file__).resolve().parent
-_PATIENT_ROOT = _EXTRACT_DIR.parent.parent
-for _p in (str(_PATIENT_ROOT), str(_EXTRACT_DIR)):
+_RUNTIME_ROOT = _EXTRACT_DIR.parent.parent
+for _p in (str(_RUNTIME_ROOT), str(_EXTRACT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

@@ -1,8 +1,6 @@
-"""工具层(只读诊断):七个工具模块(freshness / http_probe / incident_store / query_db / read_log / read_runbook / run_one)。
+"""确定性只读观测与轻量失败记忆工具层（freshness / query_db / failure_store）。
 
-白名单即物理边界——刻意不存在的能力:
-  purge/清库、git 操作、任意文件写、SQL 写语句、POST 请求。
-incident_store 例外说明:仅对 agent 自有的 scratch/incidents.db 做
-固定 schema 的 INSERT(诊断历史),不可触达 trade-pulse 任何库表。
-每个工具返回 dict(结构化输出),错误也走返回值而非异常,便于 agent 消费。
+物理边界：
+  - query_db / freshness 仅以只读方式访问生产库，严禁 SQL 写语句；
+  - failure_store 仅读写 scratch/recent_failures.json 记录未恢复运行失败，绝不触达生产库。
 """

@@ -1,7 +1,7 @@
 """配置:.env → 环境变量 → 默认值。
 
 容器内路径由 compose.yaml 注入(TPA_TP_ROOT=/srv/trade-pulse,
-TPA_SCRATCH=/work/scratch);宿主机直跑时自动回退到仓内 patient/ 子树——
+TPA_SCRATCH=/work/scratch);宿主机直跑时自动回退到仓内 runtime/ 子树——
 两边行为一致,这是沙箱内外可互换的前提。
 """
 import os
@@ -31,28 +31,11 @@ def _clean_env(key: str, default: str = "") -> str:
     return raw.split("#", 1)[0].strip()
 
 
-def _env_num(key: str, default, cast):
-    """数值型环境变量:空串/非法值回退默认(cast=int|float)。"""
-    val = _clean_env(key)
-    try:
-        return cast(val) if val else default
-    except ValueError:
-        return default
-
-
-def _env_int(key: str, default: int) -> int:
-    return _env_num(key, default, int)
-
-
-def _env_float(key: str, default: float) -> float:
-    return _env_num(key, default, float)
-
-
 def _resolve_tp_root() -> Path:
     p = Path(_clean_env("TPA_TP_ROOT", "/srv/trade-pulse"))
     if p.exists():
         return p
-    internal = PROJECT_ROOT / "patient"            # 宿主机直跑回退到仓内 patient/
+    internal = PROJECT_ROOT / "runtime"            # 宿主机直跑回退到仓内 runtime/
     if (internal / "tp" / "__init__.py").exists():
         return internal
     return p   # 不存在也原样返回,让工具层报可读的错误
@@ -64,22 +47,11 @@ SCRATCH = Path(_clean_env("TPA_SCRATCH", str(PROJECT_ROOT / "scratch")))
 API_KEY = _raw_env("DEEPSEEK_API_KEY", "")
 BASE_URL = _raw_env("TPA_BASE_URL", "https://api.deepseek.com")
 MODEL = _raw_env("TPA_MODEL", "deepseek-chat")
-# 轻量路由节点(classify/investigate)可选独立快模型与低推理深度，留空则沿用主模型
+# 编排规划器(select_skills)可选独立快模型与低推理深度，留空则沿用主模型
 FAST_MODEL = _raw_env("TPA_FAST_MODEL", "")
 FAST_REASONING_EFFORT = _clean_env("TPA_FAST_REASONING_EFFORT", "low").lower()
 # 可选 HTTP 代理(空串 = 直连形态,适用于 Actions/Codespace 及海外网络;有代理时填可达 URL)
 PROXY = _raw_env("TPA_PROXY", "")
-MAX_STEPS = _env_int("TPA_MAX_STEPS", 6)
-INVESTIGATE_MAX_STEPS = _env_int("TPA_INVESTIGATE_MAX_STEPS", 3)
-
-# token 成本换算(可选,单位:货币/百万 token;不填则只报 token 数不算钱)
-PRICE_IN_MTOK = _env_float("TPA_PRICE_IN_MTOK", 0.0)
-PRICE_OUT_MTOK = _env_float("TPA_PRICE_OUT_MTOK", 0.0)
-
-# 出站探针白名单之外的额外主机(逗号分隔;E 级找镜像时放行候选源)
-PROBE_EXTRA_HOSTS = [
-    h.strip() for h in _clean_env("TPA_PROBE_EXTRA_HOSTS", "").split(",") if h.strip()
-]
 
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -136,14 +108,14 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
     return out
 
 
-def react_investigate_enabled() -> bool:
-    """受限只读 ReAct 自主取证开关(默认关闭,走确定性基线探针;TPA_REACT_INVESTIGATE=1/on 开启)。"""
-    return _clean_env("TPA_REACT_INVESTIGATE", "0").lower() in ("1", "true", "on", "yes")
-
-
 def reports_dir() -> Path:
     """动态解析报告目录:随 SCRATCH 动态解析,便于单测隔离。"""
     return SCRATCH / "reports"
+
+
+def failures_file() -> Path:
+    """近期未恢复失败记忆文件路径(随 SCRATCH 动态解析,便于单测隔离)。"""
+    return SCRATCH / "recent_failures.json"
 
 
 def llm_traces_dir() -> Path:
@@ -157,21 +129,22 @@ def llm_trace_enabled() -> bool:
 
 
 def llm_trace_tag(default: str = "local") -> str:
-    """当前运行的 trace 分类标签(如 daily/local),决定文件名 llm-<tag>-YYYYMMDD.md。"""
+    """当前运行的 trace 分类标签(如 daily/orchestrate/local),决定文件名 llm-<tag>-YYYYMMDD.md。"""
     raw = _clean_env("TPA_LLM_TRACE_TAG", "") or default
     clean = "".join(c for c in raw.lower() if c.isalnum() or c in "-_")
     return clean or "local"
 
 
-# —— 被诊目标路径(函数而非常量:单测 monkeypatch TP_ROOT 时随之生效)——
+def default_trace_tag(tag: str) -> None:
+    """未显式设 TPA_LLM_TRACE_TAG 时按子命令设置默认留档标签。"""
+    if not _clean_env("TPA_LLM_TRACE_TAG"):
+        os.environ["TPA_LLM_TRACE_TAG"] = tag
+
+
+# —— 运行时观测面路径(函数而非常量:单测 monkeypatch TP_ROOT 时随之生效)——
 def live_db() -> Path:
     """生产库(容器内只读挂载)。"""
     return TP_ROOT / "data" / "trade_pulse.db"
-
-
-def daily_log() -> Path:
-    """采集日志(不轮转)。"""
-    return TP_ROOT / "data" / "logs" / "daily.log"
 
 
 def collectors_md() -> Path:
@@ -185,28 +158,14 @@ def sandboxed() -> bool:
 
 
 def mode() -> str:
-    """deepseek(真实模型) | mock(规则剧本,开发/评测基线)。"""
-    return "deepseek" if API_KEY else "mock"
-
-
-def safe_slug(raw: str, default: str = "item") -> str:
-    """将任意标识清洗为安全文件名片段（仅保留字母数字与 -_）。"""
-    cleaned = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(raw or ""))
-    return cleaned or default
+    """deepseek(真实模型) | deterministic(无 API Key 确定性降级)。"""
+    return "deepseek" if API_KEY else "deterministic"
 
 
 def md_fence(text: str) -> str:
     """选用比正文最长连续反引号多 1 个的围栏，防源码/Markdown 破坏代码块。"""
     longest = max((len(m.group(0)) for m in re.finditer(r"`+", text or "")), default=0)
     return "`" * max(3, longest + 1)
-
-
-def mtime_of(path: Path) -> float:
-    """安全取文件 mtime(并行清理时文件可能已被另一 worker 删除,回退 0.0)。"""
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
 
 
 def ensure_dirs() -> None:

@@ -13,8 +13,8 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _ensure_console_path(patient_root):
-    console_dir = str(patient_root / "skills" / "tp-console")
+def _ensure_console_path(runtime_root):
+    console_dir = str(runtime_root / "skills" / "tp-console")
     if console_dir not in sys.path:
         sys.path.insert(0, console_dir)
 
@@ -31,11 +31,11 @@ def _write_gz_db(path, init_sql_fn, db_mod):
     raw_db.unlink()
 
 
-def test_changelog_diff_extremes_merges_and_idempotent_rerun(tmp_path, patient_root):
+def test_changelog_diff_extremes_merges_and_idempotent_rerun(tmp_path, runtime_root):
     import changelog
     from tp import db
 
-    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     bdir = tmp_path / "backup"
     bdir.mkdir()
 
@@ -116,11 +116,11 @@ def test_changelog_expand_5_days_collapse_older_and_xss_escape():
     assert out.index("12-10") < out.index("12-06") < out.index("<details class='cl-more'>") < out.index("12-05")
 
 
-def test_changelog_backfill_from_dir_and_readonly_db_safe(tmp_path, patient_root):
+def test_changelog_backfill_from_dir_and_readonly_db_safe(tmp_path, runtime_root):
     import changelog
     from tp import db
 
-    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     hdir = tmp_path / "hist"
     hdir.mkdir()
 

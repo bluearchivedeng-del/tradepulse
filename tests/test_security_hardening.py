@@ -1,25 +1,52 @@
-"""开源安全加固回归单测：子进程环境清洗、密钥脱敏、XML 防逃逸、空错去重与控制台 XSS/CSP 防护。"""
+"""开源安全加固回归单测：子进程环境清洗、只读 SQL、密钥脱敏、XML 防逃逸、失败记忆与控制台 XSS/CSP 防护。"""
 import json
 import sqlite3
 
 import src.config as config
 from src.llm import provider
-from src.tools import incident_store as IS, run_one
+from src.tools import failure_store, query_db
 
 
-def test_subprocess_env_strips_all_api_keys(monkeypatch):
+def test_subprocess_env_strips_all_api_keys(monkeypatch, load_skill_runner):
+    sr = load_skill_runner()
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-" + "a" * 24)
     monkeypatch.setenv("TPA_CODE_API_KEY", "sk-" + "b" * 24)
+    monkeypatch.setenv("TPA_RUNNER_TOKEN", "tok-runner-secret-999999")
     monkeypatch.setenv("GH_TOKEN", "ghp_" + "0" * 24)
     monkeypatch.setenv("FAS_API_KEY", "fake-fas-api-key-abcdef")
-    monkeypatch.setattr(config, "PROXY", "")
 
-    env = run_one._build_subprocess_env("portwatch")
+    env = sr.build_collector_env("portwatch")
     assert "DEEPSEEK_API_KEY" not in env
     assert "TPA_CODE_API_KEY" not in env
+    assert "TPA_RUNNER_TOKEN" not in env
     assert "GH_TOKEN" not in env
     assert "FAS_API_KEY" not in env
     assert env["HOME"] == "/tmp"
+
+
+def test_query_db_enforces_readonly_single_statement(tmp_path, monkeypatch):
+    db_file = tmp_path / "data" / "trade_pulse.db"
+    db_file.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE demo (id INTEGER PRIMARY KEY, val TEXT)")
+    conn.execute("INSERT INTO demo VALUES (1, 'ok')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
+
+    ok_res = query_db.query("SELECT id, val FROM demo")
+    assert ok_res["ok"] is True and ok_res["rows"] == [[1, "ok"]]
+
+    for bad_sql in (
+        "DELETE FROM demo",
+        "INSERT INTO demo VALUES (2, 'bad')",
+        "DROP TABLE demo",
+        "PRAGMA writable_schema=ON",
+        "SELECT 1; DROP TABLE demo",
+    ):
+        res = query_db.query(bad_sql)
+        assert res["ok"] is False
 
 
 def test_secret_redaction_covers_keys_urls_and_headers(monkeypatch):
@@ -61,16 +88,36 @@ def test_render_sections_escapes_closing_tag_in_structured_payload():
     assert "&lt;/past_incidents&gt;" in out
 
 
-def test_seen_recent_empty_error_does_not_match_nonempty(isolated_store):
-    IS.record(
-        {"module": "portwatch", "source": "scan", "error": "HTTPError: 400"},
-        {"verdict": "needs_human", "hypothesis": "A_endpoint", "llm": "mock", "usage": {}, "evidence": ["e"]},
-        "",
+def test_failure_store_redacts_secrets_and_clears_on_recovery(monkeypatch, isolated_store):
+    secret = "sk-failurestoresecret1234567890"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", secret)
+
+    failure_store.update_from_run(
+        [{
+            "module": "ukrbonds",
+            "ok": False,
+            "exit_code": 2,
+            "tail": f"HTTP 403 key={secret} http://u:p@proxy.local:8080",
+            "silent_failure": None,
+            "used_proxy": True,
+        }],
+        today="2026-12-10",
     )
-    assert not IS.seen_recent("portwatch", "")
+    raw_file = config.failures_file().read_text(encoding="utf-8")
+    assert secret not in raw_file
+    assert "u:p@proxy.local" not in raw_file
+    assert "[REDACTED]" in raw_file
+    assert "ukrbonds" in failure_store.recent_failed_modules()
+
+    # 下一次跑通后自动清除，不再污染次日菜单
+    failure_store.update_from_run(
+        [{"module": "ukrbonds", "ok": True, "exit_code": 0, "tail": "ok"}],
+        today="2026-12-11",
+    )
+    assert "ukrbonds" not in failure_store.load_failures()
 
 
-def test_reality_console_xss_escaped_and_empty_db_safe(tmp_path, patient_root, load_reality_console):
+def test_reality_console_xss_escaped_and_empty_db_safe(tmp_path, runtime_root, load_reality_console):
     db, rc = load_reality_console()
 
     conn = sqlite3.connect(":memory:")
@@ -97,7 +144,7 @@ def test_reality_console_xss_escaped_and_empty_db_safe(tmp_path, patient_root, l
     rc.ROOT = tmp_path
     rc.CHARTS = tmp_path / "charts"
     rc.DATA = tmp_path / "data"
-    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     rc.build(conn, cfg)
     conn.close()
 
@@ -122,51 +169,71 @@ def test_render_sections_escapes_case_and_whitespace_closing_tags():
     assert "</EVIDENCE\t>" not in out
 
 
-def test_daily_ops_redacts_secrets_in_daily_and_attention_reports(tmp_path, monkeypatch, isolated_store):
-    import types
-    from src import daily_ops
-    from src.tools import freshness as fw, read_log
+def test_orchestrator_reports_and_errors_file_redact_secrets_before_truncation(
+    monkeypatch, isolated_store, runtime_root
+):
+    from src import registry
+    from src.orchestrator import run_orchestrator
 
     secret = "sk-verysecretvalue1234567890abcd"
     proxy_secret = "http://alice:topsecret@proxy.local:8080"
     monkeypatch.setenv("DEEPSEEK_API_KEY", secret)
-    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
-    # 将密钥放在截断边界附近（第 85 字符起），确保先脱敏再截断而非截断后残留半截密钥
-    padded_err = ("x" * 85) + secret + " via " + proxy_secret
-    monkeypatch.setattr(
-        read_log, "scan",
-        lambda **kw: [{"module": "ukrbonds", "error": padded_err}],
-    )
-    monkeypatch.setattr(fw, "watchdog_incidents", lambda: [])
-    monkeypatch.setattr(fw, "chain_alive", lambda: (True, "今日有开始标记(mtime=今日)"))
-    monkeypatch.setattr(
-        daily_ops, "run_supervisor",
-        lambda incs: (
-            f"## 聚合\n- raw={secret} proxy={proxy_secret}",
-            [{"module": "ukrbonds", "verdict": "needs_human", "hypothesis": "A_endpoint",
-              "error": ("y" * 105) + secret + " " + proxy_secret}],
-        ),
-    )
+    # 将密钥放在截断边界附近（第 185 字符起），确保先脱敏再截断而非截断后残留半截密钥
+    padded_err = ("x" * 185) + secret + " via " + proxy_secret
 
-    rc = daily_ops.run_agent_day(types.SimpleNamespace())
-    assert rc == 0
-    daily_txt = next((tmp_path / "reports").glob("daily-*.md")).read_text(encoding="utf-8")
-    att_txt = next((tmp_path / "reports").glob("ATTENTION-*.md")).read_text(encoding="utf-8")
-    for text in (daily_txt, att_txt):
+    def fake_collect(mod: str) -> dict:
+        if mod == "ukrbonds":
+            return {
+                "module": mod,
+                "host_group": mod,
+                "ok": False,
+                "exit_code": 2,
+                "duration_s": 0.1,
+                "tail": padded_err,
+                "silent_failure": None,
+                "used_proxy": True,
+            }
+        return {
+            "module": mod,
+            "host_group": registry.COLLECTOR_BY_MODULE[mod].host_group or mod,
+            "ok": True,
+            "exit_code": 0,
+            "duration_s": 0.05,
+            "tail": f"{mod} ok",
+            "silent_failure": None,
+            "used_proxy": False,
+        }
+
+    fmap = {t: "2026-12-10" for t in registry.CADENCE}
+    final = run_orchestrator(
+        today="2026-12-10",
+        dry_run=False,
+        use_llm_plan=False,
+        run_extract=False,
+        collect_fn=fake_collect,
+        freshness_map=fmap,
+        pending_extracts={},
+        recent_failures=set(),
+        wasde_dates=["2026-12-10"],
+    )
+    assert final["report_path"] and final["errors_path"] and final["trace_path"]
+
+    for p in (final["report_path"], final["errors_path"], final["trace_path"], config.failures_file()):
+        text = open(p, encoding="utf-8").read()
         assert secret not in text
         assert "sk-verysecret" not in text
         assert "alice:topsecret" not in text
         assert "[REDACTED]" in text
 
 
-def test_ods_tables_rejects_oversized_content_xml(patient_root):
+def test_ods_tables_rejects_oversized_content_xml(runtime_root):
     import io
     import sys
     import zipfile
     import pytest
 
-    if str(patient_root) not in sys.path:
-        sys.path.insert(0, str(patient_root))
+    if str(runtime_root) not in sys.path:
+        sys.path.insert(0, str(runtime_root))
     from tp import parse as tp_parse
 
     small_xml = (

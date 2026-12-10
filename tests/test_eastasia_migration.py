@@ -21,8 +21,8 @@ ATTR = "\"' onmouseover='alert(1)"          # 属性上下文逃逸探针
 
 
 @pytest.fixture
-def eastasia_console(patient_root, load_reality_console):
-    if not (patient_root / "skills" / "tp-console" / "sections" / "eastasia" / "__init__.py").exists():
+def eastasia_console(runtime_root, load_reality_console):
+    if not (runtime_root / "skills" / "tp-console" / "sections" / "eastasia" / "__init__.py").exists():
         pytest.skip("挂载不在场(独立运行/CI):跳过")
     return load_reality_console("rc_eastasia_mod")
 
@@ -107,11 +107,11 @@ def _seed_eastasia(conn):
     conn.commit()
 
 
-def _build(rc, patient_root, tmp_path, conn):
+def _build(rc, runtime_root, tmp_path, conn):
     rc.ROOT = tmp_path
     rc.CHARTS = tmp_path / "charts"
     rc.DATA = tmp_path / "data"
-    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     rc.build(conn, cfg)
     return rc, (tmp_path / "index.html").read_text(encoding="utf-8")
 
@@ -119,7 +119,7 @@ def _build(rc, patient_root, tmp_path, conn):
 _RAWS = ("<script>alert(1)</script>", "<img src=x onerror=", "\"' onmouseover='alert(1)")
 
 
-def test_eastasia_external_fields_are_html_escaped(tmp_path, patient_root, eastasia_console):
+def test_eastasia_external_fields_are_html_escaped(tmp_path, runtime_root, eastasia_console):
     """11 张现役东亚表的全部外部文本字段(含 JSON 叶子)注入探针后:页面与 SVG
     不得出现原样载荷;探针必须确实流到了页面(以转义形态)——证明走的是
     边界转义而非数据没渲染。"""
@@ -128,7 +128,7 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path, patient_root, easta
     conn.executescript(db.SCHEMA)
     _seed_eastasia(conn)
     try:
-        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
 
@@ -159,7 +159,7 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path, patient_root, easta
     pytest.param("flash_only", id="旬报先到,KCS 月度未到"),
     pytest.param("tw_x_only", id="台湾仅出口品目,无进口/Total 行"),
 ])
-def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, patient_root, eastasia_console):
+def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, runtime_root, eastasia_console):
     """半份数据(CI 快照丢失/单腿失败)下 §八 让位或降级,其余节区照常。"""
     db, rc = eastasia_console
     conn = sqlite3.connect(":memory:")
@@ -177,7 +177,7 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, patient_root,
                     (_months(3)[-1], "TW", 4e5, 3.5e5, 1.2e5, 9e4, "{}"))
     conn.commit()
     try:
-        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
     assert "八、东亚外贸晴雨表" in html_out
@@ -186,7 +186,7 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, patient_root,
     assert "东亚板块本次渲染失败" not in html_out
 
 
-def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch, patient_root, eastasia_console):
+def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch, runtime_root, eastasia_console):
     """§八 渲染异常只降级为提示,其余八节与 CSP 头不受影响。"""
     db, rc = eastasia_console
 
@@ -197,7 +197,7 @@ def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch,
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     try:
-        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
     assert "Content-Security-Policy" in html_out
@@ -228,13 +228,12 @@ def test_freshness_thresholds_fit_eastasia_cadence():
     assert [f["table"] for f in stale if f["module"] == "vnfast"] == ["vn_fast_monthly"]
 
 
-def test_subprocess_env_strips_eastasia_keys_and_redacts(monkeypatch):
+def test_subprocess_env_strips_eastasia_keys_and_redacts(monkeypatch, load_skill_runner):
     """COMTRADE_KEY(遗留防泄漏) / KOREA_AI_API_KEY 同受子进程白名单与日志脱敏保护。"""
-    from src.tools import run_one
+    sr = load_skill_runner()
     monkeypatch.setenv("COMTRADE_KEY", "comtrade-secret-abcdef123456")
     monkeypatch.setenv("KOREA_AI_API_KEY", "sk-" + "k" * 24)
-    monkeypatch.setattr(config, "PROXY", "")
-    env = run_one._build_subprocess_env("koreacustoms")
+    env = sr.build_collector_env("koreacustoms")
     assert "COMTRADE_KEY" not in env and "KOREA_AI_API_KEY" not in env
     out = config.redact_secrets(
         "Ocp-Apim-Subscription-Key: header-secret-998877 "
@@ -266,7 +265,7 @@ def test_freshness_partner_monthly_partitioned_by_country():
     assert [(f["table"], f["module"]) for f in findings_vn] == [("partner_monthly:VN", "vietnam")]
 
 
-def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, patient_root, eastasia_console):
+def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, runtime_root, eastasia_console):
     """§九 公告腿附表:原文留档/语义提取状态 + 同日期终值优先 + needs_review 行与未知 verdict 全转义。"""
     db, rc = eastasia_console
     conn = sqlite3.connect(":memory:")
@@ -292,7 +291,7 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, pat
          evidence="_min_items: 拦截(有效品目不足(1<3))")
     conn.commit()
     try:
-        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
         assert "公告文本腿 · 原文留档与语义提取状态" in html_out
         assert "原文留档至" in html_out and "🧠" in html_out
         assert "✅ 最新期提取通过" in html_out
@@ -304,7 +303,7 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, pat
         # 未知 verdict 同样须经 HTML 转义，防止注入
         cur.execute("UPDATE llm_extract_log SET verdict=? WHERE source='vnfast'", (XSS,))
         conn.commit()
-        _, html_unk = _build(rc, patient_root, tmp_path, conn)
+        _, html_unk = _build(rc, runtime_root, tmp_path, conn)
         assert XSS not in html_unk
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_unk
         # 清掉现役待复核后，残留的退役 motie 不得阻止无待复核绿灯
@@ -313,7 +312,7 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, pat
         conn.close()
 
 
-def test_freshness_section_korea_flash_legacy_fallback_status(tmp_path, patient_root, eastasia_console):
+def test_freshness_section_korea_flash_legacy_fallback_status(tmp_path, runtime_root, eastasia_console):
     """korea_flash 尚未有新期进 text_archive/llm_extract_log 时，展示历史已入库状态而非误导待首跑。"""
     db, rc = eastasia_console
     conn = sqlite3.connect(":memory:")
@@ -324,7 +323,7 @@ def test_freshness_section_korea_flash_legacy_fallback_status(tmp_path, patient_
          dayavg_exp_yoy=1.0, semis_usd=9000.0, title="T", url="https://x", content="body")
     conn.commit()
     try:
-        _, html_out = _build(rc, patient_root, tmp_path, conn)
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
         assert "历史已入库至 2099-11-30(待新期首跑 LLM 提取)" in html_out
     finally:
         conn.close()

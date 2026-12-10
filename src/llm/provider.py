@@ -1,32 +1,17 @@
-"""模型统一协议与 OpenAI 兼容调用引擎:实现选择在 diagnosis/models.py,mock/deepseek 双模式可互换。
+"""OpenAI 兼容 JSON 调用统一引擎（SSE 流式保活、外部文本围栏渲染、自愈校验重试与脱敏留档）。
 
-接口刻意窄到只有一个核心方法 decide(node, payload) -> dict:
-  - node     决策点名("classify" / "investigate")
-  - payload  该决策点的全部上下文
-  - 返回     结构化结果 dict
-
-图(langgraph)负责编排,模型 I/O 在此收口——不引 langchain 模型层,
-同时提供 call_openai_json() 公共重试引擎(支持 SSE 流式保活与自愈校验)。
+由 LangGraph 技能菜单规划（orchestrator/planner.py）与公告两阶段语义提取（orchestrator/executor.py）共用。
 """
 import json
 from pathlib import Path
 import re
 import time
-from typing import Callable, Protocol
+from typing import Callable
 
 import httpx
 
 from .. import config
 from . import fencing, trace as _trace
-
-
-class LLMProvider(Protocol):
-    """所有 LLM 实现(Mock/DeepSeek)的显式契约。"""
-    name: str
-    usage: dict[str, int]
-
-    def decide(self, node: str, payload: dict) -> dict:
-        ...
 
 
 def new_usage() -> dict[str, int]:

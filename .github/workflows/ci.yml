@@ -1,4 +1,4 @@
-# CI 单元测试与判例回放（跳过纯文档改动，保留 patient/skills/**/*.md 以校验技能文档约束）
+# CI 单元测试与安全回归（跳过纯文档改动，保留 runtime/skills/**/*.md 以校验技能文档约束）
 name: ci
 on:
   push:
@@ -36,4 +36,3 @@ jobs:
           cache-dependency-path: docker/requirements.txt
       - run: pip install -r docker/requirements.txt
       - run: python3 -m pytest tests -q
-      - run: python3 -m src.cli replay

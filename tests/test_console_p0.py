@@ -7,14 +7,12 @@ import sys
 
 import pytest
 
-from src.tools import run_one
-
 _COMPOSE = Path(__file__).resolve().parents[1] / "compose.yaml"
 
 
 @pytest.fixture(autouse=True)
-def _ensure_console_path(patient_root):
-    console_dir = str(patient_root / "skills" / "tp-console")
+def _ensure_console_path(runtime_root):
+    console_dir = str(runtime_root / "skills" / "tp-console")
     if console_dir not in sys.path:
         sys.path.insert(0, console_dir)
 
@@ -207,10 +205,13 @@ def test_dual_line_chart_dodges_right_axis_tick_labels(tmp_path):
             assert abs(ly - ty) >= 10.0, f"末端标签 y={ly} 与右轴刻度 y={ty} 重叠"
 
 
-def test_kcs_blocks_final_failure_log_no_false_retry_and_keeps_marker(monkeypatch, capsys):
+def test_kcs_blocks_final_failure_log_no_false_retry_and_keeps_marker(
+    monkeypatch, capsys, load_skill_runner
+):
     """P0-8: koreakcs 末次失败不再误报冷却重试 3/2，且保留 失败( 供静默失败检测识别。"""
     from tp import koreakcs
 
+    sr = load_skill_runner()
     monkeypatch.setattr(koreakcs.time, "sleep", lambda _s: None)
     monkeypatch.setattr(koreakcs, "_opener", lambda: object())
 
@@ -225,14 +226,14 @@ def test_kcs_blocks_final_failure_log_no_false_retry_and_keeps_marker(monkeypatc
     assert "重试 2/2" in out
     assert "重试 3/2" not in out
     assert "已达最大重试次数(3)" in out
-    assert run_one.detect_silent_failure(out, include_zero_write=False) is not None
+    assert sr._detect_silent_failure(out) is not None
 
 
-def test_p0_config_wasde_2027_and_krzh_dict_integrity(patient_root):
+def test_p0_config_wasde_2027_and_krzh_dict_integrity(runtime_root):
     """P0-9: config 含 2027 WASDE 日历；krzh 覆盖全部 HS4（含 7408）、854460 非光缆且 45100/45200 互斥。"""
     from tp import koreakcs, krzh
 
-    cfg = json.loads((patient_root / "config.json").read_text(encoding="utf-8"))
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     wasde_2027 = [d for d in cfg["wasde_release_dates"] if d.startswith("2027-")]
     assert len(wasde_2027) == 12
 

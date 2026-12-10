@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # GitHub Release 持久层存取脚本（对应 .github/workflows/daily.yml）。
 # 双层结构：
-#   - 公开 Release「snapshots」（Latest）：仅展示最新 1 期（db-YYYYMMDD.gz、console-YYYYMMDD.tar.gz、incidents.db），保持页面清爽；
+#   - 公开 Release「snapshots」（Latest）：仅展示最新 1 期（db-YYYYMMDD.gz、console-YYYYMMDD.tar.gz、recent_failures.json），保持页面清爽；
 #   - 草稿 Release「snapshots-archive」（Draft，对外隐藏）：滚动保留 14 天历史 db-YYYYMMDD.gz（14 天控制台由 Actions Artifacts 留存）。
 # 用法：
-#   restore [--force] [--date YYYYMMDD]  拉取最新（或指定日期归档）db-YYYYMMDD.gz 解压为生产库，并按需恢复 scratch/incidents.db
+#   restore [--force] [--date YYYYMMDD]  拉取最新（或指定日期归档）db-YYYYMMDD.gz 解压为生产库，并按需恢复 scratch/recent_failures.json
 #   backfill-changelog                   仅当生产库 console_changelog 为空时，从草稿归档拉取近 14 天快照冷启动回填 §〇 时间轴
 #   list-archive                         列出公开最新期与草稿归档中的历史数据库快照
 #   publish [staged_console_dir]         发布当日资产至「snapshots」、归档库快照至草稿「snapshots-archive」并双侧滚动清理
@@ -16,11 +16,11 @@ cd "$(dirname "$0")/.."
 
 RELEASE_TAG="snapshots"
 ARCHIVE_TAG="snapshots-archive"
-DB_DIR="patient/data"
+DB_DIR="runtime/data"
 BACKUP_DIR="$DB_DIR/backup"
 DB_FILE="$DB_DIR/trade_pulse.db"
-CONSOLE_DIR="patient/reality_console"
-INCIDENTS_DB="scratch/incidents.db"
+CONSOLE_DIR="runtime/reality_console"
+FAILURES_FILE="scratch/recent_failures.json"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-14}"
 CONSOLE_MEMBERS=(index.html summary.json verify_report.json charts data)
 # ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
@@ -92,7 +92,7 @@ ensure_release() {
   gh release create "$RELEASE_TAG" --target "${TPA_RELEASE_TARGET:-main}" \
     --title "每日快照(最新)" \
     --notes "tradepulse 自动化运行持久层（由 scripts/snapshot.sh 自动维护）：本页仅展示最新一期 \
-db-YYYYMMDD.gz、console-YYYYMMDD.tar.gz 与诊断史 incidents.db；近 ${RETENTION_DAYS} 天历史数据库快照滚动留档于草稿 Release「${ARCHIVE_TAG}」。"
+db-YYYYMMDD.gz、console-YYYYMMDD.tar.gz 与未恢复失败记忆 recent_failures.json；近 ${RETENTION_DAYS} 天历史数据库快照滚动留档于草稿 Release「${ARCHIVE_TAG}」。"
 }
 
 # 将单个 db-YYYYMMDD.gz 上传至草稿归档「snapshots-archive」（不存在时随首个文件原子创建草稿）
@@ -210,9 +210,9 @@ restore() {
   mv "$tmp_db" "$DB_FILE"
   echo "[snapshot] 已从「$source_tag」恢复 $db_asset → $DB_FILE($(du -h "$DB_FILE" | cut -f1));\
 gz 留在 backup/ 作控制台〇节的对比基线"
-  if printf '%s\n' "$assets" | grep -qx "incidents.db"; then
-    gh release download "$RELEASE_TAG" --pattern "incidents.db" --dir scratch --clobber
-    echo "[snapshot] 已恢复诊断史 scratch/incidents.db"
+  if printf '%s\n' "$assets" | grep -qx "recent_failures.json"; then
+    gh release download "$RELEASE_TAG" --pattern "recent_failures.json" --dir scratch --clobber
+    echo "[snapshot] 已恢复未恢复失败记忆 scratch/recent_failures.json"
   fi
 }
 
@@ -261,7 +261,7 @@ finally:
     fi
   done <<< "$names"
 
-  python3 patient/skills/tp-console/changelog.py --db "$DB_FILE" --backfill-dir "$hist_dir" --only-if-empty
+  python3 runtime/skills/tp-console/changelog.py --db "$DB_FILE" --backfill-dir "$hist_dir" --only-if-empty
 
   # 同日手动重跑时 backup/ 仅含今日快照；顺手补齐前一日快照作实时 diff 基线
   today_ymd="$(date -u +%Y%m%d)"
@@ -316,7 +316,7 @@ stage_console() {
   echo "[snapshot] 控制台已暂存到 $dest($(du -sh "$dest" | cut -f1),不含 $CONSOLE_EXCLUDE)"
 }
 
-# 公开 Release「snapshots」只留最新 1 期（db + console + incidents.db）；
+# 公开 Release「snapshots」只留最新 1 期（db + console + recent_failures.json）；
 # 旧日期资产直接从公开页移除（历史 db-*.gz 已由 upload_archive_db 归档至草稿「snapshots-archive」）。
 prune_latest() {
   local keep_db="$1" keep_console="${2:-}"
@@ -330,7 +330,7 @@ prune_latest() {
   fi
 
   while IFS=$'\t' read -r id name; do
-    # 仅处理带日期的快照/归档;incidents.db 等非日期资产不动
+    # 仅处理带日期的快照/归档;recent_failures.json 等非日期资产不动
     if ! printf '%s\n' "$name" | grep -Eq '^(db-[0-9]{8}\.gz|console-[0-9]{8}\.tar\.gz)$'; then
       continue
     fi
@@ -381,9 +381,9 @@ publish() {
   stamp="${stamp%.gz}"
   upload_db "$db_gz"
   upload_archive_db "$db_gz"
-  if [ -f "$INCIDENTS_DB" ]; then
-    gh release upload "$RELEASE_TAG" "$INCIDENTS_DB" --clobber
-    echo "[snapshot] 已上传 incidents.db(诊断史)"
+  if [ -f "$FAILURES_FILE" ]; then
+    gh release upload "$RELEASE_TAG" "$FAILURES_FILE" --clobber
+    echo "[snapshot] 已上传 recent_failures.json(未恢复失败记忆)"
   fi
   if [ -f "$CONSOLE_DIR/index.html" ]; then
     local staged="${1:-}" tmp_dir

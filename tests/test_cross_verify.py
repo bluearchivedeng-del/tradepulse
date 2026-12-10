@@ -6,9 +6,9 @@ import sqlite3
 from tp import db
 
 
-def _load_verifier(patient_root):
+def _load_verifier(runtime_root):
     spec = importlib.util.spec_from_file_location(
-        "tp_verify_mod", patient_root / "skills" / "tp-verify" / "verifier.py"
+        "tp_verify_mod", runtime_root / "skills" / "tp-verify" / "verifier.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -39,8 +39,8 @@ def _seed_db():
     return conn
 
 
-def test_det_gate_catches_annual_balance_and_mirrors_badges(tmp_path, patient_root):
-    ver = _load_verifier(patient_root)
+def test_det_gate_catches_annual_balance_and_mirrors_badges(tmp_path, runtime_root):
+    ver = _load_verifier(runtime_root)
     conn = _seed_db()
     out = ver.run(conn, modules=["korea_flash", "taiwan"], report_dir=tmp_path)
     by_key = {r["item_key"]: r for r in out}
@@ -57,8 +57,8 @@ def test_det_gate_catches_annual_balance_and_mirrors_badges(tmp_path, patient_ro
     conn.close()
 
 
-def test_det_gate_catches_monotonic_and_prelim_final_drift(tmp_path, patient_root):
-    ver = _load_verifier(patient_root)
+def test_det_gate_catches_monotonic_and_prelim_final_drift(tmp_path, runtime_root):
+    ver = _load_verifier(runtime_root)
     conn = _seed_db()
     conn.execute(
         "INSERT INTO korea_flash(period,seg,basis,exp_usd,imp_usd,balance_usd)"
@@ -80,8 +80,8 @@ def test_det_gate_catches_monotonic_and_prelim_final_drift(tmp_path, patient_roo
     conn.close()
 
 
-def test_vietnam_det_gate_checks_both_internal_and_e01_e02(tmp_path, patient_root):
-    ver = _load_verifier(patient_root)
+def test_vietnam_det_gate_checks_both_internal_and_e01_e02(tmp_path, runtime_root):
+    ver = _load_verifier(runtime_root)
     conn = _seed_db()
     # 正常月：与 E01/E02 双边一致
     conn.execute("INSERT INTO vn_fast_monthly(month, exp_b, imp_b) VALUES('2099-05', 34.5, 30.1)")
@@ -102,10 +102,10 @@ def test_vietnam_det_gate_checks_both_internal_and_e01_e02(tmp_path, patient_roo
     conn.close()
 
 
-def test_verifier_preserves_extract_corrected_and_needs_review_badges(tmp_path, patient_root):
+def test_verifier_preserves_extract_corrected_and_needs_review_badges(tmp_path, runtime_root):
     """make verify 确定性守门通过时，不得抹掉 tp-extract 写入的 corrected / needs_review 徽章与证据；
     但发现硬不变式 mismatch 时仍须升级覆盖，且旧 mismatch 修复后须恢复为 verified。"""
-    ver = _load_verifier(patient_root)
+    ver = _load_verifier(runtime_root)
     conn = _seed_db()
     conn.execute(
         "INSERT INTO korea_verify(period, seg, basis, verdict, evidence, checked_at)"

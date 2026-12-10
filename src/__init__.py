@@ -1,1 +1,1 @@
-"""tradepulse:trade-pulse 的 agent 化升级——纯断源诊断(不起草修复方案)。"""
+"""tradepulse：Agent 驱动的贸易流观测编排与统一 LLM 控制面。"""

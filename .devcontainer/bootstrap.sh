@@ -2,7 +2,7 @@
 # Codespace 自举(devcontainer postStartCommand:创建时与每次启动都跑,幂等)。
 # compose 栈不变,只把本机靠人工做的四件事做掉:
 #   ① 密钥落成文件:Codespaces secrets 以环境变量进来,统一同步进根目录 .env(全部密钥的
-#      唯一真源;compose.yaml 直接向 collector 透传 FAS_API_KEY 与代理,不透传模型密钥)
+#      唯一真源;compose.yaml 仅向 skill-runner 透传 FAS_API_KEY 与代理,不透传模型密钥)
 #   ② 首次构建镜像(make check/test/daily 都依赖 tradepulse:latest)
 #   ③ 生产库不存在则尽力拉最新快照(全新 Codespace 是空库,而 daily 只做增量)
 #   ④ 环境自检
@@ -65,7 +65,7 @@ if ! docker image inspect tradepulse:latest >/dev/null 2>&1; then
   make build
 fi
 
-if [ ! -s patient/data/trade_pulse.db ]; then
+if [ ! -s runtime/data/trade_pulse.db ]; then
   make restore-db || say "拉取快照未成功(尚未播种,或 gh 无权限):生产库暂为空,可稍后手动 make restore-db"
 fi
 

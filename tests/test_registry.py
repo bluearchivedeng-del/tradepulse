@@ -1,11 +1,27 @@
-"""采集器统一注册表(src/registry.py)一致性单测:确保各模块派生视图同源对齐。"""
+"""采集器统一注册表(src/registry.py)一致性单测:确保各模块派生视图与 runtime 侧同源对齐。"""
 import re
 import sys
 
 import pytest
 
 from src import config, registry
-from src.tools import read_runbook
+
+
+def _retired_from_runbook() -> list[str]:
+    """解析挂载 collectors.md 的停采档案首段，核验与 registry.RETIRED 完全同步。"""
+    txt = config.collectors_md().read_text(encoding="utf-8")
+    if "## 停采档案" not in txt:
+        return []
+    seg = txt.split("## 停采档案", 1)[1]
+    seg = seg.split("\n", 1)[1].lstrip()      # 跳过标题行残段(含括注)
+    seg = seg.split("\n\n", 1)[0]             # 首段=模块清单(例外/复活段在后)
+    mods = set()
+    for tok in seg.split("·"):
+        m = re.match(r"\s*([a-z_]+)", tok.strip())
+        if m:
+            mods.add(m.group(1))
+    mods.discard("context")
+    return sorted(mods)
 
 
 def test_need_proxy_modules():
@@ -21,8 +37,7 @@ def test_all_cadence_modules_have_endpoints():
 
 
 def test_known_modules_and_skill_view_mount_free():
-    """known_modules/SKILL_FILE 全部自 registry 派生——独立运行(无挂载)零依赖。"""
-    assert read_runbook.known_modules() == sorted(c.module for c in registry.COLLECTORS)
+    """现役清单与 SKILL_FILE 全部自 registry 派生——独立运行(无挂载)零依赖。"""
     assert set(registry.SKILL_FILE) == {c.module for c in registry.COLLECTORS}
     # 不规则目录显式声明,其余按 src-{module} 约定派生
     assert registry.SKILL_FILE["context"] == "src-usda/fgis.py"
@@ -36,7 +51,6 @@ def test_known_modules_and_skill_view_mount_free():
 
 def test_retired_snapshot_mount_free():
     """停采档案走 registry.RETIRED 快照;仅 ONI 腿停的 context 不在册。"""
-    assert read_runbook.retired_modules() == sorted(registry.RETIRED)
     assert "comexstat" in registry.RETIRED
     assert "koreahs" in registry.RETIRED
     assert "koreamotie" in registry.RETIRED
@@ -50,7 +64,7 @@ _runbook = config.TP_ROOT / "skills" / "tp-collect" / "collectors.md"
 @pytest.mark.skipif(not _runbook.exists(), reason="挂载不在场(独立运行/CI):sync 用例跳过")
 def test_retired_sync_with_runbook():
     """挂载在场:registry 快照必须与 collectors.md 停采档案逐值同步。"""
-    assert read_runbook._retired_from_runbook() == sorted(registry.RETIRED)
+    assert _retired_from_runbook() == sorted(registry.RETIRED)
 
 
 @pytest.mark.skipif(not (config.TP_ROOT / "tp" / "__init__.py").exists(),
@@ -61,7 +75,7 @@ def test_known_modules_sync_with_tp_loader():
     if root not in sys.path:
         sys.path.insert(0, root)
     import tp
-    assert read_runbook.known_modules() == sorted(tp._COLLECTORS)
+    assert sorted(c.module for c in registry.COLLECTORS) == sorted(tp._COLLECTORS)
 
 
 _HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+)")
@@ -70,8 +84,7 @@ _HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+)")
 @pytest.mark.skipif(not (config.TP_ROOT / "tp" / "__init__.py").exists(),
                     reason="挂载不在场(独立运行/CI):sync 用例跳过")
 def test_collector_outbound_hosts_registered():
-    """采集器源码里的每个出站主机都必须在诊断可达白名单内(registry 主主机 ∪ 次级官方主机),
-    否则 http_probe 判「不在出站白名单」、同源关联失效。"""
+    """采集器源码里的每个出站主机都必须在 registry 白名单(主主机 ∪ 次级官方主机)登记。"""
     allowed = set(registry.HOSTS.values()) | set(registry.COLLECTOR_SECONDARY_HOSTS)
     seen = set()
     for col in registry.COLLECTORS:

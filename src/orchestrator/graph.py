@@ -22,6 +22,7 @@ from .. import config
 from ..llm import fencing
 from ..llm.provider import new_usage
 from ..registry import EXTRACT_SOURCES, HOST_GROUPS
+from ..tools import failure_store, freshness as fw
 from . import executor, menu as menu_mod, planner, runlog
 from .schema import HookResult, OrchestratorState, PostHook, SkillRunResult
 
@@ -338,26 +339,120 @@ def build_orchestrator_graph(
         sess = _get_session(str(state.get("run_id") or ""))
         return {"hook_results": await sess.coordinator.finalize() if (sess and sess.coordinator) else []}
 
+    def _collect_failures(
+        ordered_lanes: list[SkillRunResult],
+        hook_results: list[HookResult],
+        failure_state: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in ordered_lanes:
+            mod = str(r.get("module") or "?")
+            if r.get("extract_only"):
+                if not r.get("ok"):
+                    err_s = config.redact_secrets(str(r.get("extract_summary") or "存量公告提取失败"))[:240]
+                    out.append({
+                        "module": mod,
+                        "stage": "extract",
+                        "exit_code": r.get("exit_code", 2),
+                        "used_proxy": False,
+                        "silent_failure": None,
+                        "error": err_s,
+                        "tail": err_s,
+                    })
+                continue
+            if not r.get("ok"):
+                safe_tail = config.redact_secrets(str(r.get("tail") or "")).strip()
+                last_line = safe_tail.splitlines()[-1] if safe_tail else "采集失败"
+                err_s = config.redact_secrets(str(r.get("silent_failure") or last_line))[:240]
+                streak = int((failure_state.get(mod) or {}).get("consecutive_failures") or 0)
+                out.append({
+                    "module": mod,
+                    "stage": "collect",
+                    "exit_code": r.get("exit_code", -1),
+                    "used_proxy": bool(r.get("used_proxy", False)),
+                    "silent_failure": config.redact_secrets(str(r["silent_failure"])) if r.get("silent_failure") else None,
+                    "error": err_s,
+                    "tail": safe_tail[-2500:],
+                    "consecutive_failures": streak,
+                })
+            elif r.get("extract_ran") and not r.get("extract_ok"):
+                err_s = config.redact_secrets(
+                    f"tp-extract({r.get('extract_source') or '?'}) 失败: {r.get('extract_summary') or ''}"
+                )[:240]
+                streak = int((failure_state.get(mod) or {}).get("consecutive_failures") or 0)
+                out.append({
+                    "module": mod,
+                    "stage": "extract",
+                    "exit_code": r.get("exit_code", 0),
+                    "used_proxy": bool(r.get("used_proxy", False)),
+                    "silent_failure": None,
+                    "error": err_s,
+                    "tail": err_s,
+                    "consecutive_failures": streak,
+                })
+        for hr in hook_results:
+            if hr.get("ran") and not hr.get("ok"):
+                err_s = config.redact_secrets(str(hr.get("error") or hr.get("summary") or "PostHook 执行失败"))[:240]
+                out.append({
+                    "module": f"hook:{hr.get('name', '?')}",
+                    "stage": "post_hook",
+                    "exit_code": None,
+                    "used_proxy": False,
+                    "silent_failure": None,
+                    "error": err_s,
+                    "tail": config.redact_secrets(str(hr.get("detail") or err_s))[-2500:],
+                })
+        return out
+
+    def _compute_stale_tables(ref_day: _dt.date, *, is_dry_run: bool) -> list[dict[str, Any]]:
+        if freshness_map is not None:
+            return fw.evaluate(freshness_map, today=ref_day)
+        if is_dry_run:
+            return []
+        live_path = db_path or config.live_db()
+        if not live_path.exists():
+            return []
+        try:
+            return fw.evaluate(fw.collect(), today=ref_day)
+        except Exception:  # noqa: BLE001
+            return []
+
     def node_summarize(state: OrchestratorState) -> dict:
         with sess_lock:
             sess = sessions.pop(str(state.get("run_id") or ""), None)
+        ref_day = _parse_today(state)
+        today_s = state.get("today") or ref_day.isoformat()
+        is_dry_run = bool(state.get("dry_run", False))
         total_usage = dict(state.get("usage") or new_usage())
         if sess:
             _merge_usage(total_usage, sess.extract_usage)
 
         ordered_lanes = runlog.canonical_lane_order(list(state.get("lane_results") or ()))
-        incidents = [
-            {
-                "module": r["module"], "kind": "error", "source": "orchestrator",
-                "error": config.redact_secrets(str(r.get("silent_failure") or ((r.get("tail") or "").splitlines()[-1:] or ["采集失败"])[0]))[:240],
-            }
-            for r in ordered_lanes if not r.get("extract_only") and not r.get("ok")
-        ]
-        trace_md = sess.recorder.render_markdown(incidents=incidents, total_usage=total_usage) if sess else ""
+        hook_results = list(state.get("hook_results") or ())
+        can_write = write_report and not is_dry_run
 
-        report_path = trace_path = ""
-        can_write = write_report and not state.get("dry_run", False)
-        stamp_day = (state.get("today") or time.strftime("%Y-%m-%d")).replace("-", "")
+        failure_state: dict[str, dict[str, Any]] = {}
+        if can_write and ordered_lanes:
+            try:
+                failure_state = failure_store.update_from_run(ordered_lanes, today=today_s)
+            except OSError:
+                failure_state = {}
+
+        failures = _collect_failures(ordered_lanes, hook_results, failure_state)
+        stale_tables = _compute_stale_tables(ref_day, is_dry_run=is_dry_run)
+        trace_md = (
+            sess.recorder.render_markdown(
+                failures=failures,
+                total_usage=total_usage,
+                stale_tables=stale_tables,
+            )
+            if sess
+            else ""
+        )
+
+        report_path = trace_path = errors_path = ""
+        stamp_day = today_s.replace("-", "")
+        ts_now = time.strftime("%Y-%m-%d %H:%M:%S")
         if can_write and trace_md:
             try:
                 config.ensure_dirs()
@@ -370,10 +465,29 @@ def build_orchestrator_graph(
             except OSError:
                 trace_path = ""
 
+        if can_write:
+            try:
+                config.ensure_dirs()
+                epath = config.reports_dir() / f"ERRORS-{stamp_day}.md"
+                if failures or stale_tables:
+                    err_md = runlog.format_errors_report(
+                        today=today_s,
+                        ts=ts_now,
+                        failures=failures,
+                        stale_tables=stale_tables,
+                        trace_path=trace_path,
+                    )
+                    epath.write_text(err_md, encoding="utf-8")
+                    errors_path = str(epath)
+                elif epath.exists():
+                    epath.unlink()
+            except OSError:
+                errors_path = ""
+
         report_text = runlog.format_summary_report(
-            {**state, "incidents": incidents, "usage": total_usage},  # type: ignore[arg-type]
-            time.strftime("%Y-%m-%d %H:%M:%S"), backend_label,
-            ordered_lanes=ordered_lanes, trace_path=trace_path,
+            {**state, "failures": failures, "stale_tables": stale_tables, "usage": total_usage},  # type: ignore[arg-type]
+            ts_now, backend_label,
+            ordered_lanes=ordered_lanes, trace_path=trace_path, errors_path=errors_path,
         )
         if can_write:
             try:
@@ -383,7 +497,16 @@ def build_orchestrator_graph(
                 report_path = str(rpath)
             except OSError:
                 pass
-        return {"incidents": incidents, "usage": total_usage, "report": report_text, "report_path": report_path, "trace_report": trace_md, "trace_path": trace_path}
+        return {
+            "failures": failures,
+            "stale_tables": stale_tables,
+            "usage": total_usage,
+            "report": report_text,
+            "report_path": report_path,
+            "errors_path": errors_path,
+            "trace_report": trace_md,
+            "trace_path": trace_path,
+        }
 
     g = StateGraph(OrchestratorState)
     for name, fn in (("observe_context", node_observe), ("select_skills", node_select), ("run_lane", node_run_lane), ("run_post_hooks", node_post_hooks), ("step_summarize", node_summarize)):

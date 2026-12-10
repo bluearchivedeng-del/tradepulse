@@ -1,23 +1,20 @@
-"""Agent 侧采集器注册表(单一事实源):新增/调整采集器须同步更新 collectors.md、patient/config.json 与对应 SKILL.md。
+"""采集器统一注册表(单一事实源):新增/调整采集器须同步更新 collectors.md、runtime/config.json 与对应 SKILL.md。
 
 集中声明每个现役采集器的元数据:
-  1. entries         run_one 单跑复现入口(默认 ("run",))
-  2. leg_aliases     daily.log 腿名 → 装载名映射(read_log 归一化用)
-  3. endpoint        源主机 URL(http_probe 白名单与 supervisor 同源关联用)
-  4. need_proxy      是否必须走代理(run_one 子进程环境 / http_probe 共用)
-  5. tables          产出的现役表 → 最大容忍天数(CADENCE 哨兵巡检用)
-  6. skill           采集器文件(skills/ 下相对路径;不规则目录显式声明)
-  7. replay_timeout  单跑复现子进程超时(秒)
-  8. extra_hosts     采集器合法访问的次级官方主机
-  9. cadence         更新节律(daily/weekly/dekad/monthly,供 LangGraph 菜单编排)
- 10. release_hint    官方发布窗与修订窗说明(喂给技能菜单规划器)
- 11. host_group      并发主机组(同主机串行防限流,空=单模块独组)
- 12. extract_source  产出公告原文后立即触发 tp-extract 的源名(空=无)
- 13. need_fas_key    是否需要注入 FAS_API_KEY(仅 exportsales=True)
+  1. endpoint        源主机 URL(出站域名登记与单测同步校验)
+  2. need_proxy      是否支持直连失败后走代理补跑
+  3. tables          产出的现役表 → 最大容忍天数(新鲜度观测与超期提醒)
+  4. skill           采集器文件(skills/ 下相对路径;不规则目录显式声明)
+  5. timeout         单模块执行超时(秒)
+  6. extra_hosts     采集器合法访问的次级官方主机
+  7. cadence         更新节律(daily/weekly/dekad/monthly,供 LangGraph 菜单编排)
+  8. release_hint    官方发布窗与修订窗说明(喂给技能菜单规划器)
+  9. host_group      并发主机组(同主机串行防限流,空=单模块独组)
+ 10. extract_source  产出公告原文后立即触发 tp-extract 的源名(空=无)
+ 11. need_fas_key    是否需要注入 FAS_API_KEY(仅 exportsales=True)
 
-另内置 RETIRED(停采档案快照,源:patient/skills/tp-collect/collectors.md):
-本仓库独立可运行——判例回放不依赖挂载;挂载在场时单测校验两侧同步
-(tests/test_registry.py 的 sync 用例)。
+另内置 RETIRED(停采档案快照,源:runtime/skills/tp-collect/collectors.md),
+挂载在场时由 tests/test_registry.py 校验两侧同步。
 """
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -27,16 +24,14 @@ from urllib.parse import urlparse
 class CollectorSpec:
     module: str
     endpoint: str
-    entries: tuple[str, ...] = ("run",)
-    leg_aliases: tuple[str, ...] = ()
     need_proxy: bool = False
     tables: dict[str, int] = field(default_factory=dict)
     skill: str = ""   # 空 = f"src-{module}/collector.py"
-    # 单跑复现的子进程超时(秒);重采集器按增量实测放宽,见 REPLAY_TIMEOUT
-    replay_timeout: int = 300
-    # 采集器合法访问的次级官方主机(如台湾月表静态域 service.mof.gov.tw、wayback)
+    # 单模块执行超时(秒);重采集器按增量实测放宽,见 COLLECT_TIMEOUT
+    timeout: int = 300
+    # 采集器合法访问的次级官方主机(如台湾月表静态域 service.mof.gov.tw)
     extra_hosts: tuple[str, ...] = ()
-    # LangGraph 技能菜单编排元数据(与 patient/main.py _GROUPS 同源)
+    # LangGraph 技能菜单编排元数据(与 runtime/main.py _GROUPS 同源)
     cadence: str = "daily"          # daily | weekly | dekad | monthly
     release_hint: str = ""
     host_group: str = ""            # 空 = module 自身独组
@@ -75,7 +70,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="context",
         endpoint="https://fgisonline.ams.usda.gov",
         skill="src-usda/fgis.py",
-        # 周四截止、次周一发布(滞后 ~4 天)+ 完整一周周期 + 美国节假日顺延(2026-11-30 判例:10 天会在周一上午发布前踩线 11 天)
+        # 周四截止、次周一发布(滞后 ~4 天)+ 完整一周周期 + 美国节假日顺延
         tables={"fgis_weekly": 14},
         cadence="weekly",
         release_hint="周频(周四截止、次周一发布,节假日顺延 1 天);本周一期入库后其余工作日无需重复请求",
@@ -84,7 +79,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="exportsales",
         endpoint="https://api.fas.usda.gov",
         skill="src-usda/esr.py",
-        # esr_weekly 源侧停发容忍 3 期(21 天,2026-11-12 裁决)
+        # esr_weekly 源侧停发容忍 3 期(21 天)
         tables={"esr_weekly": 21},
         cadence="weekly",
         release_hint="周频(每周四发布上周四截止数据);本周一期入库后非周四/周五无需重复请求",
@@ -93,8 +88,6 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="ukrbonds",
         endpoint="https://api.onvista.de",   # Onvista 公开快照日频独腿(MI 2026-12-07 退役/EAVEX 11-11 停采)
-        entries=("run_onvista",),
-        leg_aliases=("ukrbonds-onvista", "ukrbonds-mi"),
         need_proxy=True,
         tables={"bond_daily": 10},
         cadence="daily",
@@ -134,7 +127,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-korea/kcs.py",    # 显式直连(ProxyHandler({}))
         tables={"korea_kcs_monthly": 120, "korea_kcs_item": 120,
                 "korea_kcs_partner": 120},     # 月度:T+6 周;2-3 月回刷上年年度修订
-        replay_timeout=900,                    # 增量实测 ≈4 分钟(3 腿×4 个月×分批+限速)
+        timeout=900,                           # 增量实测 ≈4 分钟(3 腿×4 个月×分批+限速)
         cadence="monthly",
         release_hint="月频重采集器(约 4 分钟,滞后约 6 周);2-3 月逢周一及 15 日须回刷上年修订",
     ),
@@ -165,7 +158,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         endpoint="https://www.nso.gov.vn",
         skill="src-vietnam/monthly.py",
         tables={"vn_item_monthly": 120},      # 月度:E04-E07 品目表较总量表滞后约 1 个月
-        replay_timeout=600,                    # 增量实测 ≈3.5 分钟(2 年帖×7 张 .xls+限速)
+        timeout=600,                           # 增量实测 ≈3.5 分钟(2 年帖×7 张 .xls+限速)
         cadence="monthly",
         release_hint="月频重采集器(约 3.5 分钟,月末发布当月总量、品目表滞后约 1 个月)",
         host_group="vietnam",
@@ -182,7 +175,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     ),
 )
 
-# —— 派生视图(供 run_one / read_log / http_probe / freshness / read_runbook / diagnosis / orchestrator 直接引用)——
+# —— 派生视图(供 freshness / orchestrator / tests 直接引用)——
 COLLECTOR_BY_MODULE: dict[str, CollectorSpec] = {c.module: c for c in COLLECTORS}
 ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
 EXTRACT_SOURCES: dict[str, str] = {
@@ -210,16 +203,6 @@ COLLECTOR_SECONDARY_HOSTS: frozenset[str] = frozenset({
     "clients5.google.com",
 }) | EXTRA_HOSTS
 NEED_PROXY: set[str] = {c.module for c in COLLECTORS if c.need_proxy}
-PROXY_HOSTS: frozenset[str] = frozenset(
-    {HOSTS[c.module] for c in COLLECTORS if c.need_proxy and c.module in HOSTS}
-    | {h for c in COLLECTORS if c.need_proxy for h in c.extra_hosts}
-)
-ENTRIES: dict[str, tuple[str, ...]] = {
-    c.module: c.entries for c in COLLECTORS if c.entries != ("run",)
-}
-LEG_ALIASES: dict[str, str] = {
-    alias: c.module for c in COLLECTORS for alias in c.leg_aliases
-}
 CADENCE: dict[str, tuple[str, int]] = {
     table: (c.module, max_age)
     for c in COLLECTORS
@@ -236,13 +219,10 @@ TABLE_PARTITIONS: dict[str, tuple[tuple[str, str, int], ...]] = {
 SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS
 }
-# 单跑复现(nodes.node_reproduce)的子进程超时(秒)。
-# 默认 300;东亚重腿按 2026-12-01 增量实测放宽——逼近默认值的腿在网络稍慢时会被
-# 误判为「[adapter] 超时」进而错走「故障稳定复现」
-REPLAY_TIMEOUT: dict[str, int] = {c.module: c.replay_timeout for c in COLLECTORS}
+COLLECT_TIMEOUT: dict[str, int] = {c.module: c.timeout for c in COLLECTORS}
 
-# 停采档案快照(与 patient/skills/tp-collect/collectors.md 停采档案保持同步;
-# read_runbook.retired_modules() 由此派生,挂载在场时由 tests/test_registry.py 校验同步)。
+# 停采档案快照(与 runtime/skills/tp-collect/collectors.md 停采档案保持同步;
+# 挂载在场时由 tests/test_registry.py 校验同步)。
 RETIRED: tuple[str, ...] = (
     "comexstat", "comtrade", "cot", "dbnomics", "disruptions", "eucereals",
     "fao", "fx", "giews", "grainprices", "intlprices", "koreahs", "koreamotie",

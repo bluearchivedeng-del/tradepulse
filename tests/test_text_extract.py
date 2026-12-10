@@ -20,8 +20,8 @@ from tp import db
 
 
 @pytest.fixture
-def runner(patient_root):
-    ext_dir = patient_root / "skills" / "tp-extract"
+def runner(runtime_root):
+    ext_dir = runtime_root / "skills" / "tp-extract"
     if str(ext_dir) not in sys.path:
         sys.path.insert(0, str(ext_dir))
     spec = importlib.util.spec_from_file_location("tp_extract_runner", ext_dir / "runner.py")

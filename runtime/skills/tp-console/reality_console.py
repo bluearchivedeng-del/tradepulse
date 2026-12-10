@@ -7,8 +7,8 @@ from pathlib import Path
 import sys
 
 _CONSOLE_DIR = Path(__file__).resolve().parent
-_PATIENT_ROOT = _CONSOLE_DIR.parent.parent
-for _p in (str(_PATIENT_ROOT), str(_CONSOLE_DIR)):
+_RUNTIME_ROOT = _CONSOLE_DIR.parent.parent
+for _p in (str(_RUNTIME_ROOT), str(_CONSOLE_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

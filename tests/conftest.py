@@ -1,4 +1,4 @@
-"""pytest 共享夹具与患者侧路径初始化（单文件与全量运行通用）。"""
+"""pytest 共享夹具与运行时路径初始化（单文件与全量运行通用）。"""
 import importlib.util
 from pathlib import Path
 import sys
@@ -7,27 +7,39 @@ import httpx
 import pytest
 
 import src.config as config
-from src.tools import incident_store
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_LOCAL_PATIENT = REPO_ROOT / "patient"
-PATIENT_ROOT = _LOCAL_PATIENT if _LOCAL_PATIENT.exists() else config.TP_ROOT
+_LOCAL_RUNTIME = REPO_ROOT / "runtime"
+RUNTIME_ROOT = _LOCAL_RUNTIME if _LOCAL_RUNTIME.exists() else config.TP_ROOT
 
-if str(PATIENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PATIENT_ROOT))
+if str(RUNTIME_ROOT) not in sys.path:
+    sys.path.insert(0, str(RUNTIME_ROOT))
 
 
 @pytest.fixture
-def patient_root() -> Path:
-    return PATIENT_ROOT
+def runtime_root() -> Path:
+    return RUNTIME_ROOT
 
 
 @pytest.fixture
 def isolated_store(tmp_path, monkeypatch):
-    """隔离事件存储与 scratch 目录，避免污染仓内 scratch/incidents.db。"""
+    """隔离 scratch 目录（含 reports / llm-traces / recent_failures.json），避免污染工作区。"""
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
-    monkeypatch.setattr(incident_store, "_CONN", None)
     return tmp_path
+
+
+@pytest.fixture
+def load_skill_runner():
+    """按路径装载 runtime/tools/skill_runner.py（纯标准库隔离执行沙箱）。"""
+    def _load(mod_name: str = "tp_skill_runner_test_mod"):
+        spec = importlib.util.spec_from_file_location(
+            mod_name, RUNTIME_ROOT / "tools" / "skill_runner.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    return _load
 
 
 @pytest.fixture
@@ -37,7 +49,7 @@ def load_reality_console():
         from tp import db
 
         spec = importlib.util.spec_from_file_location(
-            mod_name, PATIENT_ROOT / "skills" / "tp-console" / "reality_console.py",
+            mod_name, RUNTIME_ROOT / "skills" / "tp-console" / "reality_console.py",
         )
         rc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(rc)

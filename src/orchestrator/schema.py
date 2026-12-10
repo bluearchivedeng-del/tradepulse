@@ -107,10 +107,12 @@ class OrchestratorState(TypedDict, total=False):
     plan: PlanDecision
     lane_results: Annotated[list[SkillRunResult], operator.add]
     hook_results: Annotated[list[HookResult], operator.add]
-    incidents: list[dict[str, Any]]
+    failures: list[dict[str, Any]]
+    stale_tables: list[dict[str, Any]]
     usage: dict[str, int]
     report: str
     report_path: str
+    errors_path: str
     trace_report: str
     trace_path: str
 

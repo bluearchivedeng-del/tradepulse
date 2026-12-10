@@ -146,7 +146,7 @@ def cmd_collect(_args):
 
 
 def cmd_run(args):
-    """执行单个采集器入口（供 daily.sh 代理补跑与排障复用）。"""
+    """执行单个采集器入口（供手工运行与排障复用）。"""
     if args.module not in tp._COLLECTORS:
         sys.exit(f"未知采集器 {args.module}(可跑: {' '.join(sorted(tp._COLLECTORS))})")
     cfg = load_config()

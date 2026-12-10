@@ -1,6 +1,6 @@
 ---
 name: kernel
-description: patient 纯标准库公共内核（SQLite 数据层、HTTP 重试与 ODS/BIFF8/HTML 解析）。
+description: runtime 纯标准库公共内核（SQLite 数据层、HTTP 重试与 ODS/BIFF8/HTML 解析）。
 ---
 
 # kernel

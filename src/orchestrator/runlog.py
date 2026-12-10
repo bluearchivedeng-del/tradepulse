@@ -67,6 +67,7 @@ def format_summary_report(
     *,
     ordered_lanes: list[SkillRunResult],
     trace_path: str = "",
+    errors_path: str = "",
 ) -> str:
     """按固定主机组序渲染简洁编排日报摘要（写入 orchestrate-YYYYMMDD.md 与终端输出）。"""
     today_s = state.get("today") or _dt.date.today().isoformat()
@@ -83,6 +84,8 @@ def format_summary_report(
     ]
     if trace_path:
         lines.append(f"- 完整运行留档（固定序串行）: `{Path(trace_path).name}`")
+    if errors_path:
+        lines.append(f"- 错误与超期详情（原始现场）: `{Path(errors_path).name}`")
     lines += [
         "",
         f"## 跳过项 ({len(skipped)})",
@@ -111,9 +114,77 @@ def format_summary_report(
             st = "SKIP" if not hr.get("ran") else ("OK" if hr.get("ok") else "FAIL")
             early = " ⚡早触发" if hr.get("early_triggered") else ""
             lines.append(f"- [{st}] **{hr.get('name')}**{early} (requires={','.join(hr.get('requires') or [])}): {hr.get('summary') or hr.get('error') or ''}")
-    if incidents := (state.get("incidents") or []):
-        lines += ["", f"## 待诊断故障 ({len(incidents)})", *[f"- **{i['module']}**: {i.get('error', '')[:160]}" for i in incidents]]
+    if failures := (state.get("failures") or []):
+        lines += ["", f"## 运行失败 ({len(failures)}，原始错误已落盘供直接排查)"]
+        for item in failures:
+            stage = item.get("stage") or "collect"
+            code_s = f" exit={item['exit_code']}" if "exit_code" in item and item["exit_code"] is not None else ""
+            proxy_s = " [proxy]" if item.get("used_proxy") else ""
+            streak_s = f" (连续第 {item['consecutive_failures']} 次)" if int(item.get("consecutive_failures") or 0) >= 2 else ""
+            err_s = config.redact_secrets(str(item.get("error") or ""))[:200]
+            lines.append(f"- **{item['module']}** [{stage}{code_s}]{proxy_s}{streak_s}: {err_s}")
+    if stale := (state.get("stale_tables") or []):
+        lines += ["", f"## 表龄期超期提醒 ({len(stale)}，确定性新鲜度检查)"]
+        for f in stale:
+            age_s = f"{f['age']}d" if f.get("age") is not None else "无数据"
+            lines.append(f"- **{f['module']}** · `{f['table']}`: 最新 `{f['latest']}`（{age_s} / 上限 {f['max_age']}d）")
     return config.redact_secrets("\n".join(lines))
+
+
+def format_errors_report(
+    *,
+    today: str,
+    ts: str,
+    failures: list[dict[str, Any]],
+    stale_tables: list[dict[str, Any]],
+    trace_path: str = "",
+) -> str:
+    """渲染纯确定性的原始错误与表龄期超期报告（写入 ERRORS-YYYYMMDD.md，供人工直接 debug）。"""
+    lines = [
+        f"# tradepulse 运行失败与超期记录 · {today}",
+        f"- 生成: {ts} | 运行失败: {len(failures)} 项 | 表龄期超期: {len(stale_tables)} 项",
+    ]
+    if trace_path:
+        lines.append(f"- 完整运行留档: `{Path(trace_path).name}`")
+
+    if failures:
+        lines += ["", f"## 运行失败详情（共 {len(failures)} 项，原始输出已脱敏）"]
+        for idx, item in enumerate(failures, 1):
+            stage = item.get("stage") or "collect"
+            meta_parts = [f"阶段: `{stage}`"]
+            if "exit_code" in item and item["exit_code"] is not None:
+                meta_parts.append(f"退出码: `{item['exit_code']}`")
+            if item.get("used_proxy"):
+                meta_parts.append("代理: 是")
+            if int(item.get("consecutive_failures") or 0) >= 1:
+                meta_parts.append(f"连续失败: {item['consecutive_failures']} 次")
+            lines += [
+                "",
+                f"### {idx}. `{item['module']}`",
+                f"- {' | '.join(meta_parts)}",
+                f"- 摘要: {config.redact_secrets(str(item.get('error') or '执行失败'))}",
+            ]
+            if item.get("silent_failure"):
+                lines.append(f"- 静默异常标记: `{config.redact_secrets(str(item['silent_failure']))}`")
+            tail = config.redact_secrets(str(item.get("tail") or "")).strip()
+            if tail:
+                lines += ["", _fenced(tail[-2500:], "text")]
+
+    if stale_tables:
+        lines += [
+            "",
+            f"## 表龄期超期提醒（共 {len(stale_tables)} 项）",
+            "",
+            "| 模块 | 数据表 | 最新期号 | 当前龄期 | 容忍上限 |",
+            "|---|---|---|---|---|",
+        ]
+        for f in stale_tables:
+            age_s = f"{f['age']} 天" if f.get("age") is not None else "无数据"
+            lines.append(
+                f"| `{f['module']}` | `{f['table']}` | `{f['latest']}` | {age_s} | ≤{f['max_age']} 天 |"
+            )
+
+    return config.redact_secrets("\n".join(lines)) + "\n"
 
 
 class RunRecorder:
@@ -200,7 +271,13 @@ class RunRecorder:
                     str(hr.get("summary") or hr.get("error") or ""),
                 )
 
-    def render_markdown(self, *, incidents: list[dict[str, Any]], total_usage: dict[str, int]) -> str:
+    def render_markdown(
+        self,
+        *,
+        failures: list[dict[str, Any]],
+        total_usage: dict[str, int],
+        stale_tables: list[dict[str, Any]] | None = None,
+    ) -> str:
         """按固定确定性顺序一次性串行渲染完整运行留档（全量脱敏）。"""
         ended_wall, total_wall_s = time.time(), round(time.monotonic() - self._t0, 2)
         with self._lock:
@@ -322,7 +399,28 @@ class RunRecorder:
                 if hr.get("detail"):
                     lines += ["", "#### Hook 详细输出", "", _fenced(str(hr["detail"]), "text")]
 
-        if incidents:
-            lines += ["", "---", "", f"## § 6. 待诊断故障汇总（{len(incidents)} 项，已同步输出至 daily.log）", "", *[f"- **`{i['module']}`**: {i.get('error', '')}" for i in incidents]]
+        stale_list = list(stale_tables or ())
+        if failures or stale_list:
+            lines += ["", "---", "", f"## § 6. 运行失败与表龄期超期汇总（失败 {len(failures)} 项 · 超期 {len(stale_list)} 项）"]
+            if failures:
+                lines += [
+                    "",
+                    "### 6.1 运行失败项（原始详情见 ERRORS 报告）",
+                    "",
+                    *[f"- **`{i['module']}`** [{i.get('stage', 'collect')}]: {config.redact_secrets(str(i.get('error', '')))}" for i in failures],
+                ]
+            if stale_list:
+                lines += [
+                    "",
+                    "### 6.2 表龄期超期提醒",
+                    "",
+                    *[
+                        f"- **`{f['module']}`** · `{f['table']}`: 最新 `{f['latest']}`"
+                        f"（{f['age']} 天 / 上限 ≤{f['max_age']} 天）"
+                        if f.get("age") is not None
+                        else f"- **`{f['module']}`** · `{f['table']}`: 最新 `{f['latest']}`（无数据 / 上限 ≤{f['max_age']} 天）"
+                        for f in stale_list
+                    ],
+                ]
 
         return config.redact_secrets("\n".join(lines)) + "\n"

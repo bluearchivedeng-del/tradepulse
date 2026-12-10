@@ -1,7 +1,7 @@
-"""新鲜度哨兵:evaluate 纯函数(节奏判定)+ 链标记判定。
+"""新鲜度观测：evaluate 纯函数（表龄期与缺表判定）+ 日期键解析。
 
 注意 evaluate 会把"缺表"也列为发现(空/缺表形态),故用例需喂全量快照
-再逐项覆盖——这正是哨兵的语义:看不到的表就是异常。
+再逐项覆盖——看不到的表就是超期异常。
 """
 import datetime as dt
 
@@ -48,7 +48,7 @@ def test_fresh_daily_not_flagged():
 
 def test_monthly_key_parsed_month_start():
     out = fw.evaluate(_full(wto_monthly="2026-06"), today=_today())
-    assert len(out) == 1 and out[0]["age"] >= 120   # 45 天容忍,6 月早已超龄
+    assert len(out) == 1 and out[0]["age"] >= 120   # 90 天容忍,6 月早已超龄
 
 
 def test_non_calendar_key_skipped():
@@ -63,62 +63,6 @@ def test_missing_table_flagged():
     out = fw.evaluate(snap, today=_today())
     assert [f["table"] for f in out] == ["ports_daily"]
     assert out[0]["latest"] == "(空/缺表)" and out[0]["age"] is None
-
-
-def test_chain_alive_marker_and_mtime(tmp_path, monkeypatch):
-    import src.config as config
-    logs = tmp_path / "data" / "logs"
-    logs.mkdir(parents=True)
-    log = logs / "daily.log"
-    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
-    log.write_text("...昨日内容...\n本地日常采集开始\n后续行\n", "utf-8")
-    alive, _ = fw.chain_alive()
-    assert alive                       # mtime=今日 + 尾部含标记
-    log.write_text("只有旧行,无标记\n", "utf-8")
-    log.touch()                        # mtime 仍=今日,但无标记
-    alive, evidence = fw.chain_alive()
-    assert not alive and "无开始标记" in evidence
-
-
-def test_chain_alive_long_daily_log_over_100_lines_and_stale_marker(tmp_path, monkeypatch):
-    """回归:东亚快源迁入后单次 daily.log >100 行,不应因 100 行截尾误报断链;
-    但昨日带日期戳标记+今日 touch 仍须准确判为断链。"""
-    import src.config as config
-    logs = tmp_path / "data" / "logs"
-    logs.mkdir(parents=True)
-    log = logs / "daily.log"
-    monkeypatch.setattr(config, "TP_ROOT", tmp_path)
-
-    today = dt.date.today()
-    yesterday = today - dt.timedelta(days=1)
-
-    # 1. 今日开始标记后有 150 行正常采集与状态表输出 → 必须判为存活
-    body_lines = [f"[collector] line {i}" for i in range(150)]
-    log.write_text(
-        "\n".join([
-            f"===== {yesterday.isoformat()} 08:45:00 本地日常采集开始 =====",
-            "[yesterday] ok",
-            f"===== {today.isoformat()} 08:45:54 本地日常采集开始 =====",
-            *body_lines,
-            f"===== {today.isoformat()} 08:48:53 完成 =====",
-        ]) + "\n",
-        "utf-8",
-    )
-    alive, _ = fw.chain_alive()
-    assert alive
-
-    # 2. 仅有昨日带日期戳标记 + 今日文件被 touch → 必须判为断链(即使前面曾有旧无日期行)
-    log.write_text(
-        "\n".join([
-            "本地日常采集开始",
-            f"===== {yesterday.isoformat()} 08:45:00 本地日常采集开始 =====",
-            *body_lines[:20],
-        ]) + "\n",
-        "utf-8",
-    )
-    log.touch()
-    alive, evidence = fw.chain_alive()
-    assert not alive and "无开始标记" in evidence
 
 
 def test_parse_date_timestamps_and_non_calendar():

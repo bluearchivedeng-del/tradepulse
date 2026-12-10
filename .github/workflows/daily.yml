@@ -1,4 +1,4 @@
-# 每日流水线：快照恢复 → 增量采集与公告语义提取 → 确定性守门/控制台生成/库备份 → 故障感知与 LangGraph 诊断 → 发布快照与报告 → 部署 GitHub Pages。
+# 每日流水线：快照恢复 → LangGraph 双容器增量采集与公告语义提取（含原始错误记录）→ 确定性守门/控制台生成/库备份 → 发布快照与报告 → 部署 GitHub Pages。
 name: daily
 on:
   schedule:
@@ -50,8 +50,8 @@ jobs:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
-          # 未配 secret 时自动回退：编排/诊断走确定性规则模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
-          # compose.yaml 严格隔离四容器密钥：orchestrator 仅持模型 Key 且只读 patient，skill-runner 仅持 FAS_API_KEY 与代理，verifier 断网无密钥，agent 只读诊断。
+          # 未配 secret 时自动回退：编排走确定性节律模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
+          # compose.yaml 严格隔离三容器密钥：orchestrator 仅持模型 Key 且只读 runtime，skill-runner 仅持 FAS_API_KEY 与代理，verifier 断网无密钥。
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^FAS_API_KEY=' .env.example > .env
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
@@ -59,7 +59,7 @@ jobs:
           printf 'TPA_LLM_TRACE_TAG=daily\n' >> .env
           chmod 600 .env
 
-      - name: 恢复数据库快照与诊断史
+      - name: 恢复数据库快照与近期失败记忆
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/snapshot.sh restore
@@ -71,11 +71,11 @@ jobs:
 
       - name: 修正运行时目录属主(容器用户 1000:1000)
         run: |
-          mkdir -p patient/data/logs patient/data/backup scratch
-          sudo chown 1000:1000 patient/data
-          sudo chown -R 1000:1000 patient/data/backup patient/reality_console scratch
+          mkdir -p runtime/data/logs runtime/data/backup scratch
+          sudo chown 1000:1000 runtime/data
+          sudo chown -R 1000:1000 runtime/data/backup runtime/reality_console scratch
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
-          find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
+          find runtime/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
 
       - name: 增量采集与公告语义提取（LangGraph 双容器编排）
         run: make daily
@@ -83,16 +83,13 @@ jobs:
       - name: 跨模块确定性守门、控制台生成与库备份
         run: make verify
 
-      - name: 故障扫描、哨兵巡检与 LangGraph 诊断
-        run: make agent-day
-
       - name: 暂存控制台
         id: stage_console
         if: always()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
-          if [ -f patient/reality_console/index.html ]; then
+          if [ -f runtime/reality_console/index.html ]; then
             bash scripts/snapshot.sh stage-console "$RUNNER_TEMP/console"
             echo "staged=true" >> "$GITHUB_OUTPUT"
           else
@@ -100,7 +97,7 @@ jobs:
             echo "[daily] 控制台未生成(守门/生成步未完成),跳过暂存"
           fi
 
-      - name: 发布快照与诊断史到 Release（仅 main 分支）
+      - name: 发布快照与失败记忆到 Release（仅 main 分支）
         if: always() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -123,7 +120,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/console
 
-      - name: 上传诊断报告 Artifact
+      - name: 上传编排与错误报告 Artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -141,7 +138,7 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
-      - name: 诊断汇总写入步骤摘要
+      - name: 运行摘要与错误详情写入步骤摘要
         if: always()
         env:
           STAMP: ${{ steps.stamp.outputs.stamp }}
@@ -150,8 +147,8 @@ jobs:
           import pathlib, sys
 
           stamp = sys.argv[1]
-          out = ["### 每日采集与诊断汇总", ""]
-          for name in (f"orchestrate-{stamp}.md", f"daily-{stamp}.md", f"ATTENTION-{stamp}.md"):
+          out = ["### 每日采集与运行汇总", ""]
+          for name in (f"orchestrate-{stamp}.md", f"ERRORS-{stamp}.md"):
               p = pathlib.Path("scratch/reports") / name
               if p.is_file():
                   out += [f"#### {name}", "", p.read_text(encoding="utf-8", errors="replace"), ""]

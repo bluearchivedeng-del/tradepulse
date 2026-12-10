@@ -1,7 +1,7 @@
 """LangGraph 技能菜单自选并行编排回归单测（全离线）。
 
 覆盖：
-  1. registry HOST_GROUPS 与 patient/main.py _GROUPS 同源一致；
+  1. registry HOST_GROUPS 与 runtime/main.py _GROUPS 同源一致；
   2. Skill 菜单构造（SKILL.md frontmatter、表分片新鲜度、待提公告统计与近期故障标记）；
   3. 规划 JSON 契约校验、确定性节律规划（自动跳过刚更新的月频/周频/旬频源）、
      安全护栏拉回（日频/超期/近期故障/WASDE 窗/2-3 月韩国修订窗）与模型失败降级；
@@ -62,16 +62,16 @@ def _fresh_mid_dec_map() -> dict[str, str]:
     }
 
 
-def test_registry_host_groups_sync_with_patient_main(patient_root):
-    spec = importlib.util.spec_from_file_location("tp_patient_main", patient_root / "main.py")
-    pm = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(pm)
+def test_registry_host_groups_sync_with_runtime_main(runtime_root):
+    spec = importlib.util.spec_from_file_location("tp_runtime_main", runtime_root / "main.py")
+    rm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rm)
 
-    patient_groups = {
+    runtime_groups = {
         label: tuple(mod for _, mod, _ in legs)
-        for label, legs in pm._GROUPS
+        for label, legs in rm._GROUPS
     }
-    assert set(registry.HOST_GROUPS.values()) == set(patient_groups.values())
+    assert set(registry.HOST_GROUPS.values()) == set(runtime_groups.values())
     assert registry.HOST_GROUPS["portwatch+tradenow"] == ("portwatch", "tradenow")
     assert registry.HOST_GROUPS["taiwan"] == ("taiwan", "taiwanitem")
     assert registry.HOST_GROUPS["vietnam"] == ("vietnam", "vnfast")
@@ -79,7 +79,7 @@ def test_registry_host_groups_sync_with_patient_main(patient_root):
     assert registry.NEED_FAS_KEY == frozenset({"exportsales"})
 
 
-def test_skill_menu_reads_skill_md_partitions_and_pending_extracts(tmp_path, patient_root):
+def test_skill_menu_reads_skill_md_partitions_and_pending_extracts(tmp_path, runtime_root):
     from tp import db
 
     db_file = tmp_path / "live.db"
@@ -113,7 +113,7 @@ def test_skill_menu_reads_skill_md_partitions_and_pending_extracts(tmp_path, pat
         freshness_map=_fresh_mid_dec_map(),
         pending_extracts=pending,
         recent_failures={"ukrbonds"},
-        tp_root=patient_root,
+        tp_root=runtime_root,
     )
     by_mod = {i["module"]: i for i in items}
     assert len(by_mod) == len(registry.COLLECTORS)
@@ -146,14 +146,14 @@ def test_validate_plan_output_enforces_complete_strict_contract():
     assert validate_plan_output({**ok_payload, "summary": ""}, valid)
 
 
-def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_only(patient_root):
+def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_only(runtime_root):
     today = _dt.date(2026, 12, 16)  # 周三，月频/周频/上旬均刚更新完
     items = build_skill_menu(
         today=today,
         freshness_map=_fresh_mid_dec_map(),
         pending_extracts={"korea_flash": 1},
         recent_failures=set(),
-        tp_root=patient_root,
+        tp_root=runtime_root,
     )
     plan = deterministic_plan(items, today, wasde_dates=["2026-12-10"])
     assert plan["planner_mode"] == "deterministic"
@@ -167,7 +167,7 @@ def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_onl
     assert plan["extract_only"] == ["korea_flash"]
 
 
-def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(patient_root):
+def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(runtime_root):
     today = _dt.date(2026, 2, 16)  # 2 月周一：命中 koreakcs 年度修订窗 + WASDE 发布窗
     fmap = {
         "chokepoints_daily": "2026-02-10",
@@ -195,7 +195,7 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(patient_
         freshness_map=fmap,
         pending_extracts={},
         recent_failures={"vnfast"},
-        tp_root=patient_root,
+        tp_root=runtime_root,
     )
     req = guardrail_required_modules(items, today, wasde_dates=["2026-02-15"])
     assert {"portwatch", "ukrbonds", "freight", "newswatch", "koreakcs", "usda", "taiwan", "vnfast"} <= set(req)
@@ -224,14 +224,14 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(patient_
     assert {"tradenow", "taiwanitem"} <= skipped_mods
 
 
-def test_llm_planner_gracefully_falls_back_on_error(patient_root):
+def test_llm_planner_gracefully_falls_back_on_error(runtime_root):
     today = _dt.date(2026, 12, 16)
     items = build_skill_menu(
         today=today,
         freshness_map=_fresh_mid_dec_map(),
         pending_extracts={},
         recent_failures=set(),
-        tp_root=patient_root,
+        tp_root=runtime_root,
     )
 
     def broken_llm(_payload, _valid):
@@ -243,7 +243,7 @@ def test_llm_planner_gracefully_falls_back_on_error(patient_root):
     assert {"portwatch", "ukrbonds", "freight", "newswatch"} <= set(plan["selected"])
 
 
-def test_graph_fail_closed_without_remote_runner_when_not_dry_run(monkeypatch, isolated_store, patient_root):
+def test_graph_fail_closed_without_remote_runner_when_not_dry_run(monkeypatch, isolated_store, runtime_root):
     monkeypatch.delenv("TPA_SKILL_RUNNER_URL", raising=False)
     monkeypatch.delenv("TPA_RUNNER_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="skill-runner"):
@@ -258,7 +258,7 @@ def test_graph_fail_closed_without_remote_runner_when_not_dry_run(monkeypatch, i
         )
 
 
-def test_graph_dry_run_skips_all_execution(isolated_store, patient_root):
+def test_graph_dry_run_skips_all_execution(isolated_store, runtime_root):
     called = []
     final = run_orchestrator(
         today="2026-12-16",
@@ -277,7 +277,7 @@ def test_graph_dry_run_skips_all_execution(isolated_store, patient_root):
     assert final["report_path"] == ""
 
 
-def test_graph_parallel_lanes_immediate_extract_post_hooks_and_failures(isolated_store, patient_root):
+def test_graph_parallel_lanes_immediate_extract_post_hooks_and_failures(isolated_store, runtime_root):
     lock = threading.Lock()
     events: list[str] = []
 
@@ -384,18 +384,18 @@ def test_graph_parallel_lanes_immediate_extract_post_hooks_and_failures(isolated
     assert hr_map["korea_cross_llm"]["ran"] is True and hr_map["korea_cross_llm"]["ok"] is True
     assert hr_map["tw_vn_cross"]["ran"] is False
 
-    # 4. 失败采集进入 incidents 且脱敏，报告落盘
-    assert len(final["incidents"]) == 1
-    assert final["incidents"][0]["module"] == "ukrbonds"
-    assert "sk-leakedsecret" not in final["incidents"][0]["error"]
+    # 4. 失败采集进入 failures 且脱敏，报告落盘
+    assert len(final["failures"]) == 1
+    assert final["failures"][0]["module"] == "ukrbonds"
+    assert "sk-leakedsecret" not in final["failures"][0]["error"]
     assert "sk-leakedsecret" not in final["report"]
     assert final["report_path"].endswith("orchestrate-20261216.md")
 
 
-def test_skill_runner_init_schema_and_remote_extract_degrades_without_key(tmp_path, monkeypatch, patient_root):
-    monkeypatch.setattr(config, "TP_ROOT", patient_root)
+def test_skill_runner_init_schema_and_remote_extract_degrades_without_key(tmp_path, monkeypatch, runtime_root):
+    monkeypatch.setattr(config, "TP_ROOT", runtime_root)
     monkeypatch.setattr(config, "API_KEY", "")
-    sr = _load_skill_runner_mod(patient_root)
+    sr = _load_skill_runner_mod(runtime_root)
 
     db_file = tmp_path / "sub" / "test.db"
     backend = sr.SkillRunnerBackend(token="tok-init-test-123456", db_path=db_file)
@@ -415,17 +415,17 @@ def test_skill_runner_init_schema_and_remote_extract_degrades_without_key(tmp_pa
     assert "跳过提取" in ext["summary"]
 
 
-def _load_skill_runner_mod(patient_root: Path):
+def _load_skill_runner_mod(runtime_root: Path):
     spec = importlib.util.spec_from_file_location(
-        "tp_skill_runner_mod", patient_root / "tools" / "skill_runner.py"
+        "tp_skill_runner_mod", runtime_root / "tools" / "skill_runner.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-def test_skill_runner_http_auth_whitelist_body_limit_and_fail_closed(tmp_path, monkeypatch, patient_root):
-    sr = _load_skill_runner_mod(patient_root)
+def test_skill_runner_http_auth_whitelist_body_limit_and_fail_closed(tmp_path, monkeypatch, runtime_root):
+    sr = _load_skill_runner_mod(runtime_root)
     with pytest.raises(ValueError, match="TPA_RUNNER_TOKEN"):
         sr.create_server("127.0.0.1", 0, token="", db_path=tmp_path / "fail.db")
 
@@ -488,12 +488,12 @@ def test_skill_runner_http_auth_whitelist_body_limit_and_fail_closed(tmp_path, m
 
 
 def test_two_container_remote_runner_prepare_fenced_llm_commit_and_toctou(
-    tmp_path, monkeypatch, isolated_store, patient_root
+    tmp_path, monkeypatch, isolated_store, runtime_root
 ):
     """端到端双容器 RPC 模拟：skill-runner 采集写 text_archive → prepare(纯数据) →
     orchestrator 本地 fencing 编译 Prompt + LLM 盲提 → commit(三道硬守门落库 + content_hash 防竞态)。"""
-    monkeypatch.setattr(config, "TP_ROOT", patient_root)
-    sr = _load_skill_runner_mod(patient_root)
+    monkeypatch.setattr(config, "TP_ROOT", runtime_root)
+    sr = _load_skill_runner_mod(runtime_root)
     db_file = tmp_path / "sandbox.db"
     token = "ephemeral-token-0123456789abcdef"
 
@@ -608,7 +608,7 @@ def test_two_container_remote_runner_prepare_fenced_llm_commit_and_toctou(
         srv.server_close()
 
 
-def test_partial_completion_triggers_cross_skill_hook_before_slow_lane_finishes(isolated_store, patient_root):
+def test_partial_completion_triggers_cross_skill_hook_before_slow_lane_finishes(isolated_store, runtime_root):
     """验证局部汇聚早触发：koreacustoms + ukrbonds 完成后立刻启动 PostHook，无需等待慢源 vietnam。"""
     lock = threading.Lock()
     events: list[str] = []
@@ -679,7 +679,7 @@ _COMPOSE = Path(__file__).resolve().parents[1] / "compose.yaml"
 
 @pytest.mark.skipif(not _COMPOSE.exists(), reason="容器内未挂载 compose.yaml")
 def test_compose_two_container_physical_isolation_boundaries():
-    """校验双容器物理隔离声明：skill-runner 零模型密钥无宿主机端口，orchestrator 只读 patient 且剥离 FAS_API_KEY。"""
+    """校验双容器物理隔离声明：skill-runner 零模型密钥无宿主机端口，orchestrator 只读 runtime 且剥离 FAS_API_KEY。"""
     text = _COMPOSE.read_text(encoding="utf-8")
     m_sr = re.search(r"(?ms)^  skill-runner:\n(.*?)(?:^  \S|\Z)", text)
     m_or = re.search(r"(?ms)^  orchestrator:\n(.*?)(?:^  \S|\Z)", text)
@@ -691,30 +691,32 @@ def test_compose_two_container_physical_isolation_boundaries():
     assert "ports:" not in sr_block
     assert "docker.sock" not in sr_block
 
-    assert "./patient:/srv/trade-pulse:ro" in or_block
-    assert "./patient/data:" not in or_block
+    assert "./runtime:/srv/trade-pulse:ro" in or_block
+    assert "./runtime/data:" not in or_block
     assert 'FAS_API_KEY: ""' in or_block
     assert "docker.sock" not in or_block
     assert "skill-runner:" in or_block
-    # 旧 collector / extractor 服务已彻底下线
+    # 旧 agent / collector / extractor 服务已彻底下线（仅保留三容器）
+    assert "\n  agent:\n" not in text
     assert "\n  collector:\n" not in text
     assert "\n  extractor:\n" not in text
 
 
-def test_cli_orchestrate_emits_daily_log_compatible_error_lines(tmp_path, monkeypatch, capsys):
-    """验证 cmd_orchestrate 打印的标准失败行可被 read_log.scan(today_only=True) 无缝识别。"""
+def test_cli_orchestrate_emits_redacted_error_lines_and_errors_path(monkeypatch, capsys):
+    """验证 cmd_orchestrate 打印脱敏失败行并输出 ERRORS 报告路径。"""
     import types
     import src.cli as cli
     import src.orchestrator as orch_pkg
-    from src.tools import read_log
 
     monkeypatch.setattr(
         orch_pkg,
         "run_orchestrator",
         lambda **_kw: {
             "report": "# 摘要",
-            "report_path": "",
-            "incidents": [{"module": "ukrbonds", "error": "HTTP 403 Forbidden"}],
+            "report_path": "/tmp/orchestrate-20261216.md",
+            "trace_path": "/tmp/orchestrate-trace-20261216-000000.md",
+            "errors_path": "/tmp/ERRORS-20261216.md",
+            "failures": [{"module": "ukrbonds", "stage": "collect", "error": "HTTP 403 sk-secretkey1234567890abcdef"}],
         },
     )
     rc = cli.cmd_orchestrate(
@@ -722,18 +724,13 @@ def test_cli_orchestrate_emits_daily_log_compatible_error_lines(tmp_path, monkey
     )
     assert rc == 0
     captured = capsys.readouterr().out
-    today = time.strftime("%Y-%m-%d")
-    log_file = tmp_path / "daily.log"
-    log_file.write_text(
-        f"===== {today} 02:33:00 本地日常采集开始 =====\n{captured}",
-        encoding="utf-8",
-    )
-    hits = read_log.scan(path=log_file, today_only=True)
-    assert len(hits) == 1 and hits[0]["module"] == "ukrbonds" and "403" in hits[0]["error"]
+    assert "[ERROR] ukrbonds [collect] 失败:" in captured
+    assert "sk-secretkey" not in captured
+    assert "ERRORS-20261216.md" in captured
 
 
 def test_buffered_full_trace_preserves_io_throughput_and_fixed_non_interleaved_order(
-    isolated_store, patient_root
+    isolated_store, runtime_root
 ):
     """验证并发反序完成 + 早触发 Hook 场景下，完整运行留档仍按固定 HOST_GROUPS 序与 Hook 注册序
     一次性串行写入（互不交替），并完整保留主 Agent 输入、原始决策 JSON、护栏覆写、吞吐与脱敏。"""
@@ -869,10 +866,9 @@ def test_buffered_full_trace_preserves_io_throughput_and_fixed_non_interleaved_o
 
 
 def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypatch, capsys):
-    """实测反馈回归：多表模块龄期/上限同表配对、§1 WASDE 与规划输入对齐、实时进度不误触发 read_log。"""
+    """实测反馈回归：多表模块龄期/上限同表配对、§1 WASDE 与规划输入对齐、实时进度正常输出到 stderr。"""
     from src import config
     from src.orchestrator import build_skill_menu, format_menu_for_llm, run_orchestrator
-    from src.tools import read_log
 
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     today = _dt.date(2026, 12, 10)
@@ -896,7 +892,7 @@ def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypa
     assert vn_over["overdue"] is True
     assert vn_over["age_days"] == 131 and vn_over["max_age_days"] == 90
 
-    # 2. WASDE 含 2026+2027 两年日历时，§1 必须展示 2026-12-10（而非被截成 2027 全年），且实时进度不触发 read_log
+    # 2. WASDE 含 2026+2027 两年日历时，§1 必须展示 2026-12-10（而非被截成 2027 全年），且实时进度正常输出
     wasde_2y = [f"2026-{m:02d}-10" for m in range(1, 13)] + [f"2027-{m:02d}-10" for m in range(1, 13)]
 
     def fake_collect(mod: str) -> dict:
@@ -922,8 +918,90 @@ def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypa
     stderr_out = capsys.readouterr().err
     assert "规划完成(deterministic" in stderr_out
     assert "完成 portwatch" in stderr_out
-    # 验证进度输出写入 daily.log 时绝不会被 read_log.scan 误判为报错
-    log_p = tmp_path / "daily.log"
-    log_p.write_text(f"===== 2026-12-10 07:34:26 本地日常采集开始 =====\n{stderr_out}\n", encoding="utf-8")
-    assert read_log.scan(path=log_p) == []
+    assert "[ERROR]" not in stderr_out
+
+
+def test_errors_report_records_raw_failures_stale_tables_and_clears_on_recovery(
+    isolated_store, runtime_root
+):
+    """验证如实错误记录闭环：采集失败/提取失败/表龄期超期写入 ERRORS-*.md 与 recent_failures.json，
+    次日菜单自动识别 failed_recently，一旦跑通自动清除且删掉当日旧 ERRORS 文件。"""
+    from src.tools import failure_store
+
+    stale_map = _fresh_mid_dec_map()
+    stale_map["wto_monthly"] = "2026-06"  # 超 90 天容忍上限
+
+    def fail_once(mod: str) -> SkillRunResult:
+        if mod == "ukrbonds":
+            return SkillRunResult(
+                module=mod,
+                host_group=mod,
+                ok=False,
+                exit_code=2,
+                duration_s=0.1,
+                tail="Traceback (most recent call last):\nRuntimeError: Onvista 502 Bad Gateway",
+                silent_failure=None,
+                used_proxy=True,
+            )
+        return SkillRunResult(
+            module=mod,
+            host_group=registry.COLLECTOR_BY_MODULE[mod].host_group or mod,
+            ok=True,
+            exit_code=0,
+            duration_s=0.05,
+            tail=f"{mod} ok",
+            silent_failure=None,
+            used_proxy=False,
+        )
+
+    final_fail = run_orchestrator(
+        today="2026-12-16",
+        dry_run=False,
+        use_llm_plan=False,
+        run_extract=False,
+        collect_fn=fail_once,
+        freshness_map=stale_map,
+        pending_extracts={},
+        recent_failures=set(),
+        wasde_dates=["2026-12-10"],
+    )
+    assert len(final_fail["failures"]) == 1
+    assert final_fail["failures"][0]["module"] == "ukrbonds"
+    assert len(final_fail["stale_tables"]) == 1
+    assert final_fail["stale_tables"][0]["table"] == "wto_monthly"
+    err_file = Path(final_fail["errors_path"])
+    assert err_file.is_file() and err_file.name == "ERRORS-20261216.md"
+    err_txt = err_file.read_text(encoding="utf-8")
+    assert "Onvista 502 Bad Gateway" in err_txt
+    assert "wto_monthly" in err_txt
+    assert "ERRORS-20261216.md" in final_fail["report"]
+    assert "ukrbonds" in failure_store.recent_failed_modules(today=_dt.date(2026, 12, 17))
+    assert "ukrbonds" in menu_mod.collect_recent_failures(today=_dt.date(2026, 12, 17))
+
+    # 当日修复重跑全通且表新鲜后：自动清除失败记忆并移除旧 ERRORS 文件
+    final_ok = run_orchestrator(
+        today="2026-12-16",
+        dry_run=False,
+        use_llm_plan=False,
+        run_extract=False,
+        collect_fn=lambda m: SkillRunResult(
+            module=m,
+            host_group=registry.COLLECTOR_BY_MODULE[m].host_group or m,
+            ok=True,
+            exit_code=0,
+            duration_s=0.05,
+            tail=f"{m} ok",
+            silent_failure=None,
+            used_proxy=False,
+        ),
+        freshness_map=_fresh_mid_dec_map(),
+        pending_extracts={},
+        wasde_dates=["2026-12-10"],
+    )
+    assert final_ok["failures"] == []
+    assert final_ok["stale_tables"] == []
+    assert final_ok["errors_path"] == ""
+    assert not err_file.exists()
+    assert failure_store.load_failures() == {}
+
 

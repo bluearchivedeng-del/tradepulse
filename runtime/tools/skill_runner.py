@@ -26,9 +26,9 @@ import threading
 import time
 from typing import Any, Callable
 
-_PATIENT_ROOT = Path(__file__).resolve().parents[1]
-_EXTRACT_DIR = _PATIENT_ROOT / "skills" / "tp-extract"
-for _p in (str(_PATIENT_ROOT), str(_EXTRACT_DIR)):
+_RUNTIME_ROOT = Path(__file__).resolve().parents[1]
+_EXTRACT_DIR = _RUNTIME_ROOT / "skills" / "tp-extract"
+for _p in (str(_RUNTIME_ROOT), str(_EXTRACT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -135,7 +135,7 @@ def _exec_collector_once(
     module: str, db_path: Path, timeout: int, *, use_proxy: bool, proxy_url: str, token: str,
 ) -> tuple[bool, int, str, str | None, float]:
     env = build_collector_env(module, use_proxy=use_proxy, proxy_url=proxy_url)
-    cmd = [sys.executable, "-c", _COLLECT_ADAPTER, str(_PATIENT_ROOT), module, str(db_path), *_ENTRIES.get(module, ("run",))]
+    cmd = [sys.executable, "-c", _COLLECT_ADAPTER, str(_RUNTIME_ROOT), module, str(db_path), *_ENTRIES.get(module, ("run",))]
     t0 = time.monotonic()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
@@ -389,7 +389,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="tradepulse 隔离技能执行沙箱（纯标准库内网 RPC）")
     ap.add_argument("--host", default="0.0.0.0", help="绑定地址（默认 0.0.0.0，仅容器私网可达）")
     ap.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
-    ap.add_argument("--db", default="", help="可选 SQLite 路径（默认 patient/data/trade_pulse.db）")
+    ap.add_argument("--db", default="", help="可选 SQLite 路径（默认 runtime/data/trade_pulse.db）")
     args = ap.parse_args()
 
     token = os.environ.get("TPA_RUNNER_TOKEN", "").strip()

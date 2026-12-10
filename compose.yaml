@@ -1,5 +1,7 @@
-# tradepulse 四容器编排：agent（只读故障诊断）、orchestrator（LangGraph 主控编排与统一 LLM）、
-# skill-runner（隔离执行沙箱与 DB 写权）及 verifier（断网无密钥确定性守门与控制台生成）。
+# tradepulse 三容器物理隔离编排：
+#   - orchestrator：LangGraph 技能菜单规划、统一 LLM 调用与自检/单测容器（./runtime 全程只读、剥离 FAS_API_KEY）
+#   - skill-runner：隔离技能执行沙箱与 DB 唯一采集写口（零模型密钥、仅容器私网可达）
+#   - verifier：断网无密钥确定性守门、静态控制台生成与库备份
 name: tradepulse
 
 x-base: &base
@@ -12,41 +14,21 @@ x-base: &base
   tmpfs:
     - /tmp
 
-x-patient: &patient
+x-runtime: &runtime
   <<: *base
   working_dir: /srv/trade-pulse
   volumes:
-    - ./patient:/srv/trade-pulse:ro
-    - ./patient/data:/srv/trade-pulse/data
-    - ./patient/reality_console:/srv/trade-pulse/reality_console
+    - ./runtime:/srv/trade-pulse:ro
+    - ./runtime/data:/srv/trade-pulse/data
+    - ./runtime/reality_console:/srv/trade-pulse/reality_console
 
 services:
-  # 只读断源诊断与测试容器（对 ./patient 与 ./src 全程只读）
-  agent:
-    <<: *base
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    env_file: .env
-    environment:
-      HOME: /tmp
-      TZ: UTC
-      TPA_TP_ROOT: /srv/trade-pulse
-      TPA_SCRATCH: /work/scratch
-      TPA_SANDBOX: "1"
-    volumes:
-      - ./src:/app/src:ro
-      - ./tests:/app/tests:ro
-      - ./scratch:/work/scratch
-      - ./patient:/srv/trade-pulse:ro
-    command: python3 -m src.cli --help
-
-  # 隔离技能执行沙箱（仅持 FAS_API_KEY、代理与 patient/data 写权；零模型密钥、零 src/、不暴露宿主机端口）
+  # 隔离技能执行沙箱（仅持 FAS_API_KEY、代理与 runtime/data 写权；零模型密钥、零 src/、不暴露宿主机端口）
   skill-runner:
-    <<: *patient
+    <<: *runtime
     volumes:
-      - ./patient:/srv/trade-pulse:ro
-      - ./patient/data:/srv/trade-pulse/data
+      - ./runtime:/srv/trade-pulse:ro
+      - ./runtime/data:/srv/trade-pulse/data
       - ./src/llm/fencing.py:/app/src/llm/fencing.py:ro
     environment:
       HOME: /tmp
@@ -61,11 +43,16 @@ services:
       retries: 15
     command: python3 tools/skill_runner.py --host 0.0.0.0 --port 8765
 
-  # LangGraph 主控编排 Agent（持模型密钥；剥离 FAS_API_KEY；./patient 全程只读 :ro；
+  # LangGraph 主控编排 Agent（持模型密钥；剥离 FAS_API_KEY；./runtime 全程只读 :ro；
   # 经私有内网 RPC 并发派发任务给隔离容器 skill-runner，不挂载 docker.sock）
   orchestrator:
     <<: *base
-    env_file: .env
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    env_file:
+      - path: .env
+        required: false
     depends_on:
       skill-runner:
         condition: service_healthy
@@ -80,13 +67,14 @@ services:
       TPA_RUNNER_TOKEN: "${TPA_RUNNER_TOKEN:-}"
     volumes:
       - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
       - ./scratch:/work/scratch
-      - ./patient:/srv/trade-pulse:ro
+      - ./runtime:/srv/trade-pulse:ro
     command: python3 -m src.cli orchestrate
 
   # 跨模块确定性守门与控制台/快照收口容器（无网络、无密钥，与采集提取解耦）
   verifier:
-    <<: *patient
+    <<: *runtime
     network_mode: none
     environment:
       HOME: /tmp

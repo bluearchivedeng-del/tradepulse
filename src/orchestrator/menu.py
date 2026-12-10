@@ -9,7 +9,7 @@ import sqlite3
 
 from .. import config
 from ..registry import COLLECTORS, SKILL_FILE, TABLE_PARTITIONS
-from ..tools import freshness as fw, incident_store, query_db, read_log
+from ..tools import failure_store, freshness as fw, query_db
 from .schema import SkillMenuItem
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
@@ -17,7 +17,7 @@ _DESC_LINE_RE = re.compile(r"(?m)^description\s*:\s*(.+)$")
 
 
 def read_skill_description(skill_dir: str, *, tp_root: Path | None = None) -> str:
-    """读取 patient/skills/<skill_dir>/SKILL.md frontmatter 中的 description；缺失优雅降级空串。"""
+    """读取 runtime/skills/<skill_dir>/SKILL.md frontmatter 中的 description；缺失优雅降级空串。"""
     root = tp_root or config.TP_ROOT
     path = root / "skills" / skill_dir / "SKILL.md"
     try:
@@ -32,7 +32,7 @@ def read_skill_description(skill_dir: str, *, tp_root: Path | None = None) -> st
 
 
 def load_wasde_release_dates(*, tp_root: Path | None = None) -> list[str]:
-    """只读读取 patient/config.json 中的 WASDE 发布日历（供 USDA 节律判断与护栏）。"""
+    """只读读取 runtime/config.json 中的 WASDE 发布日历（供 USDA 节律判断与护栏）。"""
     root = tp_root or config.TP_ROOT
     cfg_path = root / "config.json"
     try:
@@ -81,22 +81,12 @@ def collect_pending_extracts(*, db_path: Path | None = None) -> dict[str, int]:
         conn.close()
 
 
-def collect_recent_failures(*, days: int = 2) -> set[str]:
-    """聚合近 N 日存在未恢复故障（incidents.db needs_human/error 与今日日志报错）的模块集合。"""
-    mods: set[str] = set()
+def collect_recent_failures(*, today: _dt.date | None = None, days: int = 3) -> set[str]:
+    """读取近 N 日尚未恢复的运行失败模块集合（单一事实源：recent_failures.json）。"""
     try:
-        for hit in read_log.scan(limit=20, today_only=True):
-            if m := hit.get("module"):
-                mods.add(str(m))
+        return failure_store.recent_failed_modules(today=today, days=days)
     except Exception:  # noqa: BLE001
-        pass
-    try:
-        for row in incident_store.recent(limit=40, days=days):
-            if row.get("verdict") in ("needs_human", "error") and row.get("module"):
-                mods.add(str(row["module"]))
-    except Exception:  # noqa: BLE001
-        pass
-    return mods
+        return set()
 
 
 def _tables_for_module(module: str, base_tables: dict[str, int],
@@ -149,7 +139,7 @@ def build_skill_menu(
     if pending_extracts is None:
         pending_extracts = collect_pending_extracts(db_path=db_path)
     if recent_failures is None:
-        recent_failures = collect_recent_failures()
+        recent_failures = collect_recent_failures(today=ref_day)
 
     menu: list[SkillMenuItem] = []
     for col in COLLECTORS:
