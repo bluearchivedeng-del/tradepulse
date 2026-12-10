@@ -19,6 +19,7 @@ class SkillMenuItem(TypedDict):
     release_hint: str
     tables: list[str]
     latest_by_table: dict[str, str]
+    table_ages: dict[str, str]
     age_days: int | None
     max_age_days: int
     overdue: bool

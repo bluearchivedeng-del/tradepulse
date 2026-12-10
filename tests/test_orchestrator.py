@@ -866,3 +866,64 @@ def test_buffered_full_trace_preserves_io_throughput_and_fixed_non_interleaved_o
     rpt_sec = final["report"].split("## 执行结果", 1)[1]
     rpt_positions = [rpt_sec.index(f"**{m}**") for m in ("portwatch", "ukrbonds", "freight", "newswatch", "koreacustoms", "vietnam")]
     assert rpt_positions == sorted(rpt_positions)
+
+
+def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypatch, capsys):
+    """实测反馈回归：多表模块龄期/上限同表配对、§1 WASDE 与规划输入对齐、实时进度不误触发 read_log。"""
+    from src import config
+    from src.orchestrator import build_skill_menu, format_menu_for_llm, run_orchestrator
+    from src.tools import read_log
+
+    monkeypatch.setattr(config, "SCRATCH", tmp_path)
+    today = _dt.date(2026, 12, 10)
+
+    # 1. vietnam: vn_item_monthly 100d/120d(未超期) + partner_monthly:VN 39d/90d(未超期)
+    fm = _fresh_mid_dec_map()
+    fm["vn_item_monthly"] = "2026-09"
+    fm["partner_monthly:VN"] = "2026-11"
+    items = build_skill_menu(today=today, freshness_map=fm, pending_extracts={}, recent_failures=set())
+    vn = {i["module"]: i for i in items}["vietnam"]
+    assert vn["overdue"] is False
+    assert vn["age_days"] == 100 and vn["max_age_days"] == 120
+    assert "100d/120d" in vn["table_ages"]["vn_item_monthly"]
+    assert "39d/90d" in vn["table_ages"]["partner_monthly:VN"]
+    llm_vn = {i["module"]: i for i in format_menu_for_llm(items)}["vietnam"]
+    assert llm_vn["latest"]["vn_item_monthly"] == "2026-09 (100d/120d)"
+
+    # 若 partner_monthly:VN 超期(131d/90d)而 vn_item_monthly 未超期(100d/120d)，应选出超期表的 131/90
+    fm_over = dict(fm, **{"partner_monthly:VN": "2026-08"})
+    vn_over = {i["module"]: i for i in build_skill_menu(today=today, freshness_map=fm_over, pending_extracts={}, recent_failures=set())}["vietnam"]
+    assert vn_over["overdue"] is True
+    assert vn_over["age_days"] == 131 and vn_over["max_age_days"] == 90
+
+    # 2. WASDE 含 2026+2027 两年日历时，§1 必须展示 2026-12-10（而非被截成 2027 全年），且实时进度不触发 read_log
+    wasde_2y = [f"2026-{m:02d}-10" for m in range(1, 13)] + [f"2027-{m:02d}-10" for m in range(1, 13)]
+
+    def fake_collect(mod: str) -> dict:
+        return {"module": mod, "ok": True, "exit_code": 0, "duration_s": 0.1, "tail": f"ok:{mod}"}
+
+    final = run_orchestrator(
+        today="2026-12-10",
+        dry_run=False,
+        use_llm_plan=False,
+        run_extract=False,
+        collect_fn=fake_collect,
+        freshness_map=fm,
+        pending_extracts={},
+        recent_failures=set(),
+        wasde_dates=wasde_2y,
+        emit_progress=True,
+    )
+    sec1_head = final["trace_report"].split("## § 1.", 1)[1].split("### 1.1", 1)[0]
+    assert "2026-12-10" in sec1_head
+    assert "2027-12-10" not in sec1_head
+    assert "100d/120d" in sec1_head
+
+    stderr_out = capsys.readouterr().err
+    assert "规划完成(deterministic" in stderr_out
+    assert "完成 portwatch" in stderr_out
+    # 验证进度输出写入 daily.log 时绝不会被 read_log.scan 误判为报错
+    log_p = tmp_path / "daily.log"
+    log_p.write_text(f"===== 2026-12-10 07:34:26 本地日常采集开始 =====\n{stderr_out}\n", encoding="utf-8")
+    assert read_log.scan(path=log_p) == []
+

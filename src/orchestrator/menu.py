@@ -159,22 +159,34 @@ def build_skill_menu(
 
         tbl_specs = _tables_for_module(col.module, col.tables, freshness_map)
         latest_by_table: dict[str, str] = {}
-        ages: list[int] = []
+        table_ages: dict[str, str] = {}
+        scored: list[tuple[int, float, int, int]] = []  # (is_overdue, age/max_age, age, max_age)
         overdue = False
-        max_age_days = min((ma for _, ma in tbl_specs), default=14)
 
         for tbl, max_age in tbl_specs:
             latest = (freshness_map.get(tbl) or "").strip()
             latest_by_table[tbl] = latest or "(空)"
             if not latest:
                 overdue = True
+                table_ages[tbl] = f"(空) (-/{max_age}d)"
                 continue
             parsed = fw._parse_date(latest)
             if parsed is not None:
                 age = (ref_day - parsed).days
-                ages.append(age)
-                if age > max_age:
+                is_over = 1 if age > max_age else 0
+                if is_over:
                     overdue = True
+                table_ages[tbl] = f"{latest} ({age}d/{max_age}d)"
+                scored.append((is_over, age / max(max_age, 1), age, max_age))
+            else:
+                table_ages[tbl] = f"{latest} (-/{max_age}d)"
+
+        if scored:
+            # 取最紧迫那张表的配对 (age_days, max_age_days)，避免多表模块跨表混取导致如 100d/90d 却未超期的悖论
+            _, _, age_days, max_age_days = max(scored)
+        else:
+            age_days = None
+            max_age_days = min((ma for _, ma in tbl_specs), default=14)
 
         menu.append(
             SkillMenuItem(
@@ -186,7 +198,8 @@ def build_skill_menu(
                 release_hint=col.release_hint,
                 tables=[t for t, _ in tbl_specs],
                 latest_by_table=latest_by_table,
-                age_days=max(ages) if ages else None,
+                table_ages=table_ages,
+                age_days=age_days,
                 max_age_days=max_age_days,
                 overdue=overdue,
                 failed_recently=col.module in recent_failures,
@@ -206,7 +219,7 @@ def format_menu_for_llm(menu: list[SkillMenuItem]) -> list[dict]:
             "cadence": item["cadence"],
             "host_group": item["host_group"],
             "release_hint": item["release_hint"],
-            "latest": item["latest_by_table"],
+            "latest": item.get("table_ages") or item["latest_by_table"],
             "age_days": item["age_days"],
             "max_age_days": item["max_age_days"],
             "overdue": item["overdue"],

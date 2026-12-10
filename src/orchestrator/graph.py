@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass, field
 import datetime as _dt
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import Any, Callable, Sequence
@@ -68,9 +69,10 @@ class _ReactiveHookCoordinator:
     def __init__(
         self, hooks: tuple[PostHook, ...], *, today: str, weekday: str,
         db_path: Path, total_expected: int, recorder: runlog.RunRecorder,
+        progress_fn: Callable[[str], None] | None = None,
     ) -> None:
         self.hooks, self.today, self.weekday, self.db_path = hooks, today, weekday, db_path
-        self.total_expected, self.recorder = total_expected, recorder
+        self.total_expected, self.recorder, self._progress = total_expected, recorder, progress_fn
         self._lock = threading.Lock()
         self._done: dict[str, SkillRunResult] = {}
         self._started: set[str] = set()
@@ -78,6 +80,8 @@ class _ReactiveHookCoordinator:
 
     def _exec_sync(self, hook: PostHook, subset: dict[str, SkillRunResult], *, early: bool) -> HookResult:
         t_rel_s, started_at, t0 = self.recorder.rel_s(), runlog.utc_hms(), time.monotonic()
+        if self._progress:
+            self._progress(f"{'⚡早触发' if early else '启动'} PostHook {hook.name} (requires={','.join(hook.requires)})")
         ctx: dict[str, Any] = {
             "today": self.today, "weekday": self.weekday, "db_path": self.db_path, "fence": SKILL_OUTPUT_FENCE,
             "fenced_tails": {m: SKILL_OUTPUT_FENCE.fence_payload(r.get("tail") or "", max_chars=4000) for m, r in subset.items()},
@@ -93,6 +97,8 @@ class _ReactiveHookCoordinator:
         hr.update({"started_at": started_at, "ended_at": runlog.utc_hms(), "duration_s": round(time.monotonic() - t0, 2), "early_triggered": early})
         typed: HookResult = hr  # type: ignore[assignment]
         self.recorder.record_hook_result(typed, t_start=t_rel_s, t_end=self.recorder.rel_s())
+        if self._progress:
+            self._progress(f"完成 PostHook {hook.name} ({hr['duration_s']:.1f}s, {'OK' if hr.get('ok') else 'FAIL'})")
         return typed
 
     def notify(self, result: SkillRunResult, loop: asyncio.AbstractEventLoop) -> None:
@@ -168,6 +174,7 @@ def build_orchestrator_graph(
     wasde_dates: list[str] | None = None,
     db_path: Path | None = None,
     write_report: bool = True,
+    emit_progress: bool = False,
 ):
     """组装 LangGraph 编排状态图；并发通道先写内存缓存，收口按固定顺序串行落盘完整留档。"""
     from langgraph.constants import Send
@@ -177,6 +184,14 @@ def build_orchestrator_graph(
     active_hooks: tuple[PostHook, ...] = tuple(POST_HOOKS if post_hooks is None else post_hooks)
     sessions: dict[str, _RunSession] = {}
     sess_lock = threading.Lock()
+    prog_lock = threading.Lock()
+
+    def _progress(msg: str) -> None:
+        if not emit_progress:
+            return
+        with prog_lock:
+            sys.stderr.write(f"[orchestrate {runlog.utc_hms()}] {config.redact_secrets(msg)}\n")
+            sys.stderr.flush()
 
     def _get_session(run_id: str) -> _RunSession | None:
         with sess_lock:
@@ -208,12 +223,18 @@ def build_orchestrator_graph(
             state["menu"], ref_day, wasde_dates=state.get("wasde_dates") or [],
             use_llm=state.get("use_llm_plan", True), llm_fn=planner_llm_fn, trace_out=p_trace,
         )
+        t_end = sess.recorder.rel_s()
         sess.recorder.record_plan(
             decision, planner_input=p_trace.get("planner_input"),
             planner_raw_output=p_trace.get("planner_raw_output"),
-            usage=usage, t_start=t_start, t_end=sess.recorder.rel_s(),
+            usage=usage, t_start=t_start, t_end=t_end,
         )
         sess.recorder.set_hook_order([h.name for h in active_hooks])
+        _progress(
+            f"规划完成({decision['planner_mode']}, {t_end - t_start:.1f}s): "
+            f"选中 {len(decision['selected'])}/{len(state['menu'])} [{','.join(decision['selected'])}]，跳过 {len(decision['skipped'])}"
+            + (f"，护栏拉回 {len(decision['guardrail_added'])}" if decision["guardrail_added"] else "")
+        )
 
         if not state.get("dry_run", False) and eff_collect is None and (decision["selected"] or decision["extract_only"]):
             with sess_lock:
@@ -222,7 +243,8 @@ def build_orchestrator_graph(
 
         sess.coordinator = _ReactiveHookCoordinator(
             active_hooks, today=ref_day.isoformat(), weekday=ref_day.strftime("%A"),
-            db_path=db_path or config.live_db(), total_expected=len(decision["selected"]), recorder=sess.recorder,
+            db_path=db_path or config.live_db(), total_expected=len(decision["selected"]),
+            recorder=sess.recorder, progress_fn=_progress if emit_progress else None,
         )
         return {"plan": decision, "usage": usage}
 
@@ -289,6 +311,7 @@ def build_orchestrator_graph(
             _attach_extract_result(res, ext, dur)
             if rec:
                 rec.record_lane_result(res)  # type: ignore[arg-type]
+            _progress(f"完成 extract:{extract_only} ({dur:.1f}s, {'OK' if res['ok'] else 'FAIL'})")
             return {"lane_results": [res]}
 
         loop, out = asyncio.get_running_loop(), []
@@ -304,6 +327,8 @@ def build_orchestrator_graph(
             typed_res: SkillRunResult = res  # type: ignore[assignment]
             if rec:
                 rec.record_lane_result(typed_res)
+            ext_tag = f" + tp-extract({res.get('extract_source')})={'OK' if res.get('extract_ok') else 'FAIL'}" if res.get("extract_ran") else ""
+            _progress(f"完成 {mod} [{host_group or mod}] ({float(res.get('duration_s', 0.0)):.1f}s, {'OK' if res.get('ok') else 'FAIL'}){ext_tag}")
             out.append(typed_res)
             if sess and sess.coordinator:
                 sess.coordinator.notify(typed_res, loop)

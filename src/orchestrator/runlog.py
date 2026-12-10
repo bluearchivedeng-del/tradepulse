@@ -218,6 +218,15 @@ class RunRecorder:
         ext_runs = [r for r in ordered_lanes if r.get("extract_ran")]
         ext_proc = sum(len(r.get("extract_items") or []) or (1 if r.get("extract_updates") else 0) for r in ext_runs)
 
+        wasde_shown: list[str] = []
+        if isinstance(p_in, dict) and isinstance(p_in.get("wasde_release_dates"), list):
+            wasde_shown = [str(d) for d in p_in["wasde_release_dates"]][-12:]
+        elif wasde:
+            yr = self.today[:4]
+            prev_yr = str(int(yr) - 1) if yr.isdigit() else ""
+            filtered = [d for d in wasde if d[:4] in (yr, prev_yr)]
+            wasde_shown = (filtered or wasde)[-12:]
+
         lines: list[str] = [
             f"# tradepulse LangGraph 完整运行留档 · {self.today} ({self.weekday})" + ("（DRY-RUN）" if self.dry_run else ""),
             "",
@@ -235,13 +244,14 @@ class RunRecorder:
             "", "---", "",
             "## § 1. 主 Agent 输入（Skill 菜单与环境上下文）",
             "",
-            f"- **参考日期**: `{self.today}` ({self.weekday}) | **WASDE 近 12 期**: `{', '.join(wasde[-12:]) if wasde else '(未配置)'}`",
+            f"- **参考日期**: `{self.today}` ({self.weekday}) | **WASDE 近 12 期**: `{', '.join(wasde_shown) if wasde_shown else '(未配置)'}`",
             "",
-            "| 模块 | 主机组 | 节律 | 表最新期号 | 龄期/上限 | 超期 | 近期报错 | 待提公告 |",
+            "| 模块 | 主机组 | 节律 | 表最新期号(龄期/上限) | 最紧迫龄期 | 超期 | 近期报错 | 待提公告 |",
             "|---|---|---|---|---|---|---|---|",
         ]
         for item in menu:
-            latest_s = ", ".join(f"{k}:{v}" for k, v in item["latest_by_table"].items())
+            tbl_map = item.get("table_ages") or item["latest_by_table"]
+            latest_s = ", ".join(f"{k}:{v}" for k, v in tbl_map.items())
             age_s = f"{item['age_days']}d/{item['max_age_days']}d" if item["age_days"] is not None else f"-/{item['max_age_days']}d"
             lines.append(f"| `{item['module']}` | `{item['host_group']}` | {item['cadence']} | {latest_s} | {age_s} | {'是' if item['overdue'] else '否'} | {'是' if item['failed_recently'] else '否'} | {item['pending_extract']} |")
         if p_in is not None:

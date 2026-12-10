@@ -97,6 +97,7 @@ def cmd_orchestrate(args):
         dry_run=bool(args.dry_run),
         use_llm_plan=not bool(args.no_llm_plan),
         run_extract=not bool(args.no_extract),
+        emit_progress=not bool(args.dry_run),
     )
     if not args.dry_run:
         # 按 daily.log 标准格式输出失败行，确保下游 make agent-day（read_log.scan）无缝感知断源
