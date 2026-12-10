@@ -1,9 +1,10 @@
-"""tradepulse CLI（4 个核心入口；速查 `python3 -m src.cli --help`）。
+"""tradepulse CLI（5 个核心入口；速查 `python3 -m src.cli --help`）。
 
-  check       环境自检（挂载/数据库/写权限/代理/模型）
-  agent-day   日常诊断档：日志扫描 + 哨兵 → LangGraph 并行诊断 → 日报/ATTENTION
-  replay      判例回放评测（-p mock|deepseek）
-  incident    手工单事件入图诊断（-m 模块 -e 错误；--replay-fixture 离线重演）
+  check        环境自检（挂载/数据库/写权限/代理/模型）
+  agent-day    日常诊断档：日志扫描 + 哨兵 → LangGraph 并行诊断 → 日报/ATTENTION
+  orchestrate  LangGraph 技能菜单自选并行调度（--dry-run 预演 / 即时公告提取）
+  replay       判例回放评测（-p mock|deepseek）
+  incident     手工单事件入图诊断（-m 模块 -e 错误；--replay-fixture 离线重演）
 """
 import argparse
 import socket
@@ -86,6 +87,30 @@ def cmd_replay(args):
     return runner.main(args.fixtures or None, provider=args.provider)
 
 
+def cmd_orchestrate(args):
+    """LangGraph 技能菜单自选并行编排入口（支持 --dry-run / --no-llm-plan / --date）。"""
+    from .orchestrator import run_orchestrator
+
+    daily_ops.default_trace_tag("orchestrate")
+    final = run_orchestrator(
+        today=args.date or "",
+        dry_run=bool(args.dry_run),
+        use_llm_plan=not bool(args.no_llm_plan),
+        run_extract=not bool(args.no_extract),
+    )
+    if not args.dry_run:
+        # 按 daily.log 标准格式输出失败行，确保下游 make agent-day（read_log.scan）无缝感知断源
+        for inc in final.get("incidents") or ():
+            err_line = str(inc.get("error") or "采集失败").replace("\n", " ")[:240]
+            print(f"[ERROR] {inc['module']} 采集失败,跳过: {err_line}")
+    print(final.get("report", "(无摘要)"))
+    if path := final.get("report_path"):
+        print(f"\n[orchestrate] 摘要报告已写入 {path}")
+    if tpath := final.get("trace_path"):
+        print(f"[orchestrate] 完整运行留档已写入 {tpath}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="tradepulse", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -93,6 +118,13 @@ def main():
 
     sub.add_parser("check", help="环境自检(挂载/数据库/代理/模型)").set_defaults(fn=cmd_check)
     sub.add_parser("agent-day", help="日常诊断档:扫描+哨兵→并行诊断→日报与 ATTENTION").set_defaults(fn=daily_ops.run_agent_day)
+
+    o = sub.add_parser("orchestrate", help="LangGraph 技能菜单自选并行调度(含即时公告提取)")
+    o.add_argument("--dry-run", action="store_true", help="仅规划并展示选中/跳过清单，不执行采集与写库")
+    o.add_argument("--no-llm-plan", action="store_true", help="禁用模型规划，强制走确定性节律规划(0 token)")
+    o.add_argument("--no-extract", action="store_true", help="跳过公告源完成后的即时 tp-extract")
+    o.add_argument("--date", default="", help="指定参考日期 YYYY-MM-DD（默认今日，便于 --dry-run 预演）")
+    o.set_defaults(fn=cmd_orchestrate)
 
     s = sub.add_parser("replay", help="判例回放评测")
     s.add_argument("fixtures", nargs="*", help="fixture id(默认全部)")

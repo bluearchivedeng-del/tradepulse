@@ -6,19 +6,17 @@
   3. runner.py + specs.py：
      - 纯 LLM 从 text_archive 新建业务表行（korea_flash / vn_fast_monthly + partner_monthly 同步）；
      - 全链路审计留痕（text_archive.raw_content/content + llm_extract_log 完整输入/输出/模型）与 --export-audit 导出；
-     - content_hash 幂等跳重与原文变更自动重提；无 Key 优雅降级；
-     - 动态注册第 3 个全新公告源 SourceSpec（验证零框架改码扩展性）；
-  4. llmc.py：JSON 代码块剥离与 SSE 流式拼接。
+     - content_hash 幂等跳重与原文变更自动重提；无回调优雅降级；
+     - 动态注册第 3 个全新公告源 SourceSpec（验证零框架改码扩展性）。
 """
 import importlib.util
-import io
 import json
 import sqlite3
 import sys
 
 import pytest
 
-from tp import db, llmc
+from tp import db
 
 
 @pytest.fixture
@@ -293,19 +291,6 @@ def test_generalizable_custom_source_spec_and_hash_dedup(runner):
     finally:
         runner.specs.SPECS.pop("demo_jp", None)
         conn.close()
-
-
-def test_llmc_fence_and_sse_streaming():
-    import time as _t
-    assert llmc._decode_json_object('```json\n{"fields": {"a": 1}}\n```') == {"fields": {"a": 1}}
-    sse = io.BytesIO(
-        b'data: {"choices":[{"delta":{"reasoning_content":"think..."}}]}\n\n'
-        b'data: {"choices":[{"delta":{"content":"{\\"fields\\":"}}]}\n\n'
-        b'data: {"choices":[{"delta":{"content":" {\\"x\\": 1}}"}}]}\n\n'
-        b'data: [DONE]\n'
-    )
-    text = llmc._read_sse_content(sse, 1 << 20, 60.0, _t.monotonic())
-    assert llmc._decode_json_object(text) == {"fields": {"x": 1}}
 
 
 def test_reduce_survives_unclosed_option_form_head_and_toc(runner):

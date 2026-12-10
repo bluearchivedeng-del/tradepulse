@@ -125,6 +125,7 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
         os.environ.get("KOREA_AI_API_KEY", "").strip(),
         os.environ.get("GH_TOKEN", "").strip(),
         os.environ.get("GITHUB_TOKEN", "").strip(),
+        os.environ.get("TPA_RUNNER_TOKEN", "").strip(),
         *extra,
     ]
     for secret in candidates:

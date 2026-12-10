@@ -156,7 +156,8 @@ def call_openai_json(
     api_key: str,
     model: str,
     system_prompt: str,
-    payload: dict,
+    payload: dict | None = None,
+    user_content: str | None = None,
     validator: Callable[[dict], str],
     usage: dict[str, int],
     label: str,
@@ -168,10 +169,10 @@ def call_openai_json(
     extra_body: dict | None = None,
 ) -> dict:
     """OpenAI 兼容 JSON 决策公共引擎（SSE 流式保活、断流防重复计费、自愈校验重试与脱敏留档）。"""
-    user_content = render_sections(payload)
+    resolved_user = user_content if user_content is not None else render_sections(payload or {})
     messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_content},
+        {"role": "user", "content": resolved_user},
     ]
     endpoint = f"{base_url.rstrip('/')}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -304,7 +305,7 @@ def call_openai_json(
         try:
             _write_llm_trace(
                 label=label, model=model, endpoint=endpoint,
-                system_prompt=system_prompt, user_content=user_content,
+                system_prompt=system_prompt, user_content=resolved_user,
                 turns=turns, ok=final_ok, last_err=last_err, usage=call_usage,
                 total_elapsed_s=time.monotonic() - t0_total, max_retries=max_retries,
                 started_at=started_at, stream=stream,

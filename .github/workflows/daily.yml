@@ -48,8 +48,8 @@ jobs:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
-          # 未配 secret 时自动回退：诊断走规则模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
-          # compose.yaml 严格隔离各容器密钥：collector 仅持 FAS_API_KEY 与代理，extractor 仅持 TPA_LLM_*，verifier 无密钥。
+          # 未配 secret 时自动回退：编排/诊断走确定性规则模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
+          # compose.yaml 严格隔离四容器密钥：orchestrator 仅持模型 Key 且只读 patient，skill-runner 仅持 FAS_API_KEY 与代理，verifier 断网无密钥，agent 只读诊断。
           grep -v -e '^DEEPSEEK_API_KEY=' -e '^FAS_API_KEY=' .env.example > .env
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
@@ -75,8 +75,8 @@ jobs:
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs
           find patient/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
 
-      - name: 增量采集与公告语义提取
-        run: make daily TPA_SKIP_POST=1
+      - name: 增量采集与公告语义提取（LangGraph 双容器编排）
+        run: make daily
 
       - name: 跨模块确定性守门、控制台生成与库备份
         run: make verify
@@ -98,8 +98,8 @@ jobs:
             echo "[daily] 控制台未生成(守门/生成步未完成),跳过暂存"
           fi
 
-      - name: 发布快照与诊断史到 Release
-        if: always()
+      - name: 发布快照与诊断史到 Release（仅 main 分支）
+        if: always() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           RUNNER_TEMP: ${{ runner.temp }}
@@ -114,9 +114,9 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: 上传 GitHub Pages 控制台产物
+      - name: 上传 GitHub Pages 控制台产物（仅 main 分支）
         id: upload_pages
-        if: always() && !cancelled() && steps.stage_console.outputs.staged == 'true' && !github.event.repository.fork
+        if: always() && !cancelled() && steps.stage_console.outputs.staged == 'true' && github.ref == 'refs/heads/main' && !github.event.repository.fork
         uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/console
@@ -149,10 +149,12 @@ jobs:
 
           stamp = sys.argv[1]
           out = ["### 每日采集与诊断汇总", ""]
-          for name in (f"daily-{stamp}.md", f"ATTENTION-{stamp}.md"):
+          for name in (f"orchestrate-{stamp}.md", f"daily-{stamp}.md", f"ATTENTION-{stamp}.md"):
               p = pathlib.Path("scratch/reports") / name
               if p.is_file():
                   out += [f"#### {name}", "", p.read_text(encoding="utf-8", errors="replace"), ""]
+          for tr in sorted(pathlib.Path("scratch/reports").glob(f"orchestrate-trace-{stamp}-*.md")):
+              out.append(f"- **编排完整运行留档（固定序串行）**: 已上传至本轮 Artifact `reports-{stamp}` → `{tr.name}`")
           tf = pathlib.Path(f"scratch/llm-traces/llm-daily-{stamp}.md")
           if tf.is_file() and tf.stat().st_size > 0:
               out.append(f"- **AI 调用留档**: 已上传至本轮 Artifact `llm-traces-{stamp}` → `{tf.name}`")
@@ -160,9 +162,9 @@ jobs:
           PYEOF
 
   deploy-pages:
-    # 独立部署作业：仅持 Pages 写权限，不接触任何业务密钥；仅当控制台已生成且非 fork 主仓时触发
+    # 独立部署作业：仅持 Pages 写权限，不接触任何业务密钥；仅当控制台已生成且为非 fork 主仓 main 分支时触发
     needs: daily
-    if: always() && !cancelled() && needs.daily.outputs.pages_ready == 'true' && !github.event.repository.fork
+    if: always() && !cancelled() && needs.daily.outputs.pages_ready == 'true' && github.ref == 'refs/heads/main' && !github.event.repository.fork
     runs-on: ubuntu-latest
     permissions:
       pages: write

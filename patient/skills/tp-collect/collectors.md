@@ -21,7 +21,7 @@
 | src-vietnam(vietnam) | 越南统计总局 (`www.nso.gov.vn`, E01/E02/E04-E07 `.xls`) | `partner_monthly`, `vn_item_monthly` | 月末当天发布初步值；BIFF8 `.xls` 走 `tp.biffread` 纯标准库解析；跳过零消费 E03，品目表仅落 `WORLD`/`China, PR`/`United States`；动态发现年度帖，4–12 月跳过已定稿上年 |
 | src-vietnam(vnfast) | 越南统计总局越语站 (`www.nso.gov.vn`, 社会经济快报) | `text_archive`（→ `tp-extract` 写 `vn_fast_monthly`, `partner_monthly`） | M+6 天快报原文留档（含老帖按库内 URL 自愈补档）；增量仅拉缺月+近 2 月且原文未变时保留已缩减 MD；1–2 月发布的 12 月/四季度报自动回退上年；提取与 `basis='fast'` 补位由 `tp-extract` 完成 |
 
-公共支撑技能位于 `skills/kernel/`（`db.py`、`biffread.py`、`net.py`、`parse.py`、`llmc.py`）、`skills/tp-extract/`（通用公告语义提取）、`skills/tp-verify/`（确定性跨表守门）与 `skills/tp-console/`（`indicators.py`、`charts.py`、`krzh.py` 等），不属于数据源采集器。
+公共支撑技能位于 `skills/kernel/`（`db.py`、`biffread.py`、`net.py`、`parse.py`）、`skills/tp-extract/`（通用公告语义提取）、`skills/tp-verify/`（确定性跨表守门）与 `skills/tp-console/`（`indicators.py`、`charts.py`、`krzh.py` 等），不属于数据源采集器。
 
 ## 停采档案
 

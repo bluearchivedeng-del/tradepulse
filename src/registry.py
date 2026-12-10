@@ -9,6 +9,11 @@
   6. skill           采集器文件(skills/ 下相对路径;不规则目录显式声明)
   7. replay_timeout  单跑复现子进程超时(秒)
   8. extra_hosts     采集器合法访问的次级官方主机
+  9. cadence         更新节律(daily/weekly/dekad/monthly,供 LangGraph 菜单编排)
+ 10. release_hint    官方发布窗与修订窗说明(喂给技能菜单规划器)
+ 11. host_group      并发主机组(同主机串行防限流,空=单模块独组)
+ 12. extract_source  产出公告原文后立即触发 tp-extract 的源名(空=无)
+ 13. need_fas_key    是否需要注入 FAS_API_KEY(仅 exportsales=True)
 
 另内置 RETIRED(停采档案快照,源:patient/skills/tp-collect/collectors.md):
 本仓库独立可运行——判例回放不依赖挂载;挂载在场时单测校验两侧同步
@@ -31,6 +36,12 @@ class CollectorSpec:
     replay_timeout: int = 300
     # 采集器合法访问的次级官方主机(如台湾月表静态域 service.mof.gov.tw、wayback)
     extra_hosts: tuple[str, ...] = ()
+    # LangGraph 技能菜单编排元数据(与 patient/main.py _GROUPS 同源)
+    cadence: str = "daily"          # daily | weekly | dekad | monthly
+    release_hint: str = ""
+    host_group: str = ""            # 空 = module 自身独组
+    extract_source: str = ""        # 产出 text_archive 后立即触发 tp-extract 的源名
+    need_fas_key: bool = False
 
 
 COLLECTORS: tuple[CollectorSpec, ...] = (
@@ -38,6 +49,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="portwatch",
         endpoint="https://services9.arcgis.com",
         tables={"chokepoints_daily": 14, "ports_daily": 14},
+        cadence="daily",
+        release_hint="日频增量(天然滞后约 8-10 天),每日必跑",
+        host_group="portwatch+tradenow",
     ),
     CollectorSpec(
         module="tradenow",
@@ -45,12 +59,17 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-portwatch/tradenow.py",
         # 月度源重滞后(2026-11-08 裁决:wto_monthly 停在 2026-09 属常态,容忍 90 天)
         tables={"wto_monthly": 90},
+        cadence="monthly",
+        release_hint="月度发布(滞后 3-4 周),全量覆盖;若上月/前月已更新则无需连续空打",
+        host_group="portwatch+tradenow",
     ),
     CollectorSpec(
         module="usda",
         endpoint="https://apps.fas.usda.gov",
         skill="src-usda/psd.py",
         tables={"psd_vintage": 40},
+        cadence="monthly",
+        release_hint="月度发布(WASDE 每月 10-12 日前后发布,见 config.json wasde_release_dates)",
     ),
     CollectorSpec(
         module="context",
@@ -58,6 +77,8 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-usda/fgis.py",
         # 周四截止、次周一发布(滞后 ~4 天)+ 完整一周周期 + 美国节假日顺延(2026-11-30 判例:10 天会在周一上午发布前踩线 11 天)
         tables={"fgis_weekly": 14},
+        cadence="weekly",
+        release_hint="周频(周四截止、次周一发布,节假日顺延 1 天);本周一期入库后其余工作日无需重复请求",
     ),
     CollectorSpec(
         module="exportsales",
@@ -65,6 +86,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-usda/esr.py",
         # esr_weekly 源侧停发容忍 3 期(21 天,2026-11-12 裁决)
         tables={"esr_weekly": 21},
+        cadence="weekly",
+        release_hint="周频(每周四发布上周四截止数据);本周一期入库后非周四/周五无需重复请求",
+        need_fas_key=True,
     ),
     CollectorSpec(
         module="ukrbonds",
@@ -73,17 +97,23 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         leg_aliases=("ukrbonds-onvista", "ukrbonds-mi"),
         need_proxy=True,
         tables={"bond_daily": 10},
+        cadence="daily",
+        release_hint="交易日日频收盘价,每日必跑",
     ),
     CollectorSpec(
         module="freight",                          # 2026-11-22 新浪源复活(旧东财版 11-12 禁源清库)
         endpoint="http://quotes.sina.cn",
         tables={"freight_daily": 4},
+        cadence="daily",
+        release_hint="航贸运价五指数日频更新,每日必跑",
     ),
     CollectorSpec(
         module="newswatch",
         endpoint="https://news.google.com",
         need_proxy=True,
         tables={"news_event": 4},
+        cadence="daily",
+        release_hint="出口政策事件实时 RSS 哨兵(滚动窗口),每日必跑",
     ),
     # —— 东亚外贸快源（2026-12-01 迁自 ship-pulse）——
     # 月度键(YYYY-MM)的 max_age 以月首日起算(freshness._parse_date),须盖住
@@ -94,6 +124,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-korea/customs.py",
         # 旬报:每月 1-10/1-20/全月,段后 1-2 天;容忍跨两个旬期
         tables={"korea_flash": 20},
+        cadence="dekad",
+        release_hint="旬频(每月 1-10/1-20/全月,约次旬 1-2 日即每月 1-3/11-13/21-23 日发布);产出原文立即触发 tp-extract",
+        extract_source="korea_flash",
     ),
     CollectorSpec(
         module="koreakcs",
@@ -102,6 +135,8 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         tables={"korea_kcs_monthly": 120, "korea_kcs_item": 120,
                 "korea_kcs_partner": 120},     # 月度:T+6 周;2-3 月回刷上年年度修订
         replay_timeout=900,                    # 增量实测 ≈4 分钟(3 腿×4 个月×分批+限速)
+        cadence="monthly",
+        release_hint="月频重采集器(约 4 分钟,滞后约 6 周);2-3 月逢周一及 15 日须回刷上年修订",
     ),
     CollectorSpec(
         module="taiwan",
@@ -110,6 +145,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         need_proxy=True,
         tables={"partner_monthly": 90},        # 月度:7-8 日发布上月
         extra_hosts=("service.mof.gov.tw",),
+        cadence="monthly",
+        release_hint="月频(每月 7-8 日发布上月);上月入库后当月其余日期无需重复抓取",
+        host_group="taiwan",
     ),
     CollectorSpec(
         module="taiwanitem",
@@ -118,6 +156,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         need_proxy=True,
         tables={"tw_item": 90, "tw_item_partner": 90},
         extra_hosts=("service.mof.gov.tw",),
+        cadence="monthly",
+        release_hint="月频(与 taiwan 同源,每月 7-8 日发布上月);上月入库后当月其余日期无需重复抓取",
+        host_group="taiwan",
     ),
     CollectorSpec(
         module="vietnam",
@@ -125,17 +166,40 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-vietnam/monthly.py",
         tables={"vn_item_monthly": 120},      # 月度:E04-E07 品目表较总量表滞后约 1 个月
         replay_timeout=600,                    # 增量实测 ≈3.5 分钟(2 年帖×7 张 .xls+限速)
+        cadence="monthly",
+        release_hint="月频重采集器(约 3.5 分钟,月末发布当月总量、品目表滞后约 1 个月)",
+        host_group="vietnam",
     ),
     CollectorSpec(
         module="vnfast",
         endpoint="https://www.nso.gov.vn",
         skill="src-vietnam/fast.py",
         tables={"vn_fast_monthly": 90},        # 月度:M+6 天快报
+        cadence="monthly",
+        release_hint="月频快报(次月 5-7 日即 M+6 天发布上月原文);上月入库后其余日期无需空打;产出原文立即触发 tp-extract",
+        host_group="vietnam",
+        extract_source="vnfast",
     ),
 )
 
-# —— 派生视图(供 run_one / read_log / http_probe / freshness / read_runbook / diagnosis 直接引用)——
+# —— 派生视图(供 run_one / read_log / http_probe / freshness / read_runbook / diagnosis / orchestrator 直接引用)——
+COLLECTOR_BY_MODULE: dict[str, CollectorSpec] = {c.module: c for c in COLLECTORS}
 ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
+EXTRACT_SOURCES: dict[str, str] = {
+    c.module: c.extract_source for c in COLLECTORS if c.extract_source
+}
+NEED_FAS_KEY: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.need_fas_key)
+
+
+def _build_host_groups() -> dict[str, tuple[str, ...]]:
+    grouped: dict[str, list[str]] = {}
+    for c in COLLECTORS:
+        grp = c.host_group or c.module
+        grouped.setdefault(grp, []).append(c.module)
+    return {g: tuple(mods) for g, mods in grouped.items()}
+
+
+HOST_GROUPS: dict[str, tuple[str, ...]] = _build_host_groups()
 HOSTS: dict[str, str] = {m: urlparse(u).hostname or "" for m, u in ENDPOINTS.items()}
 EXTRA_HOSTS: frozenset[str] = frozenset(h for c in COLLECTORS for h in c.extra_hosts)
 # 现役采集器合法访问的全部次级官方主机（含 FAS 报告/API、翻译接口与各采集器 extra_hosts）

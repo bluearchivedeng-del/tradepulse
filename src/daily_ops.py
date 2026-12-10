@@ -92,7 +92,7 @@ def run_agent_day(_args) -> int:
     if not alive:
         attention.insert(0, {
             "module": "(采集链)", "verdict": "error", "hypothesis": "-",
-            "error": f"daily.log 断链迹象:{evidence}——查采集档运行记录与 daily.sh",
+            "error": f"daily.log 断链迹象:{evidence}——查采集档运行记录与 make daily",
         })
 
     error_mods_today = {h["module"] for h in hits} | {w["module"] for w in raw_wd}

@@ -4,10 +4,8 @@
 职责：
   1. 扫描 text_archive 中未提取或缩减后 content_hash 变更的公告；
   2. 执行 HTML→Markdown 缩减（同步刷新 text_archive.content，保留 raw_content 原始全文不动）；
-  3. 调用 OpenAI 兼容 LLM 执行零锚定盲提，经三道硬守门后直接写入业务表；
-  4. 将完整链路（原文/缩减 MD/完整 Prompt 输入/LLM 原始输出/守门结果/模型名）写入
-     llm_extract_log，并支持 --export-audit 一键导出审计文档供更强模型定期复查。
-  5. 未配置 TPA_LLM_API_KEY 时优雅降级退出 0（text_archive 原文完整保留，待补配后自动提取）。
+  3. 生产 LLM 调用统一由 orchestrator（src/llm/provider.py）+ skill-runner（/extract/prepare & /commit）
+     物理隔离执行；本模块保留可注入 llm 回调的离线运行器、共享审计落库辅助函数与 --export-audit 审计包导出。
 """
 import argparse
 import json
@@ -23,22 +21,10 @@ for _p in (str(_PATIENT_ROOT), str(_EXTRACT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from tp import db, llmc, net  # noqa: E402
+from tp import db, net  # noqa: E402
 import engine  # noqa: E402
 import reduce as _reduce  # noqa: E402
 import specs  # noqa: E402
-
-
-def _llm_conf():
-    return (os.environ.get("TPA_LLM_BASE_URL", ""),
-            os.environ.get("TPA_LLM_API_KEY", ""),
-            os.environ.get("TPA_LLM_MODEL", ""))
-
-
-def _call_llm(system, user):
-    base_url, api_key, model = _llm_conf()
-    return llmc.call_json(base_url=base_url, api_key=api_key, model=model,
-                          system=system, user=user, timeout=150.0)
 
 
 def _interleave_buckets(buckets):
@@ -111,11 +97,11 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
     active_srcs = [s for s in (sources or specs.SPECS) if s in specs.SPECS]
     key_filter = set(keys) if keys else None
 
-    llm_fn = llm if llm is not None else (_call_llm if all(_llm_conf()) else None)
+    llm_fn = llm
     if llm_fn is None:
-        print("[tp-extract] 未配置完整 TPA_LLM_* 环境变量，跳过 LLM 提取（原文已安全保留于 text_archive）")
+        print("[tp-extract] 未传入 llm 回调（生产提取请走 make daily / orchestrator 统一调用 src/llm/provider.py），跳过提取（原文已安全保留于 text_archive）")
         return []
-    eff_model = model_name or _llm_conf()[2] or "custom"
+    eff_model = model_name or os.environ.get("TPA_LLM_MODEL", "") or "custom"
 
     done_hashes = {} if force else {
         (s, k): h for s, k, h, v in conn.execute(
