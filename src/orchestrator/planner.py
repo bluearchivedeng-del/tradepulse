@@ -20,7 +20,7 @@ _PLANNER_SYSTEM = """你是 tradepulse 贸易流观测平台的每日采集调�
 2. overdue=true（空表或超新鲜度阈值）或 failed_recently=true（近期报错）的源必须纳入 selected。
 3. monthly（月频）源：
    - 若上个自然月数据已全部入库（如当前 12 月且最新期号已为 11 月），且不在修订窗口内，可放心放入 skipped，并在 reason 写明已入库期号。
-   - 若尚未到官方发布日（例如 taiwan 每月 7-8 日发布、vnfast 每月 5-7 日发布、usda 依 WASDE 日历发布），也可在发布窗前放入 skipped。
+   - 若尚未到官方发布日（例如 taiwan 每月 7-8 日发布、vnfast 每月 5-7 日发布；usda 的 wasde_release_dates 为美东 12:00 发布日，UTC 晨跑在发布日次日即 +1 天起可见），也可在可见窗前放入 skipped。
    - koreakcs 2-3 月逢周一或 15 日需回刷上年修订，命中时必须纳入 selected。
 4. weekly（周频）与 dekad（旬频）源：若当周/当旬最新一期已入库且未到下一次发布窗，可放入 skipped；命中发布窗或距最新期较久时纳入 selected。
 5. 严格互斥划分：全部 14 个菜单模块必须恰好归入 selected 或 skipped 之一（selected ∩ skipped = ∅，不可遗漏、不可重复、不可编造菜单外模块名）。
@@ -68,28 +68,44 @@ def _oldest_date(item: SkillMenuItem) -> _dt.date | None:
     return min(dates) if dates else None
 
 
-def _latest_passed_wasde(today: _dt.date, wasde_dates: list[str]) -> _dt.date | None:
-    passed: list[_dt.date] = []
+def _wasde_avail_date(rel_date: _dt.date) -> _dt.date:
+    """WASDE 于美东 12:00（UTC 16:00/17:00）发布，UTC 晨跑在发布日次日（+1 天）起可见，与控制台 _wasde_rel_avail 同源。"""
+    return rel_date + _dt.timedelta(days=1)
+
+
+def _parsed_wasde_dates(wasde_dates: list[str] | None) -> list[_dt.date]:
+    out: list[_dt.date] = []
     for raw in wasde_dates or ():
         try:
-            d = _dt.date.fromisoformat(raw[:10])
+            out.append(_dt.date.fromisoformat(raw[:10]))
         except ValueError:
             continue
-        if d <= today:
-            passed.append(d)
-    return max(passed) if passed else None
+    return out
+
+
+def _latest_available_wasde(
+    today: _dt.date, wasde_dates: list[str] | None,
+) -> tuple[_dt.date, _dt.date] | None:
+    """返回最近一期已到 UTC 可见日（rel_date + 1 天 <= today）的 (发布日, 可见日)。"""
+    avail = [
+        (d, _wasde_avail_date(d))
+        for d in _parsed_wasde_dates(wasde_dates)
+        if _wasde_avail_date(d) <= today
+    ]
+    return max(avail, key=lambda pair: pair[0]) if avail else None
 
 
 def _wasde_guardrail_reason(
     item: SkillMenuItem, today: _dt.date, wasde_dates: list[str],
 ) -> str | None:
-    wd = _latest_passed_wasde(today, wasde_dates)
-    if wd is None:
+    pair = _latest_available_wasde(today, wasde_dates)
+    if pair is None:
         return None
-    if 0 <= (today - wd).days <= 2:
+    wd, avail = pair
+    if 0 <= (today - avail).days <= 2:
         latest = _oldest_date(item)
-        if latest is None or latest < wd:
-            return f"命中 WASDE 发布窗({wd.isoformat()})且尚未入库"
+        if latest is None or latest < avail:
+            return f"命中 WASDE 发布窗({wd.isoformat()} 美东发布，{avail.isoformat()} UTC 起可见)且尚未入库"
     return None
 
 
@@ -194,15 +210,29 @@ def deterministic_plan(
 
         if cadence == "monthly":
             if mod == "usda":
-                wd = _latest_passed_wasde(today, w_dates)
-                if wd is not None:
-                    if latest_d is None or latest_d < wd:
+                parsed_wd = _parsed_wasde_dates(w_dates)
+                pair = _latest_available_wasde(today, w_dates)
+                if pair is not None:
+                    wd, avail = pair
+                    if latest_d is None or latest_d < avail:
                         selected.append(mod)
                     else:
-                        skipped.append({"module": mod, "reason": f"本期 WASDE({wd.isoformat()})已入库({latest_str})"})
+                        skipped.append({
+                            "module": mod,
+                            "reason": f"本期 WASDE({wd.isoformat()}，{avail.isoformat()} 起可见)已入库({latest_str})",
+                        })
+                elif any(d.year == today.year and d.month == today.month for d in parsed_wd):
+                    next_wd = min(d for d in parsed_wd if d.year == today.year and d.month == today.month)
+                    skipped.append({
+                        "module": mod,
+                        "reason": (
+                            f"本月 WASDE({next_wd.isoformat()} 美东发布)尚未到可见日"
+                            f"({_wasde_avail_date(next_wd).isoformat()} UTC)"
+                        ),
+                    })
                 elif latest_ym and latest_ym >= today.strftime("%Y-%m"):
                     skipped.append({"module": mod, "reason": f"本月快照已入库({latest_str})"})
-                elif 9 <= today.day <= 15:
+                elif 10 <= today.day <= 16:
                     selected.append(mod)
                 else:
                     skipped.append({"module": mod, "reason": f"非 WASDE 发布窗({latest_str})"})

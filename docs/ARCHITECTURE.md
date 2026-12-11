@@ -29,7 +29,7 @@ tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI �
 ```mermaid
 flowchart TD
     subgraph Trigger["触发与调度层"]
-        GHA["GitHub Actions daily.yml (UTC 02:33)"]
+        GHA["GitHub Actions daily.yml (UTC 00:23)"]
         MK["本地运维 Makefile (make daily / verify / check / test)"]
     end
 
@@ -79,9 +79,9 @@ flowchart TD
 
 ---
 
-## 2. 每日自动化全生命周期（UTC 02:33 → 控制台上线）
+## 2. 每日自动化全生命周期（UTC 00:23 → 控制台上线）
 
-每天 UTC `02:33`（北京时间 `10:33`），`.github/workflows/daily.yml` 执行以下完整流水线；本地运维使用 `Makefile` 可逐段复现同一流程：
+每天 UTC `00:23`（北京时间 `08:23`），`.github/workflows/daily.yml` 执行以下完整流水线；本地运维使用 `Makefile` 可逐段复现同一流程：
 
 ```mermaid
 flowchart LR
@@ -198,7 +198,7 @@ sequenceDiagram
   - 所有 `cadence == "daily"` 的日频核心源（`portwatch`、`ukrbonds`、`freight`、`newswatch`）；
   - `overdue == True`（空表或超新鲜度上限）的源；
   - `failed_recently == True`（近期存在未恢复失败需重跑核验）的源；
-  - `usda` 命中 WASDE 发布窗（发布后 0–2 天内且尚未入库）；
+  - `usda` 命中 WASDE 发布窗（美东发布日次日 UTC 起 0–2 天内且尚未入库，与控制台 `_wasde_rel_avail` 口径对齐）；
   - `koreakcs` 在每年 2–3 月逢周一或 15 日的年度修订回刷窗。
 - **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源），绝不阻塞采集。
 - **存量待提补跑（`extract_only`）**：若某公告源（`koreacustoms` 或 `vnfast`）当期被跳过采集，但库里仍有未提取公告（`pending_extract > 0`），自动生成独立的 `extract:<source>` 通道仅补跑语义提取。

@@ -64,7 +64,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-usda/psd.py",
         tables={"psd_vintage": 40},
         cadence="monthly",
-        release_hint="月度发布(WASDE 每月 10-12 日前后发布,见 config.json wasde_release_dates)",
+        release_hint="月度发布(WASDE 于每月 10-12 日美东 12:00 发布,UTC 次日即发布日+1 天起可见,见 config.json wasde_release_dates)",
     ),
     CollectorSpec(
         module="context",

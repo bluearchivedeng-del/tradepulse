@@ -43,7 +43,7 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         "chokepoints_daily": "2026-12-10",
         "ports_daily": "2026-12-10",
         "wto_monthly": "2026-11",
-        "psd_vintage": "2026-12-10",
+        "psd_vintage": "2026-12-11",
         "fgis_weekly": "2026-12-10",
         "esr_weekly": "2026-12-10",
         "bond_daily": "2026-12-15",
@@ -875,6 +875,7 @@ def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypa
 
     # 1. vietnam: vn_item_monthly 100d/120d(未超期) + partner_monthly:VN 39d/90d(未超期)
     fm = _fresh_mid_dec_map()
+    fm["psd_vintage"] = "2026-11-11"
     fm["vn_item_monthly"] = "2026-09"
     fm["partner_monthly:VN"] = "2026-11"
     items = build_skill_menu(today=today, freshness_map=fm, pending_extracts={}, recent_failures=set())
@@ -1005,3 +1006,51 @@ def test_errors_report_records_raw_failures_stale_tables_and_clears_on_recovery(
     assert failure_store.load_failures() == {}
 
 
+def test_wasde_timezone_window_aligns_with_utc_next_day_availability(runtime_root):
+    """WASDE 于美东 12:00（UTC 16:00/17:00）发布，UTC 晨跑在发布日次日（+1 天）起可见：
+    - 发布日当天（UTC 晨跑时美东尚未发布）不提前拉回 usda；
+    - 发布次日即便库内已有发布前同日基线快照（如 12-10），护栏仍强制拉回 usda；
+    - 次日快照（12-11）入库后，后续日期正常跳过。"""
+    wasde_cal = ["2026-11-10", "2026-12-10"]
+
+    # 1. 发布日当天 2026-12-10 UTC 晨跑（美东仍在 12-09 晚，WASDE 尚未发布）→ 不触发 usda
+    fm_pre = _fresh_mid_dec_map()
+    fm_pre["psd_vintage"] = "2026-11-11"
+    items_d0 = build_skill_menu(
+        today=_dt.date(2026, 12, 10),
+        freshness_map=fm_pre,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    assert "usda" not in guardrail_required_modules(items_d0, _dt.date(2026, 12, 10), wasde_dates=wasde_cal)
+    assert "usda" not in deterministic_plan(items_d0, _dt.date(2026, 12, 10), wasde_dates=wasde_cal)["selected"]
+    # 即使仅配置当月单个发布日，也不应回落到 10-16 日兜底分支提前触发
+    assert "usda" not in deterministic_plan(items_d0, _dt.date(2026, 12, 10), wasde_dates=["2026-12-10"])["selected"]
+
+    # 2. 发布次日 2026-12-11 UTC 晨跑（美东已发布）：即便库内有发布前 12-10 基线快照，仍必须拉回 usda
+    fm_stale_same_day = _fresh_mid_dec_map()
+    fm_stale_same_day["psd_vintage"] = "2026-12-10"
+    items_d1 = build_skill_menu(
+        today=_dt.date(2026, 12, 11),
+        freshness_map=fm_stale_same_day,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    req_d1 = guardrail_required_modules(items_d1, _dt.date(2026, 12, 11), wasde_dates=wasde_cal)
+    assert "usda" in req_d1 and "2026-12-11" in req_d1["usda"]
+    assert "usda" in deterministic_plan(items_d1, _dt.date(2026, 12, 11), wasde_dates=wasde_cal)["selected"]
+
+    # 3. 12-11 快照入库后，12-12 护栏与确定性规划均正常跳过 usda
+    fm_done = _fresh_mid_dec_map()
+    fm_done["psd_vintage"] = "2026-12-11"
+    items_d2 = build_skill_menu(
+        today=_dt.date(2026, 12, 12),
+        freshness_map=fm_done,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    assert "usda" not in guardrail_required_modules(items_d2, _dt.date(2026, 12, 12), wasde_dates=wasde_cal)
+    assert "usda" not in deterministic_plan(items_d2, _dt.date(2026, 12, 12), wasde_dates=wasde_cal)["selected"]

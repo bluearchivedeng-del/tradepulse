@@ -2,7 +2,7 @@
 
 面向全球粮食、海运与东亚外贸快源的**贸易流观测平台与 Agent 驱动编排流水线**。
 
-- **在线控制台**（GitHub Pages，每日 UTC 02:33 自动更新）：<https://bluearchivedeng-del.github.io/tradepulse/>
+- **在线控制台**（GitHub Pages，每日 UTC 00:23 / 北京时间 08:23 自动更新）：<https://bluearchivedeng-del.github.io/tradepulse/>
 - **完整架构与运行全过程文档**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（三容器隔离边界、LangGraph 编排与双容器执行时序、两阶段语义提取、早触发 Hook、原始错误留档与模块调用地图）
 
 ## 核心功能
@@ -31,7 +31,7 @@
 │   └── tools/skill_runner.py   # 隔离执行沙箱内网 RPC（零模型密钥、白名单采集与硬守门落库）
 ├── scripts/snapshot.sh         # GitHub Release 双层持久化（snapshots 展最新 1 期 / snapshots-archive 草稿留 14 天）
 ├── docs/ARCHITECTURE.md        # 系统架构全景、每日全链路运行过程与模块使用速查地图
-├── .github/workflows/          # CI 校验（ci.yml）与每日自动流水线（daily.yml，UTC 02:33）
+├── .github/workflows/          # CI 校验（ci.yml）与每日自动流水线（daily.yml，UTC 00:23 / 北京 08:23）
 ├── compose.yaml                # 三容器最小权限与物理密钥隔离（orchestrator / skill-runner / verifier）
 ├── Makefile                    # 核心运维入口
 └── tests/                      # 单元测试、编排回归与安全加固回归
