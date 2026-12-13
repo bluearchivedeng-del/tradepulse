@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: write             # 发布 Release「snapshots」资产
+      issues: write               # 连续故障或表超期时自动创建/更新/关闭唯一告警 Issue
     outputs:
       pages_ready: ${{ steps.upload_pages.outcome == 'success' }}
     env:
@@ -78,9 +79,11 @@ jobs:
           find runtime/data -maxdepth 1 -name 'trade_pulse.db*' -exec sudo chown 1000:1000 {} +
 
       - name: 增量采集与公告语义提取（LangGraph 双容器编排）
+        id: daily_run
         run: make daily
 
       - name: 跨模块确定性守门、控制台生成与库备份
+        id: verify_run
         run: make verify
 
       - name: 暂存控制台
@@ -159,6 +162,25 @@ jobs:
               out.append(f"- **AI 调用留档**: 已上传至本轮 Artifact `llm-traces-{stamp}` → `{tf.name}`")
           print("\n".join(out))
           PYEOF
+
+      - name: 连续故障与超期自动告警 Issue（仅 main 非 fork）
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && !github.event.repository.fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+          DAILY_OUTCOME: ${{ steps.daily_run.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify_run.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          args=(
+            --failures scratch/recent_failures.json
+            --errors "scratch/reports/ERRORS-${STAMP}.md"
+            --min-streak 3
+            --run-url "$RUN_URL"
+          )
+          [ "$DAILY_OUTCOME" = "failure" ] && args+=(--step-error "make daily 步骤异常退出(outcome=$DAILY_OUTCOME)")
+          [ "$VERIFY_OUTCOME" = "failure" ] && args+=(--step-error "make verify 步骤异常退出(outcome=$VERIFY_OUTCOME)")
+          python3 scripts/alert_issue.py "${args[@]}"
 
   deploy-pages:
     # 独立部署作业：仅持 Pages 写权限，不接触任何业务密钥；仅当控制台已生成且为非 fork 主仓 main 分支时触发

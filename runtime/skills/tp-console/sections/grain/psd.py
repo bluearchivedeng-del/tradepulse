@@ -77,35 +77,35 @@ def _load_psd_cache(c, snap):
     return cache
 
 
-def _s7_lit(pct, d, pct_only):
+def _s6_lit(pct, d, pct_only):
     if pct is None or (not pct_only and not (d is not None and d <= -0.3)):
         return None
     return "red" if pct <= 15 else ("org" if pct <= 35 else None)
 
 
-def _s7_cell(m, d, pct, pct_only, mid=""):
+def _s6_cell(m, d, pct, pct_only, mid=""):
     if d is not None and abs(d) < 0.05:
         d = 0.0
-    lit = _s7_lit(pct, d, pct_only)
+    lit = _s6_lit(pct, d, pct_only)
     if m is None:
-        return "<td class='s7-na'>—</td>"
-    cls = f" s7-cell-{lit}" if lit else ""
-    ptg = (f"<span class='s7-ptg{f' s7-ptg-{lit}' if lit else ''}'>分位{pct:.0f}%</span>"
+        return "<td class='s6-na'>—</td>"
+    cls = f" s6-cell-{lit}" if lit else ""
+    ptg = (f"<span class='s6-ptg{f' s6-ptg-{lit}' if lit else ''}'>分位{pct:.0f}%</span>"
            if pct is not None else "")
     bar = dtxt = ""
     if d is not None:
         if d < 0:
-            bar = f"<div class='s7-bar-neg' style='width:{min(-d * 24.0, 48.0):.0f}%'></div>"
-            tc = "s7-dt-neg"
+            bar = f"<div class='s6-bar-neg' style='width:{min(-d * 24.0, 48.0):.0f}%'></div>"
+            tc = "s6-dt-neg"
         elif d > 0:
-            bar = f"<div class='s7-bar-pos' style='width:{min(d * 24.0, 48.0):.0f}%'></div>"
-            tc = "s7-dt-pos"
+            bar = f"<div class='s6-bar-pos' style='width:{min(d * 24.0, 48.0):.0f}%'></div>"
+            tc = "s6-dt-pos"
         else:
-            tc = "s7-dt-0"
-        dtxt = f"<span class='s7-dt {tc}'>{d:+.1f}月</span>"
-    return (f"<td class='s7-cell{cls}'><div class='s7-top'><span class='s7-val'>{m:.1f}"
-            f"<span class='s7-unit'>月</span></span>{ptg}</div>{mid}"
-            f"<div class='s7-bar-row'><div class='s7-track'><div class='s7-zero'></div>"
+            tc = "s6-dt-0"
+        dtxt = f"<span class='s6-dt {tc}'>{d:+.1f}月</span>"
+    return (f"<td class='s6-cell{cls}'><div class='s6-top'><span class='s6-val'>{m:.1f}"
+            f"<span class='s6-unit'>月</span></span>{ptg}</div>{mid}"
+            f"<div class='s6-bar-row'><div class='s6-track'><div class='s6-zero'></div>"
             f"{bar}</div>{dtxt}</div></td>")
 
 
@@ -146,24 +146,24 @@ def _mo_series(cache, com, ct):
 
 def _render_psd_cell(pairs, pct_only, spark=False):
     if not pairs:
-        return _s7_cell(None, None, None, pct_only)
+        return _s6_cell(None, None, None, pct_only)
     ms = [v for _, v in pairs]
     m, d = ms[-1], (ms[-1] - ms[-2] if len(ms) > 1 else None)
     pct = indicators.percentile_of(m, ms[:-1]) if len(ms) >= 6 else None
     mid = ""
     if spark and len(ms) >= 4:
-        lit = _s7_lit(pct, d, True)
+        lit = _s6_lit(pct, d, True)
         col = ("#dc2626" if lit == "red" else "#d97706" if lit == "org"
                else "#10b981" if (pct is not None and pct >= 80) else "#64748b")
-        mid = f"<div class='s7-spark'>{_spark_line(ms, w=100, h=24, stroke=col, dot=True)}</div>"
-    return _s7_cell(m, d, pct, pct_only, mid)
+        mid = f"<div class='s6-spark'>{_spark_line(ms, w=100, h=24, stroke=col, dot=True)}</div>"
+    return _s6_cell(m, d, pct, pct_only, mid)
 
 
 def _render_excn_cell(it):
     m, hist, pct = it["excn"], it["excn_hist"], it["excn_pct"]
     if m is None or not hist:
-        return _s7_cell(None, None, None, True)
-    return _s7_cell(m, (hist[-1] - hist[-2] if len(hist) > 1 else None), pct, True)
+        return _s6_cell(None, None, None, True)
+    return _s6_cell(m, (hist[-1] - hist[-2] if len(hist) > 1 else None), pct, True)
 
 
 def _build_psd_view(c, cfg, snap):
@@ -190,27 +190,27 @@ def _build_psd_view(c, cfg, snap):
     cn_of = {x: by_id[x]["name"] for x in cols}
 
     mtx = [
-        "<div class='s7-wrap'><table class='s7'><tr><th style='width:158px'>视角 / 粮仓</th>"
+        "<div class='s6-wrap'><table class='s6'><tr><th style='width:158px'>视角 / 粮仓</th>"
         + "".join(f"<th>{cn_of[x]}<br><span class='note'>{psd_my} 季末结转</span></th>" for x in cols)
-        + "</tr><tr><td class='s7-cty s7-cty-world'>🌍 世界<span class='s7-badge'>仅消费分母</span></td>",
+        + "</tr><tr><td class='s6-cty s6-cty-world'>🌍 世界<span class='s6-badge'>仅消费分母</span></td>",
         *(_render_psd_cell(_mo_series(cache, x, "World"), True, spark=True) for x in cols),
-        "</tr><tr><td class='s7-cty s7-cty-agg'>全球(除中国)<span class='s7-badge'>可贸易</span></td>",
+        "</tr><tr><td class='s6-cty s6-cty-agg'>全球(除中国)<span class='s6-badge'>可贸易</span></td>",
         *(_render_excn_cell(by_id[x]) for x in cols),
-        f"</tr><tr class='s7-grp'><td colspan='{1 + len(cols)}'>▼ 主要可贸易粮仓(分母=国内消费+出口)</td></tr>",
+        f"</tr><tr class='s6-grp'><td colspan='{1 + len(cols)}'>▼ 主要可贸易粮仓(分母=国内消费+出口)</td></tr>",
     ]
     for code, cn, badge in _GRAN_B:
-        mtx.append(f"<tr><td class='s7-cty'>{cn}<span class='s7-badge'>{badge}</span></td>"
+        mtx.append(f"<tr><td class='s6-cty'>{cn}<span class='s6-badge'>{badge}</span></td>"
                    + "".join(_render_psd_cell(_mo_series(cache, x, code), False) for x in cols) + "</tr>")
-    mtx.append(f"<tr class='s7-grp'><td colspan='{1 + len(cols)}'>▼ 政策市与战略缓冲池"
+    mtx.append(f"<tr class='s6-grp'><td colspan='{1 + len(cols)}'>▼ 政策市与战略缓冲池"
                "(库存哲学不同于商业粮仓:受出口管制/收储政策主导,高库存≠国际可贸易余量)</td></tr>")
     for code, cn, badge in _GRAN_C:
-        mtx.append(f"<tr><td class='s7-cty s7-cty-pol'>{cn}<span class='s7-badge'>{badge}</span></td>"
+        mtx.append(f"<tr><td class='s6-cty s6-cty-pol'>{cn}<span class='s6-badge'>{badge}</span></td>"
                    + "".join(_render_psd_cell(_mo_series(cache, x, code), False) for x in cols) + "</tr>")
-    mtx.append(f"<tr class='s7-grp'><td colspan='{1 + len(cols)}'>▼ 棕榈油主产国(出口政策市;热带纯进口列已静音)</td></tr>")
+    mtx.append(f"<tr class='s6-grp'><td colspan='{1 + len(cols)}'>▼ 棕榈油主产国(出口政策市;热带纯进口列已静音)</td></tr>")
     for code, cn, badge, allow in _GRAN_D:
-        mtx.append(f"<tr><td class='s7-cty'>{cn}<span class='s7-badge'>{badge}</span></td>"
+        mtx.append(f"<tr><td class='s6-cty'>{cn}<span class='s6-badge'>{badge}</span></td>"
                    + "".join(_render_psd_cell(_mo_series(cache, x, code), False) if x in allow
-                             else "<td class='s7-na'>—</td>" for x in cols) + "</tr>")
+                             else "<td class='s6-na'>—</td>" for x in cols) + "</tr>")
     mtx.append("</table></div>")
     return psd_items, psd_my, psd_first, "".join(mtx)
 

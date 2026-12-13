@@ -114,8 +114,13 @@ def reports_dir() -> Path:
 
 
 def run_usage_file() -> Path:
-    """当次编排运行全进程 Token 汇总快照（供 verifier 只读渲染至控制台顶部）。"""
+    """当次编排运行全进程 Token 汇总快照（供 verifier 只读渲染至控制台 §〇）。"""
     return reports_dir() / "run-usage.json"
+
+
+def daily_brief_file() -> Path:
+    """每日 AI 跨源盘面速读结构化 JSON（供 verifier 只读渲染至控制台 §〇）。"""
+    return reports_dir() / "daily-brief.json"
 
 
 def failures_file() -> Path:

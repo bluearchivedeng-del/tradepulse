@@ -75,6 +75,7 @@ def cmd_orchestrate(args):
         dry_run=bool(args.dry_run),
         use_llm_plan=not bool(args.no_llm_plan),
         run_extract=not bool(args.no_extract),
+        run_brief=not bool(getattr(args, "no_brief", False)),
         emit_progress=not bool(args.dry_run),
     )
     if not args.dry_run:
@@ -116,6 +117,18 @@ def cmd_research(args):
     if args.search_skills is not None:
         rows = toolkit.skill_index.search(args.search_skills, category=args.category or "", limit=10)
         print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.daily_brief:
+        from .research import generate_daily_brief
+
+        config.default_trace_tag("research")
+        brief = generate_daily_brief(toolkit=toolkit, max_steps=args.max_steps, write_file=True)
+        if brief is None:
+            print("[ERROR] 未能生成每日盘面速读（请检查 DEEPSEEK_API_KEY 与本地只读库）", file=sys.stderr)
+            return 1
+        print(json.dumps(brief, ensure_ascii=False, indent=2))
+        print(f"\n[research] 每日速读已写入 {config.daily_brief_file()}", file=sys.stderr)
         return 0
 
     config.default_trace_tag("research")
@@ -171,6 +184,7 @@ def main():
     o.add_argument("--dry-run", action="store_true", help="仅规划并展示选中/跳过清单，不执行采集与写库")
     o.add_argument("--no-llm-plan", action="store_true", help="禁用模型规划，强制走确定性节律规划(0 token)")
     o.add_argument("--no-extract", action="store_true", help="跳过公告源完成后的即时 tp-extract")
+    o.add_argument("--no-brief", action="store_true", help="跳过收口阶段的每日 AI 跨源盘面速读")
     o.add_argument("--date", default="", help="指定参考日期 YYYY-MM-DD（默认今日，便于 --dry-run 预演）")
     o.set_defaults(fn=cmd_orchestrate)
 
@@ -181,6 +195,7 @@ def main():
     r = sub.add_parser("research", help="只读贸易研究（动态加载 Skill + 6 个固定原子工具）")
     r.add_argument("--ask", default="", help="单次研究问题（省略则进入多轮交互终端）")
     r.add_argument("--save", action="store_true", help="将研究结论与工具轨迹落盘到 scratch/reports/")
+    r.add_argument("--daily-brief", action="store_true", help="立即生成每日 AI 跨源盘面速读并落盘 daily-brief.json")
     r.add_argument("--max-steps", type=int, default=8, help="单轮最大工具调用步数（默认 8）")
     r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")
     r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")

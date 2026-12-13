@@ -8,7 +8,7 @@ from tp import indicators
 FGIS_CN = {"SOYBEANS": "大豆"}
 
 
-def _s6_spark(vals, width=76, height=26):
+def _s5_spark(vals, width=76, height=26):
     """近 N 周净签约正负双向微柱：正=红柱向上(红涨)，负=洗船绿柱向下，零=灰点。"""
     n = len(vals)
     if not n:
@@ -274,10 +274,10 @@ def _render_china_grain(c, zoom6):
             parts.append(f"{e['cn']}洗船 {e['ns'] / _WT:+.1f} 万吨")
         elif "正常" in lite and ri.get("net4"):
             parts.append(f"{e['cn']}采购正常(近4周 {ri['net4'] / _WT:+,.0f} 万吨)")
-    banner_cls = "s6-banner--alert" if alert else ("s6-banner--surge" if not parts else "")
+    banner_cls = "s5-banner--alert" if alert else ("s5-banner--surge" if not parts else "")
     out.append(
-        f'<div class="s6-banner {banner_cls}">'
-        f'<div class="s6-verdict"><span>⚡ 3秒结论:</span>'
+        f'<div class="s5-banner {banner_cls}">'
+        f'<div class="s5-verdict"><span>⚡ 3秒结论:</span>'
         f'<span>{";".join(parts) or "全部正常"}</span></div></div>')
 
     # L1: 双腿矩阵
@@ -299,12 +299,12 @@ def _render_china_grain(c, zoom6):
         else:
             fp, last_fg, share, fg8 = None, 0, None, []
         fric, fbad = ri.get("fric"), ri.get("fbad")
-        chain = ('<span class="s6-pill s6-pill--cancel">双腿停流</span>' if (fric and fbad) else
-                 '<span class="s6-pill s6-pill--warn">签约断流</span>' if fric else
-                 '<span class="s6-pill s6-pill--warn">存量消耗</span>' if fbad else
-                 '<span class="s6-pill s6-pill--ok">双腿顺畅</span>')
+        chain = ('<span class="s5-pill s5-pill--cancel">双腿停流</span>' if (fric and fbad) else
+                 '<span class="s5-pill s5-pill--warn">签约断流</span>' if fric else
+                 '<span class="s5-pill s5-pill--warn">存量消耗</span>' if fbad else
+                 '<span class="s5-pill s5-pill--ok">双腿顺畅</span>')
         ns8 = [v / _WT for _, v in e["ns8"]]
-        ns_cls = "s6-neg" if (e["ns"] or 0) < 0 else ("s6-pos" if (e["ns"] or 0) > 0 else "s6-zero")
+        ns_cls = "s5-neg" if (e["ns"] or 0) < 0 else ("s5-pos" if (e["ns"] or 0) > 0 else "s5-zero")
         w4 = e.get("win4")
         if w4 and w4["sum"] > 0:
             w4note = (f"<span class='note'>近4周净 {w4['sum'] / _WT:+,.1f} 万吨 · "
@@ -314,15 +314,15 @@ def _render_china_grain(c, zoom6):
             w4note = f"<span class='note'>近4周净 {w4['sum'] / _WT:+,.1f} 万吨·{w4['word']}</span>"
         else:
             w4note = f"<span class='note'>近4周净 {e['net4'] / _WT:+,.1f} 万吨</span>"
-        pbar = (f"<br><span class='note'>同季 {ps}%<span class='s6-pbar'>"
+        pbar = (f"<br><span class='note'>同季 {ps}%<span class='s5-pbar'>"
                 f"<i class='{'low' if ps <= 30 else 'high' if ps >= 70 else ''}' style='width:{ps}%;'></i>"
                 f"</span></span>" if ps is not None else "<br><span class='note'>—</span>")
         mtx.append(
-            f"<tr><td><b>{cn}</b><br><span class='s6-pill s6-pill--{pillc}'>{lite}</span></td>"
-            f"<td><div class='s6-flex'><b class='{ns_cls}'>{e['ns'] / _WT:+,.1f}</b>"
-            f"{_s6_spark(ns8)}</div>{w4note}</td>"
-            f"<td class='s6-flex' style='display:block'>{e['out'] / _WT:,.1f} 万吨{pbar}</td>"
-            f"<td><div class='s6-flex'><div><b>{last_fg / _WT:,.1f}</b> 万吨/周<br>"
+            f"<tr><td><b>{cn}</b><br><span class='s5-pill s5-pill--{pillc}'>{lite}</span></td>"
+            f"<td><div class='s5-flex'><b class='{ns_cls}'>{e['ns'] / _WT:+,.1f}</b>"
+            f"{_s5_spark(ns8)}</div>{w4note}</td>"
+            f"<td>{e['out'] / _WT:,.1f} 万吨{pbar}</td>"
+            f"<td><div class='s5-flex'><div><b>{last_fg / _WT:,.1f}</b> 万吨/周<br>"
             f"<span class='note'>4周分位 {f'{fp:.0f}%' if fp is not None else '—'} ｜ 占美 "
             f"{f'{share:.0f}%' if share is not None else '—'}</span></div>"
             f"{_spark_line(fg8)}</div></td>"
@@ -343,7 +343,7 @@ def _render_china_grain(c, zoom6):
         for w_end, ns, out_v, nmo in wk:
             wk_rows.append(
                 f"<tr><td class='note'>{w_end}</td><td><b>{e['cn']}</b></td>"
-                f"<td class='{'s6-neg' if (ns or 0) < 0 else 's6-pos' if ns else 's6-zero'}'>{(ns or 0) / _WT:+,.1f}</td>"
+                f"<td class='{'s5-neg' if (ns or 0) < 0 else 's5-pos' if ns else 's5-zero'}'>{(ns or 0) / _WT:+,.1f}</td>"
                 f"<td class='note'>{(wk_u.get(w_end) or 0) / _WT:+,.1f}</td>"
                 f"<td>{(out_v or 0) / _WT:,.1f}</td>"
                 f"<td class='note'>{(nmo or 0) / _WT:,.1f}</td>"

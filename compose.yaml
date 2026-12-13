@@ -68,6 +68,7 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ./scripts:/app/scripts:ro
       - ./scratch:/work/scratch
       - ./runtime:/srv/trade-pulse:ro
     command: python3 -m src.cli orchestrate
@@ -85,4 +86,5 @@ services:
       HOME: /tmp
       TZ: UTC
       TPA_RUN_USAGE_FILE: /work/reports/run-usage.json
+      TPA_DAILY_BRIEF_FILE: /work/reports/daily-brief.json
     command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py && python3 main.py backup"

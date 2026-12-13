@@ -28,6 +28,7 @@ def build_summary(
     cp_anoms: list,
     eastasia_ok: bool,
     token_usage: dict | None = None,
+    daily_brief: dict | None = None,
 ) -> dict:
     """构建结构化观测摘要对象。"""
     payload = {
@@ -49,6 +50,8 @@ def build_summary(
     }
     if token_usage is not None:
         payload["token_usage"] = dict(token_usage)
+    if daily_brief is not None:
+        payload["daily_brief"] = dict(daily_brief)
     return payload
 
 

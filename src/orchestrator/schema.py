@@ -101,6 +101,7 @@ class OrchestratorState(TypedDict, total=False):
     dry_run: bool
     use_llm_plan: bool
     run_extract: bool
+    run_brief: bool
     menu: list[SkillMenuItem]
     wasde_dates: list[str]
     plan: PlanDecision
