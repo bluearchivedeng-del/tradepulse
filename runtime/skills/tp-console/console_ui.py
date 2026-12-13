@@ -15,7 +15,6 @@ _WT = 1e4  # 吨 → 万吨
 
 _CSV_EXPORTS = (
     ("chokepoints_daily", "*", "chokepoints_daily.csv", "", " ORDER BY date, portid"),
-    ("ports_daily", "*", "ports_daily.csv", "", " ORDER BY date, portid"),
     ("wto_monthly", "series_id, date, value", "tradenow_monthly.csv",
      " WHERE series_id LIKE 'TN_%'", " ORDER BY series_id, date"),
     ("fgis_weekly", "*", "fgis_weekly.csv", "", " ORDER BY week_end, grain, destination"),

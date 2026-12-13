@@ -1,7 +1,7 @@
 """越南 NSO 越语站《月度社会经济报告》快报腿采集器（纯抓取与原文留档，M+6 天）。
 
 职责边界：
-  - 本采集器在无模型密钥的 collector 容器内运行，仅负责发现 https://www.nso.gov.vn/
+  - 本采集器在无模型密钥的 skill-runner 容器内运行，仅负责发现 https://www.nso.gov.vn/
     bao-cao-tinh-hinh-kinh-te-xa-hoi-hang-thang/ 月报帖、按目录年月与 slug 定界数据月，
     并将去脚本后的完整原文写入 text_archive(source='vnfast')；
   - 贸易章节 Markdown 缩减、LLM 语义提取、落库 vn_fast_monthly 及同步补位 partner_monthly
@@ -31,10 +31,7 @@ _RE_SLUG = re.compile(
 
 
 def _get(url):
-    try:
-        return net.fetch(url, retries=3, backoff=2, timeout=60)
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"NSO 快报请求失败 {url}: {e}") from None
+    return net.fetch_or_raise(url, "NSO 快报")
 
 
 def _infer_year(folder_year, folder_mm, data_mon):
@@ -91,17 +88,7 @@ def _archive_post(conn, month, url, now, err_label):
     if not raw:
         return False
     title = _extract_title(html, fallback=f"NSO {month}")
-    # 原文未变时保留 tp-extract 已写回的缩减 Markdown（content），避免每日覆写回原始 HTML
-    conn.execute(
-        "INSERT INTO text_archive"
-        "(source, item_key, content, url, fetched_at, title, raw_content)"
-        " VALUES('vnfast', ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(source, item_key) DO UPDATE SET "
-        "url=excluded.url, fetched_at=excluded.fetched_at, title=excluded.title, "
-        "raw_content=excluded.raw_content, "
-        "content=CASE WHEN text_archive.raw_content = excluded.raw_content "
-        "THEN text_archive.content ELSE excluded.content END",
-        (month, raw, url, now, title, raw))
+    db.upsert_text_archive(conn, "vnfast", month, raw, url, now, title)
     conn.commit()
     net.polite_sleep(_SLEEP)
     return True

@@ -72,57 +72,49 @@ def render_korea(conn, charts_dir):
               for r in _slim)
           + "</table>")
 
-        m_pre = [(d, v) for d, v in conn.execute(
-            "SELECT period, exp_usd FROM korea_flash WHERE seg='M' "
-            "AND basis='prelim' ORDER BY period") if v is not None]
-        m_fin = [(d, v) for d, v in conn.execute(
-            "SELECT period, exp_usd FROM korea_flash WHERE seg='M' "
-            "AND basis='final' ORDER BY period") if v is not None]
         _kmx_last = conn.execute(
             "SELECT MAX(month) FROM korea_kcs_item WHERE flow='X' AND lvl=3"
         ).fetchone()[0]
         _shade = None
-        if _kmx_last and m_fin:
-            _t0 = _pmm(_kmx_last, 11)
-            _shade = (f"{_t0}-01", _mend(_kmx_last),
-                      f"② 环比矩阵覆盖的近 12 个月({_t0} 起)")
-        if charts.tenday_lines_chart(
-                {"暂报": [(d, v / 100.0) for d, v in m_pre],
-                 "确报": [(d, v / 100.0) for d, v in m_fin]},
-                "韩国出口月度:暂报 vs 确报(亿美元)",
-                charts_dir / "ea_kr_ksm.svg", shade=_shade):
-            A("<figure><img src='charts/ea_kr_ksm.svg' "
-              "alt='韩国出口月度暂报vs确报' loading='lazy'></figure>")
-
-        m_pre_i = [(d, v) for d, v in conn.execute(
-            "SELECT period, imp_usd FROM korea_flash WHERE seg='M' "
-            "AND basis='prelim' ORDER BY period") if v is not None]
-        m_fin_i = [(d, v) for d, v in conn.execute(
-            "SELECT period, imp_usd FROM korea_flash WHERE seg='M' "
-            "AND basis='final' ORDER BY period") if v is not None]
-        if charts.tenday_lines_chart(
-                {"暂报": [(d, v / 100.0) for d, v in m_pre_i],
-                 "确报": [(d, v / 100.0) for d, v in m_fin_i]},
-                "韩国进口月度:暂报 vs 确报(亿美元)",
-                charts_dir / "ea_kr_ksm_imp.svg", shade=_shade):
-            A("<figure><img src='charts/ea_kr_ksm_imp.svg' "
-              "alt='韩国进口月度暂报vs确报' loading='lazy'></figure>")
+        for col_name, lbl, fname in (
+            ("exp_usd", "出口", "ea_kr_ksm.svg"),
+            ("imp_usd", "进口", "ea_kr_ksm_imp.svg"),
+        ):
+            m_pre = [(d, v) for d, v in conn.execute(
+                f"SELECT period, {col_name} FROM korea_flash WHERE seg='M' "
+                "AND basis='prelim' ORDER BY period") if v is not None]
+            m_fin = [(d, v) for d, v in conn.execute(
+                f"SELECT period, {col_name} FROM korea_flash WHERE seg='M' "
+                "AND basis='final' ORDER BY period") if v is not None]
+            if col_name == "exp_usd" and _kmx_last and m_fin:
+                _t0 = _pmm(_kmx_last, 11)
+                _shade = (f"{_t0}-01", _mend(_kmx_last),
+                          f"② 环比矩阵覆盖的近 12 个月({_t0} 起)")
+            if charts.tenday_lines_chart(
+                    {"暂报": [(d, v / 100.0) for d, v in m_pre],
+                     "确报": [(d, v / 100.0) for d, v in m_fin]},
+                    f"韩国{lbl}月度:暂报 vs 确报(亿美元)",
+                    charts_dir / fname, shade=_shade):
+                A(f"<figure><img src='charts/{fname}' "
+                  f"alt='韩国{lbl}月度暂报vs确报' loading='lazy'></figure>")
 
     # —— 韩国 ② KCS 성질별 L3 出口/进口矩阵 + HS 分解 + 自同比榜 + 去向崩塌榜 ——
-    _si, _si_name = _dd(list), {}
-    for _c, _n, _m, _v in conn.execute(
-            "SELECT code, name, month, usd FROM korea_kcs_item "
-            "WHERE flow='X' AND lvl=3 AND usd IS NOT NULL ORDER BY code, month"):
-        _si[_c].append((_m, _v))
-        _si_name[_c] = _n
+    def _load_kcs_l3(flow):
+        si, names, tot = _dd(list), {}, {}
+        for c_, n_, m_, v_ in conn.execute(
+                "SELECT code, name, month, usd FROM korea_kcs_item "
+                "WHERE flow=? AND lvl=3 AND usd IS NOT NULL ORDER BY code, month",
+                (flow,)):
+            si[c_].append((m_, v_))
+            names[c_] = n_
+            tot[m_] = tot.get(m_, 0.0) + v_
+        return si, names, tot
+
+    _si, _si_name, _tot = _load_kcs_l3("X")
 
     if not _si:
         A("<p class='note'>⏳ 性质分类品目数据待采集(skills/src-korea/kcs.py)。</p>")
     else:
-        _tot = {}
-        for _lst in _si.values():
-            for _m, _v in _lst:
-                _tot[_m] = _tot.get(_m, 0.0) + _v
         _tms = sorted(_tot)
         _last = _tms[-1]
         _pm1 = _pmm(_last, 1)
@@ -291,20 +283,11 @@ def render_korea(conn, charts_dir):
               "≥0.5亿$。</p>")
 
         # 进口侧矩阵 + 本月贡献第一
-        _siM, _siM_name = _dd(list), {}
-        for _c, _n, _m, _v in conn.execute(
-                "SELECT code, name, month, usd FROM korea_kcs_item "
-                "WHERE flow='M' AND lvl=3 AND usd IS NOT NULL ORDER BY code, month"):
-            _siM[_c].append((_m, _v))
-            _siM_name[_c] = _n
+        _siM, _siM_name, _totM = _load_kcs_l3("M")
 
         def _cnM(c):
             return krzh.item_cn(_siM_name.get(c, c))
 
-        _totM = {}
-        for _lst in _siM.values():
-            for _m, _v in _lst:
-                _totM[_m] = _totM.get(_m, 0.0) + _v
         A(_flow_gate(imp=True))
         if _totM:
             _mi_html, _meta_m = _render_mom_matrix(_siM, _cnM, _totM, "进口", tms=_tms)

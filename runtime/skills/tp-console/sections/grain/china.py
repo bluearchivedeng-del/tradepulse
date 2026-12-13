@@ -4,13 +4,8 @@ from datetime import date as _date, timedelta as _td
 from console_ui import _WT, _esc, _fig, _spark_line
 from tp import indicators
 
-# FGIS 品种英文名到中文映射
-FGIS_CN = {
-    "SOYBEANS": "大豆", "CORN": "玉米", "WHEAT": "小麦",
-    "SORGHUM": "高粱", "BARLEY": "大麦", "CANOLA": "油菜籽",
-    "OATS": "燕麦", "FLAXSEED": "亚麻籽", "SUNFLOWER": "葵花籽",
-    "MIXED": "混合谷",
-}
+# FGIS 品种英文名到中文映射（§五聚焦大豆）
+FGIS_CN = {"SOYBEANS": "大豆"}
 
 
 def _s6_spark(vals, width=76, height=26):
@@ -112,7 +107,7 @@ def _esr_win4(c, cc):
         return [v or 0 for my, w, v in rows if my == m and dlo < (_date.fromisoformat(w) - start_of(m)).days <= dhi]
 
     s_cur = sum(_win(my_cur, D - 28, D))
-    gate = {801: 25e4, 401: 15e4, 701: 6e4}.get(cc, 0)
+    gate = 25e4 if cc == 801 else 0
     base = []
     for (m,) in c.execute(
             "SELECT DISTINCT market_year FROM esr_weekly WHERE commodity_code=? AND market_year<? "

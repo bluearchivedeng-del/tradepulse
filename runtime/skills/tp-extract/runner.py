@@ -74,10 +74,23 @@ def _save_audit_log(conn, *, source, item_key, chash, model_name,
          model_name, system_prompt, user_prompt, ext_s, evidence))
 
 
-def _save_badge_mirror(conn, mirror, verdict, evidence, checked_at):
-    if not mirror:
-        return
-    db.upsert_verify_mirror(conn, mirror, verdict, evidence, checked_at)
+def _commit_extracted_item(conn, spec, *, source, item_key, db_values, md, chash,
+                           model_name, system_prompt, user_prompt, raw_out, checked_at):
+    """执行三道确定性硬守门、落库审计日志与徽章镜像并提交（runner 与 skill_runner 共用）。"""
+    _sync_reduced_archive(conn, source, item_key, md)
+    extracted, quotes, rejected = engine.parse_and_validate(spec, raw_out, md)
+    rec = engine.apply_extraction(
+        conn, spec, item_key, db_values, extracted, quotes, rejected, md)
+    _save_audit_log(
+        conn, source=source, item_key=item_key, chash=chash, model_name=model_name,
+        system_prompt=system_prompt, user_prompt=user_prompt, raw_out=raw_out,
+        extracted=extracted, rejected=rejected, verdict=rec["verdict"],
+        evidence=rec["evidence"], checked_at=checked_at)
+    if spec.mirror_key:
+        badge_v = "verified" if rec["verdict"] == "extracted" else rec["verdict"]
+        db.upsert_verify_mirror(conn, spec.mirror_key(item_key), badge_v, rec["evidence"], checked_at)
+    conn.commit()
+    return rec, rejected
 
 
 def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
@@ -151,18 +164,10 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
             print(f"[tp-extract] LLM 调用 {src}/{key} 失败: {str(e)[:80]}")
             continue
 
-        extracted, quotes, rejected = engine.parse_and_validate(spec, raw_out, md)
-        rec = engine.apply_extraction(
-            conn, spec, key, item["db_values"], extracted, quotes, rejected, md)
-        _save_audit_log(
-            conn, source=src, item_key=key, chash=chash, model_name=eff_model,
-            system_prompt=sys_p, user_prompt=usr_p, raw_out=raw_out,
-            extracted=extracted, rejected=rejected, verdict=rec["verdict"],
-            evidence=rec["evidence"], checked_at=checked_at)
-        if spec.mirror_key:
-            badge_v = "verified" if rec["verdict"] == "extracted" else rec["verdict"]
-            _save_badge_mirror(conn, spec.mirror_key(key), badge_v, rec["evidence"], checked_at)
-        conn.commit()
+        rec, rejected = _commit_extracted_item(
+            conn, spec, source=src, item_key=key, db_values=item["db_values"],
+            md=md, chash=chash, model_name=eff_model, system_prompt=sys_p,
+            user_prompt=usr_p, raw_out=raw_out, checked_at=checked_at)
 
         results.append({
             "source": src, "item_key": key, "verdict": rec["verdict"],

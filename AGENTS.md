@@ -4,7 +4,7 @@ AI 编程助手与自动化 Agent 的仓库边界、安全红线与验证入口�
 
 ## 模块边界
 
-- **`src/`（LangGraph 技能菜单编排与统一 LLM 层）**：含 `orchestrator/`（技能菜单自选并行调度、双容器 RPC 客户端、跨 Skill `PostHook`、原始错误留档与超期提醒）、`tools/`（确定性只读观测与轻量失败记忆：`query_db.py`、`freshness.py`、`failure_store.py`）、`llm/`（统一 OpenAI 调用、`fencing.py` 外部文本围栏与脱敏留档）、`registry.py`（14 个采集器单一事实源）、`config.py`、`cli.py`。
+- **`src/`（LangGraph 技能编排、动态 Skill/MCP 底座与统一 LLM 层）**：含 `orchestrator/`（技能菜单自选并行调度、双容器 RPC 客户端、跨 Skill `PostHook`、原始错误留档与超期提醒）、`skills/`（动态 Skill 检索与按需加载）、`mcp/`（固定 6 个只读原子工具与标准 MCP `stdio` 服务端）、`research/`（只读研究 Agent 与方法论 Skill）、`tools/`（确定性只读观测与轻量失败记忆：`query_db.py`、`freshness.py`、`failure_store.py`）、`llm/`（统一 OpenAI 调用、全进程 Token 累加、`fencing.py` 外部文本围栏与脱敏留档）、`registry.py`（14 个采集器单一事实源）、`config.py`、`cli.py`。
 - **`runtime/`（贸易观测与隔离执行面）**：`skills/` 含 8 个数据源域目录（14 个采集器）+ `kernel/`、`tp-extract/`、`tp-verify/`、`tp-collect/`、`tp-console/`（目录索引见 `runtime/skills/README.md`）；`tp/__init__.py` 懒加载桥接；`config.json` 配置；`tools/skill_runner.py` 隔离执行沙箱内网 RPC。
 - **`tests/`**：单元测试、编排端到端回归与安全加固回归。
 

@@ -91,7 +91,7 @@ def _tw_dest(conn, lm, flow="X"):
         if it == "Total":
             continue
         raw = _html.unescape(it)
-        k = _tw_name(_html.escape(_TW_CANON.get(raw, raw), quote=True))
+        k = _tw_name(_TW_CANON.get(raw, raw))
         (chn if p_ == "CHN" else usa)[k] = v
     return chn, usa
 

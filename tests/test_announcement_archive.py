@@ -1,6 +1,6 @@
 """公告文本双腿采集器（koreacustoms / vnfast）纯抓取与原文留档单测。
 
-双腿采集器在无模型密钥的 collector 容器内运行，只做列表发现、期间定界、去脚本与
+双腿采集器在无模型密钥的 skill-runner 容器内运行，只做列表发现、期间定界、去脚本与
 text_archive 原文留档；语义提数与三道守门全部归属独立技能 tp-extract。
 """
 import sqlite3

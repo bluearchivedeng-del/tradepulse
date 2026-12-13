@@ -160,3 +160,65 @@ def test_changelog_backfill_from_dir_and_readonly_db_safe(tmp_path, runtime_root
     finally:
         ro.close()
     assert "12-08（周二）" in out and "12-07（周一）" in out and "ESR 出口销售" in out
+
+
+def test_changelog_persists_and_renders_historical_action_token_usage(tmp_path, runtime_root):
+    """§〇 按日期持久化每次 Action 的输入/输出 Token，并在重磅日与例行日均独立换行展示。"""
+    import changelog
+    from tp import db
+
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
+    bdir = tmp_path / "backup"
+    bdir.mkdir()
+
+    def seed_day1(c):
+        c.execute("INSERT INTO freight_daily VALUES ('BDI', '2026-12-06', 3100.0)")
+
+    _write_gz_db(bdir / "db-20261207.gz", seed_day1, db)
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    seed_day1(conn)
+    # 写入昨日历史记录（带历史 Token，重磅日与纯例行日均验证）
+    changelog.upsert_entry(conn, {
+        "run_date": "2026-12-07",
+        "base_date": "2026-12-06",
+        "highlights": [],
+        "routines": [{"sec": "一", "anchor": "s1", "label": "航贸运价", "detail": "12-06"}],
+        "extremes": [],
+        "updated_at": "2026-12-07 00:30",
+        "token_usage": {
+            "prompt_tokens": 3100,
+            "completion_tokens": 450,
+            "total_tokens": 3550,
+            "calls": 1,
+            "planner_mode": "llm",
+        },
+    })
+    # 今日新增高信号周报
+    conn.execute("INSERT INTO fgis_weekly VALUES ('2026-12-03', 'SOYBEANS', 'CHINA', 600000.0)")
+    conn.commit()
+
+    out = changelog.record_and_render(
+        conn,
+        cfg,
+        today_extremes=[],
+        backup_dir=bdir,
+        today=date(2026, 12, 8),
+        run_usage={
+            "prompt_tokens": 12345,
+            "completion_tokens": 2678,
+            "total_tokens": 15023,
+            "calls": 4,
+            "planner_mode": "llm",
+        },
+    )
+    # 今日重磅日使用独立 <p class='cl-token'> 换行展示
+    assert "<p class='cl-token'>⚡ Action Token：输入 <b>12,345</b> ｜ 输出 <b>2,678</b> ｜ 合计 <b>15,023</b>" in out
+    # 昨日纯例行日使用独立 <div class='cl-token'> 换行展示，历史 Token 完整保留
+    assert "<div class='cl-token'>⚡ Action Token：输入 <b>3,100</b> ｜ 输出 <b>450</b> ｜ 合计 <b>3,550</b>" in out
+    # 库内已持久化两日 token_usage
+    entries = changelog.load_entries(conn)
+    assert entries[0]["run_date"] == "2026-12-08" and entries[0]["token_usage"]["prompt_tokens"] == 12345
+    assert entries[1]["run_date"] == "2026-12-07" and entries[1]["token_usage"]["prompt_tokens"] == 3100
+    conn.close()

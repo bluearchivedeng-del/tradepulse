@@ -1,10 +1,9 @@
 """§八 公共渲染内核：DB 边界统一转义、日期/格式工具与三国共用的环比增量矩阵。"""
-import calendar
 import html as _html
 import json
 import statistics as _st
 
-from tp import indicators
+from tp import indicators, parse
 
 # 矩阵行门槛:末月环比 |Δ| >= 3 亿$ 才进榜(榜内与淡出行同槛,其余并入"其余合计")
 ROW_MIN = 3e8
@@ -108,14 +107,13 @@ def _selfyoy_split(rows):
 
 
 def _pmm(ym, k=1):
-    """'YYYY-MM' 往前推移 k 个月。"""
-    t = int(ym[:4]) * 12 + int(ym[5:7]) - 1 - k
-    return f"{t // 12}-{t % 12 + 1:02d}"
+    """'YYYY-MM' 往前推移 k 个月（复用 kernel.parse.shift_ym）。"""
+    return parse.shift_ym(ym, -k)
 
 
 def _mend(ym):
-    """'YYYY-MM' → 月末日期串('YYYY-MM-DD')。"""
-    return f"{ym}-{calendar.monthrange(int(ym[:4]), int(ym[5:7]))[1]:02d}"
+    """'YYYY-MM' → 月末日期串('YYYY-MM-DD'，复用 kernel.parse.month_end)。"""
+    return parse.month_end(int(ym[:4]), int(ym[5:7]))
 
 
 def _mx_last(series, tot):

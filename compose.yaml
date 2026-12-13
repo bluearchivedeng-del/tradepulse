@@ -76,7 +76,13 @@ services:
   verifier:
     <<: *runtime
     network_mode: none
+    volumes:
+      - ./runtime:/srv/trade-pulse:ro
+      - ./runtime/data:/srv/trade-pulse/data
+      - ./runtime/reality_console:/srv/trade-pulse/reality_console
+      - ./scratch/reports:/work/reports:ro
     environment:
       HOME: /tmp
       TZ: UTC
+      TPA_RUN_USAGE_FILE: /work/reports/run-usage.json
     command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py && python3 main.py backup"

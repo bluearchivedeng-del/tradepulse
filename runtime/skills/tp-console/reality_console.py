@@ -3,6 +3,7 @@
 import datetime as _dtm
 from datetime import date as _date, timedelta as _td
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -38,8 +39,33 @@ def _sync_output_dirs() -> None:
     ui.DATA = DATA
 
 
-def build(conn, cfg):
+def _load_run_usage(usage_path: Path | None = None) -> dict | None:
+    """只读加载当次 Action 全进程 Token 汇总（复用 changelog 归一化口径）。"""
+    candidates: list[Path] = []
+    if usage_path is not None:
+        candidates.append(Path(usage_path))
+    else:
+        env_p = (os.environ.get("TPA_RUN_USAGE_FILE") or "").strip()
+        if env_p:
+            candidates.append(Path(env_p))
+        candidates.append(db.REPO_ROOT.parent / "scratch" / "reports" / "run-usage.json")
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        norm = _changelog._normalize_token_usage(raw)
+        if norm is not None:
+            norm["run_date"] = str(raw.get("run_date") or "").strip()
+            return norm
+    return None
+
+
+def build(conn, cfg, *, run_usage: dict | None = None):
     _sync_output_dirs()
+    eff_usage = run_usage if run_usage is not None else _load_run_usage()
     today = _date.today()
     tn_max = conn.execute("SELECT MAX(date) FROM wto_monthly WHERE series_id LIKE 'TN_%'").fetchone()[0]
     tn_min = conn.execute("SELECT MIN(date) FROM wto_monthly WHERE series_id LIKE 'TN_%'").fetchone()[0] or "2019-01"
@@ -113,7 +139,9 @@ def build(conn, cfg):
         f" ｜ 海峡极端 {len(cp_anoms)} 项 ——<a href='#anomaly'>直达「四、异常聚焦」</a></p>")
     html.insert(
         idx_after_overview + 1,
-        _changelog.record_and_render(conn, cfg, today_extremes=today_extremes, today=today),
+        _changelog.record_and_render(
+            conn, cfg, today_extremes=today_extremes, today=today, run_usage=eff_usage,
+        ),
     )
 
     (ROOT / "index.html").write_text("\n".join(html), encoding="utf-8")
@@ -131,6 +159,7 @@ def build(conn, cfg):
             tn_anoms=tn_anoms,
             cp_anoms=cp_anoms,
             eastasia_ok=eastasia_ok,
+            token_usage=eff_usage,
         ),
     )
     n_svg = len(list(CHARTS.glob("*.svg")))

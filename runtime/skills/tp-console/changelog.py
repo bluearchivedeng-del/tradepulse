@@ -8,6 +8,7 @@
   4. 按 run_date 主键幂等覆写（始终对比最近一份非当日备份），同日重跑零重复且满足 accept.sh。
 """
 import argparse
+from contextlib import contextmanager as _contextmanager
 import datetime as _dtm
 from datetime import date as _date, timedelta as _td
 import gzip as _gz
@@ -88,6 +89,8 @@ CHANGELOG_CSS = (
     ".cl-link{color:#1d4ed8;text-decoration:none;font-weight:600}"
     ".cl-link:hover{text-decoration:underline}"
     ".cl-routine{color:#64748b;font-size:.82em;margin:3px 0 0}"
+    ".cl-token{color:#334155;font-size:.82em;margin:4px 0 0;line-height:1.45}"
+    ".cl-token b{color:#0f172a}"
     ".cl-day-quiet{padding:4px 0;border-top:1px dashed #e2e8f0;color:#64748b;font-size:.83em}"
     ".cl-day-quiet:first-of-type{border-top:none}"
     ".cl-day-quiet b{color:#475569}"
@@ -248,6 +251,22 @@ def _extract_old_extremes(old_conn, cfg) -> list[str] | None:
     return compute_extremes(old_conn, cfg)
 
 
+@_contextmanager
+def _extract_gz_db(gz_path: Path):
+    """将 .gz 备份解压为临时只读 SQLite 文件并在退出时自动清理。"""
+    tmp = _tf.NamedTemporaryFile(suffix=".db", delete=False)
+    tmp.close()
+    try:
+        with _gz.open(gz_path, "rb") as f, open(tmp.name, "wb") as o:
+            _sh.copyfileobj(f, o)
+        yield tmp.name
+    finally:
+        try:
+            _os.unlink(tmp.name)
+        except OSError:
+            pass
+
+
 def compute_day_entry(
     conn,
     base_gz_path: Path,
@@ -267,116 +286,133 @@ def compute_day_entry(
         else compute_extremes(conn, cfg)
     )
 
-    tmp = _tf.NamedTemporaryFile(suffix=".db", delete=False)
-    tmp.close()
     attached = False
-    try:
-        with _gz.open(base_gz_path, "rb") as f, open(tmp.name, "wb") as o:
-            _sh.copyfileobj(f, o)
+    with _extract_gz_db(base_gz_path) as tmp_path:
+        try:
+            base_ext = prev_extremes
+            if base_ext is None:
+                old_con = _sq.connect(f"file:{tmp_path}?mode=ro", uri=True)
+                try:
+                    base_ext = _extract_old_extremes(old_con, cfg)
+                finally:
+                    old_con.close()
 
-        base_ext = prev_extremes
-        if base_ext is None:
-            old_con = _sq.connect(f"file:{tmp.name}?mode=ro", uri=True)
-            try:
-                base_ext = _extract_old_extremes(old_con, cfg)
-            finally:
-                old_con.close()
+            conn.execute("ATTACH DATABASE ? AS oldv", (tmp_path,))
+            attached = True
 
-        conn.execute("ATTACH DATABASE ? AS oldv", (tmp.name,))
-        attached = True
+            changed = {}
+            for key, table, dcol, where_sql, tier, sec, anchor, label in _WATCH_SPECS:
+                new_n, new_lat = _snap_table(cur, table, dcol, where_sql)
+                old_n, old_lat = _snap_table(cur, table, dcol, where_sql, prefix="oldv.")
+                if (new_n, new_lat) != (old_n, old_lat):
+                    changed[key] = (tier, sec, anchor, label, new_n, old_n, new_lat, old_lat)
 
-        changed = {}
-        for key, table, dcol, where_sql, tier, sec, anchor, label in _WATCH_SPECS:
-            new_n, new_lat = _snap_table(cur, table, dcol, where_sql)
-            old_n, old_lat = _snap_table(cur, table, dcol, where_sql, prefix="oldv.")
-            if (new_n, new_lat) != (old_n, old_lat):
-                changed[key] = (tier, sec, anchor, label, new_n, old_n, new_lat, old_lat)
+            highlights = []
+            routines = []
 
-        highlights = []
-        routines = []
+            # 1. 极端序列进出变化（仅报新晋/解除，老面孔不刷屏）
+            if base_ext is not None:
+                entered = sorted(set(cur_extremes) - set(base_ext))
+                exited = sorted(set(base_ext) - set(cur_extremes))
+                if entered:
+                    shown = "、".join(_short_series_title(t) for t in entered[:5])
+                    if len(entered) > 5:
+                        shown += f" 等 {len(entered)} 项"
+                    highlights.append({
+                        "tier": "extreme_in", "sec": "四", "anchor": "anomaly",
+                        "label": "异常聚焦", "detail": f"新晋：{shown}",
+                    })
+                if exited:
+                    shown = "、".join(_short_series_title(t) for t in exited[:5])
+                    if len(exited) > 5:
+                        shown += f" 等 {len(exited)} 项"
+                    highlights.append({
+                        "tier": "extreme_out", "sec": "四", "anchor": "anomaly",
+                        "label": "异常聚焦", "detail": f"解除：{shown}",
+                    })
 
-        # 1. 极端序列进出变化（仅报新晋/解除，老面孔不刷屏）
-        if base_ext is not None:
-            entered = sorted(set(cur_extremes) - set(base_ext))
-            exited = sorted(set(base_ext) - set(cur_extremes))
-            if entered:
-                shown = "、".join(_short_series_title(t) for t in entered[:5])
-                if len(entered) > 5:
-                    shown += f" 等 {len(entered)} 项"
+            # 2. 合并关联腿，避免同一次发布拆成多条重复刷屏
+            if "psd_vintage" in changed or "psd_annual" in changed:
+                ref = changed.get("psd_vintage") or changed["psd_annual"]
+                _, sec, anchor, label, _, _, new_lat, _ = ref
+                note = _psd_revision_note(cur) if "psd_vintage" in changed else ""
+                detail = f"快照 {new_lat}（{note}）" if note else f"更新至 {new_lat}"
                 highlights.append({
-                    "tier": "extreme_in", "sec": "四", "anchor": "anomaly",
-                    "label": "异常聚焦", "detail": f"新晋：{shown}",
-                })
-            if exited:
-                shown = "、".join(_short_series_title(t) for t in exited[:5])
-                if len(exited) > 5:
-                    shown += f" 等 {len(exited)} 项"
-                highlights.append({
-                    "tier": "extreme_out", "sec": "四", "anchor": "anomaly",
-                    "label": "异常聚焦", "detail": f"解除：{shown}",
-                })
-
-        # 2. 合并关联腿，避免同一次发布拆成多条重复刷屏
-        if "psd_vintage" in changed or "psd_annual" in changed:
-            ref = changed.get("psd_vintage") or changed["psd_annual"]
-            _, sec, anchor, label, _, _, new_lat, _ = ref
-            note = _psd_revision_note(cur) if "psd_vintage" in changed else ""
-            detail = f"快照 {new_lat}（{note}）" if note else f"更新至 {new_lat}"
-            highlights.append({
-                "tier": "monthly", "sec": sec, "anchor": anchor,
-                "label": label, "detail": detail,
-            })
-
-        skip_keys = {"psd_vintage", "psd_annual"}
-        # 越南快报同时补位 partner_monthly:VN 同月时合并展示
-        if "vn_fast" in changed and "vn_monthly" in changed:
-            if changed["vn_fast"][6] == changed["vn_monthly"][6]:
-                skip_keys.add("vn_monthly")
-        # 台湾月报与品目同日同月发布时合并展示
-        tw_with_items = (
-            "tw_monthly" in changed and "tw_item" in changed
-            and changed["tw_monthly"][6] == changed["tw_item"][6]
-        )
-        if tw_with_items:
-            skip_keys.add("tw_item")
-
-        for key, _table, _dcol, _where, tier, sec, anchor, label in _WATCH_SPECS:
-            if key in skip_keys or key not in changed:
-                continue
-            _, _, _, _, new_n, old_n, new_lat, old_lat = changed[key]
-            if tier == "routine":
-                routines.append({
-                    "sec": sec, "anchor": anchor, "label": label,
-                    "detail": _routine_detail(key, new_lat, new_n, old_n),
-                })
-            else:
-                detail = _fact_detail(cur, key, new_lat, old_lat, new_n, old_n)
-                if key == "tw_monthly" and tw_with_items:
-                    detail += "，含品目"
-                highlights.append({
-                    "tier": tier, "sec": sec, "anchor": anchor,
+                    "tier": "monthly", "sec": sec, "anchor": anchor,
                     "label": label, "detail": detail,
                 })
 
-        highlights.sort(key=lambda h: (_TIER_ORDER.get(h["tier"], 9), h["sec"], h["label"]))
-        return {
-            "run_date": run_date,
-            "base_date": base_date,
-            "highlights": highlights,
-            "routines": routines,
-            "extremes": cur_extremes,
-            "updated_at": _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y-%m-%d %H:%M"),
-        }
-    finally:
-        if attached:
-            try:
-                conn.execute("DETACH DATABASE oldv")
-            except _sq.Error:
-                pass
-        try:
-            _os.unlink(tmp.name)
-        except OSError:
-            pass
+            skip_keys = {"psd_vintage", "psd_annual"}
+            # 越南快报同时补位 partner_monthly:VN 同月时合并展示
+            if "vn_fast" in changed and "vn_monthly" in changed:
+                if changed["vn_fast"][6] == changed["vn_monthly"][6]:
+                    skip_keys.add("vn_monthly")
+            # 台湾月报与品目同日同月发布时合并展示
+            tw_with_items = (
+                "tw_monthly" in changed and "tw_item" in changed
+                and changed["tw_monthly"][6] == changed["tw_item"][6]
+            )
+            if tw_with_items:
+                skip_keys.add("tw_item")
+
+            for key, _table, _dcol, _where, tier, sec, anchor, label in _WATCH_SPECS:
+                if key in skip_keys or key not in changed:
+                    continue
+                _, _, _, _, new_n, old_n, new_lat, old_lat = changed[key]
+                if tier == "routine":
+                    routines.append({
+                        "sec": sec, "anchor": anchor, "label": label,
+                        "detail": _routine_detail(key, new_lat, new_n, old_n),
+                    })
+                else:
+                    detail = _fact_detail(cur, key, new_lat, old_lat, new_n, old_n)
+                    if key == "tw_monthly" and tw_with_items:
+                        detail += "，含品目"
+                    highlights.append({
+                        "tier": tier, "sec": sec, "anchor": anchor,
+                        "label": label, "detail": detail,
+                    })
+
+            highlights.sort(key=lambda h: (_TIER_ORDER.get(h["tier"], 9), h["sec"], h["label"]))
+            return {
+                "run_date": run_date,
+                "base_date": base_date,
+                "highlights": highlights,
+                "routines": routines,
+                "extremes": cur_extremes,
+                "updated_at": _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            }
+        finally:
+            if attached:
+                try:
+                    conn.execute("DETACH DATABASE oldv")
+                except _sq.Error:
+                    pass
+
+
+def _as_nonneg_int(val) -> int:
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _normalize_token_usage(raw) -> dict | None:
+    """规范化当日 Action 全进程 Token 汇总，无效值返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    p = _as_nonneg_int(raw.get("prompt_tokens"))
+    c = _as_nonneg_int(raw.get("completion_tokens"))
+    t = max(_as_nonneg_int(raw.get("total_tokens")), p + c)
+    calls = _as_nonneg_int(raw.get("calls"))
+    mode = str(raw.get("planner_mode") or "").strip()
+    return {
+        "prompt_tokens": p,
+        "completion_tokens": c,
+        "total_tokens": t,
+        "calls": calls,
+        "planner_mode": mode,
+    }
 
 
 def _ensure_table(conn) -> None:
@@ -389,16 +425,21 @@ def _ensure_table(conn) -> None:
         "  extremes   TEXT NOT NULL,"
         "  updated_at TEXT NOT NULL)"
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(console_changelog)").fetchall()}
+    if "token_usage" not in cols:
+        conn.execute("ALTER TABLE console_changelog ADD COLUMN token_usage TEXT")
 
 
 def upsert_entry(conn, entry: dict) -> bool:
-    """幂等写入当日更新记录并按 30 天窗口滚动清理；只读库自动跳过。"""
+    """幂等写入当日更新记录（含当日 Action Token 用量）并按 30 天窗口滚动清理；只读库自动跳过。"""
     try:
         _ensure_table(conn)
+        tok = _normalize_token_usage(entry.get("token_usage"))
+        tok_json = json.dumps(tok, ensure_ascii=False) if tok is not None else None
         conn.execute(
             "INSERT OR REPLACE INTO console_changelog"
-            "(run_date, base_date, highlights, routines, extremes, updated_at) "
-            "VALUES (?,?,?,?,?,?)",
+            "(run_date, base_date, highlights, routines, extremes, updated_at, token_usage) "
+            "VALUES (?,?,?,?,?,?,?)",
             (
                 entry["run_date"],
                 entry.get("base_date"),
@@ -406,6 +447,7 @@ def upsert_entry(conn, entry: dict) -> bool:
                 json.dumps(entry.get("routines", []), ensure_ascii=False),
                 json.dumps(entry.get("extremes", []), ensure_ascii=False),
                 entry.get("updated_at", ""),
+                tok_json,
             ),
         )
         cutoff = (_date.fromisoformat(entry["run_date"]) - _td(days=_RETENTION_DAYS)).isoformat()
@@ -417,23 +459,34 @@ def upsert_entry(conn, entry: dict) -> bool:
 
 
 def load_entries(conn, *, limit: int = _DISPLAY_DAYS) -> list[dict]:
-    """按日期倒序读取最近 N 天更新日志。"""
+    """按日期倒序读取最近 N 天更新日志（兼容不含 token_usage 列的历史只读库）。"""
     try:
-        rows = conn.execute(
-            "SELECT run_date, base_date, highlights, routines, extremes, updated_at "
-            "FROM console_changelog ORDER BY run_date DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(console_changelog)").fetchall()}
+        has_tok = "token_usage" in cols
+        sql = (
+            "SELECT run_date, base_date, highlights, routines, extremes, updated_at, token_usage "
+            "FROM console_changelog ORDER BY run_date DESC LIMIT ?"
+            if has_tok else
+            "SELECT run_date, base_date, highlights, routines, extremes, updated_at, NULL "
+            "FROM console_changelog ORDER BY run_date DESC LIMIT ?"
+        )
+        rows = conn.execute(sql, (limit,)).fetchall()
     except _sq.OperationalError:
         return []
     out = []
-    for run_date, base_date, hi_s, rt_s, ext_s, upd in rows:
+    for run_date, base_date, hi_s, rt_s, ext_s, upd, tok_s in rows:
         try:
             hi = json.loads(hi_s) if hi_s else []
             rt = json.loads(rt_s) if rt_s else []
             ext = json.loads(ext_s) if ext_s else []
         except ValueError:
             hi, rt, ext = [], [], []
+        tok = None
+        if tok_s:
+            try:
+                tok = _normalize_token_usage(json.loads(tok_s))
+            except ValueError:
+                tok = None
         out.append({
             "run_date": str(run_date),
             "base_date": base_date,
@@ -441,6 +494,7 @@ def load_entries(conn, *, limit: int = _DISPLAY_DAYS) -> list[dict]:
             "routines": rt if isinstance(rt, list) else [],
             "extremes": ext if isinstance(ext, list) else [],
             "updated_at": upd or "",
+            "token_usage": tok,
         })
     return out
 
@@ -462,13 +516,15 @@ def _prev_day_extremes(conn, run_date: str) -> list[str] | None:
 
 
 def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
-                      backup_dir: Path | None = None, today: _date | None = None) -> str:
-    """§〇 入口：对比最近一份非今日备份落库当日流水，并渲染近 14 天时间轴。"""
+                      backup_dir: Path | None = None, today: _date | None = None,
+                      run_usage: dict | None = None) -> str:
+    """§〇 入口：对比最近一份非今日备份落库当日流水（附当日 Action Token），并渲染近 14 天时间轴。"""
     today_d = today or _dtm.datetime.now(_dtm.timezone.utc).date()
     today_iso = today_d.isoformat()
     today_ymd = today_d.strftime("%Y%m%d")
     bdir = backup_dir if backup_dir is not None else (db.REPO_ROOT / "data" / "backup")
     cands = sorted(p for p in bdir.glob("db-????????.gz") if p.stem[3:] != today_ymd) if bdir.exists() else []
+    norm_usage = _normalize_token_usage(run_usage)
 
     live_entry = None
     if cands:
@@ -478,6 +534,8 @@ def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
                 conn, cands[-1], cfg, today_iso,
                 today_extremes=today_extremes, prev_extremes=prev_ext,
             )
+            if norm_usage is not None:
+                live_entry["token_usage"] = norm_usage
             upsert_entry(conn, live_entry)
         except Exception as e:  # noqa: BLE001 对比异常不拖垮整页
             return (
@@ -485,6 +543,18 @@ def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
                 "<div class='cl-head'><h3>〇、近期更新动态</h3></div>"
                 f"<p class='note'>变更对比失败:{_esc(e)}</p></section>"
             )
+    elif norm_usage is not None:
+        # 尚无历史日备份（如首跑）但已有本次 Action Token 统计时，仍落库并展示当日记录
+        live_entry = {
+            "run_date": today_iso,
+            "base_date": None,
+            "highlights": [],
+            "routines": [],
+            "extremes": sorted(set(today_extremes or ())),
+            "updated_at": _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            "token_usage": norm_usage,
+        }
+        upsert_entry(conn, live_entry)
 
     entries = load_entries(conn, limit=_DISPLAY_DAYS)
     if live_entry is not None:
@@ -514,25 +584,45 @@ def _day_label(run_date: str, today: _date) -> tuple[str, str, bool]:
     return f"{d.strftime('%m-%d')}（{wd}）", rel, is_today
 
 
+def _render_token_line(token_usage: dict | None, *, tag: str = "p") -> str:
+    """渲染当日独立换行的 Action Token 统计（全字段转义，无记录返回空串）。"""
+    tok = _normalize_token_usage(token_usage)
+    if tok is None:
+        return ""
+    p, c, t, calls = tok["prompt_tokens"], tok["completion_tokens"], tok["total_tokens"], tok["calls"]
+    mode = _esc(tok["planner_mode"])
+    if calls > 0:
+        meta = f"LLM {calls} 次" + (f" · {mode}" if mode else "")
+    else:
+        meta = "未调用 LLM" + (f" · {mode}" if mode else " · 确定性模式")
+    return (
+        f"<{tag} class='cl-token'>⚡ Action Token：输入 <b>{p:,}</b>"
+        f" ｜ 输出 <b>{c:,}</b> ｜ 合计 <b>{t:,}</b>"
+        f" <span class='note'>（{meta}）</span></{tag}>"
+    )
+
+
+def _render_routine_links(rt: list[dict]) -> str:
+    return " · ".join(
+        f"<a class='cl-link' href='#{_safe_anchor(r.get('anchor', ''))}'>"
+        f"{_esc(r.get('label', ''))}</a>({_esc(r.get('detail', ''))})"
+        for r in rt
+    )
+
+
 def _render_day(entry: dict, today: _date) -> str:
     date_txt, rel, is_today = _day_label(entry["run_date"], today)
     hi = entry.get("highlights") or []
     rt = entry.get("routines") or []
+    tok_html = _render_token_line(entry.get("token_usage"), tag="div" if not hi else "p")
     rel_cls = "cl-rel cl-rel-today" if is_today else "cl-rel"
     rel_html = f"<span class='{rel_cls}'>{_esc(rel)}</span>" if rel else ""
 
     if not hi:
-        if rt:
-            rtxt = " · ".join(
-                f"<a class='cl-link' href='#{_safe_anchor(r.get('anchor', ''))}'>"
-                f"{_esc(r.get('label', ''))}</a>({_esc(r.get('detail', ''))})"
-                for r in rt
-            )
-            body = f"仅例行刷新：{rtxt}"
-        else:
-            body = "各节无数据变动"
+        body = f"仅例行刷新：{_render_routine_links(rt)}" if rt else "各节无数据变动"
         return (
-            f"<div class='cl-day-quiet'><b>{_esc(date_txt)}</b> {rel_html} · {body}</div>"
+            f"<div class='cl-day-quiet'><div><b>{_esc(date_txt)}</b> {rel_html} · {body}</div>"
+            f"{tok_html}</div>"
         )
 
     items = []
@@ -553,12 +643,9 @@ def _render_day(entry: dict, today: _date) -> str:
         f"<ul class='cl-list'>{''.join(items)}</ul>"
     ]
     if rt:
-        rtxt = " · ".join(
-            f"<a class='cl-link' href='#{_safe_anchor(r.get('anchor', ''))}'>"
-            f"{_esc(r.get('label', ''))}</a>({_esc(r.get('detail', ''))})"
-            for r in rt
-        )
-        out.append(f"<p class='cl-routine'>例行刷新：{rtxt}</p>")
+        out.append(f"<p class='cl-routine'>例行刷新：{_render_routine_links(rt)}</p>")
+    if tok_html:
+        out.append(tok_html)
     out.append("</div>")
     return "".join(out)
 
@@ -624,12 +711,8 @@ def backfill_from_dir(conn, backup_dir: Path, cfg, *, max_days: int = _DISPLAY_D
     for base_gz, cur_gz in zip(snaps[:-1], snaps[1:]):
         ymd = cur_gz.stem[3:]
         run_date = f"{ymd[0:4]}-{ymd[4:6]}-{ymd[6:8]}"
-        tmp = _tf.NamedTemporaryFile(suffix=".db", delete=False)
-        tmp.close()
-        try:
-            with _gz.open(cur_gz, "rb") as f, open(tmp.name, "wb") as o:
-                _sh.copyfileobj(f, o)
-            day_conn = _sq.connect(f"file:{tmp.name}?mode=ro", uri=True)
+        with _extract_gz_db(cur_gz) as tmp_path:
+            day_conn = _sq.connect(f"file:{tmp_path}?mode=ro", uri=True)
             try:
                 entry = compute_day_entry(
                     day_conn, base_gz, cfg, run_date, prev_extremes=prev_ext
@@ -639,11 +722,6 @@ def backfill_from_dir(conn, backup_dir: Path, cfg, *, max_days: int = _DISPLAY_D
             prev_ext = entry["extremes"]
             if upsert_entry(conn, entry):
                 written += 1
-        finally:
-            try:
-                _os.unlink(tmp.name)
-            except OSError:
-                pass
     return written
 
 

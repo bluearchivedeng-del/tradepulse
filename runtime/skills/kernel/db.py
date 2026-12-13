@@ -197,6 +197,7 @@ _MIGRATIONS = (
     ("llm_extract_log", "user_prompt", "TEXT"),
     ("llm_extract_log", "extracted_json", "TEXT"),
     ("llm_extract_log", "evidence", "TEXT"),
+    ("console_changelog", "token_usage", "TEXT"),
 )
 
 
@@ -210,9 +211,10 @@ def ensure_schema(conn):
     conn.commit()
 
 
-def connect(init_schema=True):
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+def connect(init_schema=True, db_path=None):
+    target = Path(db_path) if db_path is not None else DB_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target, timeout=30.0)
     conn.execute("PRAGMA busy_timeout = 30000")
     if init_schema:
         ensure_schema(conn)
@@ -251,31 +253,50 @@ def upsert_verify_mirror(conn, mirror, verdict, evidence, checked_at, *,
         (*key_vals, verdict, evidence, dom, checked_at))
 
 
+def upsert_text_archive(conn, source, item_key, raw_content, url, fetched_at, title):
+    """幂等归档公告原文至 text_archive（原文未变时保留 tp-extract 已回写的缩减 Markdown）。"""
+    conn.execute(
+        "INSERT INTO text_archive"
+        "(source, item_key, content, url, fetched_at, title, raw_content)"
+        " VALUES(?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(source, item_key) DO UPDATE SET "
+        "url=excluded.url, fetched_at=excluded.fetched_at, title=excluded.title, "
+        "raw_content=excluded.raw_content, "
+        "content=CASE WHEN text_archive.raw_content = excluded.raw_content "
+        "THEN text_archive.content ELSE excluded.content END",
+        (source, item_key, raw_content, url, fetched_at, title, raw_content))
+
+
+FRESHNESS_TABLES = (
+    ("chokepoints_daily", "date"),
+    ("ports_daily", "date"),
+    ("wto_monthly", "date"),
+    ("freight_daily", "date"),
+    ("news_event", "published"),
+    ("psd_annual", "marketing_year"),
+    ("psd_vintage", "snapshot_date"),
+    ("circular_issue", "published"),
+    ("fgis_weekly", "week_end"),
+    ("esr_weekly", "week_end"),
+    ("bond_daily", "date"),
+    ("korea_flash", "period"),
+    ("korea_kcs_monthly", "month"),
+    ("korea_kcs_item", "month"),
+    ("korea_kcs_partner", "month"),
+    ("korea_verify", "period"),
+    ("partner_monthly", "date"),
+    ("tw_verify", "date"),
+    ("tw_item", "month"),
+    ("tw_item_partner", "month"),
+    ("vn_item_monthly", "month"),
+    ("vn_fast_monthly", "month"),
+)
+
+
 def table_freshness(conn):
     """查询各现役表的最新日期与行数。"""
     out = {}
-    for table, date_col in [("chokepoints_daily", "date"),
-                            ("ports_daily", "date"),
-                            ("wto_monthly", "date"),
-                            ("freight_daily", "date"),
-                            ("news_event", "published"),
-                            ("psd_annual", "marketing_year"),
-                            ("psd_vintage", "snapshot_date"),
-                            ("circular_issue", "published"),
-                            ("fgis_weekly", "week_end"),
-                            ("esr_weekly", "week_end"),
-                            ("bond_daily", "date"),
-                            ("korea_flash", "period"),
-                            ("korea_kcs_monthly", "month"),
-                            ("korea_kcs_item", "month"),
-                            ("korea_kcs_partner", "month"),
-                            ("korea_verify", "period"),
-                            ("partner_monthly", "date"),
-                            ("tw_verify", "date"),
-                            ("tw_item", "month"),
-                            ("tw_item_partner", "month"),
-                            ("vn_item_monthly", "month"),
-                            ("vn_fast_monthly", "month")]:
+    for table, date_col in FRESHNESS_TABLES:
         row = conn.execute(
             f"SELECT MAX({date_col}), COUNT(*) FROM {table}").fetchone()
         out[table] = {"latest": row[0], "rows": row[1]}

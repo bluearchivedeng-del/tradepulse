@@ -210,7 +210,6 @@ def deterministic_plan(
 
         if cadence == "monthly":
             if mod == "usda":
-                parsed_wd = _parsed_wasde_dates(w_dates)
                 pair = _latest_available_wasde(today, w_dates)
                 if pair is not None:
                     wd, avail = pair
@@ -221,8 +220,13 @@ def deterministic_plan(
                             "module": mod,
                             "reason": f"本期 WASDE({wd.isoformat()}，{avail.isoformat()} 起可见)已入库({latest_str})",
                         })
-                elif any(d.year == today.year and d.month == today.month for d in parsed_wd):
-                    next_wd = min(d for d in parsed_wd if d.year == today.year and d.month == today.month)
+                elif (
+                    this_month_wd := [
+                        d for d in _parsed_wasde_dates(w_dates)
+                        if d.year == today.year and d.month == today.month
+                    ]
+                ):
+                    next_wd = min(this_month_wd)
                     skipped.append({
                         "module": mod,
                         "reason": (

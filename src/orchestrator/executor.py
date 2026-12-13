@@ -91,12 +91,6 @@ class RemoteSkillRunner:
         except Exception as e:  # noqa: BLE001
             return 0, {}, self._redact(f"{type(e).__name__}: {e}")
 
-    def health(self, timeout: float = 5.0) -> dict[str, Any]:
-        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
-            resp = client.get(f"{self.base_url}/health")
-            resp.raise_for_status()
-            return resp.json()
-
     def run_collector(self, module: str, *, timeout: int | None = None) -> SkillRunResult:
         spec = COLLECTOR_BY_MODULE[module]
         eff_timeout = timeout if timeout is not None else COLLECT_TIMEOUT.get(module, 300)

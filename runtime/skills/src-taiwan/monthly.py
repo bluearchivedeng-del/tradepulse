@@ -21,10 +21,7 @@ _shift = parse.shift_ym
 
 
 def _http(url, binary=False, retries=3):
-    try:
-        return net.fetch(url, binary=binary, retries=retries, backoff=2, timeout=60)
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"MOF 请求失败 {url}: {e}") from None
+    return net.fetch_or_raise(url, "MOF", binary=binary, retries=retries)
 
 
 def _normalize_url(dl):

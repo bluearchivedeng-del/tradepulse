@@ -86,7 +86,6 @@ _SPECIAL_TOKEN = re.compile(
     re.IGNORECASE,
 )
 
-_WHITESPACE_RUN = re.compile(r"\s+")
 _VALID_LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 # 默认围栏最大字符预算。
@@ -230,31 +229,3 @@ class Fence:
             body = body[:max_chars] + " ...[truncated]"
         body = _LEADING_TURN_INDICATOR.sub(r"\1\2 -", body)
         return f"{self.open}\n{body}\n{self.close}"
-
-
-def sanitize_label(text: Any, max_chars: int) -> str:
-    """面向展示的单行文本清洗：剥除隐形/控制符、折叠空白并截断加省略号；无可见内容返回空串。"""
-    if max_chars <= 0:
-        return ""
-    line = _INVISIBLE.sub("", str(text or ""))
-    line = _CONTROL.sub(" ", line)
-    line = _WHITESPACE_RUN.sub(" ", line).strip()
-    if len(line) > max_chars:
-        if max_chars == 1:
-            return "…"
-        line = line[: max_chars - 1].rstrip() + "…"
-    return line
-
-
-def truncate_display(text: str, max_chars: int) -> str:
-    """面向展示的文本截断：优先在词边界截断并附加省略号。"""
-    if max_chars <= 0:
-        return ""
-    if len(text) <= max_chars:
-        return text
-    if max_chars == 1:
-        return "…"
-    cut = text[: max_chars - 1]
-    if " " in cut:
-        cut = cut[: cut.rindex(" ")]
-    return cut.rstrip(" ,;:-—–") + "…"

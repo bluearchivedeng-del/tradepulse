@@ -1,7 +1,7 @@
 """§一~§四：海峡通行与航贸运价、中国港口地域观察、国别月度物量与异常聚焦。"""
 from datetime import timedelta as _td
 
-from tp import indicators, portwatch
+from tp import indicators
 from console_ui import _IMF_START, _WT, _fig, _reg, _stats_note
 
 _FREIGHT_META = (
@@ -71,11 +71,6 @@ def _render_ports(conn, c, cfg, today, pt_min, pt_edge, zoom6):
     by_region = {}
     for p in cn_ports:
         by_region.setdefault(p["region"], []).append(p)
-    if not conn.execute("SELECT COUNT(*) FROM ports_meta").fetchone()[0]:
-        try:
-            portwatch.collect_ports_meta(conn)
-        except Exception:  # noqa: BLE001 离线或空库渲染时不因静态表拉取失败而崩溃
-            pass
     cov = conn.execute(
         "SELECT COUNT(*), SUM(share_country_maritime_import), "
         "SUM(share_country_maritime_export) FROM ports_meta WHERE portid IN "

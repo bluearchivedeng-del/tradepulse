@@ -420,13 +420,9 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
         for fk, why in rejected.items():
             evid_parts.append(f"{fk}: 拦截({why})")
 
-    if not extracted:
+    if not extracted or "_root" in rejected:
         if not evid_parts:
             evid_parts.append("LLM 未提取到任何有效字段")
-        return {"verdict": "needs_review", "updates": {},
-                "evidence": "; ".join(evid_parts)[:500]}
-
-    if "_root" in rejected:
         return {"verdict": "needs_review", "updates": {},
                 "evidence": "; ".join(evid_parts)[:500]}
 

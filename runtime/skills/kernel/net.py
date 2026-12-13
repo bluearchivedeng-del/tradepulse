@@ -106,3 +106,11 @@ def fetch(url, *, data=None, method=None, headers=None, binary=False,
                 delay = base_delay * random.uniform(0.8, 1.3)
             time.sleep(delay)
     raise last_err
+
+
+def fetch_or_raise(url, label, *, binary=False, retries=3, backoff=2, timeout=60, **kwargs):
+    """带统一异常文案包装的 fetch 薄封装（供台/越等站点采集器共用）。"""
+    try:
+        return fetch(url, binary=binary, retries=retries, backoff=backoff, timeout=timeout, **kwargs)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"{label} 请求失败 {url}: {e}") from None

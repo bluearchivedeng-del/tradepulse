@@ -14,13 +14,13 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import db
+from . import db, net
 
 BASE = ("https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/"
         "{service}/FeatureServer/0/query")
 PAGE_SIZE = 2000
 HISTORY_START = "2019-01-01"
-_HEADERS = {"User-Agent": "trade-pulse/0.1 (personal research)"}
+_HEADERS = {"User-Agent": net.TP_UA}
 _layer_limit_cache = {}
 
 # 增量长窗口切片上限（天），控制单查页数远离深分页上限
@@ -237,8 +237,7 @@ def _run_layer(conn, label, table, key_col, all_keys, since, merged, collect_fn)
 
 def run(conn, cfg, backfill=False):
     """增量或回填采集,返回各表新增行数。层内已提交片保留;任一层失败
-    在收尾聚合抛出(main._safe 记日志)——失败必为尾形,次日 since=MAX-12
-    重叠窗自愈。"""
+    在收尾聚合抛出——失败必为尾形,次日 since=MAX-12 重叠窗自愈。"""
     results = {"chokepoints": 0, "ports": 0}
     errs = []
     cp_last = conn.execute(

@@ -1,9 +1,12 @@
-"""tradepulse CLI（2 个核心入口；速查 `python3 -m src.cli --help`）。
+"""tradepulse CLI（4 个核心入口；速查 `python3 -m src.cli --help`）。
 
   check        环境自检（挂载/数据库/写权限/代理/模型）
   orchestrate  LangGraph 技能菜单自选并行调度（--dry-run 预演 / 即时公告提取 / 原始错误记录）
+  mcp          启动只读 MCP (Model Context Protocol) stdio 服务端（动态 Skill + 6 个固定原子工具）
+  research     交互式只读贸易研究（动态检索 Skill + 固定原子工具，支持单问/多轮 REPL）
 """
 import argparse
+import json
 import socket
 import sqlite3
 import sys
@@ -89,6 +92,74 @@ def cmd_orchestrate(args):
     return 0
 
 
+def cmd_mcp(args):
+    """启动只读 MCP stdio 服务端（或 --list-tools 打印工具 Schema）。"""
+    from .mcp import AtomicToolkit, run_stdio_server
+
+    toolkit = AtomicToolkit()
+    if args.list_tools:
+        print(json.dumps(toolkit.mcp_tool_schemas(), ensure_ascii=False, indent=2))
+        return 0
+    return run_stdio_server(toolkit)
+
+
+def cmd_research(args):
+    """基于动态加载 Skill + 固定 6 个原子工具的只读贸易研究入口。"""
+    from .mcp import AtomicToolkit
+    from .research import ResearchSession
+
+    toolkit = AtomicToolkit()
+    if args.list_skills:
+        rows = toolkit.skill_index.search("", category=args.category or "", limit=30)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if args.search_skills is not None:
+        rows = toolkit.skill_index.search(args.search_skills, category=args.category or "", limit=10)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+
+    config.default_trace_tag("research")
+
+    def _on_tool(name: str, tool_args: dict, is_err: bool) -> None:
+        arg_s = config.redact_secrets(json.dumps(tool_args, ensure_ascii=False))[:120]
+        flag = "✗" if is_err else "→"
+        sys.stderr.write(f"[research] {flag} {name}({arg_s})\n")
+        sys.stderr.flush()
+
+    sess = ResearchSession(
+        toolkit=toolkit,
+        max_steps=args.max_steps,
+        on_tool_call=_on_tool,
+    )
+
+    def _ask_and_print(question: str, *, leading_blank: bool = False) -> bool:
+        res = sess.ask(question, save_report=bool(args.save))
+        if not res.ok:
+            print(f"[ERROR] {res.error}", file=sys.stderr)
+            return False
+        print(f"\n{res.answer}" if leading_blank else res.answer)
+        if res.report_path:
+            print(f"\n[research] 简报已写入 {res.report_path}", file=sys.stderr)
+        return True
+
+    if args.ask:
+        return 0 if _ask_and_print(args.ask) else 1
+
+    print("tradepulse 只读贸易研究交互终端（动态 Skill + 6 个固定原子工具；输入 exit 退出）")
+    while True:
+        try:
+            q = input("\n研究问题> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not q:
+            continue
+        if q.lower() in ("exit", "quit", ":q"):
+            break
+        _ask_and_print(q, leading_blank=True)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="tradepulse", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -102,6 +173,19 @@ def main():
     o.add_argument("--no-extract", action="store_true", help="跳过公告源完成后的即时 tp-extract")
     o.add_argument("--date", default="", help="指定参考日期 YYYY-MM-DD（默认今日，便于 --dry-run 预演）")
     o.set_defaults(fn=cmd_orchestrate)
+
+    m = sub.add_parser("mcp", help="启动只读 MCP stdio 服务端（动态 Skill + 6 个原子工具）")
+    m.add_argument("--list-tools", action="store_true", help="仅打印固定原子工具的 MCP Schema 并退出")
+    m.set_defaults(fn=cmd_mcp)
+
+    r = sub.add_parser("research", help="只读贸易研究（动态加载 Skill + 6 个固定原子工具）")
+    r.add_argument("--ask", default="", help="单次研究问题（省略则进入多轮交互终端）")
+    r.add_argument("--save", action="store_true", help="将研究结论与工具轨迹落盘到 scratch/reports/")
+    r.add_argument("--max-steps", type=int, default=8, help="单轮最大工具调用步数（默认 8）")
+    r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")
+    r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")
+    r.add_argument("--category", default="", help="配合 --list-skills/--search-skills 过滤分类（research/collector/platform）")
+    r.set_defaults(fn=cmd_research)
 
     args = ap.parse_args()
     sys.exit(args.fn(args))

@@ -73,12 +73,31 @@ def recent_failed_modules(
     cutoff = ref - _dt.timedelta(days=max(0, days))
     mods: set[str] = set()
     for mod, entry in load_failures(path=path).items():
-        if mod in RETIRED:
-            continue
         d = _parse_iso_date(entry.get("date"))
         if d is None or d >= cutoff:
             mods.add(mod)
     return mods
+
+
+def summarize_lane_failure(
+    result: dict[str, Any],
+    *,
+    max_chars: int = 300,
+) -> tuple[str, str, str] | None:
+    """从单条通道执行结果中提取失败阶段、脱敏摘要与脱敏尾部（先脱敏后截断）；成功返回 None。"""
+    collect_ok = bool(result.get("ok", False))
+    extract_failed = bool(result.get("extract_ran") and not result.get("extract_ok", False))
+    if collect_ok and not extract_failed:
+        return None
+    if not collect_ok:
+        safe_tail = config.redact_secrets(str(result.get("tail") or "")).strip()
+        last_line = safe_tail.splitlines()[-1] if safe_tail else "采集失败"
+        err_msg = config.redact_secrets(str(result.get("silent_failure") or last_line))[:max_chars]
+        return "collect", err_msg, safe_tail
+    err_msg = config.redact_secrets(
+        f"tp-extract({result.get('extract_source') or '?'}) 失败: {result.get('extract_summary') or ''}"
+    )[:max_chars]
+    return "extract", err_msg, err_msg
 
 
 def update_from_run(
@@ -105,25 +124,13 @@ def update_from_run(
         if not mod or mod in RETIRED:
             continue
 
-        collect_ok = bool(r.get("ok", False))
-        extract_failed = bool(r.get("extract_ran") and not r.get("extract_ok", False))
-
-        if collect_ok and not extract_failed:
+        summary = summarize_lane_failure(r, max_chars=300)
+        if summary is None:
             cur.pop(mod, None)
             continue
-
+        stage, err_msg, _ = summary
         prev = cur.get(mod) or {}
         prev_cnt = int(prev.get("consecutive_failures") or 0)
-        if not collect_ok:
-            raw_tail = config.redact_secrets(str(r.get("tail") or "")).strip()
-            last_line = raw_tail.splitlines()[-1] if raw_tail else "采集失败"
-            err_msg = config.redact_secrets(str(r.get("silent_failure") or last_line))[:300]
-            stage = "collect"
-        else:
-            err_msg = config.redact_secrets(
-                f"tp-extract({r.get('extract_source') or '?'}) 失败: {r.get('extract_summary') or ''}"
-            )[:300]
-            stage = "extract"
 
         cur[mod] = {
             "module": mod,

@@ -4,8 +4,11 @@
 evaluate() 为纯函数（单测友好），collect() 仅以只读方式访问生产库。
 """
 import datetime as _dt
+from pathlib import Path
 import re
+import sqlite3
 import sys
+from typing import Any
 
 from .. import config
 from ..registry import CADENCE, TABLE_PARTITIONS
@@ -14,7 +17,7 @@ _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 
 def _load_tp():
-    """按只读挂载路径装载 runtime/tp（仅用于调用 kernel.table_freshness）。"""
+    """按只读挂载路径装载 runtime/tp（仅用于调用 kernel.table_freshness / FRESHNESS_TABLES）。"""
     tp_root_str = str(config.TP_ROOT)
     if tp_root_str not in sys.path:
         sys.path.insert(0, tp_root_str)
@@ -22,10 +25,53 @@ def _load_tp():
     return tp
 
 
-def collect() -> dict[str, str]:
-    """现役表最新值(kernel.table_freshness,只读连接),含共用表分片新鲜度。"""
+def collect_table_stats(
+    conn: sqlite3.Connection,
+    *,
+    extra_date_cols: dict[str, str] | None = None,
+    existing: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """只读查询现役表（含 partner_monthly 分片）的最新日期与行数，兼容不完整测试库。"""
+    from .query_db import existing_tables
+
+    tables = existing if existing is not None else existing_tables(conn)
+    date_cols: dict[str, str] = dict(extra_date_cols or {})
+    try:
+        tp = _load_tp()
+        for tbl, dcol in getattr(tp.db, "FRESHNESS_TABLES", ()):
+            date_cols[str(tbl)] = str(dcol)
+    except Exception:  # noqa: BLE001 无挂载时安全退回附加表集合
+        pass
+
+    out: dict[str, dict[str, Any]] = {}
+    for tbl in sorted(tables):
+        dcol = date_cols.get(tbl)
+        if dcol:
+            row = conn.execute(f'SELECT MAX("{dcol}"), COUNT(*) FROM "{tbl}"').fetchone()
+            out[tbl] = {"latest": row[0] or "", "rows": int(row[1] or 0)}
+        else:
+            cnt = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
+            out[tbl] = {"latest": "", "rows": int(cnt or 0)}
+
+    if "partner_monthly" in tables:
+        by_cc = {
+            cc: (mx or "", int(cnt or 0))
+            for cc, mx, cnt in conn.execute(
+                "SELECT country, MAX(date), COUNT(*) FROM partner_monthly GROUP BY country"
+            ).fetchall()
+        }
+        for part_key, _, _ in TABLE_PARTITIONS.get("partner_monthly", ()):
+            cc = part_key.split(":", 1)[1]
+            latest, cnt = by_cc.get(cc, ("", 0))
+            out[part_key] = {"latest": latest, "rows": cnt}
+    return out
+
+
+def collect(*, db_path: Path | None = None) -> dict[str, str]:
+    """现役表最新值(kernel.table_freshness,只读连接),含共用表分片新鲜度（支持自定义 db_path）。"""
     from .query_db import ro_connect
-    conn = ro_connect(config.live_db())
+
+    conn = ro_connect(db_path or config.live_db())
     try:
         tp = _load_tp()
         out = {t: info["latest"] for t, info in tp.db.table_freshness(conn).items()}

@@ -8,12 +8,6 @@ from .. import config
 _TRACE_LOCK = threading.Lock()
 
 
-def _fenced_block(text: str, lang: str = "") -> str:
-    fence = config.md_fence(text)
-    body = text if text.endswith("\n") else text + "\n"
-    return f"{fence}{lang}\n{body}{fence}"
-
-
 def format_llm_trace(
     *,
     label: str,
@@ -64,11 +58,11 @@ def format_llm_trace(
         "",
         "#### System Prompt",
         "",
-        _fenced_block(system_prompt, "text"),
+        config.md_code_block(system_prompt, "text"),
         "",
         "#### User Message",
         "",
-        _fenced_block(safe_user, "xml"),
+        config.md_code_block(safe_user, "xml"),
         "",
         "### AI 返回与尝试记录",
     ]
@@ -92,7 +86,7 @@ def format_llm_trace(
             ("raw_content", "模型输出（content）", "json"),
         ):
             if t.get(field):
-                lines += ["", f"##### {title}", "", _fenced_block(_clean(t[field]), lang)]
+                lines += ["", f"##### {title}", "", config.md_code_block(_clean(t[field]), lang)]
         if t.get("retry_feedback"):
             lines += ["", f"- **自愈重试反馈**: {_clean(t['retry_feedback'])}"]
     return "\n".join(lines) + "\n"

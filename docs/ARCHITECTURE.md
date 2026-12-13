@@ -22,7 +22,7 @@ tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI �
 |---|---|---|---|---|---|
 | **`orchestrator`** | LangGraph 主控编排、统一 LLM 调用与自检/单测容器 | `DEEPSEEK_API_KEY`（来自 `.env`）、一次性 `TPA_RUNNER_TOKEN`；**显式清空 `FAS_API_KEY: ""`** | `./src:ro`、`./tests:ro`、`./runtime:ro`（**全程只读**）、`./scratch:rw`（写摘要/错误详情/运行留档/LLM Trace/失败记忆） | 容器私网调 `http://skill-runner:8765` + 外网调 LLM API | `python3 -m src.cli orchestrate`（及 `check` / `pytest`） |
 | **`skill-runner`** | 隔离技能执行沙箱与 DB 唯一采集写口 | `FAS_API_KEY`（仅注入 `exportsales` 子进程）、`TPA_DAILY_PROXY`、一次性 `TPA_RUNNER_TOKEN`；**零模型密钥、零 `GH_TOKEN`** | `./runtime:ro`、`./runtime/data:rw`（写 SQLite）、`./src/llm/fencing.py:ro`（单文件只读，**不挂 `src/`**） | 仅监听容器私网 `8765`，**不暴露宿主机 `ports:`**；出网访问官方数据源 | `python3 tools/skill_runner.py --host 0.0.0.0 --port 8765` |
-| **`verifier`** | 确定性守门、静态控制台生成与库备份 | **零密钥**（无 `env_file`） | `./runtime:ro`、`./runtime/data:rw`、`./runtime/reality_console:rw` | **`network_mode: none`（物理断网）** | `verifier.py && reality_console.py && main.py backup` |
+| **`verifier`** | 确定性守门、静态控制台生成与库备份 | **零密钥**（无 `env_file`） | `./runtime:ro`、`./runtime/data:rw`、`./runtime/reality_console:rw`、`./scratch/reports:ro`（仅只读 `run-usage.json`） | **`network_mode: none`（物理断网）** | `verifier.py && reality_console.py && main.py backup` |
 
 ### 1.2 系统全景架构图
 
@@ -265,6 +265,7 @@ sequenceDiagram
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染 9 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
+   - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json`，按日期持久化至 `console_changelog.token_usage` 并在每日条目下独立换行展示总输入/输出 Token（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。
 
@@ -289,7 +290,7 @@ sequenceDiagram
 | `src/orchestrator/schema.py` | `SkillMenuItem`、`PlanDecision`、`SkillRunResult`、`PostHook`、`OrchestratorState` 数据契约与 `validate_plan_output` | `orchestrator/` 内其余 5 个模块共用。 |
 | `src/orchestrator/menu.py` | 只读采集 14 项菜单上下文（新鲜度、分片表、待提公告、近期未恢复失败、`SKILL.md`、WASDE 日历） | 由 `graph.py:node_observe` 调用；`format_menu_for_llm` 由 `planner.py` 调用。 |
 | `src/orchestrator/planner.py` | LLM 菜单规划 + `apply_guardrails` 确定性护栏 + `deterministic_plan` 降级 | 由 `graph.py:node_select` 调用。 |
-| `src/orchestrator/executor.py` | `RemoteSkillRunner` 内网 RPC 客户端（`/health`、`/run`、两阶段 `extract_source`） | 由 `graph.py:_resolve_backend` 自动实例化并在 `run_lane` 中调用。 |
+| `src/orchestrator/executor.py` | `RemoteSkillRunner` 内网 RPC 客户端（`/run`、两阶段 `extract_source`） | 由 `graph.py:_resolve_backend` 自动实例化并在 `run_lane` 中调用。 |
 | `src/orchestrator/runlog.py` | `RunRecorder` 内存缓冲器、固定序排序 `canonical_lane_order`、摘要/错误报告与完整留档渲染器 | 由 `graph.py` 在所有节点及 `_ReactiveHookCoordinator` 中写入，收口 `step_summarize` 一次性落盘。 |
 | `src/orchestrator/graph.py` | 组装 LangGraph 编排图、`_ReactiveHookCoordinator` 局部早触发协调器、`register_post_hook` 插槽、`run_orchestrator` 同步入口 | 由 `src/cli.py:cmd_orchestrate`（即 `make daily` / `make orchestrate-dry`）调用。 |
 
@@ -310,8 +311,11 @@ sequenceDiagram
 
 | 模块 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
-| `src/cli.py` | 统一命令行入口（`check` / `orchestrate`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
-| `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接与查询）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/menu.py`、`orchestrator/planner.py`、`orchestrator/graph.py` 与 `cli.py:cmd_check` 使用。 |
+| `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
+| `src/skills/loader.py` | 动态 Skill 自动发现、关键词/同义词检索（`search_skills`）与白名单按需加载（`load_skill`） | 被 `src/mcp/tools.py`、`src/research/agent.py` 及 `cli.py:cmd_research` 复用。 |
+| `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/agent.py` 直接复用。 |
+| `src/research/` | `agent.py`（多轮 Tool-Calling 只读贸易研究会话）与 `skills/*/SKILL.md`（首批 4 个领域研究方法论 Skill） | 由 `cli.py:cmd_research`（`make research`）及后续交互入口调用。 |
+| `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 
 ---
@@ -324,6 +328,7 @@ sequenceDiagram
 | `runtime/data/logs/daily.log`（同步 `scratch/logs/orchestrate.log`、`runtime/data/logs/verify.log`） | `Makefile` `make daily` / `make verify`（重定向容器输出） | 人工查阅本地运行日志 | 本地运行日志（忽略进 Git） |
 | `runtime/reality_console/*` | `verifier` 容器（`tp-verify` + `tp-console`） | GitHub Pages 静态站点 & 本地预览 | 上传 Pages Artifact 并部署在线站点 |
 | `scratch/reports/orchestrate-YYYYMMDD.md` | `orchestrator` 容器 `runlog.py` | 运维快览当日选单、执行与跳过结果 | Actions `reports-*` Artifact（30 天）& Step Summary |
+| `scratch/reports/run-usage.json` | `orchestrator` 容器 `graph.py` | `verifier` 容器只读写入 `console_changelog.token_usage` 与 `summary.json` | Actions `reports-*` Artifact（30 天）& 随库持久化进 `console_changelog` |
 | `scratch/reports/ERRORS-YYYYMMDD.md` | `orchestrator` 容器 `runlog.py`（有错/超期才生成） | 人工直接 debug 原始报错现场与超期表 | Actions `reports-*` Artifact（30 天）& Step Summary |
 | `scratch/reports/orchestrate-trace-YYYYMMDD-HHMMSS.md` | `orchestrator` 容器 `runlog.py`（固定序串行） | 完整复盘主 Agent 输入/决策/吞吐/时间线/逐篇提取/Hook | Actions `reports-*` Artifact（30 天） |
 | `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | `orchestrator` 容器 `src/llm/trace.py` | 核查每次真实 LLM 调用的完整 Prompt 与原始回复（已脱敏） | Actions `llm-traces-*` Artifact（30 天，不公开） |
@@ -342,6 +347,8 @@ make orchestrate-dry            # 预演当日 LangGraph 菜单决策（不启�
 make orchestrate-dry DATE=2026-12-08  # 指定日期预演菜单决策
 make daily                      # 启动双容器执行智能采集 + 即时公告提取（别名 make orchestrate）
 make verify                     # 断网无密钥守门 + 静态控制台生成 + 本地库备份
+make mcp                        # 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具）
+make research                   # 只读交互式贸易研究（可选 Q="问题" SAVE=1 LIST=1 SEARCH="关键词"）
 make test                       # 容器内运行全部单元测试与安全回归
 make restore-db                 # 从 Release 恢复最新库（指定日期：FORCE=1 DATE=YYYYMMDD）
 ```
@@ -389,3 +396,21 @@ register_post_hook(PostHook(
 ```
 
 注册后，只要 `portwatch` 与 `freight` 一齐完成，`_ReactiveHookCoordinator` 会立即在后台并发拉起 `my_cross_analysis`（标记 `⚡早触发`），并将完整结果按注册顺序串行记入 `orchestrate-trace-*.md` 的 `§5`。
+
+### 7.5 扩展点 4：新增动态加载的研究 Skill（零代码自动发现）
+
+在 `src/research/skills/<新技能名>/SKILL.md` 新增一份带 YAML frontmatter 的 Markdown 文件即可，无需修改任何 Python 代码；`SkillIndex` 会自动纳入轻量检索索引，模型和 MCP 客户端仅在命中时按需加载正文，初始化工具 Schema 保持固定 6 个原子工具不变：
+
+```markdown
+---
+name: my-trade-theme
+category: research
+description: 一句话概括该专题的研究范围与核心问题。
+tags: [关键词1, 关键词2]
+tables: [table_a, table_b]
+tools: [get_data_catalog, query_db]
+---
+
+# 专题分析 SOP
+...
+```

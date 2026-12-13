@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import datetime as _dt
+import json
 from pathlib import Path
 import sys
 import threading
@@ -20,7 +21,7 @@ import uuid
 
 from .. import config
 from ..llm import fencing
-from ..llm.provider import new_usage
+from ..llm.provider import get_session_usage, merge_usage, new_usage
 from ..registry import EXTRACT_SOURCES, HOST_GROUPS
 from ..tools import failure_store, freshness as fw
 from . import executor, menu as menu_mod, planner, runlog
@@ -43,13 +44,6 @@ def register_post_hook(hook: PostHook) -> PostHook:
 def _parse_today(state: OrchestratorState) -> _dt.date:
     raw = (state.get("today") or "").strip()
     return _dt.date.fromisoformat(raw[:10]) if raw else _dt.date.today()
-
-
-def _merge_usage(dst: dict[str, int], src: dict[str, int] | None) -> None:
-    if not src:
-        return
-    for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
-        dst[k] = dst.get(k, 0) + int(src.get(k, 0))
 
 
 def _attach_extract_result(res: dict[str, Any], ext: dict[str, Any], dur: float) -> None:
@@ -147,6 +141,7 @@ class _RunSession:
     recorder: runlog.RunRecorder
     coordinator: _ReactiveHookCoordinator | None = None
     extract_usage: dict[str, int] = field(default_factory=new_usage)
+    session_usage_base: dict[str, int] = field(default_factory=get_session_usage)
 
 
 def _resolve_backend(collect_fn, extract_fn, remote_runner):
@@ -290,7 +285,7 @@ def build_orchestrator_graph(
             ext = {"ok": False, "updates": 0, "needs_review": 0, "summary": config.redact_secrets(f"提取异常: {type(e).__name__}: {e}")}
         if sess is not None and isinstance(ext.get("usage"), dict):
             with sess_lock:
-                _merge_usage(sess.extract_usage, ext["usage"])
+                merge_usage(sess.extract_usage, ext["usage"])
             sess.recorder.add_extract_usage(ext["usage"])
         return ext
 
@@ -360,36 +355,25 @@ def build_orchestrator_graph(
                         "tail": err_s,
                     })
                 continue
-            if not r.get("ok"):
-                safe_tail = config.redact_secrets(str(r.get("tail") or "")).strip()
-                last_line = safe_tail.splitlines()[-1] if safe_tail else "采集失败"
-                err_s = config.redact_secrets(str(r.get("silent_failure") or last_line))[:240]
-                streak = int((failure_state.get(mod) or {}).get("consecutive_failures") or 0)
-                out.append({
-                    "module": mod,
-                    "stage": "collect",
-                    "exit_code": r.get("exit_code", -1),
-                    "used_proxy": bool(r.get("used_proxy", False)),
-                    "silent_failure": config.redact_secrets(str(r["silent_failure"])) if r.get("silent_failure") else None,
-                    "error": err_s,
-                    "tail": safe_tail[-2500:],
-                    "consecutive_failures": streak,
-                })
-            elif r.get("extract_ran") and not r.get("extract_ok"):
-                err_s = config.redact_secrets(
-                    f"tp-extract({r.get('extract_source') or '?'}) 失败: {r.get('extract_summary') or ''}"
-                )[:240]
-                streak = int((failure_state.get(mod) or {}).get("consecutive_failures") or 0)
-                out.append({
-                    "module": mod,
-                    "stage": "extract",
-                    "exit_code": r.get("exit_code", 0),
-                    "used_proxy": bool(r.get("used_proxy", False)),
-                    "silent_failure": None,
-                    "error": err_s,
-                    "tail": err_s,
-                    "consecutive_failures": streak,
-                })
+            summary = failure_store.summarize_lane_failure(r, max_chars=240)
+            if summary is None:
+                continue
+            stage, err_s, safe_tail = summary
+            streak = int((failure_state.get(mod) or {}).get("consecutive_failures") or 0)
+            out.append({
+                "module": mod,
+                "stage": stage,
+                "exit_code": r.get("exit_code", -1 if stage == "collect" else 0),
+                "used_proxy": bool(r.get("used_proxy", False)),
+                "silent_failure": (
+                    config.redact_secrets(str(r["silent_failure"]))
+                    if (stage == "collect" and r.get("silent_failure"))
+                    else None
+                ),
+                "error": err_s,
+                "tail": safe_tail[-2500:],
+                "consecutive_failures": streak,
+            })
         for hr in hook_results:
             if hr.get("ran") and not hr.get("ok"):
                 err_s = config.redact_secrets(str(hr.get("error") or hr.get("summary") or "PostHook 执行失败"))[:240]
@@ -413,7 +397,7 @@ def build_orchestrator_graph(
         if not live_path.exists():
             return []
         try:
-            return fw.evaluate(fw.collect(), today=ref_day)
+            return fw.evaluate(fw.collect(db_path=live_path), today=ref_day)
         except Exception:  # noqa: BLE001
             return []
 
@@ -423,9 +407,19 @@ def build_orchestrator_graph(
         ref_day = _parse_today(state)
         today_s = state.get("today") or ref_day.isoformat()
         is_dry_run = bool(state.get("dry_run", False))
-        total_usage = dict(state.get("usage") or new_usage())
+        total_usage = new_usage()
+        merge_usage(total_usage, state.get("usage"))
         if sess:
-            _merge_usage(total_usage, sess.extract_usage)
+            merge_usage(total_usage, sess.extract_usage)
+            # 合并进程级 LLM 累加器增量（自动覆盖 PostHook 或任意子 Agent 发出的全部真实调用）
+            cur_sess = get_session_usage()
+            base_sess = sess.session_usage_base
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
+                delta = max(0, int(cur_sess.get(k, 0)) - int(base_sess.get(k, 0)))
+                if delta > int(total_usage.get(k, 0)):
+                    total_usage[k] = delta
+        if total_usage["total_tokens"] == 0 and (total_usage["prompt_tokens"] or total_usage["completion_tokens"]):
+            total_usage["total_tokens"] = total_usage["prompt_tokens"] + total_usage["completion_tokens"]
 
         ordered_lanes = runlog.canonical_lane_order(list(state.get("lane_results") or ()))
         hook_results = list(state.get("hook_results") or ())
@@ -453,9 +447,13 @@ def build_orchestrator_graph(
         report_path = trace_path = errors_path = ""
         stamp_day = today_s.replace("-", "")
         ts_now = time.strftime("%Y-%m-%d %H:%M:%S")
-        if can_write and trace_md:
+        if can_write:
             try:
                 config.ensure_dirs()
+            except OSError:
+                can_write = False
+        if can_write and trace_md:
+            try:
                 rdir, hms = config.reports_dir(), time.strftime("%H%M%S", time.gmtime())
                 tpath, seq = rdir / f"orchestrate-trace-{stamp_day}-{hms}.md", 1
                 while tpath.exists():
@@ -467,7 +465,6 @@ def build_orchestrator_graph(
 
         if can_write:
             try:
-                config.ensure_dirs()
                 epath = config.reports_dir() / f"ERRORS-{stamp_day}.md"
                 if failures or stale_tables:
                     err_md = runlog.format_errors_report(
@@ -491,10 +488,25 @@ def build_orchestrator_graph(
         )
         if can_write:
             try:
-                config.ensure_dirs()
                 rpath = config.reports_dir() / f"orchestrate-{stamp_day}.md"
                 rpath.write_text(report_text, encoding="utf-8")
                 report_path = str(rpath)
+            except OSError:
+                pass
+            try:
+                usage_payload = {
+                    "run_date": today_s,
+                    "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "planner_mode": str((state.get("plan") or {}).get("planner_mode") or ""),
+                    "prompt_tokens": int(total_usage.get("prompt_tokens", 0)),
+                    "completion_tokens": int(total_usage.get("completion_tokens", 0)),
+                    "total_tokens": int(total_usage.get("total_tokens", 0)),
+                    "calls": int(total_usage.get("calls", 0)),
+                }
+                config.run_usage_file().write_text(
+                    json.dumps(usage_payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
             except OSError:
                 pass
         return {

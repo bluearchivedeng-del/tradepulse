@@ -138,17 +138,3 @@ def test_adversarial_inputs_run_in_linear_time():
         assert "</announcement>" not in out
     elapsed = time.monotonic() - t0
     assert elapsed < 1.0, f"恶意输入清洗过慢: {elapsed:.2f}s"
-
-
-def test_display_helpers_sanitize_label_and_truncate_display():
-    assert fencing.sanitize_label("  hello\u200b\x00\n\tworld  ", 40) == "hello world"
-    assert fencing.sanitize_label("\u200b\ufeff\x00   ", 40) == ""
-    assert fencing.sanitize_label("abcdef", 4) == "abc…"
-    assert fencing.sanitize_label("abcdef", 1) == "…"
-    assert fencing.sanitize_label("abcdef", 0) == ""
-
-    assert fencing.truncate_display("short", 10) == "short"
-    assert fencing.truncate_display("alpha beta gamma", 12) == "alpha beta…"
-    assert fencing.truncate_display("alpha, beta gamma", 9) == "alpha…"
-    assert fencing.truncate_display("abcdef", 1) == "…"
-    assert fencing.truncate_display("abcdef", 0) == ""

@@ -113,6 +113,11 @@ def reports_dir() -> Path:
     return SCRATCH / "reports"
 
 
+def run_usage_file() -> Path:
+    """当次编排运行全进程 Token 汇总快照（供 verifier 只读渲染至控制台顶部）。"""
+    return reports_dir() / "run-usage.json"
+
+
 def failures_file() -> Path:
     """近期未恢复失败记忆文件路径(随 SCRATCH 动态解析,便于单测隔离)。"""
     return SCRATCH / "recent_failures.json"
@@ -166,6 +171,14 @@ def md_fence(text: str) -> str:
     """选用比正文最长连续反引号多 1 个的围栏，防源码/Markdown 破坏代码块。"""
     longest = max((len(m.group(0)) for m in re.finditer(r"`+", text or "")), default=0)
     return "`" * max(3, longest + 1)
+
+
+def md_code_block(text: str, lang: str = "", *, redact: bool = False) -> str:
+    """渲染动态防逃逸 Markdown 代码块（runlog / llm trace 共用）。"""
+    safe = redact_secrets(text or "") if redact else (text or "")
+    fence = md_fence(safe)
+    body = safe if safe.endswith("\n") else safe + "\n"
+    return f"{fence}{lang}\n{body}{fence}"
 
 
 def ensure_dirs() -> None:

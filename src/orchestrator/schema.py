@@ -17,7 +17,6 @@ class SkillMenuItem(TypedDict):
     host_group: str
     cadence: str
     release_hint: str
-    tables: list[str]
     latest_by_table: dict[str, str]
     table_ages: dict[str, str]
     age_days: int | None

@@ -9,20 +9,24 @@
 
 - **Agent 驱动的智能编排与分发（`src/orchestrator/`）**：基于 LangGraph 先只读观测 14 个采集器的表新鲜度、分片龄期、待提公告数与近期失败记忆，由 LLM 菜单自选当日需要运行的采集模块（叠加确定性安全护栏与无 Key 自动降级），按 11 个主机组并行派发至隔离沙箱执行，并预留跨 Skill 局部早触发 `PostHook` 供内容整合扩展。
 - **如实错误留档与表龄期超期提醒**：采集/提取/Hook 任意环节失败时，全量脱敏落盘原始输出与 traceback 至 `scratch/reports/ERRORS-YYYYMMDD.md`（并写入固定序串行留档 `orchestrate-trace-*.md` 与未恢复失败记忆 `recent_failures.json`），附带零 token 确定性表龄期超期提醒，方便直接定位与 debug。
-- **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 14 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，以及韩/台/越东亚外贸快源），写入 SQLite 并生成 9 节静态 HTML 观测台（`runtime/reality_console/index.html`）与 `summary.json`。
+- **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 14 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，以及韩/台/越东亚外贸快源），写入 SQLite 并生成 9 节静态 HTML 观测台（`runtime/reality_console/index.html`，`§〇 近期更新动态` 按日持久化展示每次 Action 汇总 Token 消耗）与 `summary.json`。
 - **通用公告语义提取（`tp-extract`）**：对 2 条非结构化公告源（韩关税厅旬/月报、越 NSO 快报）执行双容器两阶段物理隔离提取（沙箱 HTML→MD 缩减 → 主控围栏盲提 → 沙箱三道硬守门落库），并留痕 `llm_extract_log`。
+- **动态 Skill 检索与只读原子 MCP 底座（`src/skills/`、`src/mcp/`、`src/research/`）**：采用「动态按需加载 Skill（`search_skills` / `load_skill`）+ 固定 6 个粗粒度只读原子 MCP 工具」架构，初始化工具 Schema 保持常数 `O(1)`，既可通过标准 MCP `stdio` 接入外部客户端（Cursor / Claude Desktop），也可直接通过 `make research` 开展交互式跨源贸易研究。
 - **跨模块确定性守门（`tp-verify`）**：无网络、无密钥执行表内不变式与跨表对账，刷新控制台徽章并收口生成最终控制台与快照。
 
 ## 项目结构
 
 ```text
 .
-├── src/                        # LangGraph 技能编排、统一 LLM 与确定性观测工具
+├── src/                        # LangGraph 技能编排、动态 Skill/MCP 底座与统一 LLM 层
 │   ├── orchestrator/           # LangGraph 技能菜单自选并行调度、即时提取、PostHook 与原始错误留档
+│   ├── skills/                 # 动态 Skill 自动发现、关键词检索与按需加载引擎（渐进式披露）
+│   ├── mcp/                    # 固定 6 个只读原子工具集与纯标准库 MCP JSON-RPC 2.0 stdio 服务端
+│   ├── research/               # 只读贸易研究 Agent 与首批研究方法论 skills/*/SKILL.md
 │   ├── tools/                  # 确定性只读观测与轻量失败记忆（freshness / query_db / failure_store）
-│   ├── llm/                    # 统一 OpenAI 兼容流式调用、外部文本围栏（fencing.py）与脱敏留档
+│   ├── llm/                    # 统一 OpenAI 兼容调用（JSON / Tool Calling）、外部文本围栏（fencing.py）与脱敏留档
 │   ├── registry.py             # 14 个现役采集器元数据、节律与主机组单一事实源
-│   └── config.py & cli.py      # 配置脱敏与命令行入口（check / orchestrate）
+│   └── config.py & cli.py      # 配置脱敏与命令行入口（check / orchestrate / mcp / research）
 ├── runtime/                    # 贸易流观测与采集执行面（纯标准库，支持持续扩展新数据源与技能）
 │   ├── skills/                 # 8 个数据源域技能 + 5 个支撑技能（总览见 runtime/skills/README.md）
 │   ├── tp/__init__.py          # 技能懒加载装载器（tp.<模块名>）
@@ -48,6 +52,8 @@ make check                      # 环境自检
 make restore-db                 # 拉取最新快照（历史按日恢复：make restore-db FORCE=1 DATE=YYYYMMDD）
 make daily                      # 双容器 LangGraph 菜单自选采集与即时公告提取（预演：make orchestrate-dry）
 make verify                     # 跨模块确定性守门、控制台生成与本地库备份（无网络、无密钥）
+make mcp                        # 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具）
+make research                   # 只读交互式贸易研究（单问：make research Q="问题" SAVE=1；免 Key 检索：make research SEARCH="半导体"）
 make test                       # 全量单元测试与安全回归
 ```
 

@@ -71,7 +71,7 @@ jobs:
 
       - name: 修正运行时目录属主(容器用户 1000:1000)
         run: |
-          mkdir -p runtime/data/logs runtime/data/backup scratch
+          mkdir -p runtime/data/logs runtime/data/backup scratch/reports
           sudo chown 1000:1000 runtime/data
           sudo chown -R 1000:1000 runtime/data/backup runtime/reality_console scratch
           sudo install -d -o "$(id -u)" -g "$(id -g)" scratch/logs

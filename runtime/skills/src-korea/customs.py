@@ -1,10 +1,10 @@
 """韩国关税厅(KCS)旬度/月度进出口快报采集器（纯抓取与原文留档）。
 
 职责边界：
-  - 本采集器在无模型密钥的 collector 容器内运行，仅负责公告列表翻页、标题/发布日期定界
+  - 本采集器在无模型密钥的 skill-runner 容器内运行，仅负责公告列表翻页、标题/发布日期定界
     与详情页原文抓取；
   - 去脚本/样式后的完整公告原文写入 text_archive(source='korea_flash')，后续由独立技能
-    tp-extract（extractor 容器）统一完成 Markdown 缩减、LLM 语义提取、三道硬守门与落库 korea_flash。
+    tp-extract（orchestrator + skill-runner 双容器协作）统一完成 Markdown 缩减、LLM 语义提取、三道硬守门与落库 korea_flash。
 """
 import re
 import time
@@ -217,11 +217,9 @@ def run(conn, cfg, backfill=False):
                 if item_key in known:
                     continue
             now = time.strftime("%Y-%m-%d %H:%M")
-            db.upsert_many(
-                conn, "text_archive",
-                ["source", "item_key", "content", "url", "fetched_at", "title", "raw_content"],
-                [("korea_flash", item_key, art["raw_content"], art["url"],
-                  now, art["title"], art["raw_content"])])
+            db.upsert_text_archive(
+                conn, "korea_flash", item_key, art["raw_content"],
+                art["url"], now, art["title"])
             conn.commit()
             known.add(item_key)
             results["articles"] += 1

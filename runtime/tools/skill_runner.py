@@ -19,7 +19,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -34,7 +33,6 @@ for _p in (str(_RUNTIME_ROOT), str(_EXTRACT_DIR)):
 
 import tp  # noqa: E402
 from tp import db  # noqa: E402
-import engine as _extract_engine  # noqa: E402
 import reduce as _extract_reduce  # noqa: E402
 import runner as _extract_runner  # noqa: E402
 import specs as _extract_specs  # noqa: E402
@@ -150,15 +148,6 @@ def _exec_collector_once(
     return (code == 0 and silent is None), code, safe[-4000:], silent, round(time.monotonic() - t0, 1)
 
 
-def _connect_db(db_path: Path, *, init_schema: bool = False) -> sqlite3.Connection:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=30.0)
-    conn.execute("PRAGMA busy_timeout = 30000")
-    if init_schema:
-        db.ensure_schema(conn)
-    return conn
-
-
 class SkillRunnerBackend:
     """隔离沙箱核心业务后端（线程安全：同主机锁 + DB 提交锁）。"""
 
@@ -175,7 +164,7 @@ class SkillRunnerBackend:
         self._db_lock = threading.Lock()
         self._group_locks: dict[str, threading.Lock] = {}
         self._group_guard = threading.Lock()
-        _connect_db(self.db_path, init_schema=True).close()
+        db.connect(init_schema=True, db_path=self.db_path).close()
 
     def _lock_for_group(self, group: str) -> threading.Lock:
         with self._group_guard:
@@ -234,7 +223,7 @@ class SkillRunnerBackend:
         spec = _extract_specs.SPECS[source]
         items: list[dict[str, Any]] = []
         with self._db_lock:
-            conn = _connect_db(self.db_path, init_schema=True)
+            conn = db.connect(init_schema=True, db_path=self.db_path)
             try:
                 done = {} if force else {
                     k: h
@@ -279,7 +268,7 @@ class SkillRunnerBackend:
         spec = _extract_specs.SPECS[source]
         checked_at = time.strftime("%Y-%m-%d %H:%M:%S")
         with self._db_lock:
-            conn = _connect_db(self.db_path, init_schema=True)
+            conn = db.connect(init_schema=True, db_path=self.db_path)
             try:
                 item = spec.load_item(conn, item_key)
                 if not item or not item.get("raw_text"):
@@ -288,21 +277,14 @@ class SkillRunnerBackend:
                 chash = _extract_reduce.content_hash(md)
                 if expected_hash and chash != expected_hash:
                     return 409, {"ok": False, "error": f"content_hash 冲突({expected_hash} != {chash})，原文已变更"}
-                _extract_runner._sync_reduced_archive(conn, source, item_key, md)
-                extracted, quotes, rejected = _extract_engine.parse_and_validate(spec, raw_out, md)
-                rec = _extract_engine.apply_extraction(conn, spec, item_key, item["db_values"], extracted, quotes, rejected, md)
-                _extract_runner._save_audit_log(
-                    conn, source=source, item_key=item_key, chash=chash,
+                rec, rejected = _extract_runner._commit_extracted_item(
+                    conn, spec, source=source, item_key=item_key,
+                    db_values=item["db_values"], md=md, chash=chash,
                     model_name=str(body.get("model") or "orchestrator")[:120],
                     system_prompt=str(body.get("system_prompt") or "")[:8000],
                     user_prompt=str(body.get("user_prompt") or "")[:32000],
-                    raw_out=raw_out, extracted=extracted, rejected=rejected,
-                    verdict=rec["verdict"], evidence=rec["evidence"], checked_at=checked_at,
+                    raw_out=raw_out, checked_at=checked_at,
                 )
-                if spec.mirror_key:
-                    badge_v = "verified" if rec["verdict"] == "extracted" else rec["verdict"]
-                    _extract_runner._save_badge_mirror(conn, spec.mirror_key(item_key), badge_v, rec["evidence"], checked_at)
-                conn.commit()
             finally:
                 conn.close()
         return 200, {

@@ -18,15 +18,13 @@ import time
 from typing import Any
 
 from .. import config
+from ..llm.provider import merge_usage, new_usage
 from ..registry import HOST_GROUPS
 from .schema import HookResult, OrchestratorState, PlanDecision, SkillMenuItem, SkillRunResult
 
 
 def _fenced(text: str, lang: str = "") -> str:
-    safe = config.redact_secrets(text or "")
-    fence = config.md_fence(safe)
-    body = safe if safe.endswith("\n") else safe + "\n"
-    return f"{fence}{lang}\n{body}{fence}"
+    return config.md_code_block(text, lang, redact=True)
 
 
 def utc_hms(ts: float | None = None) -> str:
@@ -196,12 +194,11 @@ class RunRecorder:
         self._lock = threading.Lock()
         self._t0, self._started_wall = time.monotonic(), time.time()
         self._menu: list[SkillMenuItem] = []
-        self._wasde_dates: list[str] = []
         self._planner_input: dict[str, Any] | None = None
         self._planner_raw: dict[str, Any] | None = None
         self._planner_elapsed_s = 0.0
         self._planner_usage: dict[str, int] = {}
-        self._extract_usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
+        self._extract_usage: dict[str, int] = new_usage()
         self._plan: PlanDecision | None = None
         self._timeline: list[dict[str, Any]] = []
         self._lanes: dict[str, SkillRunResult] = {}
@@ -214,9 +211,9 @@ class RunRecorder:
     def _add_event(self, name: str, t_start: float, t_end: float, status: str, detail: str) -> None:
         self._timeline.append({"name": name, "t_start": round(t_start, 2), "t_end": round(t_end, 2), "status": status, "detail": detail})
 
-    def record_observe(self, menu: list[SkillMenuItem], wasde_dates: list[str]) -> None:
+    def record_observe(self, menu: list[SkillMenuItem], _wasde_dates: list[str] | None = None) -> None:
         with self._lock:
-            self._menu, self._wasde_dates = list(menu), list(wasde_dates)
+            self._menu = list(menu)
             self._add_event("observe_context", 0.0, self.rel_s(), "OK", f"加载 {len(menu)} 个 Skill 菜单项")
 
     def record_plan(
@@ -252,8 +249,7 @@ class RunRecorder:
         if not usage:
             return
         with self._lock:
-            for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
-                self._extract_usage[k] = self._extract_usage.get(k, 0) + int(usage.get(k, 0))
+            merge_usage(self._extract_usage, usage)
 
     def record_hook_result(self, hr: HookResult, *, t_start: float | None = None, t_end: float | None = None) -> None:
         name = str(hr.get("name") or "?")
@@ -281,7 +277,7 @@ class RunRecorder:
         """按固定确定性顺序一次性串行渲染完整运行留档（全量脱敏）。"""
         ended_wall, total_wall_s = time.time(), round(time.monotonic() - self._t0, 2)
         with self._lock:
-            menu, wasde, plan = list(self._menu), list(self._wasde_dates), dict(self._plan or {})
+            menu, plan = list(self._menu), dict(self._plan or {})
             p_in, p_raw, p_u, p_el = self._planner_input, self._planner_raw, dict(self._planner_usage), self._planner_elapsed_s
             ext_u = dict(self._extract_usage)
             ordered_lanes = canonical_lane_order(list(self._lanes.values()))
@@ -295,14 +291,11 @@ class RunRecorder:
         ext_runs = [r for r in ordered_lanes if r.get("extract_ran")]
         ext_proc = sum(len(r.get("extract_items") or []) or (1 if r.get("extract_updates") else 0) for r in ext_runs)
 
-        wasde_shown: list[str] = []
-        if isinstance(p_in, dict) and isinstance(p_in.get("wasde_release_dates"), list):
-            wasde_shown = [str(d) for d in p_in["wasde_release_dates"]][-12:]
-        elif wasde:
-            yr = self.today[:4]
-            prev_yr = str(int(yr) - 1) if yr.isdigit() else ""
-            filtered = [d for d in wasde if d[:4] in (yr, prev_yr)]
-            wasde_shown = (filtered or wasde)[-12:]
+        wasde_shown: list[str] = (
+            [str(d) for d in p_in["wasde_release_dates"]][-12:]
+            if isinstance(p_in, dict) and isinstance(p_in.get("wasde_release_dates"), list)
+            else []
+        )
 
         lines: list[str] = [
             f"# tradepulse LangGraph 完整运行留档 · {self.today} ({self.weekday})" + ("（DRY-RUN）" if self.dry_run else ""),

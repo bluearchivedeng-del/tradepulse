@@ -14,11 +14,11 @@ import urllib.error
 import urllib.request
 from datetime import date
 
-from . import db
+from . import db, net
 
 API = ("https://api.fas.usda.gov/api/esr/exports/commodityCode/{cc}/"
        "countryCode/{pc}/marketYear/{my}")
-_HEADERS = {"User-Agent": "trade-pulse/0.1 (personal research)"}
+_HEADERS = {"User-Agent": net.TP_UA}
 _COLS = ["commodity_code", "country_code", "week_end", "market_year",
          "gross_new", "net_sales", "weekly_exports", "outstanding",
          "accum_exports", "nextmy_net", "nextmy_outstanding"]

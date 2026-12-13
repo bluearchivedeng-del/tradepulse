@@ -4,31 +4,20 @@ from __future__ import annotations
 import datetime as _dt
 import json
 from pathlib import Path
-import re
 import sqlite3
 
 from .. import config
 from ..registry import COLLECTORS, SKILL_FILE, TABLE_PARTITIONS
+from ..skills import parse_skill_file
 from ..tools import failure_store, freshness as fw, query_db
 from .schema import SkillMenuItem
-
-_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
-_DESC_LINE_RE = re.compile(r"(?m)^description\s*:\s*(.+)$")
 
 
 def read_skill_description(skill_dir: str, *, tp_root: Path | None = None) -> str:
     """读取 runtime/skills/<skill_dir>/SKILL.md frontmatter 中的 description；缺失优雅降级空串。"""
     root = tp_root or config.TP_ROOT
-    path = root / "skills" / skill_dir / "SKILL.md"
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    fm = _FRONTMATTER_RE.match(raw)
-    if not fm:
-        return ""
-    m = _DESC_LINE_RE.search(fm.group(1))
-    return m.group(1).strip().strip("\"'") if m else ""
+    entry = parse_skill_file(root / "skills" / skill_dir / "SKILL.md")
+    return entry.description if entry else ""
 
 
 def load_wasde_release_dates(*, tp_root: Path | None = None) -> list[str]:
@@ -55,10 +44,7 @@ def collect_pending_extracts(*, db_path: Path | None = None) -> dict[str, int]:
     except sqlite3.Error:
         return {}
     try:
-        tables = {
-            r[0]
-            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        }
+        tables = query_db.existing_tables(conn)
         if "text_archive" not in tables:
             return {}
         if "llm_extract_log" not in tables:
@@ -131,7 +117,7 @@ def build_skill_menu(
         live_path = db_path or config.live_db()
         if live_path.exists():
             try:
-                freshness_map = fw.collect()
+                freshness_map = fw.collect(db_path=live_path)
             except Exception:  # noqa: BLE001
                 freshness_map = {}
         else:
@@ -186,7 +172,6 @@ def build_skill_menu(
                 host_group=col.host_group or col.module,
                 cadence=col.cadence,
                 release_hint=col.release_hint,
-                tables=[t for t, _ in tbl_specs],
                 latest_by_table=latest_by_table,
                 table_ages=table_ages,
                 age_days=age_days,

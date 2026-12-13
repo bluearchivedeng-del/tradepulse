@@ -27,9 +27,10 @@ def build_summary(
     tn_anoms: list,
     cp_anoms: list,
     eastasia_ok: bool,
+    token_usage: dict | None = None,
 ) -> dict:
     """构建结构化观测摘要对象。"""
-    return {
+    payload = {
         "schema_version": 1,
         "generated_utc": _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "as_of_dates": as_of,
@@ -46,6 +47,9 @@ def build_summary(
             "eastasia_rendered": eastasia_ok,
         },
     }
+    if token_usage is not None:
+        payload["token_usage"] = dict(token_usage)
+    return payload
 
 
 def write_summary(root: Path, payload: dict) -> Path:
