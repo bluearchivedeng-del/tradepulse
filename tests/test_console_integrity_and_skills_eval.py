@@ -310,8 +310,19 @@ def test_daily_brief_end_to_end_orchestrator_to_console_and_xss(tmp_path, runtim
     usage_disk = json.loads(config.run_usage_file().read_text(encoding="utf-8"))
     assert usage_disk["total_tokens"] == 1040
 
-    # --no-brief (run_brief=False) 必须跳过 brief_fn
+    # 默认 (不传 run_brief) 与 --no-brief (run_brief=False) 均须跳过 brief_fn，避免每日自动消耗额外 Token
     brief_calls.clear()
+    orch_graph.run_orchestrator(
+        today="2026-12-11",
+        use_llm_plan=False,
+        run_extract=False,
+        collect_fn=fake_collect,
+        brief_fn=fake_brief_hook,
+        post_hooks=[],
+        db_path=db_path,
+    )
+    assert brief_calls == []
+
     orch_graph.run_orchestrator(
         today="2026-12-11",
         use_llm_plan=False,

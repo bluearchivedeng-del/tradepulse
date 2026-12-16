@@ -75,7 +75,7 @@ def cmd_orchestrate(args):
         dry_run=bool(args.dry_run),
         use_llm_plan=not bool(args.no_llm_plan),
         run_extract=not bool(args.no_extract),
-        run_brief=not bool(getattr(args, "no_brief", False)),
+        run_brief=bool(getattr(args, "with_brief", False)) and not bool(getattr(args, "no_brief", False)),
         emit_progress=not bool(args.dry_run),
     )
     if not args.dry_run:
@@ -184,7 +184,8 @@ def main():
     o.add_argument("--dry-run", action="store_true", help="仅规划并展示选中/跳过清单，不执行采集与写库")
     o.add_argument("--no-llm-plan", action="store_true", help="禁用模型规划，强制走确定性节律规划(0 token)")
     o.add_argument("--no-extract", action="store_true", help="跳过公告源完成后的即时 tp-extract")
-    o.add_argument("--no-brief", action="store_true", help="跳过收口阶段的每日 AI 跨源盘面速读")
+    o.add_argument("--with-brief", action="store_true", help="开启收口阶段的每日 AI 跨源盘面速读（默认关闭以节省 Token）")
+    o.add_argument("--no-brief", action="store_true", help="显式跳过收口阶段的每日 AI 跨源盘面速读（默认已关闭）")
     o.add_argument("--date", default="", help="指定参考日期 YYYY-MM-DD（默认今日，便于 --dry-run 预演）")
     o.set_defaults(fn=cmd_orchestrate)
 

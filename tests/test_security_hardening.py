@@ -1,4 +1,5 @@
 """开源安全加固回归单测：子进程环境清洗、只读 SQL、密钥脱敏、XML 防逃逸、失败记忆与控制台 XSS/CSP 防护。"""
+from datetime import date
 import json
 import sqlite3
 
@@ -107,7 +108,7 @@ def test_failure_store_redacts_secrets_and_clears_on_recovery(monkeypatch, isola
     assert secret not in raw_file
     assert "u:p@proxy.local" not in raw_file
     assert "[REDACTED]" in raw_file
-    assert "ukrbonds" in failure_store.recent_failed_modules()
+    assert "ukrbonds" in failure_store.recent_failed_modules(today=date(2026, 12, 10))
 
     # 下一次跑通后自动清除，不再污染次日菜单
     failure_store.update_from_run(

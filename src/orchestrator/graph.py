@@ -412,9 +412,9 @@ def build_orchestrator_graph(
         hook_results = list(state.get("hook_results") or ())
         can_write = write_report and not is_dry_run
 
-        # 收口前可选生成「每日 AI 跨源盘面速读」（复用动态 Skill + 6 原子 MCP；无 Key/单测自定义采集默认跳过，绝不阻塞）
+        # 收口前可选生成「每日 AI 跨源盘面速读」（默认关闭以节省每日 Token；需显式开启 run_brief=True / --with-brief）
         brief_usage: dict[str, int] | None = None
-        should_brief = bool(state.get("run_brief", True)) and can_write and (
+        should_brief = bool(state.get("run_brief", False)) and can_write and (
             brief_fn is not None
             or (backend_label.startswith("remote(") and config.mode() == "deepseek")
         )
@@ -573,7 +573,7 @@ def run_orchestrator(
     dry_run: bool = False,
     use_llm_plan: bool = True,
     run_extract: bool = True,
-    run_brief: bool = True,
+    run_brief: bool = False,
     **graph_kwargs: Any,
 ) -> dict[str, Any]:
     """同步便捷入口：执行 LangGraph 技能编排并返回最终状态字典。"""

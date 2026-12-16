@@ -314,7 +314,7 @@ sequenceDiagram
 | `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
 | `src/skills/loader.py` | 动态 Skill 自动发现、关键词/同义词检索（`search_skills`）与白名单按需加载（`load_skill`） | 被 `src/mcp/tools.py`、`src/research/agent.py` 及 `cli.py:cmd_research` 复用。 |
 | `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/agent.py` 直接复用。 |
-| `src/research/` | `agent.py`（多轮 Tool-Calling 只读贸易研究会话）、`brief.py`（每日 AI 跨源盘面速读，落盘 `daily-brief.json`）与 `skills/*/SKILL.md`（8 个领域研究方法论 Skill） | 由 `orchestrator/graph.py`（每日收口自动生成速读）与 `cli.py:cmd_research`（`make research`）调用。 |
+| `src/research/` | `agent.py`（多轮 Tool-Calling 只读贸易研究会话）、`brief.py`（每日 AI 跨源盘面速读，落盘 `daily-brief.json`）与 `skills/*/SKILL.md`（8 个领域研究方法论 Skill） | 由 `orchestrator/graph.py`（每日收口默认关闭，显式传 `--with-brief` 开启）与 `cli.py:cmd_research`（`make research`）调用。 |
 | `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 | `scripts/alert_issue.py` | 无人值守自动告警同步器（纯标准库 + `gh` CLI）：连续失败 ≥ 3 次、表超期或关键步骤异常时维护唯一告警 Issue，恢复后自动关闭 | 由 `.github/workflows/daily.yml` 在每日收口时调用（仅主仓 `main` 非 fork）。 |

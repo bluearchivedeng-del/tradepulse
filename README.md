@@ -11,7 +11,7 @@
 - **如实错误留档与自动告警**：采集/提取/Hook 任意环节失败时，全量脱敏落盘原始输出与 traceback 至 `scratch/reports/ERRORS-YYYYMMDD.md`（并写入固定序串行留档 `orchestrate-trace-*.md` 与未恢复失败记忆 `recent_failures.json`），附带零 token 确定性表龄期超期提醒；在 Actions 中由 `scripts/alert_issue.py` 对连续失败 ≥ 3 次、表超期或关键步骤异常自动维护唯一置顶告警 Issue，恢复后自动关闭。
 - **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 14 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，以及韩/台/越东亚外贸快源），写入 SQLite 并生成移动端适配的 9 节静态 HTML 观测台（`runtime/reality_console/index.html`，`§〇 近期更新动态` 按日持久化展示 AI 跨源盘面速读、Action 汇总 Token 消耗及近 14 日纯 SVG 趋势图）与 `summary.json`。
 - **通用公告语义提取（`tp-extract`）**：对 2 条非结构化公告源（韩关税厅旬/月报、越 NSO 快报）执行双容器两阶段物理隔离提取（沙箱 HTML→MD 缩减 → 主控围栏盲提 → 沙箱三道硬守门落库），并留痕 `llm_extract_log`。
-- **动态 Skill 检索与只读原子 MCP 底座（`src/skills/`、`src/mcp/`、`src/research/`）**：采用「动态按需加载 Skill（`search_skills` / `load_skill`，内置 8 个跨源研究专题 Skill）+ 固定 6 个粗粒度只读原子 MCP 工具」架构，初始化工具 Schema 保持常数 `O(1)`；既在每日编排收口自动生成 `daily-brief.json` 供控制台 `§〇` 展示，也可通过标准 MCP `stdio` 接入外部客户端（Cursor / Claude Desktop）或 `make research` 开展交互式跨源研究。
+- **动态 Skill 检索与只读原子 MCP 底座（`src/skills/`、`src/mcp/`、`src/research/`）**：采用「动态按需加载 Skill（`search_skills` / `load_skill`，内置 8 个跨源研究专题 Skill）+ 固定 6 个粗粒度只读原子 MCP 工具」架构，初始化工具 Schema 保持常数 `O(1)`；支持通过标准 MCP `stdio` 接入外部客户端（Cursor / Claude Desktop）或 `make research` 开展交互式跨源研究，并可选在每日编排收口按需开启 `--with-brief` 生成 `daily-brief.json` 供控制台 `§〇` 展示（默认关闭以节省每日 Token）。
 - **跨模块确定性守门（`tp-verify`）**：无网络、无密钥执行表内不变式与跨表对账，刷新控制台徽章并收口生成最终控制台与快照。
 
 ## 项目结构
