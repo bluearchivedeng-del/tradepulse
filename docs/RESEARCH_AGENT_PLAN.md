@@ -1,0 +1,120 @@
+# tradepulse Research Agent 架构演进与开发方案
+
+- **开发分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
+- **演进目标**：基于现有实盘贸易数据库与 `Skill / MCP` 底座，将 `src/research/` 从单循环 Tool-Calling 引擎演进为基于 **LangGraph 有状态循环图（Cyclic Graph）** 的多技能跨源研究引擎，并配套 **LLM-as-a-Judge** 离线量化评测与 `brief.py` 每日速读重构。
+
+---
+
+## 1. 现状盘点与线上问题归因
+
+### 1.1 已有底座
+
+| 模块 | 文件 | 核心能力 |
+|---|---|---|
+| 动态 Skill 检索 | `src/skills/loader.py` | 自动发现并索引 `src/research/skills/*/SKILL.md`（8 个研究专题）与 `runtime/skills/*/SKILL.md`，支持 `search_skills` 轻量检索与 `load_skill` 按需加载。 |
+| 固定 6 个只读原子工具 | `src/mcp/tools.py`、`src/mcp/server.py` | `search_skills`、`load_skill`、`get_data_catalog`、`get_console_snapshot`、`query_db`、`search_texts`；工具 Schema 恒定 `O(1)`，全库 `URI mode=ro` 只读，含超时中断与围栏消毒。 |
+| 研究执行引擎 | `src/research/agent.py` | 多轮 Tool-Calling 会话（`ResearchSession`），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘；待升级为 LangGraph 有状态循环图。 |
+| 每日速读入口 | `src/research/brief.py` | 复用 `ResearchSession` 生成 `daily-brief.json`；当前在 `main` 默认关闭（可通过 `--with-brief` 或 `research --daily-brief` 手动触发）。 |
+| CLI 与回归单测 | `src/cli.py`、`Makefile`、`tests/test_mcp_and_skills.py`、`tests/test_console_integrity_and_skills_eval.py` | 支持 `make research Q="..." SAVE=1`、`make mcp`、`make test`；当前离线单测覆盖协议、检索召回与容错逻辑，待补充端到端问答评测集。 |
+
+### 1.2 线上 Trace 暴露的关键问题
+
+1. **思考模型 `max_tokens` 截断导致空正文**：`brief.py` 原先限制 `max_tokens=1024`，思考过程耗尽输出配额后返回 `content=""`、`tool_calls=[]`、`finish_reason="length"`。
+2. **截断/空响应误判为正常结束**：原 `agent.py` 仅依据 `not tool_calls` 结束循环，未检查 `finish_reason` 与空正文，也未触发补救或报错。
+3. **非流式长考超时与无全局工具预算**：多表深挖时单步并发调用过多会迅速膨胀上下文，且非流式 `timeout=90s` 在最终综合长输出阶段易触发 `ReadTimeout`。
+4. **每日速读执行时序错位**：`brief.py` 在 `make daily`（`verifier` 之前）运行，干净环境中 `runtime/reality_console/summary.json` 尚未生成，导致 `get_console_snapshot` 返回 `summary=null`。
+
+---
+
+## 2. 验证方法：基准查询（Golden Query）驱动
+
+开发与回归坚持 **「离线 0 Token 确定性单测 + 固定实盘基准题」** 双轨验证：
+
+- **离线结构验证**：通过注入 mock `llm_fn` 或 SSE mock 客户端验证状态流转、反思打回重查、超限熔断与安全边界，不消耗 API 配额。
+- **实盘回归验证**：运行 `make restore-db` 拉取最新 `runtime/data/trade_pulse.db`，用固定基准题持续对比各版本的 SQL 质量、口径严谨度、耗时与 Token 成本。
+
+### 首批基准验证题
+
+1. **基准题 1（海运 × 运价 × 主权风险）**
+   > “最近曼德海峡和博斯普鲁斯海峡通行量处于极端低位，结合航贸运价（BDI/BDTI）与乌克兰主权债走势，这是真实断流风险还是遥测噪音？”
+   - **预期激活 Skill**：`maritime-chokepoints` + `policy-sovereign-risk`
+   - **核心核查维度**：跨 4 张表（`chokepoints_daily`、`freight_daily`、`bond_daily`、`news_event`），对齐各表天然滞后窗口，披露 `cross_verify` 告警。
+2. **基准题 2（东亚供应链 × 去向崩塌）**
+   > “台湾 11 月出口环比转弱且计算机整机大降，结合韩国 12 月上旬快报与 KCS 明细，东亚半导体与 AI 硬件链是在降温还是结构分化？”
+   - **预期激活 Skill**：`eastasia-supply-chain` + `eastasia-destination-collapse`
+   - **核心核查维度**：韩/台/越口径单位（百万美元 vs 亿美元）与发布滞后差异、分国别去向分化核查。
+
+---
+
+## 3. 演进路线
+
+### 阶段一：协议层加固、可观测增强与单循环基线（已完成）
+
+- [x] 修复 `src/llm/provider.py` 与 `src/research/agent.py` 协议与容错边界：
+  - `_parse_tool_message` 透传 `finish_reason`；HTTP 200 解析异常时保留 `usage` 记账；
+  - `call_openai_tools` 新增 SSE 流式保活（按 `index` 分片拼装并发 `tool_calls`、思考链、`finish_reason` 与 `usage`）及异常半成品传递；
+  - `ResearchSession` 默认启用 SSE 流式、合理安全封顶 `max_tokens=8192`、支持透传 `extra_body`/`reasoning_effort`、全局 `max_tool_calls=12` 协议安全硬上限，以及截断/断流单次自愈（断流时注入抢救到的半成品正文/思考草稿）。
+- [x] 增强轨迹留档与可观测性：`save_research_report` 记录每步耗时、返回行数/命中数与完整 SQL 代码块；`llm-research-*.md` 完整记录多轮中间 `assistant`/`tool` 上下文。
+- [x] 通过全量回归单测（`make test`），并在实盘库上跑通基准题 1 产出单循环 Baseline 研报留档。
+
+---
+
+### 阶段二：LangGraph 有状态循环图 + Critic 反思校验（下一步核心）
+
+#### 目标图结构（Cyclic Graph）
+
+```mermaid
+flowchart TD
+    START(["用户输入 question"]) --> PLAN["plan_and_route\n意图拆解 + 动态检索/加载 1~2 个 Skill"]
+    PLAN --> GATHER["gather_evidence\n围绕子问题调用 query_db / search_texts\n结果写入结构化 evidences 证据池"]
+    GATHER --> SYNTH["synthesize\n基于 evidences 起草带引用编号的结论"]
+    SYNTH --> CRITIC["critic_audit\n规则校验 + LLM 审计\n检查: 时间窗对齐 / 告警披露 / 证据缺口"]
+    CRITIC -->|"verdict == revise 且 round < max_rounds"| PLAN
+    CRITIC -->|"verdict == pass 或触发预算/轮次熔断"| FINAL(["finalize\n输出带 SQL 溯源与口径声明的最终研报"])
+```
+
+#### 核心 `ResearchState` 设计（`src/research/schema.py`）
+
+- `question: str` — 原始用户问题
+- `sub_questions: list[str]` — 拆解出的待查证子问题清单
+- `loaded_skills: dict[str, str]` — 已按需加载的 Skill 正文（去重缓存，节点间按需裁剪隔离上下文）
+- `evidences: list[EvidenceItem]` — 结构化证据池（每条绑定 `id`、`tool`、`sql_or_query`、`as_of_date`、`summary_rows`、`is_error`），**结论须引用 `E1/E2...` 编号**
+- `draft_answer: str` — 当前轮次研报草稿
+- `critic_verdict: Literal["pass", "revise"]` — 审核结论
+- `critic_feedback: list[str]` — 具体缺口清单（供下一轮精准补查）
+- `round: int` / `max_rounds: int` — 反思循环计数器（默认 `max_rounds=2` 或 `3`，防死循环）
+- `tool_calls_used: int` / `max_tool_calls: int` — 全局工具调用硬上限
+- `usage: dict[str, int]` — 累计 Token 与 API 调用统计
+
+#### 开发任务
+- [ ] 新建 `src/research/schema.py` 与 `src/research/graph.py`，基于 `langgraph.graph.StateGraph` 实现 5 个核心节点与条件循环边。
+- [ ] 采用 **确定性硬规则 + LLM Critic 混合审计**：
+  - 确定性前置规则：`evidences` 为空或全错直接 `revise`；若相关表存在 `cross_verify` 告警（`mismatch` / `needs_review`）检查草稿是否披露；检测空命中检索（如 `search_texts` 0 命中）提示换词补查；
+  - LLM Critic 审计：检查跨源截止日期标注、对照腿完整性（如历史同期/百分位核验、数据断点排查）与无证据数字拦截。
+- [ ] 补齐 0 Token 单测覆盖首轮打回补查、最大轮次安全熔断与围栏/只读边界。
+- [ ] 在 `src/cli.py` 接入新图引擎并输出紧凑节点流转进度；使用基准题 1、2 及扩充题（共 5 题）与阶段一 Baseline 实测对比。
+
+---
+
+### 阶段三：LLM-as-a-Judge 离线评测 & 每日速读重构
+
+- [ ] 构建跨源贸易评测集（`src/research/evals/questions.json`，15~20 题），覆盖全部 8 个研究专题 Skill，标注 `expected_skills`、`required_tables`、`must_check_points`。
+- [ ] 实现 `src/research/evals/runner.py` 自动化评测脚本，输出结构化 JSON 评分（1~5 分 + 理由）：
+  1. **事实忠实度（Faithfulness）**
+  2. **跨源洞察深度（Cross-Source Synthesis）**
+  3. **口径与滞后严谨度（Freshness & Caveat Discipline）**
+  4. **成本与效率统计**（平均 Token、平均耗时、平均 Critic 返工次数）
+- [ ] 执行单循环基线 vs LangGraph 循环反思架构的 A/B 量化对比并归档评测结果。
+- [ ] 重构 `src/research/brief.py`：
+  - 改为确定性预取当日摘要/异动/告警 + 轻量单轮结构化生成（或新引擎 `max_rounds=1` 轻量档位）；
+  - 解决 `daily-brief` 与 `verifier` 生成 `summary.json` 的执行时序错位；
+  - 确认单日成本与出稿稳定性后，评估是否在 `.github/workflows/daily.yml` 重新开启 `--with-brief`。
+
+---
+
+## 4. 安全与工程红线
+
+1. **`runtime/` 零第三方依赖**：LangGraph 与研究引擎代码均位于 `src/research/`，严禁向 `runtime/` 引入第三方包。
+2. **只读数据库边界**：所有查数统一经 `src/mcp/tools.py` → `src/tools/query_db.py`（`URI mode=ro`、单条 `SELECT/WITH`、超时保护）。
+3. **防提示词注入与脱敏**：外部新闻/公告与数据库文本字段保留 `EXTERNAL_TEXT_FENCE` 消毒，研报/轨迹/评测报告落盘前均经 `config.redact_secrets()` 脱敏。
+4. **敏感文件隔离**：严禁读取、打印或提交 `.env`、`*.db`、`*.sqlite*`；本地实验产物仅放入已忽略的 `scratch/`。
