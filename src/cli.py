@@ -139,9 +139,14 @@ def cmd_research(args):
         sys.stderr.write(f"[research] {flag} {name}({arg_s})\n")
         sys.stderr.flush()
 
+    eff_max_tokens = None if (args.max_tokens is not None and args.max_tokens <= 0) else args.max_tokens
     sess = ResearchSession(
         toolkit=toolkit,
         max_steps=args.max_steps,
+        max_tool_calls=args.max_tool_calls,
+        max_tokens=eff_max_tokens,
+        stream=not bool(args.no_stream),
+        reasoning_effort=args.reasoning_effort,
         on_tool_call=_on_tool,
     )
 
@@ -149,10 +154,26 @@ def cmd_research(args):
         res = sess.ask(question, save_report=bool(args.save))
         if not res.ok:
             print(f"[ERROR] {res.error}", file=sys.stderr)
+            if res.report_path:
+                print(f"[research] 失败轨迹已写入 {res.report_path}", file=sys.stderr)
             return False
         print(f"\n{res.answer}" if leading_blank else res.answer)
+        skills_s = ",".join(res.loaded_skills) if res.loaded_skills else "无"
+        rec_parts = []
+        if res.recovered_from_disconnect:
+            rec_parts.append("断流自愈")
+        if res.recovered_from_truncation:
+            rec_parts.append("截断自愈")
+        rec_tag = f" | {'+'.join(rec_parts)}" if rec_parts else ""
+        print(
+            f"\n[research] 完成 ({res.elapsed_s:.1f}s | 工具 {len(res.steps)} 次 | Skill: {skills_s} | "
+            f"Token total={res.usage.get('total_tokens', 0)} "
+            f"[in={res.usage.get('prompt_tokens', 0)}, out={res.usage.get('completion_tokens', 0)}, "
+            f"calls={res.usage.get('calls', 0)}]{rec_tag})",
+            file=sys.stderr,
+        )
         if res.report_path:
-            print(f"\n[research] 简报已写入 {res.report_path}", file=sys.stderr)
+            print(f"[research] 简报已写入 {res.report_path}", file=sys.stderr)
         return True
 
     if args.ask:
@@ -197,7 +218,11 @@ def main():
     r.add_argument("--ask", default="", help="单次研究问题（省略则进入多轮交互终端）")
     r.add_argument("--save", action="store_true", help="将研究结论与工具轨迹落盘到 scratch/reports/")
     r.add_argument("--daily-brief", action="store_true", help="立即生成每日 AI 跨源盘面速读并落盘 daily-brief.json")
-    r.add_argument("--max-steps", type=int, default=8, help="单轮最大工具调用步数（默认 8）")
+    r.add_argument("--max-steps", type=int, default=8, help="单轮最大模型步数（默认 8）")
+    r.add_argument("--max-tool-calls", type=int, default=12, help="单轮全局工具调用硬上限（默认 12，防止单步发散撑爆上下文）")
+    r.add_argument("--max-tokens", type=int, default=8192, help="单次模型调用最大输出 Token 上限（默认 8192 锁死成本上界；传 0 表示不限）")
+    r.add_argument("--no-stream", action="store_true", help="关闭 SSE 流式保活，退回非流式请求")
+    r.add_argument("--reasoning-effort", default="", help="可选思考深度参数（默认不改动；如 low/medium/high）")
     r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")
     r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")
     r.add_argument("--category", default="", help="配合 --list-skills/--search-skills 过滤分类（research/collector/platform）")

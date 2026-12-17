@@ -319,3 +319,26 @@ def test_sse_stream_falls_back_to_json_response_when_gateway_ignores_stream(monk
     assert usage["total_tokens"] == 60
 
 
+def test_parse_error_on_http_200_still_preserves_usage_accounting(monkeypatch, fake_httpx_client):
+    """HTTP 200 返回了 usage 但正文结构异常(如 content=None)时，仍须如实计入 Token 账单。"""
+    provider.reset_session_usage()
+    bad_body = (
+        {
+            "choices": [{"message": {"content": None}}],
+            "usage": {"prompt_tokens": 210, "completion_tokens": 40, "total_tokens": 250},
+        },
+        200,
+    )
+    ok_body = _ok_body('{"ok": true}', pt=220, ct=30)
+    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client([bad_body, ok_body]))
+    usage = provider.new_usage()
+
+    out = _call_json(usage=usage, label="parse_usage_guard", max_retries=2)
+    assert out == {"ok": True}
+    # 第 1 次解析失败消耗的 250 + 第 2 次成功的 250 = 500，calls=2
+    assert usage == {"prompt_tokens": 430, "completion_tokens": 70, "total_tokens": 500, "calls": 2}
+    sess_usage = provider.get_session_usage()
+    assert sess_usage["total_tokens"] == 500 and sess_usage["calls"] == 2
+
+
+
