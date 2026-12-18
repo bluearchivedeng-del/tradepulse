@@ -1056,3 +1056,46 @@ def test_wasde_timezone_window_aligns_with_utc_next_day_availability(runtime_roo
     )
     assert "usda" not in guardrail_required_modules(items_d2, _dt.date(2026, 12, 12), wasde_dates=wasde_cal)
     assert "usda" not in deterministic_plan(items_d2, _dt.date(2026, 12, 12), wasde_dates=wasde_cal)["selected"]
+
+
+def test_deterministic_plan_respects_twse_11th_filing_window(runtime_root):
+    """TWSE 法定次月 10 日前申报、11 日起可得：10 日前即便逢周一/周四也不空跑，11 日起无论周几立即选中，入库后跳过。"""
+    fm_prev = _fresh_mid_dec_map()
+    fm_prev["tw_revenue_monthly"] = "2026-10"
+
+    # 1. 2026-12-10（周四，10 日尚未到 11 日发布窗）→ 不应被周一/周四兜底误选中
+    items_10 = build_skill_menu(
+        today=_dt.date(2026, 12, 10),
+        freshness_map=fm_prev,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    plan_10 = deterministic_plan(items_10, _dt.date(2026, 12, 10), wasde_dates=["2026-12-10"])
+    assert "twse" not in plan_10["selected"]
+    skip_10 = {s["module"]: s["reason"] for s in plan_10["skipped"]}
+    assert "11 日" in skip_10["twse"]
+
+    # 2. 2026-12-11（周五，非周一/周四）→ 11 日窗口开启，立即选中 twse
+    items_11 = build_skill_menu(
+        today=_dt.date(2026, 12, 11),
+        freshness_map=fm_prev,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    plan_11 = deterministic_plan(items_11, _dt.date(2026, 12, 11), wasde_dates=["2026-12-10"])
+    assert "twse" in plan_11["selected"]
+
+    # 3. 2026-12-12（上月 2026-11 已入库）→ 正常跳过
+    fm_done = _fresh_mid_dec_map()
+    fm_done["tw_revenue_monthly"] = "2026-11"
+    items_12 = build_skill_menu(
+        today=_dt.date(2026, 12, 12),
+        freshness_map=fm_done,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    plan_12 = deterministic_plan(items_12, _dt.date(2026, 12, 12), wasde_dates=["2026-12-10"])
+    assert "twse" not in plan_12["selected"]

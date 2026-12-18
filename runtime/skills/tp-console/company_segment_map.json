@@ -1,5 +1,5 @@
 {
-  "_note": "台股官方 7 大电子行业公司静态细分权威映射表（供 twse_console.py 覆盖 LLM segment 字段，避免模型在原文未点明产品时猜测）。涵盖 2024-12 至 2026-11 全部 56 家 supply_tight/cost_pass 电子公司，可按需手动增改。",
+  "_note": "台股官方 7 大电子行业公司静态细分权威映射表（供 twrevenue.py 覆盖 LLM segment 字段，避免模型在原文未点明产品时猜测）。涵盖 2024-12 至 2026-11 全部 56 家 supply_tight/cost_pass 电子公司，可按需手动增改。",
   "segments": {
     "1785": {
       "name": "光洋科",

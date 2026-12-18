@@ -131,6 +131,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     kc_max = _mx("SELECT MAX(month) FROM korea_kcs_monthly")
     tw_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='TW'")
     twi_max = _mx("SELECT MAX(month) FROM tw_item")
+    twse_max = _mx("SELECT MAX(year_month) FROM tw_revenue_monthly")
     vn_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
     vnf_max = _mx("SELECT MAX(month) FROM vn_fast_monthly")
     vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
@@ -155,6 +156,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§八"),
         ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§八"),
         ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§八"),
+        ("台湾证交所(TWSE) · 上市/上柜月营收", "月度:法定次月 10 日前申报,11 日起可得(直连免 Key)", twse_max, _monthly(twse_max, 1), "§八"),
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
         ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),

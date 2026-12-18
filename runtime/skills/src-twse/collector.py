@@ -162,6 +162,8 @@ def _plan_months(conn, start, latest, refresh, backfill):
     if backfill:
         return span
     span = span[-_RECENT_WINDOW:]
+    if not span:
+        return []
     have = {r[0] for r in conn.execute(
         "SELECT DISTINCT year_month FROM tw_revenue_monthly WHERE year_month BETWEEN ? AND ?",
         (span[0], latest))}

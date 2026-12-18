@@ -33,7 +33,7 @@
 
 > **演进说明**：本节最初设计为「按月宽表」（`PRIMARY KEY (year_month, code)`，每月写一行标签）；实际回填时
 > 落地为**去重缓存表**——按 `(code, remark_hash)` 唯一，一条标签服务该公司所有出现同一备注模板的月份
-> （`months_count` 记录覆盖月数）。渲染端 `twse_console.py` 即按 `(code, remark_hash)` JOIN，与下表一致。
+> （`months_count` 记录覆盖月数）。渲染端 `twrevenue.py` 即按 `(code, remark_hash)` JOIN，与下表一致。
 
 ```sql
 CREATE TABLE tw_remark_labels (
@@ -138,7 +138,7 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
    - mix_shift：产品组合优化或高单价/高阶产品出货比重提高（并非同品涨价）。
    - hurt：受上游涨价/缺料或终端涨价影响，导致本公司订单递延、客户拉货放缓或营收下滑。
    - none：与涨价/紧缺无关，或仅提及“去年同期有较高单价”之类高基期对比。
-3. segment：给出 2-8 字细分标签（如 存储/DRAM、CCL/玻纤、PCB、被动元件、航运运价、塑化/化工、钢铁/金属、半导体设备）；无明确细分时填 ""。
+3. segment：已弃用（电子行业由静态映射表覆盖、非电子使用官方行业名），统一填 ""。
 4. china_related & china_sentiment：
    - 原文实质提及中国大陆市场、需求、客户、工厂、政策或假期（如双十一/十一长假/以旧换新）标 china_related=1，否则标 0。
    - china_related=0 时 china_sentiment 必为 "none"；china_related=1 时按原文倾向选 "pos" / "neu" / "neg"。
@@ -179,7 +179,7 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
 
 ## 六、渲染端读取口径（全行业版，`twrevenue.py` §八.2 折叠块）
 
-- **缺失可见，不静默降级**：`tw_remark_labels` 缺表时 `twse_console.py` 直接报错提示先完成标注回填；页眉常驻展示「已标注窗口 N 期 · 当月匹配 X 条 · 未标注 Y 条」。
+- **缺失可见，不拖垮 §八**：`tw_revenue_monthly` 空/缺表时整块跳过；`tw_remark_labels` 缺表或空表时 `twrevenue.py` 优雅降级为折叠提示行「标注表缺失，待按规范回填 tw_remark_labels」；有标注时页眉常驻展示「已标注窗口 N 期 · 当月匹配 X 条 · 未标注 Y 条」。
 - **区块 ①（全行业涨价 / 紧缺信号，纯事实与 24 期频次）**：
   - 筛选 `is_noise = 0 AND price_type IN ('supply_tight', 'cost_pass')`（`mix_shift` 与 `hurt` 可按需单独折叠备查，绝不混入正面涨价主表）。
   - 分为两个清晰子分组：**电子 7 大行业** / **非电子与传统行业**；每个分组内：
@@ -188,6 +188,6 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
 - **区块 ②（当月中国大陆相关备注，全市场 36 行业）**：
   - 直接读取 `is_noise = 0 AND china_related = 1`，彻底取代原有大陆正则与机械倾向判定；顶部保留提及数、较上月增减、历史分位、电子/非电子拆分及 `pos/neu/neg` 计数，下方分组展示高亮备注原文。
 
-> **电子行业细分权威源补充**：对于官方 7 大电子行业，渲染层 `twse_console.py` 已改用核验后的静态映射表 `runtime/skills/tp-console/company_segment_map.json` 覆盖 `segment` 字段（未收录则留空 `—`）；后续月度 LLM API 增量调用无需再对电子公司猜测 `segment`。
+> **电子行业细分权威源补充**：对于官方 7 大电子行业，渲染层 `twrevenue.py` 已改用核验后的静态映射表 `runtime/skills/tp-console/company_segment_map.json` 覆盖 `segment` 字段（未收录则留空 `—`）；后续月度 LLM API 增量调用无需再对电子公司猜测 `segment`。
 
-> **全行业 `segment` 弃用说明**：渲染层 `twse_console.py` 已完全不再读取 LLM 生成的 `segment` 字段——电子行业使用核验后的 `runtime/skills/tp-console/company_segment_map.json`，非电子行业直接使用官方 `industry` 名称；后续月度 LLM API 增量调用可忽略 `segment`（统一填 `""` 即可）。
+> **全行业 `segment` 弃用说明**：渲染层 `twrevenue.py` 已完全不再读取 LLM 生成的 `segment` 字段——电子行业使用核验后的 `runtime/skills/tp-console/company_segment_map.json`，非电子行业直接使用官方 `industry` 名称；后续月度 LLM API 增量调用可忽略 `segment`（统一填 `""` 即可）。

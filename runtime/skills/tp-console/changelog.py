@@ -49,6 +49,7 @@ _WATCH_SPECS = (
     ("korea_kcs", "korea_kcs_monthly", "month", "", "monthly", "八", "ea-kr", "韩国 KCS 月度"),
     ("tw_monthly", "partner_monthly", "date", "WHERE country='TW'", "monthly", "八", "ea-tw", "台湾 MOF 月报"),
     ("tw_item", "tw_item", "month", "", "monthly", "八", "ea-tw", "台湾品目表"),
+    ("twse", "tw_revenue_monthly", "year_month", "", "monthly", "八", "ea-tw", "台股 TWSE 月营收"),
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
@@ -219,6 +220,12 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0] is not None:
                 return f"至 {latest}{rev_tag}（出口 {row[0] / 100.0:,.1f} 亿$）"
+        elif key == "twse" and latest:
+            row = cur.execute(
+                "SELECT COUNT(*) FROM tw_revenue_monthly WHERE year_month=?", (latest,)
+            ).fetchone()
+            if row and row[0]:
+                return f"至 {latest}{rev_tag}（{int(row[0]):,} 家）"
         elif key == "vn_fast" and latest:
             row = cur.execute(
                 "SELECT exp_b FROM vn_fast_monthly WHERE month=?", (latest,)

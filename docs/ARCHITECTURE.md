@@ -112,11 +112,11 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    START(("START")) --> OBS["1. observe_context\n只读查库新鲜度/分片/待提数/未恢复失败\n读 SKILL.md 与 WASDE 日历\n构造 14 项 SkillMenuItem"]
+    START(("START")) --> OBS["1. observe_context\n只读查库新鲜度/分片/待提数/未恢复失败\n读 SKILL.md 与 WASDE 日历\n构造 15 项 SkillMenuItem"]
     OBS --> SEL["2. select_skills\nLLM 菜单自选 (fencing.py 消毒)\n+ JSON 校验重试\n+ 确定性安全护栏 apply_guardrails\n(无 Key/故障自动降级 deterministic_plan)"]
 
     SEL -->|"--dry-run 或空选集"| SUM["6. step_summarize\n更新 recent_failures.json + 检查表龄期超期\n内存缓存按固定序串行落盘\norchestrate-YYYYMMDD.md / ERRORS-YYYYMMDD.md\norchestrate-trace-YYYYMMDD-HHMMSS.md"]
-    SEL -->|"LangGraph Send 按主机组并发扇出\n(最多 11 采集通道 + N 个存量补提通道)"| LANE["3. run_lane (并发多实例)\n· 同主机组内串行调 skill-runner /run\n· 公告源成功即触发两阶段 tp-extract\n· 每完成 1 个模块立即 notify 协调器"]
+    SEL -->|"LangGraph Send 按主机组并发扇出\n(最多 12 采集通道 + N 个存量补提通道)"| LANE["3. run_lane (并发多实例)\n· 同主机组内串行调 skill-runner /run\n· 公告源成功即触发两阶段 tp-extract\n· 每完成 1 个模块立即 notify 协调器"]
 
     LANE -.->|"子集一齐即后台并发启动\n⚡ 不等待慢源 (vietnam/koreakcs)"| EARLY["4. 局部早触发 PostHook\n(_ReactiveHookCoordinator)\n用 SKILL_OUTPUT_FENCE 隔离输出"]
     LANE --> HOOKS["5. run_post_hooks\n等待全部已早触发 Hook 完成\n未满足依赖者记 SKIP"]
@@ -219,6 +219,7 @@ sequenceDiagram
 | `koreakcs` | `koreakcs` | 月频 | 重采集器（超时 900s）；2–3 月逢周一/15 日修订回刷 |
 | `taiwan` | `taiwan` → `taiwanitem` | 月频 / 月频 | 共享 `mof.gov.tw`；直连失败自动走代理补跑 |
 | `vietnam` | `vietnam` → `vnfast` | 月频 / 月频 | 共享 `nso.gov.vn`（重采集器超时 600s）；`vnfast` 成功即触发 `tp-extract(vnfast)` |
+| `twse` | `twse` | 月频 | 台湾证交所 `mopsov.twse.com.tw`（直连，超时 600s，次月 11 日起可得） |
 
 #### 阶段 4：沙箱执行 `/run`（`runtime/tools/skill_runner.py`）
 - 仅放行 `tp._COLLECTORS` 白名单中的模块名；入口函数名由服务端 `_ENTRIES` 硬编码，绝不接受客户端传入任意函数或命令。
@@ -288,7 +289,7 @@ sequenceDiagram
 | 模块 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
 | `src/orchestrator/schema.py` | `SkillMenuItem`、`PlanDecision`、`SkillRunResult`、`PostHook`、`OrchestratorState` 数据契约与 `validate_plan_output` | `orchestrator/` 内其余 5 个模块共用。 |
-| `src/orchestrator/menu.py` | 只读采集 14 项菜单上下文（新鲜度、分片表、待提公告、近期未恢复失败、`SKILL.md`、WASDE 日历） | 由 `graph.py:node_observe` 调用；`format_menu_for_llm` 由 `planner.py` 调用。 |
+| `src/orchestrator/menu.py` | 只读采集 15 项菜单上下文（新鲜度、分片表、待提公告、近期未恢复失败、`SKILL.md`、WASDE 日历） | 由 `graph.py:node_observe` 调用；`format_menu_for_llm` 由 `planner.py` 调用。 |
 | `src/orchestrator/planner.py` | LLM 菜单规划 + `apply_guardrails` 确定性护栏 + `deterministic_plan` 降级 | 由 `graph.py:node_select` 调用。 |
 | `src/orchestrator/executor.py` | `RemoteSkillRunner` 内网 RPC 客户端（`/run`、两阶段 `extract_source`） | 由 `graph.py:_resolve_backend` 自动实例化并在 `run_lane` 中调用。 |
 | `src/orchestrator/runlog.py` | `RunRecorder` 内存缓冲器、固定序排序 `canonical_lane_order`、摘要/错误报告与完整留档渲染器 | 由 `graph.py` 在所有节点及 `_ReactiveHookCoordinator` 中写入，收口 `step_summarize` 一次性落盘。 |
@@ -301,7 +302,7 @@ sequenceDiagram
 | `runtime/tools/skill_runner.py` | 隔离沙箱 HTTP RPC 服务端（纯标准库、fail-closed Bearer 鉴权、白名单最小子进程采集、同主机锁、两阶段提取 prepare/commit） | 运行在 `skill-runner` 容器中，仅接受 `orchestrator` 容器的 `RemoteSkillRunner` 内网调用。 |
 | `runtime/tp/__init__.py` | 懒加载桥接层，把 9 个 `src-*` 目录下的 15 个采集器统一暴露为 `tp.<装载名>` 及 `tp._COLLECTORS` 白名单 | 被 `skill_runner.py`、`runtime/main.py`、`tp-collect/scripts/run_one.py` 统一加载。 |
 | `runtime/skills/kernel/` | `db.py`（SQLite 建表/连接）、`net.py`（纯标准库 HTTP）、`parse.py` & `biffread.py`（HTML/ODS/BIFF8 解析） | 所有 `src-*` 采集器、`skill_runner.py`、`tp-extract`、`tp-verify`、`tp-console` 共用。 |
-| `runtime/skills/src-*`（8 目录 / 14 采集器） | 具体官方数据源拉取与增量落库，每目录含 `SKILL.md` | 由 `skill-runner` 的 `_COLLECT_ADAPTER` 子进程按需调用；人工 debug 时可用 `runtime/skills/tp-collect/scripts/run_one.py` 单跑。 |
+| `runtime/skills/src-*`（9 目录 / 15 采集器） | 具体官方数据源拉取与增量落库，每目录含 `SKILL.md` | 由 `skill-runner` 的 `_COLLECT_ADAPTER` 子进程按需调用；人工 debug 时可用 `runtime/skills/tp-collect/scripts/run_one.py` 单跑。 |
 | `runtime/skills/tp-extract/` | `reduce.py`（HTML→MD 缩减）、`specs.py`（声明式 `SourceSpec`）、`engine.py`（围栏 Prompt 编译 + 三道硬守门）、`runner.py`（写审计/徽章镜像与离线导出 `--export-audit`） | 在双容器模式下协同工作：`skill-runner` 调 `reduce.py` / `specs.py` / `engine.py`（守门） / `runner.py`（留痕）；`orchestrator` 只读加载 `specs.py` / `engine.py`（仅编译 Prompt）。 |
 | `runtime/skills/tp-verify/verifier.py` | 跨模块表内/跨表确定性不变式守门 | 在 `verifier` 容器内由 `make verify` 调用。 |
 | `runtime/skills/tp-console/` | 9 节静态观测台 HTML、SVG 图表、CSV、`summary.json` 生成器与中韩字典 | 在 `verifier` 容器内由 `make verify` 调用；产物由 `scripts/snapshot.sh` 暂存并部署到 GitHub Pages。 |

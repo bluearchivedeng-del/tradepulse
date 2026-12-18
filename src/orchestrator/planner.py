@@ -20,7 +20,7 @@ _PLANNER_SYSTEM = """你是 tradepulse 贸易流观测平台的每日采集调�
 2. overdue=true（空表或超新鲜度阈值）或 failed_recently=true（近期报错）的源必须纳入 selected。
 3. monthly（月频）源：
    - 若上个自然月数据已全部入库（如当前 12 月且最新期号已为 11 月），且不在修订窗口内，可放心放入 skipped，并在 reason 写明已入库期号。
-   - 若尚未到官方发布日（例如 taiwan 每月 7-8 日发布、vnfast 每月 5-7 日发布；usda 的 wasde_release_dates 为美东 12:00 发布日，UTC 晨跑在发布日次日即 +1 天起可见），也可在可见窗前放入 skipped。
+   - 若尚未到官方发布日（例如 taiwan 每月 7-8 日发布、vnfast 每月 5-7 日发布、twse 每月 11 日起可得；usda 的 wasde_release_dates 为美东 12:00 发布日，UTC 晨跑在发布日次日即 +1 天起可见），也可在可见窗前放入 skipped。
    - koreakcs 2-3 月逢周一或 15 日需回刷上年修订，命中时必须纳入 selected。
 4. weekly（周频）与 dekad（旬频）源：若当周/当旬最新一期已入库且未到下一次发布窗，可放入 skipped；命中发布窗或距最新期较久时纳入 selected。
 5. 严格互斥划分：全部 15 个菜单模块必须恰好归入 selected 或 skipped 之一（selected ∩ skipped = ∅，不可遗漏、不可重复、不可编造菜单外模块名）。
@@ -247,6 +247,13 @@ def deterministic_plan(
                     selected.append(mod)
                 else:
                     skipped.append({"module": mod, "reason": f"尚未到每月 7-8 日发布窗(当前 {today.day} 日)"})
+            elif mod == "twse":
+                if latest_ym and latest_ym >= prev_ym:
+                    skipped.append({"module": mod, "reason": f"{prev_ym} 已入库，跳过当月其余日期空打"})
+                elif today.day >= 11:
+                    selected.append(mod)
+                else:
+                    skipped.append({"module": mod, "reason": f"尚未到法定次月 10 日申报截止(11 日起可得，当前 {today.day} 日)"})
             elif mod == "vnfast":
                 if latest_ym and latest_ym >= prev_ym:
                     skipped.append({"module": mod, "reason": f"{prev_ym} 快报已入库，跳过当月其余日期空打"})

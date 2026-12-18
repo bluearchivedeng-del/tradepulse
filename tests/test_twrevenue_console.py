@@ -101,3 +101,57 @@ def test_counts_and_xss_escaping(twrev):
     assert "低频 / 新进（近 4 期 1–2 次，共 1 家）" in html   # 1101
     assert "大陆命中 1 条" in html and "标注 4 期" in html
     conn.close()
+
+
+def test_company_segment_map_loaded_by_default_and_groups_electronics(twrev):
+    """默认渲染须自动加载 tp-console/company_segment_map.json，精准归组电子细分而非退回官方大类。"""
+    assert twrev._MAP_PATH.is_file()
+    seg_map = twrev._load_elec_segment_map()
+    assert len(seg_map) >= 50 and seg_map.get("5289") == "存储/DRAM模组" and seg_map.get("1815") == "电子级玻纤布"
+
+    conn = sqlite3.connect(":memory:")
+    from tp import db
+    conn.executescript(db.SCHEMA)
+    for ym in ("2026-09", "2026-10", "2026-11"):
+        _rev(conn, ym, "5289", "宜鼎", "電腦及週邊設備業", "需求強勁單價上漲")
+    _lbl(conn, "5289", "需求強勁單價上漲", is_elec=1, price_type="supply_tight", ind="電腦及週邊設備業")
+    _rev(conn, "2026-11", "1815", "富喬", "電子零組件業", "玻纖布供不應求")
+    _lbl(conn, "1815", "玻纖布供不應求", is_elec=1, price_type="supply_tight", ind="電子零組件業")
+
+    html = "".join(twrev.render_fold(conn, CFG))
+    assert '<span class="tr-name">存储/DRAM模组</span>' in html
+    assert '<span class="tr-name">電腦及週邊設備業</span>' not in html
+    assert '<span class="seg-tag">电子级玻纤布</span>' in html
+    conn.close()
+
+
+def test_theme_universe_denominator_respects_24_month_window(twrev):
+    """超过近 24 期标注窗的旧信号公司不得计入主题分母 M（N/M 家严格对齐 24 期滚动窗）。"""
+    conn = sqlite3.connect(":memory:")
+    from tp import db
+    from tp import parse as tp_parse
+    conn.executescript(db.SCHEMA)
+
+    # 26 个连续已标注月份（2024-10 ~ 2026-11）→ win24_yms 仅含 2024-12 ~ 2026-11
+    months = tp_parse.month_range("2024-10", "2026-11")
+    assert len(months) == 26
+    for ym in months:
+        _rev(conn, ym, "9999", "基準公司", "其他業", "例行說明")
+    _lbl(conn, "9999", "例行說明", is_elec=0, price_type="none", ind="其他業")
+
+    # 2451(創見, 存储/DRAM模组) 仅在窗外 2024-10/11 出现过涨价信号
+    for ym in ("2024-10", "2024-11"):
+        _rev(conn, ym, "2451", "創見", "半導體業", "記憶體漲價")
+    _lbl(conn, "2451", "記憶體漲價", is_elec=1, price_type="supply_tight", ind="半導體業")
+
+    # 5289(宜鼎, 存储/DRAM模组) 在窗内 2026-09~11 高频命中 3 期
+    for ym in ("2026-09", "2026-10", "2026-11"):
+        _rev(conn, ym, "5289", "宜鼎", "電腦及週邊設備業", "工控模組漲價")
+    _lbl(conn, "5289", "工控模組漲價", is_elec=1, price_type="supply_tight", ind="電腦及週邊設備業")
+
+    html = "".join(twrev.render_fold(conn, CFG))
+    assert "标注 24 期" in html
+    assert '<span class="tr-name">存储/DRAM模组</span>' in html
+    assert ">1/1 家<" in html
+    assert ">1/2 家<" not in html
+    conn.close()

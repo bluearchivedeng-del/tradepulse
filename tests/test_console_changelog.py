@@ -222,3 +222,36 @@ def test_changelog_persists_and_renders_historical_action_token_usage(tmp_path, 
     assert entries[0]["run_date"] == "2026-12-08" and entries[0]["token_usage"]["prompt_tokens"] == 12345
     assert entries[1]["run_date"] == "2026-12-07" and entries[1]["token_usage"]["prompt_tokens"] == 3100
     conn.close()
+
+
+def test_changelog_detects_twse_monthly_update(tmp_path, runtime_root):
+    """台股 TWSE 月营收新期入库时，§〇 近期更新动态播报最新期次与家数。"""
+    import changelog
+    from tp import db
+
+    cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
+    bdir = tmp_path / "backup"
+    bdir.mkdir()
+
+    def seed_prev(c):
+        c.execute(
+            "INSERT INTO tw_revenue_monthly VALUES"
+            "('2026-10','TWSE','domestic','2330','台積電','半導體業',100,90,80,10,25,1000,800,25,'-',0,'2026-11-11')"
+        )
+
+    _write_gz_db(bdir / "db-20261210.gz", seed_prev, db)
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    seed_prev(conn)
+    for code in ("2330", "2317"):
+        conn.execute(
+            "INSERT INTO tw_revenue_monthly VALUES"
+            "('2026-11','TWSE','domestic',?,'公司','半導體業',120,100,90,20,33,1120,890,26,'-',0,'2026-12-11')",
+            (code,),
+        )
+    conn.commit()
+
+    html = changelog.record_and_render(conn, cfg, today_extremes=[], backup_dir=bdir, today=date(2026, 12, 11))
+    assert "台股 TWSE 月营收" in html
+    assert "至 2026-11（2 家）" in html
+    conn.close()

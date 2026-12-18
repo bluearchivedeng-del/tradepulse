@@ -23,7 +23,7 @@ from pathlib import Path
 
 from tp import parse
 
-_MAP_PATH = Path(__file__).resolve().parent.parent / "company_segment_map.json"
+_MAP_PATH = Path(__file__).resolve().parent.parent.parent / "company_segment_map.json"
 _PLACEHOLDERS = {"", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0"}
 _SCAN_BACK_MONTHS = 35          # 面板扫描起点 = 目标期往前 35 个月（覆盖 24 期标注窗 + 余量）
 
@@ -194,7 +194,7 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
     cn_ent_re = re.compile(cfg.get("china_entity_regex", "中國|大陸|上海|深圳|蘇州|昆山|雙十一|十一長假"))
     cny_smooth = bool(cfg.get("cny_smoothing", True))
     is_cny_target = cny_smooth and (target_ym.endswith("-01") or target_ym.endswith("-02"))
-    elec_seg_map = segment_map or {}
+    elec_seg_map = _load_elec_segment_map() if segment_map is None else segment_map
 
     labeled_yms_set = set()
     pu_months_by_code = defaultdict(set)
@@ -294,7 +294,9 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
 
     # 主题分母：近 24 期出现过涨价/紧缺信号的标的全集（折叠行「N/M 家」的 M）
     theme_universe = defaultdict(set)
-    for code in pu_months_by_code:
+    for code, months in pu_months_by_code.items():
+        if not (months & win24_set):
+            continue
         m = pu_meta_by_code[code]
         tname = (m["segment"] or m["industry"] or "未分类") if m["is_elec"] == 1 else (m["industry"] or "其他")
         theme_universe[tname].add(code)
