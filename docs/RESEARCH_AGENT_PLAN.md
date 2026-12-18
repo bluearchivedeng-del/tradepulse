@@ -97,7 +97,7 @@ flowchart TD
 
 ---
 
-### 阶段三：LLM-as-a-Judge 离线评测 & 每日速读重构
+### 阶段三：LLM-as-a-Judge 离线评测、Langfuse 可视化可观测 & 每日速读重构
 
 - [ ] 构建跨源贸易评测集（`src/research/evals/questions.json`，15~20 题），覆盖全部 8 个研究专题 Skill，标注 `expected_skills`、`required_tables`、`must_check_points`。
 - [ ] 实现 `src/research/evals/runner.py` 自动化评测脚本，输出结构化 JSON 评分（1~5 分 + 理由）：
@@ -105,6 +105,10 @@ flowchart TD
   2. **跨源洞察深度（Cross-Source Synthesis）**
   3. **口径与滞后严谨度（Freshness & Caveat Discipline）**
   4. **成本与效率统计**（平均 Token、平均耗时、平均 Critic 返工次数）
+- [ ] **接入开源自托管 Langfuse 可观测与评测看板（可选开发态）**：
+  - 仅在配置 `LANGFUSE_HOST` / Key 时按需启用（默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）；
+  - 全链路采集 LangGraph 节点 Span、`State` 摘要、工具 SQL、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，便于团队成员与接手者直观查看数据流动；
+  - 将 15~20 题基准评测集与单循环 vs LangGraph 循环图 A/B 跑分写入 Langfuse Dataset / Scores，实现可视化版本对比。
 - [ ] 执行单循环基线 vs LangGraph 循环反思架构的 A/B 量化对比并归档评测结果。
 - [ ] 重构 `src/research/brief.py`：
   - 改为确定性预取当日摘要/异动/告警 + 轻量单轮结构化生成（或新引擎 `max_rounds=1` 轻量档位）；

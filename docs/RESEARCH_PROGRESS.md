@@ -73,7 +73,8 @@
 
 1. **实盘 A/B 对比验证（基准题 1、2 及扩充题）**：
    - 使用本地实盘库 `runtime/data/trade_pulse.db` 运行 `make research Q="..." SAVE=1`（新 LangGraph 循环图），与 2026-12-17 单循环 Baseline 逐项对比：Prompt Token 占比、工具调用命中率、30 天历史对照腿/乌债逐日路径完整性、告警披露与总耗时。
-2. **阶段三：LLM-as-a-Judge 离线评测与 `brief.py` 每日速读重构**：
+2. **阶段三：LLM-as-a-Judge 离线评测、Langfuse 可视化可观测与 `brief.py` 每日速读重构**：
    - 构建 15~20 题评测集 `src/research/evals/questions.json`（覆盖全部 8 个研究专题 Skill）与 `src/research/evals/runner.py`；
+   - 接入开源自托管 **Langfuse**（可选本地开发态开启，上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL、Token 瀑布流与 A/B 评测打分对比；
    - 执行单循环基线 vs LangGraph 循环反思架构的量化 A/B 评测并归档；
    - 重构 `src/research/brief.py`（确定性预取 + `max_rounds=1` 轻量生成，修复与 `verifier` 生成 `summary.json` 的执行时序错位）。
