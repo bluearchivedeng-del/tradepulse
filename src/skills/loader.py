@@ -31,7 +31,7 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "抢出口": ("东亚", "越南", "台湾", "韩国", "eastasia"),
     "东亚": ("korea", "taiwan", "vietnam", "韩国", "台湾", "越南", "eastasia"),
     "韩国": ("korea", "koreacustoms", "koreakcs", "korea_flash", "korea_kcs_monthly"),
-    "台湾": ("taiwan", "taiwanitem", "tw_item", "partner_monthly"),
+    "台湾": ("taiwan", "taiwanitem", "twse", "tw_item", "tw_revenue_monthly", "partner_monthly"),
     "越南": ("vietnam", "vnfast", "vn_fast_monthly", "vn_item_monthly"),
     "大豆": ("soybean", "usda", "wasde", "psd", "esr", "fgis", "粮食", "grain"),
     "玉米": ("corn", "usda", "wasde", "psd", "esr", "fgis", "粮食", "grain"),

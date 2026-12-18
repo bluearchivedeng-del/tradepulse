@@ -1,8 +1,8 @@
 # 采集器速查表
 
-全部 14 个现役采集器按业务域组织于 `skills/src-*/`（8 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 2 条公告文本腿（`koreacustoms`、`vnfast`）仅负责抓网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
+全部 15 个现役采集器按业务域组织于 `skills/src-*/`（9 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 2 条公告文本腿（`koreacustoms`、`vnfast`）仅负责抓网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
 
-## 现役采集器（14 个）
+## 现役采集器（15 个）
 
 | 源技能(装载名) | 源·端点(主机) | 落表 | 关键约束与注意事项 |
 |---|---|---|---|
@@ -22,6 +22,8 @@
 | src-vietnam(vnfast) | 越南统计总局越语站 (`www.nso.gov.vn`, 社会经济快报) | `text_archive`（→ `tp-extract` 写 `vn_fast_monthly`, `partner_monthly`） | M+6 天快报原文留档（含老帖按库内 URL 自愈补档）；增量仅拉缺月+近 2 月且原文未变时保留已缩减 MD；1–2 月发布的 12 月/四季度报自动回退上年；提取与 `basis='fast'` 补位由 `tp-extract` 完成 |
 
 公共支撑技能位于 `skills/kernel/`（`db.py`、`biffread.py`、`net.py`、`parse.py`）、`skills/tp-extract/`（通用公告语义提取）、`skills/tp-verify/`（确定性跨表守门）与 `skills/tp-console/`（`indicators.py`、`charts.py`、`krzh.py` 等），不属于数据源采集器。
+
+| src-twse(twse) | 台湾证交所公开资讯观测站 (`mopsov.twse.com.tw`, 旧版静态入口 t21sc03 月营收表 4 页) | `tw_revenue_monthly` | 直连可用；法定次月 10 日前申报、11 日起可得；上市/上柜 × 本国/外国企业 4 页整月原子落库(任一页失败或『查無資料』空页即整月跳过)；增量=最近 6 个月窗口内缺月+近 3 个月回刷吸收迟到申报/修订(2026-12-18 全量历史已随库迁移就位)；cp950 解码 |
 
 ## 停采档案
 

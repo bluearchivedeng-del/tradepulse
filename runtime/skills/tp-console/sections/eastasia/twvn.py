@@ -284,11 +284,17 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
     return out
 
 
-def render_tw_vn(conn, charts_dir):
-    """八.2 台湾 · 八.3 越南整国板块,返回拼接后的片段列表。"""
+def render_tw_vn(conn, charts_dir, tw_extra=None):
+    """八.2 台湾 · 八.3 越南整国板块,返回拼接后的片段列表。
+
+    tw_extra：随台湾板块末尾追加的补充片段（§八.2 台股月营收侧写折叠块，
+    由 eastasia.render_section 用原始连接预渲染后传入）。
+    """
     H = []
     for _code, _ttl, _figp, _aid in (
             ("TW", "八.2、台湾外贸晴雨表", "tw", "ea-tw"),
             ("VN", "八.3、越南外贸晴雨表", "vn", "ea-vn")):
         H.extend(_fast_country_section(conn, _code, _ttl, _figp, _aid, charts_dir))
+        if _code == "TW" and tw_extra:
+            H.extend(tw_extra)
     return H

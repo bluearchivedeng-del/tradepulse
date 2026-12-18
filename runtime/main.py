@@ -41,6 +41,7 @@ _GROUPS = (
         ("vietnam", "vietnam", "run"),
         ("vnfast", "vnfast", "run"),
     )),
+    ("twse", (("twse", "twse", "run"),)),
 )
 _DEFAULT_ENTRY = {mod: entry for _, legs in _GROUPS for _, mod, entry in legs if entry != "run"}
 

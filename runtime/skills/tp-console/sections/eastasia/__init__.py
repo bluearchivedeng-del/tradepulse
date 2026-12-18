@@ -1,13 +1,15 @@
 """§八 东亚外贸晴雨表章节包（韩国·台湾·越南）。
 
 对外暴露 EASTASIA_CSS 与 render_section(conn, cfg, charts_dir)，由 reality_console.py 调用；
-内部拆为 common（公共渲染内核/边界转义）、korea（八.1）、twvn（八.2·八.3）。
+内部拆为 common（公共渲染内核/边界转义）、korea（八.1）、twvn（八.2·八.3）、
+twrevenue（八.2 末尾的台股月营收侧写折叠补充块）。
 """
 import re
 from pathlib import Path
 
 from tp import db, krzh
 
+from . import twrevenue
 from .common import _EscapedConn
 from .korea import render_korea
 from .twvn import render_tw_vn
@@ -41,13 +43,21 @@ EASTASIA_CSS = """
 .neg{color:#15803d}
 .lay{color:#fff;font-size:.72em;padding:2px 8px;border-radius:10px;font-weight:bold;margin-left:6px;white-space:nowrap;vertical-align:middle}
 .l-phy{background:#16a34a}
-"""
+""" + twrevenue.TWREV_CSS
 
 
 def render_section(conn, cfg, charts_dir=None):
     charts_root = Path(charts_dir) if charts_dir is not None else (
         db.REPO_ROOT / "reality_console" / "charts")
     charts_root.mkdir(parents=True, exist_ok=True)
+    # 台股月营收侧写须用原始连接（备注哈希按原文计算），且自带全字段转义；
+    # 渲染失败降级为提示行，不拖垮 §八 其余板块（与东亚板块整体隔离策略一致）。
+    try:
+        tw_extra = twrevenue.render_fold(conn, cfg)
+    except Exception as e:  # noqa: BLE001
+        print(f"[console][WARN] 台股月营收侧写渲染异常,已降级为提示: {type(e).__name__}: {e}")
+        tw_extra = ["<p class='warnline'>⚠️ 台股月营收侧写本次渲染失败"
+                    f"({type(e).__name__}),其余板块不受影响。</p>"]
     conn = _EscapedConn(conn)
     H = []
     A = H.append
@@ -63,7 +73,7 @@ def render_section(conn, cfg, charts_dir=None):
       "</nav>")
 
     H.extend(render_korea(conn, charts_root))
-    H.extend(render_tw_vn(conn, charts_root))
+    H.extend(render_tw_vn(conn, charts_root, tw_extra=tw_extra))
 
     body = "".join(H)
     if krzh.HANGUL.search(body):

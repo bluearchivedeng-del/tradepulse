@@ -9,7 +9,7 @@
 tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI 编排控制面 `src/`）组成，通过 **3 个最小权限 Docker 容器**实现代码执行、密钥权限、数据库写权与网络访问的物理隔离：
 
 1. **控制面与执行面物理隔离（零 `docker.sock`）**：持模型密钥（`DEEPSEEK_API_KEY`）的容器绝不直接执行采集脚本、绝不写生产库；执行采集脚本和写库的容器绝不接触模型密钥与 GitHub Token，也不暴露宿主机端口。
-2. **菜单驱动的智能节律调度 + 确定性护栏兜底**：不再每天盲跑全部 14 个采集器，而是由 LangGraph 先读取实时表新鲜度与发布节律构造菜单，让模型跳过刚更新完的月频/周频政府源；同时叠加不可绕过的确定性护栏与无 Key 自动降级。
+2. **菜单驱动的智能节律调度 + 确定性护栏兜底**：不再每天盲跑全部 15 个采集器，而是由 LangGraph 先读取实时表新鲜度与发布节律构造菜单，让模型跳过刚更新完的月频/周频政府源；同时叠加不可绕过的确定性护栏与无 Key 自动降级。
 3. **两阶段物理隔离语义提取 + 统一外部文本围栏**：公告原文缩减与三道硬守门落库留在无密钥沙箱内，LLM 盲提收敛到主控容器统一经 `src/llm/fencing.py` + `src/llm/provider.py` 调用，防止公告网页脏文本劫持提示词或套取密钥。
 4. **局部完成早触发 + 内存缓冲固定序串行落盘 + 如实错误记录**：跨 Skill 联动（`PostHook`）不等 `vietnam` / `koreakcs` 等慢源，所需子集一齐即并发启动；所有并行日志先写入线程安全内存缓存，收口按固定顺序一次性串行落盘完整留档；失败时直接落盘脱敏原始输出至 `ERRORS-YYYYMMDD.md` 供直接排查。
 5. **`runtime/` 零第三方依赖 + 下游断网守门**：`runtime/` 严格仅用 Python 标准库；跨模块对账守门与静态控制台生成在完全断网无密钥容器中完成。
@@ -51,7 +51,7 @@ flowchart TD
 
     subgraph External["外部网络与发布目标"]
         LLMAPI["OpenAI 兼容 LLM API\n(DeepSeek 等)"]
-        SOURCES["14 个公开贸易/海运/公告官方源"]
+        SOURCES["15 个公开贸易/海运/公告官方源"]
         GHREL["GitHub Release (snapshots) & Pages"]
     end
 
@@ -185,7 +185,7 @@ sequenceDiagram
 - `Makefile` 设置 `trap 'docker compose stop skill-runner ...; docker compose rm -f skill-runner ...' EXIT`，配合 `skill_runner.py` 的 `SIGTERM` 优雅关闭处理器，运行结束或中断后沙箱容器秒级销毁。
 
 #### 阶段 1：`observe_context` —— 构造实时 Skill 菜单（`src/orchestrator/menu.py`）
-读取 4 类纯只读上下文，为 `src/registry.py` 中声明的 **14 个现役采集器**逐一构造 `SkillMenuItem`：
+读取 4 类纯只读上下文，为 `src/registry.py` 中声明的 **15 个现役采集器**逐一构造 `SkillMenuItem`：
 1. **表新鲜度与分片龄期**：调用 `freshness.collect()`，并按 `TABLE_PARTITIONS` 解析共用物理表（`partner_monthly:TW` 归属 `taiwan`、`partner_monthly:VN` 归属 `vietnam`），避免台/越互遮，计算每模块 `age_days` 与是否 `overdue`。
 2. **存量待提公告数**：只读查询 `text_archive LEFT JOIN llm_extract_log`，统计未提取或上次为 `needs_review` 的条数（`pending_extract`）。
 3. **近期未恢复失败**：读取近 3 天 `scratch/recent_failures.json` 中尚未跑通的模块（`failed_recently`）。
@@ -193,7 +193,7 @@ sequenceDiagram
 
 #### 阶段 2：`select_skills` —— 菜单自选、确定性护栏与零 Key 降级（`src/orchestrator/planner.py`）
 调度决策采用**「LLM 灵活规划 + 确定性铁律兜底」**双保险：
-- **LLM 规划路径**：把紧凑菜单交给 `src/llm/provider.py:call_openai_json`（走 `FAST_MODEL` / `FAST_REASONING_EFFORT`），输入自动经 `render_sections()` + `fencing.py` 消毒；输出经 `validate_plan_output` 校验（要求 14 个模块**不重不漏**全部归入 `selected` 或 `skipped`，且不可编造未知模块），校验失败自动携带错误反馈重试。
+- **LLM 规划路径**：把紧凑菜单交给 `src/llm/provider.py:call_openai_json`（走 `FAST_MODEL` / `FAST_REASONING_EFFORT`），输入自动经 `render_sections()` + `fencing.py` 消毒；输出经 `validate_plan_output` 校验（要求 15 个模块**不重不漏**全部归入 `selected` 或 `skipped`，且不可编造未知模块），校验失败自动携带错误反馈重试。
 - **确定性安全护栏（`apply_guardrails`）**：即便模型误跳过以下任一模块，护栏会强制拉回并记录覆写原因：
   - 所有 `cadence == "daily"` 的日频核心源（`portwatch`、`ukrbonds`、`freight`、`newswatch`）；
   - `overdue == True`（空表或超新鲜度上限）的源；
@@ -203,8 +203,8 @@ sequenceDiagram
 - **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源），绝不阻塞采集。
 - **存量待提补跑（`extract_only`）**：若某公告源（`koreacustoms` 或 `vnfast`）当期被跳过采集，但库里仍有未提取公告（`pending_extract > 0`），自动生成独立的 `extract:<source>` 通道仅补跑语义提取。
 
-#### 阶段 3：`Send("run_lane")` —— 11 个主机组并发调度（`src/registry.py`）
-为防止同站点并发触发限流（如 ArcGIS 429、台/越政府站封禁），14 个采集器按源站归并为 **11 个主机组**——**组间全并发，组内严格串行**（且 `skill-runner` 服务端也按主机组加 `threading.Lock` 二次兜底）：
+#### 阶段 3：`Send("run_lane")` —— 12 个主机组并发调度（`src/registry.py`）
+为防止同站点并发触发限流（如 ArcGIS 429、台/越政府站封禁），15 个采集器按源站归并为 **12 个主机组**——**组间全并发，组内严格串行**（且 `skill-runner` 服务端也按主机组加 `threading.Lock` 二次兜底）：
 
 | 主机组 (`host_group`) | 包含模块（组内串行） | 节律 | 特殊能力 / 隔离策略 |
 |---|---|---|---|
@@ -281,7 +281,7 @@ sequenceDiagram
 | `src/llm/provider.py` | 统一 OpenAI 兼容 JSON 调用引擎（SSE 流式保活、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`tp-extract` 公告两阶段提取盲提）。 |
 | `src/llm/trace.py` | 线程安全追加脱敏的每次 LLM 调用完整 Prompt/Response 到 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | 由 `src/llm/provider.py:call_openai_json()` 自动调用（`TPA_LLM_TRACE=1` 时生效）；默认标签由 `src/config.py:default_trace_tag()` 设定。 |
 | `src/config.py` | 路径、模型/代理配置、统一密钥脱敏 `redact_secrets()`、Markdown 动态围栏 `md_fence()` | 全仓库 `src/` 共用（`cli.py`、`orchestrator/*`、`llm/*`、`tools/*`）。 |
-| `src/registry.py` | **14 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、主机组、节律、发布提示、提取源、FAS Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
+| `src/registry.py` | **15 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、主机组、节律、发布提示、提取源、FAS Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
 
 ### 5.2 LangGraph 编排层（`src/orchestrator/`）
 
@@ -299,7 +299,7 @@ sequenceDiagram
 | 模块 / 目录 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
 | `runtime/tools/skill_runner.py` | 隔离沙箱 HTTP RPC 服务端（纯标准库、fail-closed Bearer 鉴权、白名单最小子进程采集、同主机锁、两阶段提取 prepare/commit） | 运行在 `skill-runner` 容器中，仅接受 `orchestrator` 容器的 `RemoteSkillRunner` 内网调用。 |
-| `runtime/tp/__init__.py` | 懒加载桥接层，把 8 个 `src-*` 目录下的 14 个采集器统一暴露为 `tp.<装载名>` 及 `tp._COLLECTORS` 白名单 | 被 `skill_runner.py`、`runtime/main.py`、`tp-collect/scripts/run_one.py` 统一加载。 |
+| `runtime/tp/__init__.py` | 懒加载桥接层，把 9 个 `src-*` 目录下的 15 个采集器统一暴露为 `tp.<装载名>` 及 `tp._COLLECTORS` 白名单 | 被 `skill_runner.py`、`runtime/main.py`、`tp-collect/scripts/run_one.py` 统一加载。 |
 | `runtime/skills/kernel/` | `db.py`（SQLite 建表/连接）、`net.py`（纯标准库 HTTP）、`parse.py` & `biffread.py`（HTML/ODS/BIFF8 解析） | 所有 `src-*` 采集器、`skill_runner.py`、`tp-extract`、`tp-verify`、`tp-console` 共用。 |
 | `runtime/skills/src-*`（8 目录 / 14 采集器） | 具体官方数据源拉取与增量落库，每目录含 `SKILL.md` | 由 `skill-runner` 的 `_COLLECT_ADAPTER` 子进程按需调用；人工 debug 时可用 `runtime/skills/tp-collect/scripts/run_one.py` 单跑。 |
 | `runtime/skills/tp-extract/` | `reduce.py`（HTML→MD 缩减）、`specs.py`（声明式 `SourceSpec`）、`engine.py`（围栏 Prompt 编译 + 三道硬守门）、`runner.py`（写审计/徽章镜像与离线导出 `--export-audit`） | 在双容器模式下协同工作：`skill-runner` 调 `reduce.py` / `specs.py` / `engine.py`（守门） / `runner.py`（留痕）；`orchestrator` 只读加载 `specs.py` / `engine.py`（仅编译 Prompt）。 |

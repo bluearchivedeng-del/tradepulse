@@ -37,6 +37,8 @@ _COLLECTORS = {
     "taiwanitem":   "src-taiwan/items.py",
     "vietnam":      "src-vietnam/monthly.py",
     "vnfast":       "src-vietnam/fast.py",
+    # 台湾证交所月营收（主机 mopsov.twse.com.tw，与财政部腿 taiwan/taiwanitem 不同组）
+    "twse":         "src-twse/collector.py",
 }
 
 _SOURCES = {**_INTERNAL, **_COLLECTORS}

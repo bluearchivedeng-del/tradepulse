@@ -173,6 +173,16 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         host_group="vietnam",
         extract_source="vnfast",
     ),
+    CollectorSpec(
+        module="twse",
+        endpoint="https://mopsov.twse.com.tw",
+        skill="src-twse/collector.py",
+        # 月度键(YYYY-MM)的 max_age 以月首日起算,须盖住「月首 → 次月 10 日申报截止」
+        tables={"tw_revenue_monthly": 90},
+        timeout=600,                           # 增量约 15 秒;backfill 手工跑,不受此限
+        cadence="monthly",
+        release_hint="月频(法定次月 10 日前申报上月月营收,11 日起可得);上月入库后当月其余日期无需重复抓取;增量=最近 6 个月窗口内缺月+近 3 个月回刷吸收迟到申报与修订",
+    ),
 )
 
 # —— 派生视图(供 freshness / orchestrator / tests 直接引用)——

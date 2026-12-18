@@ -1,6 +1,6 @@
 # tradepulse 技能包说明
 
-`runtime/skills/` 按业务域划分为 **13 个自包含技能目录**（8 个数据源域技能 + 5 个公共支撑技能），每个目录包含面向 Agent/模型的标准 `SKILL.md` 及对应源码。`tp/` 作为按需懒加载装载器，暴露全部 14 个运行时采集装载名（`tp.<装载名>`）。
+`runtime/skills/` 按业务域划分为 **14 个自包含技能目录**（9 个数据源域技能 + 5 个公共支撑技能），每个目录包含面向 Agent/模型的标准 `SKILL.md` 及对应源码。`tp/` 作为按需懒加载装载器，暴露全部 15 个运行时采集装载名（`tp.<装载名>`）。
 
 ## 技能目录
 
@@ -14,8 +14,9 @@
 | `src-korea` | `customs.py` (`koreacustoms`) / `kcs.py` (`koreakcs`) | 韩国外贸双腿：关税厅旬报原文抓取、KCS 门户 HS6/品目/国别月报 |
 | `src-taiwan` | `monthly.py` (`taiwan`) / `items.py` (`taiwanitem`) | 台湾财政部(MOF) Table 2 月度总量与 Table 6–9 品目/伙伴表（共享枢纽页与 ODS 通道） |
 | `src-vietnam` | `monthly.py` (`vietnam`) / `fast.py` (`vnfast`) | 越南统计总局(NSO) E01/E02/E04–E07 终值表与越语站 M+6 快报原文抓取 |
+| `src-twse` | `collector.py` (`twse`) | 台湾证交所(TWSE)公开资讯观测站上市/上柜全市场月营收面板（供 §八.2 台股侧写与营收说明文本挖掘） |
 | `kernel` | `db.py` / `biffread.py` / `net.py` / `parse.py` | SQLite 数据层、纯标准库 HTTP 与 ODS/BIFF8/HTML 解析 |
 | `tp-extract` | `reduce.py` / `engine.py` / `specs.py` / `runner.py` | 通用公告文本语义提取（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门 + 全链路审计留痕与导出，`orchestrator` + `skill-runner` 双容器协作） |
 | `tp-console` | `reality_console.py` / `console_ui.py` / `changelog.py` / `sections/*`（含 `eastasia`）/ `summary.py` / `charts.py` / `indicators.py` / `krzh.py` + `krzh_dict.json` / `scripts/accept.sh` | 贸易现实控制台（九节）静态页面、多日更新日志、SVG 图表、CSV、`summary.json` 结构化摘要导出与基线验收 |
-| `tp-collect` | `collectors.md` / `scripts/run_one.py` | 14 个现役采集器速查表（与 `src/registry.py` 同步校验）与单源手工调试脚本 |
+| `tp-collect` | `collectors.md` / `scripts/run_one.py` | 15 个现役采集器速查表（与 `src/registry.py` 同步校验）与单源手工调试脚本 |
 | `tp-verify` | `verifier.py` | 跨模块确定性数据守门与控制台徽章刷新（无密钥，→ `cross_verify` + `verify_report.json`） |

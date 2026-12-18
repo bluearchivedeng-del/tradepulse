@@ -190,5 +190,10 @@
   "koreacustoms": {"start": "2019-01-01", "pages_per_increment": 3},
   "koreakcs": {"start": "2019-01"},
   "taiwan": {"start": "2019-01"},
-  "vietnam": {"start": 2019}
+  "vietnam": {"start": 2019},
+  "twse": {"start": "2016-01", "refresh_months": 3, "workers": 4},
+  "twse_console": {
+    "china_entity_regex": "中國|中国|大陸|大陆|陸企|陸廠|陸系|中資|內地|兩岸|人民幣|北京|上海|深圳|蘇州|昆山|武漢|成都|廣州|杭州|寧波|廈門|天津|重慶|東莞|江蘇|浙江|廣東|福建|安徽|常州|無錫|泉州|西安|吳江|江陰|太倉|華為|比亞迪|寧德|以舊換新|十一長假|十月長假|黃金週|雙十一|雙11|618|五一|國慶",
+    "cny_smoothing": true
+  }
 }

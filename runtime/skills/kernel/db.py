@@ -187,6 +187,40 @@ CREATE TABLE IF NOT EXISTS console_changelog(
   routines   TEXT NOT NULL,
   extremes   TEXT NOT NULL,
   updated_at TEXT NOT NULL);
+
+-- ===== 台股月营收（TWSE 公开资讯观测站，src-twse/twse）=====
+-- 全市场月度营收面板：每月 4 页(上市/上柜 × 本国/外国KY)合并落此一张表，金额单位千元 TWD；
+-- 整月原子写入(任一页失败或『查無資料』空页即整月不落库)，增量=最近 6 个月窗口内缺月+回刷。
+CREATE TABLE IF NOT EXISTS tw_revenue_monthly(
+  year_month TEXT NOT NULL, market TEXT NOT NULL, registration TEXT NOT NULL,
+  code TEXT NOT NULL, name TEXT, industry TEXT,
+  rev_current INTEGER, rev_prev_month INTEGER, rev_prev_year_month INTEGER,
+  mom_pct REAL, yoy_pct REAL, rev_cum INTEGER, rev_cum_prev_year INTEGER, cum_yoy_pct REAL,
+  remark TEXT, has_remark INTEGER, fetched_at TEXT,
+  PRIMARY KEY(year_month, market, registration, code));
+
+-- 月营收备注 LLM 语义标注去重缓存（键 code+sha1(remark)[:16]，一条标签服务同模板所有月份；
+-- 由编排/研究侧按 docs 标注规范写入，runtime 只读消费——控制台 §八.2 台股侧写的数据源）。
+CREATE TABLE IF NOT EXISTS tw_remark_labels(
+  id               TEXT NOT NULL,
+  code             TEXT NOT NULL,
+  name             TEXT,
+  industry         TEXT,
+  is_elec          INTEGER NOT NULL,
+  remark_hash      TEXT NOT NULL,
+  months_count     INTEGER NOT NULL,
+  sample_ym        TEXT NOT NULL,
+  remark           TEXT NOT NULL,
+  is_noise         INTEGER NOT NULL,
+  price_type       TEXT NOT NULL,
+  segment          TEXT NOT NULL,
+  china_related    INTEGER NOT NULL,
+  china_sentiment  TEXT NOT NULL,
+  reason_summary   TEXT NOT NULL,
+  needs_review     INTEGER NOT NULL,
+  model_id         TEXT NOT NULL,
+  labeled_at       TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rl_pk ON tw_remark_labels(code, remark_hash);
 """
 
 _MIGRATIONS = (
@@ -291,6 +325,7 @@ FRESHNESS_TABLES = (
     ("tw_item_partner", "month"),
     ("vn_item_monthly", "month"),
     ("vn_fast_monthly", "month"),
+    ("tw_revenue_monthly", "year_month"),
 )
 
 

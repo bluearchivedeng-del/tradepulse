@@ -59,6 +59,7 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         "partner_monthly:VN": "2026-11",
         "vn_item_monthly": "2026-10",
         "vn_fast_monthly": "2026-11",
+        "tw_revenue_monthly": "2026-11",
     }
 
 
@@ -189,6 +190,7 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(runtime_
         "partner_monthly:VN": "2026-01",
         "vn_item_monthly": "2025-12",
         "vn_fast_monthly": "2026-01",
+        "tw_revenue_monthly": "2026-01",
     }
     items = build_skill_menu(
         today=today,
@@ -200,7 +202,7 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(runtime_
     req = guardrail_required_modules(items, today, wasde_dates=["2026-02-15"])
     assert {"portwatch", "ukrbonds", "freight", "newswatch", "koreakcs", "usda", "taiwan", "vnfast"} <= set(req)
 
-    # 模拟模型激进跳过全部 14 个模块
+    # 模拟模型激进跳过全部 15 个模块
     def skip_all_llm(_payload, valid_mods):
         return {
             "selected": [],
