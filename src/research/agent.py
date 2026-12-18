@@ -53,6 +53,12 @@ class ResearchTurnResult:
     recovered_from_truncation: bool = False
     recovered_from_disconnect: bool = False
     elapsed_s: float = 0.0
+    engine: str = "single_loop"
+    rounds: int = 1
+    evidences: list[dict[str, Any]] = field(default_factory=list)
+    critic_history: list[dict[str, Any]] = field(default_factory=list)
+    node_traces: list[dict[str, Any]] = field(default_factory=list)
+    circuit_breaker: str = ""
 
 
 def _parse_tool_args(raw_args: Any) -> tuple[dict[str, Any], str]:
@@ -175,15 +181,50 @@ def save_research_report(
         "",
         "## 调用轨迹与用量",
         "",
-        f"- **运行状态**: {status_label}（`finish_reason={finish_s}`）",
+        f"- **运行状态**: {status_label}（`engine={result.engine}`，`finish_reason={finish_s}`）",
         f"- **已动态加载 Skill**: {', '.join(result.loaded_skills) if result.loaded_skills else '(无)'}",
-        f"- **工具调用次数**: {len(result.steps)} | **总耗时**: {result.elapsed_s:.2f}s",
+        f"- **工具调用次数**: {len(result.steps)} | **反思轮次**: {result.rounds} | **总耗时**: {result.elapsed_s:.2f}s"
+        + (f" | **安全熔断**: `{result.circuit_breaker}`" if result.circuit_breaker else ""),
         (
             f"- **Token 用量**: prompt={result.usage.get('prompt_tokens', 0)}, "
             f"completion={result.usage.get('completion_tokens', 0)}, "
             f"total={result.usage.get('total_tokens', 0)}, calls={result.usage.get('calls', 0)}"
         ),
     ]
+    if result.node_traces:
+        lines += [
+            "",
+            "### 节点流转轨迹",
+            "",
+            "| 轮次 | 节点 | 耗时(s) | Token | 摘要 |",
+            "|---|---|---|---|---|",
+        ]
+        for nt in result.node_traces:
+            rnd = nt.get("round", "-")
+            node = str(nt.get("node") or "?")
+            el_v = nt.get("elapsed_s")
+            el_s = f"{float(el_v):.2f}" if isinstance(el_v, (int, float)) else "-"
+            u_nt = nt.get("usage") if isinstance(nt.get("usage"), dict) else {}
+            tok_s = str(int(u_nt.get("total_tokens") or 0))
+            nsum = config.redact_secrets(str(nt.get("summary") or "-")).replace("|", "\\|").replace("\n", " ")[:140]
+            lines.append(f"| R{rnd} | `{node}` | {el_s} | {tok_s} | {nsum} |")
+    if result.critic_history:
+        lines += [
+            "",
+            "### 审校记录（Critic Audit）",
+            "",
+            "| 轮次 | 判定 | 确定性规则检出 | 审校结论与反馈 |",
+            "|---|---|---|---|",
+        ]
+        for cr in result.critic_history:
+            rnd = cr.get("round", "-")
+            verd = str(cr.get("verdict") or "-")
+            det_n = len(cr.get("deterministic_issues") or ())
+            fb_items = [config.redact_secrets(str(x)) for x in (cr.get("feedback") or ())]
+            summ_c = config.redact_secrets(str(cr.get("summary") or ""))
+            detail_c = summ_c + (f"；反馈：{' / '.join(fb_items)}" if fb_items else "")
+            detail_c = detail_c.replace("|", "\\|").replace("\n", " ")[:220]
+            lines.append(f"| R{rnd} | `{verd}` | {det_n} 项 | {detail_c or '-'} |")
     if result.steps:
         lines += [
             "",
@@ -211,10 +252,11 @@ def save_research_report(
             elapsed_tag = f"{float(elapsed_v):.2f}s" if isinstance(elapsed_v, (int, float)) else "-"
             res_sum = config.redact_secrets(str(st.get("result_summary") or "-"))
             status = "ERROR" if st.get("is_error") else "OK"
+            eid_tag = f"[{st['evidence_id']}] " if st.get("evidence_id") else ""
             if tool_name == "query_db":
                 sql = str(args_dict.get("sql") or "").strip()
                 detail_lines += [
-                    f"#### #{i} `query_db`（耗时 {elapsed_tag} ｜ {res_sum} ｜ {status}）",
+                    f"#### #{i} {eid_tag}`query_db`（耗时 {elapsed_tag} ｜ {res_sum} ｜ {status}）",
                     "",
                     config.md_code_block(sql or "(空 SQL)", "sql", redact=True),
                     "",
@@ -222,7 +264,7 @@ def save_research_report(
             elif tool_name == "search_texts":
                 q_str = config.redact_secrets(json.dumps(args_dict, ensure_ascii=False))
                 detail_lines += [
-                    f"#### #{i} `search_texts`（耗时 {elapsed_tag} ｜ {res_sum} ｜ {status}）",
+                    f"#### #{i} {eid_tag}`search_texts`（耗时 {elapsed_tag} ｜ {res_sum} ｜ {status}）",
                     "",
                     f"- 参数：`{q_str}`",
                     "",

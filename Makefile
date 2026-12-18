@@ -34,9 +34,11 @@ restore-db:  ## 从 Release 拉取最新（或指定 DATE=YYYYMMDD）数据库�
 mcp:         ## 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具；不启动 skill-runner）
 	docker compose run --rm --no-deps -T -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli mcp
 
-research:    ## 只读交互式贸易研究（可选 Q="问题" SAVE=1 SEARCH="关键词" LIST=1）
+research:    ## 只读交互式贸易研究（可选 Q="问题" SAVE=1 ENGINE=graph|loop ROUNDS=2 SEARCH="关键词" LIST=1）
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli research \
 		$(if $(LIST),--list-skills) \
 		$(if $(SEARCH),--search-skills "$(SEARCH)") \
+		$(if $(ENGINE),--engine "$(ENGINE)") \
+		$(if $(ROUNDS),--max-rounds "$(ROUNDS)") \
 		$(if $(Q),--ask "$(Q)") \
 		$(if $(SAVE),--save)

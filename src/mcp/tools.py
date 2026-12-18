@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import datetime as _dt
 import json
 from pathlib import Path
+import re
 from typing import Any, Callable
 
 from .. import config
@@ -31,6 +32,38 @@ EXTERNAL_TEXT_FENCE = fencing.Fence(
 )
 
 _MAX_TOOL_RESULT_CHARS = 16_000
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_TEXT_SEP_RE = re.compile(r"[|｜,，、;/]+")
+_MULTI_TERM_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "that", "this", "are", "was"})
+
+
+def _split_search_terms(query: str, *, max_terms: int = 6) -> list[str]:
+    """拆分多关键词文本检索串（保留纯英文短语，支持显式分隔符与中文空格多词）。"""
+    q = (query or "").strip()
+    if not q:
+        return []
+    if _TEXT_SEP_RE.search(q):
+        raw_parts = _TEXT_SEP_RE.split(q)
+    elif _CJK_CHAR_RE.search(q) and any(ch.isspace() for ch in q):
+        raw_parts = q.split()
+    else:
+        return [q]
+
+    terms: list[str] = []
+    seen: set[str] = set()
+    for part in raw_parts:
+        tok = part.strip()
+        if not tok:
+            continue
+        low = tok.lower()
+        if not _CJK_CHAR_RE.search(tok) and (len(tok) < 2 or low in _MULTI_TERM_STOPWORDS):
+            continue
+        if low not in seen:
+            seen.add(low)
+            terms.append(tok)
+            if len(terms) >= max_terms:
+                break
+    return terms or [q]
 
 
 @dataclass(frozen=True)
@@ -282,7 +315,7 @@ class AtomicToolkit:
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "可选关键词（匹配标题、中文译题、正文或分组；留空按最新时间返回）",
+                            "description": "可选关键词（匹配标题、中文译题、正文或分组；支持中文空格或 `|`/`、` 分隔多备选词 OR 匹配，建议中英混检如 '红海|Red Sea|Bosphorus'；留空按最新时间返回）",
                         },
                         "source": {
                             "type": "string",
@@ -516,7 +549,16 @@ class AtomicToolkit:
         source = str(args.get("source") or "all").strip().lower()
         since = str(args.get("since_date") or "").strip()
         limit = _safe_int(args.get("limit"), 8, 1, 20)
-        like_pat = f"%{q}%" if q else ""
+        terms = _split_search_terms(q)
+        like_pats = [f"%{t}%" for t in terms]
+
+        def _build_or_clause(cols: tuple[str, ...]) -> tuple[str, list[Any]]:
+            per_term: list[str] = []
+            clause_params: list[Any] = []
+            for pat in like_pats:
+                per_term.append("(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")")
+                clause_params.extend([pat] * len(cols))
+            return "(" + " OR ".join(per_term) + ")", clause_params
 
         conn = qdb.ro_connect(self.db_path)
         try:
@@ -526,9 +568,10 @@ class AtomicToolkit:
             if source in ("all", "news") and "news_event" in existing:
                 clauses: list[str] = []
                 params: list[Any] = []
-                if q:
-                    clauses.append("(title LIKE ? OR title_cn LIKE ? OR group_label LIKE ? OR publisher LIKE ?)")
-                    params.extend([like_pat, like_pat, like_pat, like_pat])
+                if like_pats:
+                    or_sql, or_params = _build_or_clause(("title", "title_cn", "group_label", "publisher"))
+                    clauses.append(or_sql)
+                    params.extend(or_params)
                 if since:
                     clauses.append("published >= ?")
                     params.append(since)
@@ -557,9 +600,10 @@ class AtomicToolkit:
                 if source in ("korea_flash", "vnfast"):
                     clauses.append("source = ?")
                     params.append(source)
-                if q:
-                    clauses.append("(title LIKE ? OR content LIKE ? OR item_key LIKE ?)")
-                    params.extend([like_pat, like_pat, like_pat])
+                if like_pats:
+                    or_sql, or_params = _build_or_clause(("title", "content", "item_key"))
+                    clauses.append(or_sql)
+                    params.extend(or_params)
                 if since:
                     clauses.append("(item_key >= ? OR fetched_at >= ?)")
                     params.extend([since, since])
@@ -589,4 +633,5 @@ class AtomicToolkit:
             "notice": EXTERNAL_TEXT_FENCE.notice,
             "fenced_texts": EXTERNAL_TEXT_FENCE.fence_payload(payload, max_chars=12_000),
             "counts": {k: len(v) for k, v in payload.items()},
+            **({"matched_terms": terms} if len(terms) > 1 else {}),
         }
