@@ -210,9 +210,30 @@ restore() {
   mv "$tmp_db" "$DB_FILE"
   echo "[snapshot] 已从「$source_tag」恢复 $db_asset → $DB_FILE($(du -h "$DB_FILE" | cut -f1));\
 gz 留在 backup/ 作控制台〇节的对比基线"
+  if [ -z "$target_date" ] && [ "$db_asset" = "db-$(date -u +%Y%m%d).gz" ]; then
+    ensure_prev_day_baseline || true
+  fi
   if printf '%s\n' "$assets" | grep -qx "recent_failures.json"; then
     gh release download "$RELEASE_TAG" --pattern "recent_failures.json" --dir scratch --clobber
     echo "[snapshot] 已恢复未恢复失败记忆 scratch/recent_failures.json"
+  fi
+}
+
+# 同日多次重跑时 backup/ 仅含今日快照；顺手从草稿归档补齐最近一份非当日快照作 §〇 对比基线（容错不阻塞）
+ensure_prev_day_baseline() {
+  local today_ymd has_prev arch_names prev_name
+  today_ymd="$(date -u +%Y%m%d)"
+  has_prev="$(ls "$BACKUP_DIR" 2>/dev/null | grep -E '^db-[0-9]{8}\.gz$' | grep -vx "db-${today_ymd}.gz" | tail -n 1 || true)"
+  [ -z "$has_prev" ] || return 0
+  load_archive_release_id || return 0
+  [ -n "$ARCHIVE_REL_ID" ] || return 0
+  arch_names="$(release_assets_by_id "$ARCHIVE_REL_ID" | cut -f2 | grep -E '^db-[0-9]{8}\.gz$' | sort || true)"
+  prev_name="$(printf '%s\n' "$arch_names" | grep -vx "db-${today_ymd}.gz" | tail -n 1 || true)"
+  if [ -n "$prev_name" ]; then
+    mkdir -p "$BACKUP_DIR"
+    if gh release download "$ARCHIVE_TAG" --pattern "$prev_name" --dir "$BACKUP_DIR" --clobber >/dev/null 2>&1; then
+      echo "[snapshot] 同日重跑：已从草稿「$ARCHIVE_TAG」补齐昨日对比基线 $BACKUP_DIR/$prev_name"
+    fi
   fi
 }
 
