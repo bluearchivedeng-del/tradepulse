@@ -1,8 +1,9 @@
 # Research Agent 开发进度与会话交接记录
 
 - **分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
-- **最近更新**：2026-12-17
+- **最近更新**：2026-12-18
 - **总体方案**：见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)
+- **阶段二全生命周期图谱与研读手册**：见 [RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)
 
 ---
 
@@ -26,6 +27,18 @@
 ### 1.3 回归单测与验证状态
 - 新增 8 个 0 Token 单测覆盖上述全部路径（`tests/test_llm_trace.py` +1、`tests/test_mcp_and_skills.py` +7）。
 - 全量容器回归：`make test` → **`162 passed, 2 skipped`**。
+
+### 1.4 阶段二：LangGraph 5 节点研究循环图与混合 Critic（2026-12-18 完成代码与 0-Token 回归）
+- **`src/mcp/tools.py` 多关键词文本检索增强**：`_split_search_terms` 保留纯英文短语完整匹配，同时对中文空格多词（如 `"曼德海峡 红海"`）与显式分隔符（`红海|Red Sea|Bosphorus`）拆分为参数化 `OR` 查询，直击基线 0 命中浪费预算痛点。
+- **`src/research/schema.py` 数据契约与 Reducer**：定义 `EvidenceItem`（`E1/E2...` 结构化证据）、`PlanOutput`、`CriticResult`、`NodeTraceItem` 与 `ResearchState`（含 `merge_evidences`、`merge_skill_cache`、`merge_usage_totals` 等纯函数 Reducer），并提供 `validate_research_plan` / `validate_critic_output` 自愈 JSON 校验器。
+- **`src/research/graph.py` 5 节点有状态循环图**：
+  - `plan_and_route`：首轮 0-Token 确定性预取轻量 Skill 目录、表新鲜度、`cross_verify` 告警与盘面极端摘要，按需拆解子问题并去重缓存加载 1~2 个核心 Skill；第 2 轮起聚焦 `critic_feedback` 精准补查。
+  - `gather_evidence`：仅持有已加载 `SKILL.md` 与当前待查子问题，通过 4 个只读数据工具执行受控查询（多轮预留补查工具配额、保留 SSE 流式与截断/断流单次自愈），结果压缩为紧凑管道表/围栏文本并编入 `E1/E2...` 证据池。
+  - `synthesize`：彻底隔离 `SKILL.md` 模板与原始工具历史，仅消费结构化 `evidences`、相关表滞后与相关性过滤后的 `verify_flags`，强制输出 `[E#]` 引用与口径/告警说明。
+  - `critic_audit`：0-Token 确定性硬规则（空证据、空草稿、0 命中未换词、漏引/虚构 `[E#]`、漏披露相关 `cross_verify` 告警、多源未标日期）+ LLM Critic 深度审计（历史对照腿、逐日断点与事实忠实度），判定 `revise` 时在未达轮次/预算上限前循环回 `plan_and_route`。
+  - `finalize`：确定性拼接最终研报、`E1/E2...` 证据溯源附录，并在触发 `max_rounds` / `max_tool_calls` 熔断时显式追加「审校熔断与局限性说明」。
+- **CLI 与报告落盘接入（`src/research/agent.py`、`src/research/__init__.py`、`src/cli.py`、`Makefile`）**：`research` 默认启用 `--engine graph --max-rounds 2`（支持 `--engine loop` 回退单循环对比，支持 `make research Q="..." SAVE=1 ENGINE=graph|loop ROUNDS=2`），`stderr` 实时输出 `[plan R1] → [gather R1] → [synthesize R1] → [critic R1] → [finalize]` 进度，落盘报告增补节点流转轨迹与 Critic 审校表。
+- **0-Token 回归单测（`tests/test_research_graph.py`，+9 项）**：覆盖 Reducer/校验器、多词文本检索、双轮返工与上下文隔离断言、`max_rounds` 与 `max_tool_calls` 双熔断、确定性 Critic 规则、截断/断流自愈、只读 SQL/外部围栏/脱敏边界及 CLI 进度输出。全量 `make test` 通过（**`171 passed, 2 skipped`**）。
 
 ---
 
@@ -56,20 +69,11 @@
 
 ---
 
-## 3. 下次会话直接续接清单（阶段二：LangGraph 有状态循环图）
+## 3. 下一步推进清单（实盘对比验证 → 阶段三评测与速读重构）
 
-下次开启新会话后，先核对分支与环境（`git branch --show-current` 应在 `feat/research-agent`；若新环境无本地库则执行 `make restore-db`），然后按以下顺序推进：
-
-1. **设计并评审 `src/research/schema.py`**：
-   - 定义 `EvidenceItem`（`id` / `tool` / `query` / `as_of_date` / `row_count` / `summary` / `rows_excerpt` / `is_error`）、`CriticResult` 与 `ResearchState`（含 LangGraph Reducer、预算计数器与轮次上限）。
-   - 敲定节点间上下文隔离策略：`plan_and_route` 持轻量 Skill 目录 → `gather_evidence` 持已加载 `SKILL.md` → `synthesize` / `critic_audit` 仅读结构化 `evidences` 与元数据，剥离冗余 SQL 模板与原始工具噪点。
-2. **实现 `src/research/graph.py`（5 节点循环图）**：
-   - `plan_and_route`：问题拆解为 `sub_questions` + 检索并去重加载 1~2 个核心 Skill；接受来自 `critic_audit` 的 `critic_feedback` 做精准补查规划。
-   - `gather_evidence`：围绕待查 `sub_questions` 执行受控只读工具调用（复用现有 SSE 流式与自愈能力），产出结构化 `EvidenceItem`（`E1/E2...`）。
-   - `synthesize`：基于 `evidences` 起草带 `E1/E2...` 溯源编号与各表截止日期的中文研报。
-   - `critic_audit`：**确定性规则前置校验 + LLM Critic 审计**（检查空证据、0 命中检索、`cross_verify` 告警遗漏、跨表滞后未声明、关键对照腿缺失与无证据数字）。
-   - `finalize`：输出带 SQL/证据溯源附录的最终研报，并在触发 `max_rounds` / `max_tool_calls` 熔断时显式标注局限性。
-3. **补齐 0 Token 状态图单测与 CLI 接入**：
-   - 覆盖“首轮证据缺口 → Critic `revise` → 第 2 轮精准补查 → `pass`”、超轮次安全熔断及安全围栏不回退；
-   - 在 `src/cli.py` 输出节点流转进度（如 `[plan] → [gather] → [synthesize] → [critic: revise] → ...`），用基准题 1 与 2026-12-17 Baseline 做逐项对比。
-4. **后续工作（阶段三）**：构建 15~20 题评测集与 `src/research/evals/runner.py`（LLM-as-a-Judge A/B 评测），并按需重构 `src/research/brief.py`（修复与 `verifier` 的时序错位，改为确定性预取 + 轻量生成）。
+1. **实盘 A/B 对比验证（基准题 1、2 及扩充题）**：
+   - 使用本地实盘库 `runtime/data/trade_pulse.db` 运行 `make research Q="..." SAVE=1`（新 LangGraph 循环图），与 2026-12-17 单循环 Baseline 逐项对比：Prompt Token 占比、工具调用命中率、30 天历史对照腿/乌债逐日路径完整性、告警披露与总耗时。
+2. **阶段三：LLM-as-a-Judge 离线评测与 `brief.py` 每日速读重构**：
+   - 构建 15~20 题评测集 `src/research/evals/questions.json`（覆盖全部 8 个研究专题 Skill）与 `src/research/evals/runner.py`；
+   - 执行单循环基线 vs LangGraph 循环反思架构的量化 A/B 评测并归档；
+   - 重构 `src/research/brief.py`（确定性预取 + `max_rounds=1` 轻量生成，修复与 `verifier` 生成 `summary.json` 的执行时序错位）。

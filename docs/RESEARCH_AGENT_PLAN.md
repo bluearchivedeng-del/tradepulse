@@ -87,12 +87,13 @@ flowchart TD
 - `usage: dict[str, int]` — 累计 Token 与 API 调用统计
 
 #### 开发任务
-- [ ] 新建 `src/research/schema.py` 与 `src/research/graph.py`，基于 `langgraph.graph.StateGraph` 实现 5 个核心节点与条件循环边。
-- [ ] 采用 **确定性硬规则 + LLM Critic 混合审计**：
-  - 确定性前置规则：`evidences` 为空或全错直接 `revise`；若相关表存在 `cross_verify` 告警（`mismatch` / `needs_review`）检查草稿是否披露；检测空命中检索（如 `search_texts` 0 命中）提示换词补查；
+- [x] 新建 `src/research/schema.py` 与 `src/research/graph.py`，基于 `langgraph.graph.StateGraph` 实现 5 个核心节点与条件循环边。
+- [x] 采用 **确定性硬规则 + LLM Critic 混合审计**：
+  - 确定性前置规则：`evidences` 为空或全错直接 `revise`；若相关表存在 `cross_verify` 告警（`mismatch` / `needs_review`）检查草稿是否披露；检测空命中检索（如 `search_texts` 0 命中）提示换词补查；校验 `[E#]` 引用完整且无虚构编号、跨源截止日期标注；
   - LLM Critic 审计：检查跨源截止日期标注、对照腿完整性（如历史同期/百分位核验、数据断点排查）与无证据数字拦截。
-- [ ] 补齐 0 Token 单测覆盖首轮打回补查、最大轮次安全熔断与围栏/只读边界。
-- [ ] 在 `src/cli.py` 接入新图引擎并输出紧凑节点流转进度；使用基准题 1、2 及扩充题（共 5 题）与阶段一 Baseline 实测对比。
+- [x] 补齐 0 Token 单测覆盖首轮打回补查、最大轮次/工具预算安全熔断与围栏/只读边界（`tests/test_research_graph.py`）。
+- [x] 在 `src/cli.py`（及 `Makefile`）接入新图引擎并输出紧凑节点流转进度（默认 `--engine graph`，保留 `--engine loop` 供基线对比）；
+- [ ] 使用基准题 1、2 及扩充题（共 5 题）与阶段一 Baseline 实测对比。
 
 ---
 
