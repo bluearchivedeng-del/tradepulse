@@ -8,7 +8,8 @@
       * taiwan：partner_monthly ↔ tw_item Total（±1%，镜像 tw_verify）；
       * vietnam：vn_fast_monthly 表内 exp!=imp 与单月量级带 + vn_fast ↔ E01/E02 双边终值（±3%）；
       * korea_cross：flash(M,final) ↔ Σkcs_item lvl3 比率中位带（±2pp）、semis ↔ 44300（±5%）；
-      * freight：BDI 日环比 |>15%| 跳变标记。
+      * freight：BDI 日环比 |>15%| 跳变标记；
+      * twse：近 6 期月营收 4 分片完整度与行数下限（≥1000）+ tw_remark_labels 枚举与跨字段不变式。
   - 产出：cross_verify（+ korea_verify / tw_verify 控制台徽章镜像）与 reality_console/verify_report.json。
 """
 import argparse
@@ -223,12 +224,86 @@ def _det_freight(conn):
     return out
 
 
+def _det_twse(conn):
+    """台股 TWSE 近 6 期月营收 4 分片完整度（≥1000 家）+ tw_remark_labels 枚举与跨字段不变式守门。"""
+    out = {}
+    rev_rows = conn.execute(
+        "SELECT year_month, COUNT(*) AS n_rows, "
+        "COUNT(DISTINCT market || '|' || registration) AS n_slices "
+        "FROM tw_revenue_monthly "
+        "GROUP BY year_month ORDER BY year_month DESC LIMIT 6"
+    ).fetchall()
+    for ym, n_rows, n_slices in rev_rows:
+        ok = (n_slices == 4 and n_rows >= 1000)
+        out[f"rev|{ym}"] = {
+            "module": "twse",
+            "item_key": f"rev|{ym}",
+            "metric": "month_completeness",
+            "db_value": f"{n_rows} ({n_slices}/4)",
+            "verdict": "verified" if ok else "mismatch",
+            "evidence": (
+                f"4/4 分片完整，共 {n_rows} 行"
+                if ok else f"仅 {n_slices}/4 分片、{n_rows} 行(<1000)，疑缺页或采集不全"
+            ),
+            "mirror": None,
+        }
+
+    lbl_stat = conn.execute(
+        "SELECT COUNT(*), SUM(COALESCE(needs_review, 0)) FROM tw_remark_labels"
+    ).fetchone()
+    total_lbl = int((lbl_stat[0] or 0) if lbl_stat else 0)
+    if total_lbl > 0:
+        bad_rows = conn.execute(
+            "SELECT id FROM tw_remark_labels WHERE "
+            "price_type NOT IN ('supply_tight', 'cost_pass', 'mix_shift', 'hurt', 'none') "
+            "OR china_sentiment NOT IN ('pos', 'neu', 'neg', 'none') "
+            "OR is_noise NOT IN (0, 1) OR is_elec NOT IN (0, 1) "
+            "OR china_related NOT IN (0, 1) OR needs_review NOT IN (0, 1) "
+            "OR (china_related = 0 AND china_sentiment != 'none') "
+            "OR (china_related = 1 AND china_sentiment = 'none') "
+            "ORDER BY id LIMIT 10"
+        ).fetchall()
+        if bad_rows:
+            bad_cnt = conn.execute(
+                "SELECT COUNT(*) FROM tw_remark_labels WHERE "
+                "price_type NOT IN ('supply_tight', 'cost_pass', 'mix_shift', 'hurt', 'none') "
+                "OR china_sentiment NOT IN ('pos', 'neu', 'neg', 'none') "
+                "OR is_noise NOT IN (0, 1) OR is_elec NOT IN (0, 1) "
+                "OR china_related NOT IN (0, 1) OR needs_review NOT IN (0, 1) "
+                "OR (china_related = 0 AND china_sentiment != 'none') "
+                "OR (china_related = 1 AND china_sentiment = 'none')"
+            ).fetchone()[0]
+            sample = ", ".join(str(r[0]) for r in bad_rows[:5])
+            out["labels|invariants"] = {
+                "module": "twse",
+                "item_key": "labels|invariants",
+                "metric": "label_invariants",
+                "db_value": f"{bad_cnt}/{total_lbl}",
+                "verdict": "mismatch",
+                "evidence": f"发现 {bad_cnt} 条违反枚举/跨字段不变式（示例: {sample}）",
+                "mirror": None,
+            }
+        else:
+            n_nr = int((lbl_stat[1] or 0) if lbl_stat else 0)
+            out["labels|invariants"] = {
+                "module": "twse",
+                "item_key": "labels|invariants",
+                "metric": "label_invariants",
+                "db_value": str(total_lbl),
+                "verdict": "verified",
+                "evidence": f"全表 {total_lbl} 条标签不变式全通过（待核 {n_nr} 条）",
+                "mirror": None,
+            }
+    return out
+
+
 DET_CHECKS = {
     "korea_flash": _det_korea_flash,
     "taiwan": _det_taiwan,
     "vietnam": _det_vietnam,
     "korea_cross": _det_korea_cross,
     "freight": _det_freight,
+    "twse": _det_twse,
 }
 
 

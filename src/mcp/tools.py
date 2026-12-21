@@ -3,10 +3,10 @@
 工具总数固定为 6 个，无论后续新增多少 SKILL.md，初始化工具 Schema 体积保持常数 O(1)：
   1. search_skills         动态检索可用 Skill 轻量摘要（渐进式披露入口）
   2. load_skill            按需加载指定 Skill 的完整方法论与数据口径
-  3. get_data_catalog      只读查库表清单/列结构/新鲜度滞后/东亚 HS6 词典映射
+  3. get_data_catalog      只读查库表清单/列结构/新鲜度滞后/东亚 HS6 与台股电子细分词典映射
   4. get_console_snapshot  读取控制台同口径 summary.json、校验告警与近期异动
   5. query_db              执行单条只读 SELECT/WITH SQL（带超时、截断与围栏消毒）
-  6. search_texts          只读检索新闻哨兵与官方公告原文（强制外部文本围栏消毒）
+  6. search_texts          只读检索新闻哨兵、官方公告与台股月营收备注原文（强制外部文本围栏消毒）
 """
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import datetime as _dt
 import json
 from pathlib import Path
+import sqlite3
+import time
 from typing import Any, Callable
 
 from .. import config
@@ -79,6 +81,19 @@ def _load_krzh_dict(tp_root: Path) -> dict[str, Any]:
         return {}
 
 
+def _load_twse_segment_map(tp_root: Path) -> dict[str, Any]:
+    for base in (tp_root, config.TP_ROOT):
+        path = base / "skills" / "tp-console" / "company_segment_map.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                segs = data.get("segments", data) if isinstance(data, dict) else {}
+                return segs if isinstance(segs, dict) else {}
+            except (OSError, ValueError):
+                return {}
+    return {}
+
+
 def _lookup_krzh(tp_root: Path, term: str, limit: int = 25) -> list[dict[str, str]]:
     q = (term or "").strip().lower()
     if not q:
@@ -99,6 +114,18 @@ def _lookup_krzh(tp_root: Path, term: str, limit: int = 25) -> list[dict[str, st
                 hits.append({"kind": kind, "key": code_s, "cn": cn_s})
                 if len(hits) >= limit:
                     return hits
+    segs = _load_twse_segment_map(tp_root)
+    for code, val in segs.items():
+        if isinstance(val, dict):
+            name_s = str(val.get("name") or "")
+            seg_s = str(val.get("segment") or "")
+        else:
+            name_s, seg_s = "", str(val or "")
+        code_s = str(code)
+        if q in code_s.lower() or q in name_s.lower() or q in seg_s.lower():
+            hits.append({"kind": "twse_segment", "key": code_s, "name": name_s, "cn": seg_s})
+            if len(hits) >= limit:
+                return hits
     return hits
 
 
@@ -106,7 +133,14 @@ _EXTRA_DATE_COLS: dict[str, str] = {
     "text_archive": "fetched_at",
     "cross_verify": "checked_at",
     "console_changelog": "run_date",
+    "tw_remark_labels": "sample_ym",
 }
+_TW_REMARK_PLACEHOLDERS = ("", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0")
+
+
+def _escape_like(term: str) -> str:
+    """转义 SQLite LIKE 通配符，避免含 % / _ / \\ 的关键词退化为宽匹配。"""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _read_sanitized_json(path: Path) -> Any:
@@ -199,8 +233,8 @@ class AtomicToolkit:
             ToolSpec(
                 name="get_data_catalog",
                 description=(
-                    "只读查看生产库表清单、各表最新期号/行数/超期状态、指定表的列结构，"
-                    "并支持检索韩/越 HS6 品名中文词典映射。"
+                    "只读查看生产库表清单、各表最新期号/行数/超期状态、台股月营收备注增量标注覆盖、指定表的列结构，"
+                    "并支持检索韩/越 HS6 品名与台股 56 家电子细分中文词典映射。"
                 ),
                 input_schema={
                     "type": "object",
@@ -212,7 +246,7 @@ class AtomicToolkit:
                         },
                         "lookup_term": {
                             "type": "string",
-                            "description": "可选：在东亚品名/HS6 词典中按中文或编码模糊检索（如 '半导体' 或 '8542'）",
+                            "description": "可选：在东亚品名/HS6/台股电子细分词典中模糊检索（如 '半导体'、'8542'、'5289' 或 '玻纤'）",
                         },
                     },
                     "additionalProperties": False,
@@ -274,21 +308,22 @@ class AtomicToolkit:
             ToolSpec(
                 name="search_texts",
                 description=(
-                    "只读检索外部政策新闻哨兵（news_event）与官方快报公告原文（text_archive），"
-                    "返回内容经外部文本围栏消毒，适用于事件归因与官方原文引证。"
+                    "只读检索外部政策新闻哨兵（news_event）、官方快报公告原文（text_archive）与"
+                    "台股月营收备注原文/语义标签（tw_revenue_monthly + tw_remark_labels），"
+                    "返回内容经外部文本围栏消毒，适用于事件归因与原文引证。"
                 ),
                 input_schema={
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "可选关键词（匹配标题、中文译题、正文或分组；留空按最新时间返回）",
+                            "description": "可选关键词（匹配标题、中文译题、正文、公司名/代码、营收备注或标注类型；留空按最新时间返回）",
                         },
                         "source": {
                             "type": "string",
-                            "enum": ["all", "news", "archive", "korea_flash", "vnfast"],
+                            "enum": ["all", "news", "archive", "korea_flash", "vnfast", "tw_remarks"],
                             "default": "all",
-                            "description": "检索范围：all / news(新闻哨兵) / archive(全部公告) / korea_flash / vnfast",
+                            "description": "检索范围：all / news(新闻哨兵) / archive(全部公告) / korea_flash / vnfast / tw_remarks(台股月营收备注)",
                         },
                         "since_date": {
                             "type": "string",
@@ -406,6 +441,14 @@ class AtomicToolkit:
                         meta["cadence"] = col_spec.cadence
                 out["tables"][tbl] = meta
 
+            if "tw_revenue_monthly" in existing:
+                helper = config.load_twse_labels_module(self.tp_root)
+                if helper is not None:
+                    win = config.load_twse_label_window(self.tp_root, helper)
+                    cov = helper.label_coverage(conn, window_months=win)
+                    if cov.get("latest_rev_ym"):
+                        out["twse_label_status"] = EXTERNAL_TEXT_FENCE.sanitize_value(cov, max_chars=120)
+
             if req_tables:
                 schemas: dict[str, Any] = {}
                 for raw_t in req_tables[:15]:
@@ -516,9 +559,11 @@ class AtomicToolkit:
         source = str(args.get("source") or "all").strip().lower()
         since = str(args.get("since_date") or "").strip()
         limit = _safe_int(args.get("limit"), 8, 1, 20)
-        like_pat = f"%{q}%" if q else ""
+        like_pat = f"%{_escape_like(q)}%" if q else ""
 
         conn = qdb.ro_connect(self.db_path)
+        deadline = time.monotonic() + 5.0
+        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
         try:
             existing = qdb.existing_tables(conn)
             payload: dict[str, Any] = {}
@@ -527,7 +572,10 @@ class AtomicToolkit:
                 clauses: list[str] = []
                 params: list[Any] = []
                 if q:
-                    clauses.append("(title LIKE ? OR title_cn LIKE ? OR group_label LIKE ? OR publisher LIKE ?)")
+                    clauses.append(
+                        "(title LIKE ? ESCAPE '\\' OR title_cn LIKE ? ESCAPE '\\' "
+                        "OR group_label LIKE ? ESCAPE '\\' OR publisher LIKE ? ESCAPE '\\')"
+                    )
                     params.extend([like_pat, like_pat, like_pat, like_pat])
                 if since:
                     clauses.append("published >= ?")
@@ -558,7 +606,7 @@ class AtomicToolkit:
                     clauses.append("source = ?")
                     params.append(source)
                 if q:
-                    clauses.append("(title LIKE ? OR content LIKE ? OR item_key LIKE ?)")
+                    clauses.append("(title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR item_key LIKE ? ESCAPE '\\')")
                     params.extend([like_pat, like_pat, like_pat])
                 if since:
                     clauses.append("(item_key >= ? OR fetched_at >= ?)")
@@ -581,7 +629,87 @@ class AtomicToolkit:
                     }
                     for r in rows
                 ]
+
+            if source in ("all", "tw_remarks") and "tw_revenue_monthly" in existing:
+                has_lbl = "tw_remark_labels" in existing
+                helper = config.load_twse_labels_module(self.tp_root)
+                tw_placeholders = (
+                    tuple(sorted(helper.PLACEHOLDERS))
+                    if helper is not None and hasattr(helper, "PLACEHOLDERS")
+                    else _TW_REMARK_PLACEHOLDERS
+                )
+                ph = ",".join("?" * len(tw_placeholders))
+                clauses = [f"r.remark IS NOT NULL AND TRIM(r.remark) NOT IN ({ph})"]
+                params = list(tw_placeholders)
+                if q:
+                    if has_lbl:
+                        clauses.append(
+                            "(r.code LIKE ? ESCAPE '\\' OR r.name LIKE ? ESCAPE '\\' "
+                            "OR r.industry LIKE ? ESCAPE '\\' OR r.remark LIKE ? ESCAPE '\\' "
+                            "OR COALESCE(l.reason_summary, '') LIKE ? ESCAPE '\\' "
+                            "OR COALESCE(l.price_type, '') LIKE ? ESCAPE '\\')"
+                        )
+                        params.extend([like_pat, like_pat, like_pat, like_pat, like_pat, like_pat])
+                    else:
+                        clauses.append(
+                            "(r.code LIKE ? ESCAPE '\\' OR r.name LIKE ? ESCAPE '\\' "
+                            "OR r.industry LIKE ? ESCAPE '\\' OR r.remark LIKE ? ESCAPE '\\')"
+                        )
+                        params.extend([like_pat, like_pat, like_pat, like_pat])
+                if since:
+                    clauses.append("r.year_month >= ?")
+                    params.append(since[:7])
+                elif not q:
+                    # 无关键词与日期过滤时仅扫最新 3 期，避免对全史 20 万行做全量排序
+                    clauses.append(
+                        "r.year_month >= ("
+                        "SELECT MIN(year_month) FROM ("
+                        "SELECT DISTINCT year_month FROM tw_revenue_monthly ORDER BY year_month DESC LIMIT 3"
+                        "))"
+                    )
+                where = "WHERE " + " AND ".join(clauses)
+                lbl_cols = (
+                    "l.is_noise, l.price_type, l.china_related, l.china_sentiment, l.reason_summary"
+                    if has_lbl
+                    else "NULL, NULL, NULL, NULL, NULL"
+                )
+                lbl_join = (
+                    "LEFT JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark) "
+                    if has_lbl
+                    else ""
+                )
+                sql = (
+                    f"SELECT r.year_month, r.code, r.name, r.industry, r.rev_current, r.yoy_pct, r.remark, {lbl_cols} "
+                    f"FROM tw_revenue_monthly r {lbl_join}{where} "
+                    "ORDER BY r.year_month DESC, ABS(COALESCE(r.rev_current, 0) - COALESCE(r.rev_prev_year_month, 0)) DESC "
+                    "LIMIT ?"
+                )
+                params.append(limit)
+                rows = conn.execute(sql, params).fetchall()
+                if rows or source == "tw_remarks":
+                    payload["tw_remarks"] = [
+                        {
+                            "year_month": r[0],
+                            "code": r[1],
+                            "name": r[2],
+                            "industry": r[3],
+                            "rev_yi_twd": round((r[4] or 0) / 1e5, 2),
+                            "yoy_pct": r[5],
+                            "remark": r[6],
+                            **({"is_noise": r[7], "price_type": r[8], "china_related": r[9],
+                                "china_sentiment": r[10], "reason_summary": r[11]} if r[8] is not None else {}),
+                        }
+                        for r in rows
+                    ]
+        except sqlite3.OperationalError as e:
+            if "interrupted" in str(e).lower():
+                return {"ok": False, "error": "文本检索超时(>5.0s)，请补充 since_date 或更精确关键词"}
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         finally:
+            try:
+                conn.set_progress_handler(None, 0)
+            except sqlite3.Error:
+                pass
             conn.close()
 
         return {

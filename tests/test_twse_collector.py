@@ -142,6 +142,30 @@ def test_run_plans_months_and_is_idempotent(monkeypatch):
     assert _count(conn) == 2 * 4 * 300
 
 
+def test_refresh_month_atomically_replaces_stale_cross_market_row(monkeypatch):
+    """回刷单月时在单事务内原子替换当月全量，清除转上市/撤报遗留的旧市场行，且不波及其余月份。"""
+    _stub_pages(monkeypatch, _full_month_pages())
+    monkeypatch.setattr(twse, "latest_published_ym", lambda today=None: "2026-01")
+    conn = sqlite3.connect(":memory:")
+    cfg = {"twse": {"start": "2025-12", "refresh_months": 1, "workers": 2}}
+
+    assert twse.run(conn, cfg) == 2
+    # 在 2026-01 与 2025-12 各注入一条陈旧 TPEX 残留行（模拟上柜转上市前的旧市场记录）
+    for ym in ("2025-12", "2026-01"):
+        conn.execute(
+            "INSERT INTO tw_revenue_monthly VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ym, "TPEX", "domestic", "9999", "舊上櫃股", "半導體業", 500, 400, 300, 25.0, 66.7,
+             None, None, None, "-", 0, "2026-01-11"),
+        )
+    conn.commit()
+
+    # 仅回刷 2026-01：2026-01 的 9999 残留行被原子清除，2025-12 不受影响
+    assert twse.run(conn, cfg) == 1
+    assert conn.execute("SELECT COUNT(*) FROM tw_revenue_monthly WHERE year_month='2026-01' AND code='9999'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM tw_revenue_monthly WHERE year_month='2025-12' AND code='9999'").fetchone()[0] == 1
+    conn.close()
+
+
 def test_incremental_window_capped_to_recent_six_months(monkeypatch):
     """增量补全窗口=最近 6 个月：更早的缺月不抓，须 backfill 显式修复。"""
     calls = _stub_pages(monkeypatch, _full_month_pages())

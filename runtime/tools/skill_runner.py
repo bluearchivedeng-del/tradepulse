@@ -36,8 +36,10 @@ from tp import db  # noqa: E402
 import reduce as _extract_reduce  # noqa: E402
 import runner as _extract_runner  # noqa: E402
 import specs as _extract_specs  # noqa: E402
+import twse_labels as _twse_labels  # noqa: E402
 
 _MAX_BODY_BYTES = 256 * 1024
+_EXTRACT_SOURCES = frozenset(_extract_specs.SPECS) | {_twse_labels.SOURCE_NAME}
 _ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "LANGUAGE", "TZ", "PYTHONIOENCODING", "PYTHONUTF8", "TMPDIR")
 _ENTRIES = {"ukrbonds": ("run_onvista",)}
 _NEED_PROXY = frozenset({"newswatch", "ukrbonds", "taiwan", "taiwanitem"})
@@ -209,8 +211,84 @@ class SkillRunnerBackend:
                 "duration_s": dur, "tail": tail, "silent_failure": silent, "used_proxy": used_proxy,
             }
 
+    def _twse_label_cfg(self) -> dict[str, int]:
+        try:
+            cfg = json.loads((_RUNTIME_ROOT / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = {}
+        return _twse_labels.load_label_config(cfg)
+
+    def _prepare_twse_remarks(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        lcfg = self._twse_label_cfg()
+        try:
+            raw_lim = body.get("limit")
+            limit = max(1, min(int(raw_lim), 2000)) if raw_lim is not None else lcfg["max_items_per_run"]
+            raw_win = body.get("window_months")
+            win = max(1, min(int(raw_win), 36)) if raw_win is not None else lcfg["window_months"]
+            raw_bs = body.get("batch_size")
+            bsize = max(10, min(int(raw_bs), 60)) if raw_bs is not None else lcfg["batch_size"]
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "非法 limit/window_months/batch_size"}
+        target_ym = str(body.get("target_ym") or "").strip()[:7] or None
+        with self._db_lock:
+            conn = db.connect(init_schema=False, db_path=self.db_path)
+            try:
+                items = _twse_labels.list_unlabeled(
+                    conn, window_months=win, limit=limit, target_ym=target_ym,
+                )
+            finally:
+                conn.close()
+        return 200, {
+            "ok": True,
+            "source": _twse_labels.SOURCE_NAME,
+            "mode": "batch_labels",
+            "batch_size": bsize,
+            "window_months": win,
+            "items": items,
+        }
+
+    def _commit_twse_remarks(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        batch_ids = body.get("batch_ids")
+        raw_out = body.get("raw_out")
+        if not isinstance(batch_ids, list) or not batch_ids:
+            return 400, {"ok": False, "error": "缺少非空 batch_ids 列表"}
+        if not isinstance(raw_out, (dict, list)):
+            return 400, {"ok": False, "error": "raw_out 必须为 JSON 对象或数组"}
+        lcfg = self._twse_label_cfg()
+        try:
+            raw_win = body.get("window_months")
+            win = max(1, min(int(raw_win), 36)) if raw_win is not None else lcfg["window_months"]
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "非法 window_months"}
+        target_ym = str(body.get("target_ym") or "").strip()[:7] or None
+        model_id = str(body.get("model") or "orchestrator")[:120]
+        with self._db_lock:
+            conn = db.connect(init_schema=False, db_path=self.db_path)
+            try:
+                res = _twse_labels.commit_batch(
+                    conn, batch_ids=batch_ids, raw_out=raw_out, model_id=model_id,
+                    window_months=win, target_ym=target_ym,
+                )
+            except ValueError as e:
+                return 400, {"ok": False, "error": _redact(str(e), extra=(self.token,))[:300]}
+            except LookupError as e:
+                return 409, {"ok": False, "error": _redact(str(e), extra=(self.token,))[:300]}
+            finally:
+                conn.close()
+        return 200, {
+            "ok": True,
+            "source": _twse_labels.SOURCE_NAME,
+            "verdict": "labeled",
+            "updates": res["written"],
+            "rejected": 0,
+            "needs_review": res["needs_review"],
+            "evidence": res["evidence"],
+        }
+
     def handle_extract_prepare(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         source = body.get("source")
+        if source == _twse_labels.SOURCE_NAME:
+            return self._prepare_twse_remarks(body)
         if not isinstance(source, str) or source not in _extract_specs.SPECS:
             return 400, {"ok": False, "error": f"未知提取源: {source!r}"}
         try:
@@ -223,7 +301,7 @@ class SkillRunnerBackend:
         spec = _extract_specs.SPECS[source]
         items: list[dict[str, Any]] = []
         with self._db_lock:
-            conn = db.connect(init_schema=True, db_path=self.db_path)
+            conn = db.connect(init_schema=False, db_path=self.db_path)
             try:
                 done = {} if force else {
                     k: h
@@ -257,6 +335,8 @@ class SkillRunnerBackend:
 
     def handle_extract_commit(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         source, item_key, raw_out = body.get("source"), body.get("item_key"), body.get("raw_out")
+        if source == _twse_labels.SOURCE_NAME:
+            return self._commit_twse_remarks(body)
         if not isinstance(source, str) or source not in _extract_specs.SPECS:
             return 400, {"ok": False, "error": f"未知提取源: {source!r}"}
         if not isinstance(item_key, str) or not item_key.strip():
@@ -268,7 +348,7 @@ class SkillRunnerBackend:
         spec = _extract_specs.SPECS[source]
         checked_at = time.strftime("%Y-%m-%d %H:%M:%S")
         with self._db_lock:
-            conn = db.connect(init_schema=True, db_path=self.db_path)
+            conn = db.connect(init_schema=False, db_path=self.db_path)
             try:
                 item = spec.load_item(conn, item_key)
                 if not item or not item.get("raw_text"):
@@ -340,7 +420,7 @@ def create_server(
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health":
-                self._send_json(200, {"ok": True, "collectors": sorted(tp._COLLECTORS), "extract_sources": sorted(_extract_specs.SPECS)})
+                self._send_json(200, {"ok": True, "collectors": sorted(tp._COLLECTORS), "extract_sources": sorted(_EXTRACT_SOURCES)})
                 return
             self._send_json(404, {"ok": False, "error": "not found"})
 
@@ -381,7 +461,7 @@ def main() -> None:
 
     srv = create_server(args.host, args.port, token=token, db_path=Path(args.db) if args.db else None)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
-    print(f"[skill-runner] 已启动 http://{args.host}:{args.port}（白名单 {len(tp._COLLECTORS)} 采集器 / {len(_extract_specs.SPECS)} 提取源）", flush=True)
+    print(f"[skill-runner] 已启动 http://{args.host}:{args.port}（白名单 {len(tp._COLLECTORS)} 采集器 / {len(_EXTRACT_SOURCES)} 提取源）", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

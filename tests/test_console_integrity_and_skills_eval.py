@@ -1,4 +1,4 @@
-"""控制台验收回归、8 专题研究 Skill SQL 实库验证、检索 Top-1 基准、每日 AI 速读与自动告警测试。"""
+"""控制台验收回归、9 专题研究 Skill SQL 实库验证、检索 Top-1 基准、每日 AI 速读与自动告警测试。"""
 from __future__ import annotations
 
 from datetime import date
@@ -122,6 +122,31 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
     conn.execute("INSERT INTO tw_item_partner VALUES('2026-11','X','Electronic Parts','CHN',4200000000.0)")
     conn.execute("INSERT INTO vn_fast_monthly VALUES('2026-11',35.2,31.9,110.5,120.3,'https://example.com/vn','2026-12-06')")
     conn.execute("INSERT INTO vn_item_monthly VALUES('X','Computers','USA','2026-10',2400.0,0.0)")
+    # 台股 TWSE 月营收与标注样本（覆盖涨价/紧缺、上游承压与大陆关联三类查询）
+    tw_rev_samples = (
+        ("2026-09", "5289", "宜鼎", "電腦及週邊設備業", 950000, 900000, 700000, 5.5, 35.7, "工控記憶體需求強勁且售價上漲"),
+        ("2026-10", "5289", "宜鼎", "電腦及週邊設備業", 980000, 950000, 720000, 3.2, 36.1, "工控記憶體需求強勁且售價上漲"),
+        ("2026-11", "5289", "宜鼎", "電腦及週邊設備業", 1050000, 980000, 750000, 7.1, 40.0, "工控記憶體需求強勁且售價上漲"),
+        ("2026-11", "2603", "長榮", "航運業", 32000000, 30000000, 26000000, 6.7, 23.1, "大陸雙十一拉貨帶動貨量與運價回升"),
+        ("2026-11", "1101", "台泥", "水泥工業", 11000000, 11500000, 12000000, -4.3, -8.3, "上游原料漲價壓抑接單動能"),
+    )
+    for ym, code, nm, ind, rv, rv_pm, rv_py, mom, yoy, rem in tw_rev_samples:
+        conn.execute(
+            "INSERT INTO tw_revenue_monthly VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ym, "TWSE", "domestic", code, nm, ind, rv, rv_pm, rv_py, mom, yoy, None, None, None, rem, 1, "2026-12-11"),
+        )
+    tw_lbl_samples = (
+        ("5289", "宜鼎", "電腦及週邊設備業", 1, 3, "2026-11", "工控記憶體需求強勁且售價上漲", 0, "supply_tight", 0, "none", "工控存储需求强劲且涨价"),
+        ("2603", "長榮", "航運業", 0, 1, "2026-11", "大陸雙十一拉貨帶動貨量與運價回升", 0, "cost_pass", 1, "pos", "大陆双十一拉货运价回升"),
+        ("1101", "台泥", "水泥工業", 0, 1, "2026-11", "上游原料漲價壓抑接單動能", 0, "hurt", 0, "none", "上游原料涨价承压"),
+    )
+    for code, nm, ind, is_el, mcnt, sym, rem, noise, pt, cn_rel, cn_sent, rsum in tw_lbl_samples:
+        rh = hashlib.sha1(rem.strip().encode("utf-8")).hexdigest()[:16]
+        conn.execute(
+            "INSERT INTO tw_remark_labels VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"{code}_{rh}", code, nm, ind, is_el, rh, mcnt, sym, rem,
+             noise, pt, "", cn_rel, cn_sent, rsum, 0, "test-seed", "2026-12-11T00:00:00+00:00"),
+        )
 
     # 4. 乌债 + 新闻 + 审计 + 校验 + changelog
     for d, p in (("2026-10-25", 52.5), ("2026-11-30", 56.8)):
@@ -146,7 +171,7 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
     return conn
 
 
-# ==================== 1. 全部 8 个研究 Skill 的 SQL 模板实库执行测试 ====================
+# ==================== 1. 全部 9 个研究 Skill 的 SQL 模板实库执行测试 ====================
 
 def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, runtime_root):
     db_path = tmp_path / "full.db"
@@ -155,7 +180,7 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
 
     skills_dir = config.PROJECT_ROOT / "src" / "research" / "skills"
     skill_files = sorted(skills_dir.glob("*/SKILL.md"))
-    assert len(skill_files) >= 8, f"预期至少 8 个研究 Skill，实得 {len(skill_files)}"
+    assert len(skill_files) >= 9, f"预期至少 9 个研究 Skill，实得 {len(skill_files)}"
 
     sql_re = re.compile(r"```sql\s*\n(.*?)\n```", re.S | re.I)
     total_executed = 0
@@ -169,10 +194,10 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
             assert len(res.get("rows") or []) >= 1, f"{sf.parent.name} SQL #{idx} 在种子库上返回 0 行"
             total_executed += 1
 
-    assert total_executed >= 18
+    assert total_executed >= 20
 
 
-# ==================== 2. 8 个研究 Skill 检索 Top-1 基准评测（24 组中英查询） ====================
+# ==================== 2. 9 个研究 Skill 检索 Top-1 基准评测（27 组中英查询） ====================
 
 @pytest.mark.parametrize(
     ("query_text", "expected_skill"),
@@ -209,6 +234,10 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("平台 体检 数据质量 校验告警 提取审计 Token 开销", "data-quality-health-audit"),
         ("llm_extract_log console_changelog health-audit", "data-quality-health-audit"),
         ("数据 新鲜度 超期 公告提取 复核 消耗", "data-quality-health-audit"),
+        # twse-revenue-signals
+        ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),
+        ("TWSE 营收备注 大陆需求 成本传导", "twse-revenue-signals"),
+        ("tw_revenue_monthly tw_remark_labels", "twse-revenue-signals"),
     ],
 )
 def test_research_skill_retrieval_top1_benchmark(runtime_root, query_text, expected_skill):
@@ -485,6 +514,13 @@ def test_console_integrity_regression_mirrors_accept_sh(tmp_path, runtime_root, 
     summary = json.loads(summary_text)
     assert summary["schema_version"] == 1
     assert summary["sections_status"]["eastasia_rendered"] is True
+    assert summary["twse_revenue"]["target_ym"] == "2026-11"
+    assert summary["twse_revenue"]["pu_high_cnt"] == 1
+    assert summary["twse_revenue"]["cn_cur_cnt"] == 1
+    assert summary["twse_revenue"]["unlabeled_cur"] == 0
+    assert 'id="ea-tw-rev"' in html
+    assert "↳ 台股月营收侧写" in html
+    assert "台湾证交所(TWSE) 月营收备注标注 🧠" in html
 
 
 # ==================== 6. 无人值守自动 Issue 告警同步脚本测试 ====================

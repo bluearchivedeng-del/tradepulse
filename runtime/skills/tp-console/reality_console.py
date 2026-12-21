@@ -154,8 +154,13 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
     html.extend(_render_news_and_bonds(conn, c, cfg, today))
 
     eastasia_ok = True
+    twse_meta: dict = {}
+    if hasattr(_eastasia, "LAST_TWSE_META"):
+        _eastasia.LAST_TWSE_META = None
     try:
         html.append(_eastasia.render_section(conn, cfg, CHARTS))
+        if isinstance(getattr(_eastasia, "LAST_TWSE_META", None), dict):
+            twse_meta = dict(_eastasia.LAST_TWSE_META)
     except Exception as e:  # noqa: BLE001 §八 为独立大板块：半份数据/上游改版不得拖垮其余八节
         eastasia_ok = False
         print(f"[reality-console][WARN] §八 东亚板块渲染异常,已降级为提示: {type(e).__name__}: {e}")
@@ -164,7 +169,7 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
             f"<p class='warnline'>⚠️ 东亚板块本次渲染失败({type(e).__name__}),"
             "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
 
-    html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all))
+    html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all, cfg=cfg))
 
     html.append("</body></html>")
     today_extremes = sorted({
@@ -193,12 +198,14 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
                 "fgis": fg_hi,
                 "esr": esr_hi,
                 "psd_latest_snapshot": snap_dates[-1] if snap_dates else None,
+                **({"twse": twse_meta["target_ym"]} if twse_meta.get("target_ym") else {}),
             },
             tn_anoms=tn_anoms,
             cp_anoms=cp_anoms,
             eastasia_ok=eastasia_ok,
             token_usage=eff_usage,
             daily_brief=eff_brief,
+            twse_revenue=twse_meta or None,
         ),
     )
     n_svg = len(list(CHARTS.glob("*.svg")))

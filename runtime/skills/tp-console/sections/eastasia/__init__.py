@@ -46,18 +46,25 @@ EASTASIA_CSS = """
 """ + twrevenue.TWREV_CSS
 
 
+LAST_TWSE_META = None
+
+
 def render_section(conn, cfg, charts_dir=None):
+    global LAST_TWSE_META
+    LAST_TWSE_META = None
     charts_root = Path(charts_dir) if charts_dir is not None else (
         db.REPO_ROOT / "reality_console" / "charts")
     charts_root.mkdir(parents=True, exist_ok=True)
     # 台股月营收侧写须用原始连接（备注哈希按原文计算），且自带全字段转义；
     # 渲染失败降级为提示行，不拖垮 §八 其余板块（与东亚板块整体隔离策略一致）。
+    tw_meta = None
     try:
-        tw_extra = twrevenue.render_fold(conn, cfg)
+        tw_extra, tw_meta = twrevenue.render_fold_with_meta(conn, cfg)
     except Exception as e:  # noqa: BLE001
         print(f"[console][WARN] 台股月营收侧写渲染异常,已降级为提示: {type(e).__name__}: {e}")
         tw_extra = ["<p class='warnline'>⚠️ 台股月营收侧写本次渲染失败"
                     f"({type(e).__name__}),其余板块不受影响。</p>"]
+    LAST_TWSE_META = dict(tw_meta) if isinstance(tw_meta, dict) else None
     conn = _EscapedConn(conn)
     H = []
     A = H.append
@@ -65,11 +72,16 @@ def render_section(conn, cfg, charts_dir=None):
     A("<h2 id='eastasia'>八、东亚外贸晴雨表（韩国·台湾·越南）</h2>")
     A("<p class='note'>以伙伴侧官方快源观察中国外贸（韩国关税厅旬报/KCS、台湾 MOF、越南 NSO）。"
       "指标渲染时现算不落库，只陈述事实与分位。</p>")
+    tw_rev_link = (
+        "<a href='#ea-tw-rev' style='color:#4f46e5;font-weight:700'>↳ 台股月营收侧写</a>"
+        if tw_meta is not None else ""
+    )
     A("<nav class='ea-nav'>"
       "<b>东亚快源：</b>"
       "<a href='#ea-kr'>八.1 韩国</a>"
       "<a href='#ea-tw'>八.2 台湾</a>"
-      "<a href='#ea-vn'>八.3 越南</a>"
+      + tw_rev_link
+      + "<a href='#ea-vn'>八.3 越南</a>"
       "</nav>")
 
     H.extend(render_korea(conn, charts_root))

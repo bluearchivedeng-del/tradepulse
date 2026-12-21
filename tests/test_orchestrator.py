@@ -76,7 +76,11 @@ def test_registry_host_groups_sync_with_runtime_main(runtime_root):
     assert registry.HOST_GROUPS["portwatch+tradenow"] == ("portwatch", "tradenow")
     assert registry.HOST_GROUPS["taiwan"] == ("taiwan", "taiwanitem")
     assert registry.HOST_GROUPS["vietnam"] == ("vietnam", "vnfast")
-    assert registry.EXTRACT_SOURCES == {"koreacustoms": "korea_flash", "vnfast": "vnfast"}
+    assert registry.EXTRACT_SOURCES == {
+        "koreacustoms": "korea_flash",
+        "vnfast": "vnfast",
+        "twse": "twse_remarks",
+    }
     assert registry.NEED_FAS_KEY == frozenset({"exportsales"})
 
 

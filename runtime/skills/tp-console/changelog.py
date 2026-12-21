@@ -34,7 +34,7 @@ _EXPAND_DAYS = 5
 _DISPLAY_DAYS = 14
 _WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _ALLOWED_ANCHORS = frozenset({
-    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-vn", "s9",
+    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn", "s9",
 })
 
 # (key, table, dcol, where_sql, tier, sec, anchor, label)
@@ -49,7 +49,7 @@ _WATCH_SPECS = (
     ("korea_kcs", "korea_kcs_monthly", "month", "", "monthly", "八", "ea-kr", "韩国 KCS 月度"),
     ("tw_monthly", "partner_monthly", "date", "WHERE country='TW'", "monthly", "八", "ea-tw", "台湾 MOF 月报"),
     ("tw_item", "tw_item", "month", "", "monthly", "八", "ea-tw", "台湾品目表"),
-    ("twse", "tw_revenue_monthly", "year_month", "", "monthly", "八", "ea-tw", "台股 TWSE 月营收"),
+    ("twse", "tw_revenue_monthly", "year_month", "", "monthly", "八", "ea-tw-rev", "台股 TWSE 月营收"),
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),

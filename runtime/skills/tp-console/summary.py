@@ -29,6 +29,7 @@ def build_summary(
     eastasia_ok: bool,
     token_usage: dict | None = None,
     daily_brief: dict | None = None,
+    twse_revenue: dict | None = None,
 ) -> dict:
     """构建结构化观测摘要对象。"""
     payload = {
@@ -52,6 +53,8 @@ def build_summary(
         payload["token_usage"] = dict(token_usage)
     if daily_brief is not None:
         payload["daily_brief"] = dict(daily_brief)
+    if twse_revenue:
+        payload["twse_revenue"] = dict(twse_revenue)
     return payload
 
 

@@ -50,7 +50,7 @@ _COLUMNS = ("year_month", "market", "registration", "code", "name", "industry",
 
 
 def ensure_table(conn):
-    """幂等建表：并入 kernel/db.py SCHEMA 前可独立运行，并入后重复调用无副作用。"""
+    """幂等建表（单测或独立调用时兜底，日常运行由 kernel/db.py ensure_schema 统一建表）。"""
     conn.execute(_DDL)
 
 
@@ -92,7 +92,7 @@ def _to_int(raw):
 def _to_float(raw):
     s = _num_text(raw)
     if s in _NO_VALUE:
-        return None                      # SQLite 无 NaN：源站空值落 NULL，pandas 读回即 NaN
+        return None                      # SQLite 无 NaN：源站空值统一落 NULL
     try:
         v = float(s)
     except ValueError:
@@ -196,8 +196,10 @@ def run(conn, cfg, backfill=False):
                 failed.append(ym)
                 print(f"[twse] {ym} 失败: {'; '.join(errs)}")
             if rows:
-                db.upsert_many(conn, "tw_revenue_monthly", _COLUMNS, rows)
-                conn.commit()
+                # 整月 4 页校验全部通过后，单事务内原子替换当月全量，避免上柜转上市回刷遗留旧市场行
+                with conn:
+                    conn.execute("DELETE FROM tw_revenue_monthly WHERE year_month=?", (ym,))
+                    db.upsert_many(conn, "tw_revenue_monthly", _COLUMNS, rows)
                 done += 1
     print(f"[twse] 处理 {done} 期(目标 {len(want)} 个)")
     if empty:

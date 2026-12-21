@@ -34,8 +34,8 @@ def load_wasde_release_dates(*, tp_root: Path | None = None) -> list[str]:
     return [str(d).strip() for d in dates if isinstance(d, str) and len(d.strip()) >= 10]
 
 
-def collect_pending_extracts(*, db_path: Path | None = None) -> dict[str, int]:
-    """只读统计 text_archive 中尚未提取或上次为 needs_review 的公告条数（按 source 分组）。"""
+def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | None = None) -> dict[str, int]:
+    """只读统计待提取/待标注条数（text_archive 未提或 needs_review + tw_revenue_monthly 未标新备注）。"""
     path = db_path or config.live_db()
     if not path.exists():
         return {}
@@ -43,26 +43,37 @@ def collect_pending_extracts(*, db_path: Path | None = None) -> dict[str, int]:
         conn = query_db.ro_connect(path)
     except sqlite3.Error:
         return {}
+    out: dict[str, int] = {}
     try:
         tables = query_db.existing_tables(conn)
-        if "text_archive" not in tables:
-            return {}
-        if "llm_extract_log" not in tables:
-            rows = conn.execute(
-                "SELECT source, COUNT(*) FROM text_archive GROUP BY source"
-            ).fetchall()
-            return {str(src): int(cnt) for src, cnt in rows if cnt}
-        rows = conn.execute(
-            "SELECT a.source, COUNT(*) "
-            "FROM text_archive a "
-            "LEFT JOIN llm_extract_log l "
-            "  ON l.source = a.source AND l.item_key = a.item_key "
-            "WHERE l.item_key IS NULL OR l.verdict = 'needs_review' "
-            "GROUP BY a.source"
-        ).fetchall()
-        return {str(src): int(cnt) for src, cnt in rows if cnt}
+        if "text_archive" in tables:
+            if "llm_extract_log" not in tables:
+                rows = conn.execute(
+                    "SELECT source, COUNT(*) FROM text_archive GROUP BY source"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT a.source, COUNT(*) "
+                    "FROM text_archive a "
+                    "LEFT JOIN llm_extract_log l "
+                    "  ON l.source = a.source AND l.item_key = a.item_key "
+                    "WHERE l.item_key IS NULL OR l.verdict = 'needs_review' "
+                    "GROUP BY a.source"
+                ).fetchall()
+            for src, cnt in rows:
+                if cnt:
+                    out[str(src)] = int(cnt)
+
+        if "tw_revenue_monthly" in tables:
+            helper = config.load_twse_labels_module(tp_root)
+            if helper is not None:
+                win = config.load_twse_label_window(tp_root, helper)
+                tw_cnt = helper.count_unlabeled(conn, window_months=win)
+                if tw_cnt > 0:
+                    out[helper.SOURCE_NAME] = int(tw_cnt)
+        return out
     except sqlite3.Error:
-        return {}
+        return out
     finally:
         conn.close()
 
@@ -123,7 +134,7 @@ def build_skill_menu(
         else:
             freshness_map = {}
     if pending_extracts is None:
-        pending_extracts = collect_pending_extracts(db_path=db_path)
+        pending_extracts = collect_pending_extracts(db_path=db_path, tp_root=tp_root)
     if recent_failures is None:
         recent_failures = collect_recent_failures(today=ref_day)
 

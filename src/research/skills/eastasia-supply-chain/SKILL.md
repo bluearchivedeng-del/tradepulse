@@ -12,7 +12,8 @@ tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 ## 1. 适用问题
 - 韩国旬报/月报出口动能、日均出口增速与半导体景气追踪；
 - 韩国（HS6 311 码 + 17 核心转口码分国别）、台湾（MOF 品目与伙伴）、越南（快报与终值）的交叉背离与转口链检验；
-- 官方快报数字出现波动或 `mismatch`/`needs_review` 告警时，回查原始公告引文。
+- 官方快报数字出现波动或 `mismatch`/`needs_review` 告警时，回查原始公告引文；
+- 若需进一步下钻台湾上市/上柜公司月营收与涨价/大陆需求备注侧写，请同步加载 `twse-revenue-signals` Skill（`tw_revenue_monthly` / `tw_remark_labels`）。
 
 ## 2. 单位与口径红线（严防数量级错算）
 | 表名 | 粒度 / 滞后 | 关键金额列 | **真实单位** | 常见坑点 |

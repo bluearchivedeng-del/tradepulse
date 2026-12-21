@@ -1,9 +1,29 @@
 """§七、§九：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
 from datetime import date as _date, timedelta as _td
+import importlib.util
+from pathlib import Path
+import sys
 
 from tp import charts, indicators
 import console_ui as ui
 from console_ui import _esc, _month_floor, _safe_url
+
+
+def _load_twse_labels():
+    """按路径懒加载 tp-extract/twse_labels.py（纯标准库，仅用只读统计函数，不依赖围栏文件）。"""
+    cached = sys.modules.get("_tp_twse_labels") or sys.modules.get("twse_labels")
+    if cached is not None:
+        return cached
+    path = Path(__file__).resolve().parents[2] / "tp-extract" / "twse_labels.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_tp_twse_labels", path)
+    if not spec or not spec.loader:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_tp_twse_labels"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 def _ukr_bonds_table(conn):
     """生成乌克兰主权债（2029/2035）交易所日收盘与近 4 周涨跌 HTML 表格。"""
@@ -61,7 +81,7 @@ def _render_news_and_bonds(conn, c, cfg, today):
     return out
 
 
-def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all):
+def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all, cfg=None):
     """§九、生成时钟与数据源发布状态。"""
     def _mx(sql):
         try:
@@ -156,7 +176,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("韩国 KCS · HS6/品目/国别月度", "月度:T+6 周,2-3 月回刷上年修订(直连免 Key)", kc_max, _monthly(kc_max, 2), "§八"),
         ("台湾 MOF · 月度进出口", "月度:7-8 日发布上月(受限网络需代理)", tw_max, _monthly(tw_max, 1), "§八"),
         ("台湾 MOF · 品目级(Table 6-9)", "月度:随月度新闻稿同步发布(受限网络需代理)", twi_max, _monthly(twi_max, 1), "§八"),
-        ("台湾证交所(TWSE) · 上市/上柜月营收", "月度:法定次月 10 日前申报,11 日起可得(直连免 Key)", twse_max, _monthly(twse_max, 1), "§八"),
+        ("台湾证交所(TWSE) · 上市/上柜月营收 🧠", "月度:法定次月 10 日前申报,11 日起可得(直连免 Key；落库后增量标注备注)", twse_max, _monthly(twse_max, 1), "§八"),
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
         ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
@@ -174,10 +194,10 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         "⚠️ 滞后=超出节奏窗口——采集失败或上游断流,按 tp-collect 排查。"
         "发布节奏为 USDA/IMF 长年惯例而非官方实时日程,节假日挪期会使 ⏳ 偶现,连续 ⚠️ 才是故障。"
         "🧠=公告文本腿:数值由 LLM 语义提取+三道守门产出,原文留档与提取状态见下表。</p>",
-    ] + _llm_extract_leg_status(c)
+    ] + _llm_extract_leg_status(c, cfg=cfg)
 
 
-def _llm_extract_leg_status(c):
+def _llm_extract_leg_status(c, cfg=None):
     """§九附表：公告文本腿原文留档与语义提取状态（无 llm_extract_log 旧库优雅降级）。
 
     所有取自数据库的字段（item_key / fetched_at / verdict / evidence）均经 _esc 转义，
@@ -242,6 +262,36 @@ def _llm_extract_leg_status(c):
             + (f"(抓于 {_esc((arch_at or '')[:10])})" if arch_at else "")
             + f"</td><td class='note'>{arch_n}</td>"
             f"<td class='note'>{_esc((ext_key or '—')[:10])}</td><td>{stat}</td></tr>")
+
+    # 台股月营收备注增量标注腿（复用 twse_labels.label_coverage 单一口径）
+    tw_cov = None
+    tw_mod = _load_twse_labels()
+    if tw_mod is not None and getattr(c, "connection", None) is not None:
+        try:
+            tw_win = tw_mod.load_label_config(cfg)["window_months"]
+            tw_cov = tw_mod.label_coverage(c.connection, window_months=tw_win)
+        except Exception:  # noqa: BLE001 旧库缺表或异常连接时降级跳过
+            tw_cov = None
+    if tw_cov and tw_cov.get("latest_rev_ym"):
+        tw_ym = str(tw_cov["latest_rev_ym"])
+        tw_n_months = int(tw_cov.get("total_rev_months") or 0)
+        tw_lbl_ym = str(tw_cov.get("latest_label_ym") or "")
+        tw_lbl_n = int(tw_cov.get("total_labels") or 0)
+        tw_lbl_nr = int(tw_cov.get("needs_review") or 0)
+        tw_unlbl = int(tw_cov.get("window_unlabeled") or 0)
+        tw_win = int(tw_cov.get("window_months") or 6)
+        if tw_lbl_n == 0:
+            tw_stat = f"⏳ 标注表待回填（近 {tw_win} 期未标 {tw_unlbl} 条）"
+        elif tw_unlbl > 0:
+            tw_stat = f"⏳ 近 {tw_win} 期尚余 {tw_unlbl} 条新备注待增量标注"
+        else:
+            tw_stat = f"✅ 近 {tw_win} 期有效备注已全标（缓存 {tw_lbl_n} 条" + (f"，待核 {tw_lbl_nr}" if tw_lbl_nr else "") + "）"
+        rows.append(
+            "<tr><td>台湾证交所(TWSE) 月营收备注标注 🧠</td>"
+            f"<td class='note'>{_esc(tw_ym)}</td>"
+            f"<td class='note'>{tw_n_months} 期 / 标 {tw_lbl_n} 条</td>"
+            f"<td class='note'>{_esc(tw_lbl_ym or '—')}</td>"
+            f"<td>{tw_stat}</td></tr>")
 
     out = [
         "<h3>公告文本腿 · 原文留档与语义提取状态</h3>"

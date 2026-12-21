@@ -155,3 +155,102 @@ def test_theme_universe_denominator_respects_24_month_window(twrev):
     assert ">1/1 家<" in html
     assert ">1/2 家<" not in html
     conn.close()
+
+
+def test_fold_visual_highlight_anchor_unlabeled_badge_and_meta(twrev):
+    """折叠框保持默认收起，但具备醒目靛蓝边框/色条/锚点/展开提示与待标徽章，并产出结构化摘要。"""
+    assert "border:1.5px solid #818cf8" in twrev.TWREV_CSS
+    assert "border-left:5px solid #4f46e5" in twrev.TWREV_CSS
+    assert "点击展开 ▾" in twrev.TWREV_CSS
+    assert "收起 ▴" in twrev.TWREV_CSS
+
+    conn = sqlite3.connect(":memory:")
+    from tp import db
+    conn.executescript(db.SCHEMA)
+    for ym in ("2026-09", "2026-10", "2026-11"):
+        _rev(conn, ym, "5289", "宜鼎", "電腦及週邊設備業", "需求強勁單價上漲")
+    _lbl(conn, "5289", "需求強勁單價上漲", is_elec=1, price_type="supply_tight", ind="電腦及週邊設備業")
+    # 新增一条尚未标注的有效备注
+    _rev(conn, "2026-11", "2330", "台積電", "半導體業", "AI 客戶拉貨動能強勁")
+
+    frags, meta = twrev.render_fold_with_meta(conn, CFG)
+    html = "".join(frags)
+    assert '<details id="ea-tw-rev" class="twrev-fold">' in html
+    assert ' open' not in html.split("<summary>", 1)[0]   # 保持默认折叠
+    assert '<span class="tr-pill">台股侧写</span>' in html
+    assert '<span class="tr-title">台股月营收侧写（2026-11）</span>' in html
+    assert '<span class="tr-unlbl">待标 1 条</span>' in html
+    assert '<span class="tr-cta" aria-hidden="true"></span>' in html
+    assert "<script" not in html.lower()
+    assert meta == {
+        "target_ym": "2026-11",
+        "labels_missing": False,
+        "labeled_months": 3,
+        "pu_high_cnt": 1,
+        "cn_cur_cnt": 0,
+        "matched_cur": 1,
+        "unlabeled_cur": 1,
+    }
+    conn.close()
+
+
+def test_theme_universe_isolates_elec_and_non_elec_buckets(twrev):
+    """同名行业跨电子/非电子分桶（如通信網路業含电信 is_elec=0 与未映射网通电子 is_elec=1）分母互不串算。"""
+    conn = sqlite3.connect(":memory:")
+    from tp import db
+    conn.executescript(db.SCHEMA)
+    for ym in ("2026-09", "2026-10", "2026-11"):
+        _rev(conn, ym, "2412", "中華電", "通信網路業", "高資費資安專線需求緊俏")
+        _rev(conn, ym, "4906", "正文", "通信網路業", "網通設備急單缺料漲價")
+    _lbl(conn, "2412", "高資費資安專線需求緊俏", is_elec=0, price_type="supply_tight", ind="通信網路業")
+    _lbl(conn, "4906", "網通設備急單缺料漲價", is_elec=1, price_type="supply_tight", ind="通信網路業")
+
+    html = "".join(twrev.render_fold(conn, CFG))
+    assert html.count(">1/1 家<") == 2
+    assert ">1/2 家<" not in html
+    conn.close()
+
+
+def test_same_month_cross_market_code_dedup(twrev):
+    """同一公司在转上市当月同时出现 TPEX/TWSE 两行时按 code 去重，不重复计数亦不导致 N > M。"""
+    conn = sqlite3.connect(":memory:")
+    from tp import db
+    conn.executescript(db.SCHEMA)
+    rem = "AI 伺服器電源供不應求漲價"
+    for ym in ("2026-09", "2026-10"):
+        _rev(conn, ym, "6999", "測試電子", "電子零組件業", rem, rev=1000)
+    # 2026-11 同月出现 TPEX 与 TWSE 两条（模拟上柜转上市）
+    conn.execute(
+        "INSERT INTO tw_revenue_monthly VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11", "TPEX", "domestic", "6999", "測試電子", "電子零組件業",
+         200, 900, 500, -77.0, -60.0, None, None, None, rem, 1, "2026-12-11"),
+    )
+    conn.execute(
+        "INSERT INTO tw_revenue_monthly VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11", "TWSE", "domestic", "6999", "測試電子", "電子零組件業",
+         1500, 900, 500, 66.7, 200.0, None, None, None, rem, 1, "2026-12-11"),
+    )
+    _lbl(conn, "6999", rem, is_elec=1, price_type="supply_tight", ind="電子零組件業")
+
+    frags, meta = twrev.render_fold_with_meta(conn, CFG)
+    html = "".join(frags)
+    assert meta["matched_cur"] == 1
+    assert meta["pu_high_cnt"] == 1
+    assert ">1/1 家<" in html
+    assert ">2/1 家<" not in html
+    conn.close()
+
+
+def test_invalid_china_regex_gracefully_falls_back(twrev):
+    """配置中非法 china_entity_regex 不得导致渲染崩溃，应安全降级至默认高亮正则；且大陆表 YoY 配色按数值正负而非情绪倾向。"""
+    conn = sqlite3.connect(":memory:")
+    from tp import db
+    conn.executescript(db.SCHEMA)
+    _rev(conn, "2026-11", "2646", "星宇", "航運業", "大陸貨運需求回溫", yoy=-15.0)
+    _lbl(conn, "2646", "大陸貨運需求回溫", is_elec=0, price_type="none", china=1, sent="pos", reason="大陆需求", ind="航運業")
+    bad_cfg = {"twse_console": {"china_entity_regex": "[unclosed(", "cny_smoothing": True}}
+    html = "".join(twrev.render_fold(conn, bad_cfg))
+    assert "<mark>大陸</mark>" in html
+    assert '<td class="num neg">-15.0%</td>' in html
+    assert '<span class="dir-pos">正面</span>' in html
+    conn.close()

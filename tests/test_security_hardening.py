@@ -350,6 +350,23 @@ def test_mcp_search_texts_and_query_db_sanitize_prompt_injection(tmp_path, runti
     assert "<system>" not in q_txt
     assert "<|im_start|>" not in q_txt
 
+    # 台股外部公司营收备注注入同样必须经围栏消毒且不泄漏密钥
+    conn = sqlite3.connect(db_file)
+    conn.execute(
+        "INSERT INTO tw_revenue_monthly VALUES('2026-11','TWSE','domestic','2330','EvilCo','半導體業',"
+        "1000,900,800,10,25,NULL,NULL,NULL,?,1,'2026-12-11')",
+        (evil,),
+    )
+    conn.commit()
+    conn.close()
+    tw_txt, tw_err = tk.call_as_text("search_texts", {"source": "tw_remarks"})
+    assert tw_err is False
+    assert secret not in tw_txt
+    assert "<system>" not in tw_txt
+    assert "<|im_start|>" not in tw_txt
+    assert "\u200b" not in tw_txt
+    assert tw_txt.count("</external_trade_text>") == 1
+
 
 def test_console_token_banner_escapes_xss_in_usage_file(tmp_path, runtime_root, load_reality_console):
     db, rc = load_reality_console("rc_token_xss_test")

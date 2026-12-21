@@ -16,7 +16,7 @@ AI 编程助手与自动化 Agent 的仓库边界、安全红线与验证入口�
    - 仅允许以只读方式核验 `*.db` / `*.sqlite*`，严禁提交数据库到 Git 或改写/清空生产库。
    - `FAS_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递，禁止拼入 URL 查询参数；日志与留档不得绕过 `src/config.py` 脱敏逻辑。
 3. **安全防线不可削弱**：
-   - 保留 `runtime/tools/skill_runner.py` 子进程最小白名单环境变量清洗与 Bearer Token 鉴权（fail-closed）、`src/tools/query_db.py` 只读 SQL、`src/llm/fencing.py` / `src/llm/provider.py` 与 `tp-extract/engine.py` 围栏消毒防注入。
+   - 保留 `runtime/tools/skill_runner.py` 子进程最小白名单环境变量清洗与 Bearer Token 鉴权（fail-closed）、`src/tools/query_db.py` 只读 SQL、`src/llm/fencing.py` / `src/llm/provider.py` 与 `tp-extract/engine.py` / `tp-extract/twse_labels.py` 围栏消毒防注入。
    - 保留 `runtime/skills/tp-console/` 全字段 HTML 转义、`http/https` 外链校验与禁脚本 CSP 头。
    - 禁止删除、弱化或跳过 `tests/test_security_hardening.py` 等安全回归测试。
 4. **同步约定**：新增/调整采集器须同步更新 `src/registry.py`、`runtime/skills/tp-collect/collectors.md`（保留 `(装载名)` 与 `## 停采档案` 供单测同步校验）、`runtime/config.json` 及对应 `SKILL.md`。

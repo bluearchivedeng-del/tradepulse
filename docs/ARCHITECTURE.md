@@ -187,7 +187,7 @@ sequenceDiagram
 #### 阶段 1：`observe_context` —— 构造实时 Skill 菜单（`src/orchestrator/menu.py`）
 读取 4 类纯只读上下文，为 `src/registry.py` 中声明的 **15 个现役采集器**逐一构造 `SkillMenuItem`：
 1. **表新鲜度与分片龄期**：调用 `freshness.collect()`，并按 `TABLE_PARTITIONS` 解析共用物理表（`partner_monthly:TW` 归属 `taiwan`、`partner_monthly:VN` 归属 `vietnam`），避免台/越互遮，计算每模块 `age_days` 与是否 `overdue`。
-2. **存量待提公告数**：只读查询 `text_archive LEFT JOIN llm_extract_log`，统计未提取或上次为 `needs_review` 的条数（`pending_extract`）。
+2. **存量待提/待标数**：只读查询 `text_archive LEFT JOIN llm_extract_log` 统计未提取或上次为 `needs_review` 的公告条数，以及扫描近 `twse_label.window_months` 期 `tw_revenue_monthly` 与 `tw_remark_labels` 统计尚未缓存的唯一台股月营收新备注条数（`pending_extract`）。
 3. **近期未恢复失败**：读取近 3 天 `scratch/recent_failures.json` 中尚未跑通的模块（`failed_recently`）。
 4. **技能元信息与官方日历**：读取各目录 `SKILL.md` frontmatter 的 `description` 及 `runtime/config.json` 中的 `wasde_release_dates`。
 
@@ -201,7 +201,7 @@ sequenceDiagram
   - `usda` 命中 WASDE 发布窗（美东发布日次日 UTC 起 0–2 天内且尚未入库，与控制台 `_wasde_rel_avail` 口径对齐）；
   - `koreakcs` 在每年 2–3 月逢周一或 15 日的年度修订回刷窗。
 - **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源），绝不阻塞采集。
-- **存量待提补跑（`extract_only`）**：若某公告源（`koreacustoms` 或 `vnfast`）当期被跳过采集，但库里仍有未提取公告（`pending_extract > 0`），自动生成独立的 `extract:<source>` 通道仅补跑语义提取。
+- **存量待提补跑（`extract_only`）**：若某语义提取/标注源（`koreacustoms`、`vnfast` 或 `twse`）当期被跳过采集，但库里仍有未提取公告或近 6 期未标注台股新备注（`pending_extract > 0`），自动生成独立的 `extract:<source>` 通道仅补跑增量提取/标注。
 
 #### 阶段 3：`Send("run_lane")` —— 12 个主机组并发调度（`src/registry.py`）
 为防止同站点并发触发限流（如 ArcGIS 429、台/越政府站封禁），15 个采集器按源站归并为 **12 个主机组**——**组间全并发，组内严格串行**（且 `skill-runner` 服务端也按主机组加 `threading.Lock` 二次兜底）：
@@ -219,22 +219,18 @@ sequenceDiagram
 | `koreakcs` | `koreakcs` | 月频 | 重采集器（超时 900s）；2–3 月逢周一/15 日修订回刷 |
 | `taiwan` | `taiwan` → `taiwanitem` | 月频 / 月频 | 共享 `mof.gov.tw`；直连失败自动走代理补跑 |
 | `vietnam` | `vietnam` → `vnfast` | 月频 / 月频 | 共享 `nso.gov.vn`（重采集器超时 600s）；`vnfast` 成功即触发 `tp-extract(vnfast)` |
-| `twse` | `twse` | 月频 | 台湾证交所 `mopsov.twse.com.tw`（直连，超时 600s，次月 11 日起可得） |
+| `twse` | `twse` | 月频 | 台湾证交所 `mopsov.twse.com.tw`（直连，超时 600s，次月 11 日起可得）；落库后即触发 `tp-extract(twse_remarks)` 增量备注标注 |
 
 #### 阶段 4：沙箱执行 `/run`（`runtime/tools/skill_runner.py`）
 - 仅放行 `tp._COLLECTORS` 白名单中的模块名；入口函数名由服务端 `_ENTRIES` 硬编码，绝不接受客户端传入任意函数或命令。
 - 子进程环境经 `build_collector_env()` 清洗为最小白名单（`HOME=/tmp`、`PATH`、`TZ` 等基础项），**绝不传入 `TPA_RUNNER_TOKEN` 或任何 LLM 密钥**；仅 `exportsales` 注入 `FAS_API_KEY`；仅直连失败且命中 `_NEED_PROXY` 且配了 `TPA_DAILY_PROXY` 时，才带代理环境变量补跑一次。
 - 退出码为 0 但日志出现 `拉取失败` / `解析失败` / `[error]` / `traceback` 等静默异常标记时，也会判定为 `ok=False` 并上报 `silent_failure`。
 
-#### 阶段 5：两阶段物理隔离语义提取（`executor.py` ↔ `skill_runner.py` ↔ `tp-extract`）
-当 `koreacustoms`（对应 `korea_flash`）或 `vnfast`（对应 `vnfast`）采集成功（或命中 `extract_only` 通道）时，**不等其他采集器**，在当前通道内立即执行三步闭环：
-1. **阶段 A — `POST /extract/prepare`（沙箱）**：`skill-runner` 读取 `text_archive`，调用 `tp-extract/reduce.py` 将冗长 HTML 公告缩减为紧凑 Markdown 表格并计算 `content_hash`，筛出未提取或哈希已变的条目，**仅返回不可信纯数据**（`item_key`, `content_hash`, `meta`, `reduced_md`），**绝不下发 `system_prompt`**（防止沙箱被攻破后反向篡改主控 Prompt）。
-2. **阶段 B — 主控盲提（`orchestrator`）**：主控加载本地只读挂载的 `specs.SPECS[source]` 和 `engine.build_prompt()`，通过 `META_FENCE` 和 `ANNOUNCEMENT_FENCE`（来自 `src/llm/fencing.py`）对公告文本与元信息执行兼容归一、隐形字符剥除、特权标签与伪造轮次中和，再经统一 `src/llm/provider.py:call_openai_json` 流式调用模型盲提（禁止模型心算换算或拼负号，强制返回原生值 + 单位枚举 + 方向枚举 + 逐字引文）。
-3. **阶段 C — `POST /extract/commit`（沙箱）**：`skill-runner` 先从 DB 重读原文并**重算 `content_hash` 比对防 TOCTOU 竞态**（不一致返回 `409 Conflict`），随后执行 `tp-extract/engine.py` 的**三道确定性硬守门**：
-   - ① Schema / 数值量级 / 单位线索校验（防 100 倍单位错乱与越界幻觉）；
-   - ② 逐字引文锚定 + 词边界无符号原值匹配 + 正负号一致性校验；
-   - ③ 源级业务不变式校验（不通过则拒写并标 `needs_review`）。
-   全部通过后写入业务表、`llm_extract_log` 审计表及控制台徽章镜像表。
+#### 阶段 5：两阶段物理隔离语义提取与台股备注增量标注（`executor.py` ↔ `skill_runner.py` ↔ `tp-extract`）
+当 `koreacustoms`（`korea_flash`）、`vnfast`（`vnfast`）或 `twse`（`twse_remarks`）采集成功（或命中 `extract_only` 通道）时，**不等其他采集器**，在当前通道内立即执行三步闭环：
+1. **阶段 A — `POST /extract/prepare`（沙箱）**：`skill-runner` 对公告源读取 `text_archive` 缩减 Markdown 并计算 `content_hash`；对 `twse_remarks` 扫描近 6 期 `tw_revenue_monthly` 筛出未命中 `tw_remark_labels` 缓存的唯一 `(code, remark_hash)` 新增备注。两者均**仅返回不可信纯数据**，**绝不下发 `system_prompt`**（防止沙箱被攻破后反向篡改主控 Prompt）。
+2. **阶段 B — 主控围栏调用（`orchestrator`）**：主控加载本地只读挂载的 `specs.SPECS[source]` / `engine.py` 或 `twse_labels.py`，经 `src/llm/fencing.py`（`META_FENCE`/`ANNOUNCEMENT_FENCE`/`REMARKS_FENCE`）对外部文本消毒后，走统一 `src/llm/provider.py:call_openai_json` 流式调用模型输出严格结构化 JSON（自动记入全进程 Token 汇总与脱敏留档）。
+3. **阶段 C — `POST /extract/commit`（沙箱）**：`skill-runner` 回查生产库核验原文防 TOCTOU 竞态与伪造 ID（冲突返回 `409 Conflict`），随后执行确定性硬守门（公告源三道硬守门；`twse_remarks` 校验全字段枚举、跨字段不变式并强制 `segment=""`、由库内真实行业与代码重算 `is_elec`），全部通过后原子落库。
 
 #### 阶段 6：局部完成早触发跨 Skill `PostHook`（`_ReactiveHookCoordinator`）
 - 可通过 `src/orchestrator/graph.py:register_post_hook(PostHook(name, requires, description, handler))` 注册跨 Skill 联动与内容整合逻辑（例如「某几个源一完成就整合内容」）。
@@ -262,7 +258,8 @@ sequenceDiagram
    - `taiwan`：对账 `partner_monthly` 与 `tw_item` Total（±1%），同步镜像到 `tw_verify`；
    - `vietnam`：校验 `vn_fast_monthly` 表内 `exp != imp` 与单月量级带，并对账 `vn_fast` ↔ E01/E02 双边终值（±3%）；
    - `korea_cross`：对账 `korea_flash(M, final)` ↔ `Σkcs_item lvl3` 比率中位带（±2pp）及半导体 ↔ `44300`（±5%）；
-   - `freight`：标记 BDI 单日环比 `|>15%|` 异常跳变。
+   - `freight`：标记 BDI 单日环比 `|>15%|` 异常跳变；
+   - `twse`：校验近 6 期月营收 4 分片完整度与行数下限（≥1000）及 `tw_remark_labels` 枚举与跨字段不变式。
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 9 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
@@ -278,8 +275,8 @@ sequenceDiagram
 
 | 模块 | 核心职责 | 在哪里使用（全部调用方） |
 |---|---|---|
-| `src/llm/fencing.py` | 外部不可信文本围栏与消毒（纯标准库、占有量词线性正则、保留脚注数字如 `457¹` 防 NFKC 串改、剥除零宽/双向/标签字符、不动点防嵌套标签逃逸、中和伪造轮次） | **共 3 处生产入口共用**：<br>1. `src/llm/provider.py:render_sections()` —— 保护编排规划 `<skill_menu>` 等全部 Prompt；<br>2. `runtime/skills/tp-extract/engine.py`（单文件 `:ro` 挂载）—— `META_FENCE` / `ANNOUNCEMENT_FENCE` 围栏化韩/越官方公告原文；<br>3. `src/orchestrator/graph.py` —— `SKILL_OUTPUT_FENCE` 围栏化传给跨 Skill `PostHook` 的采集器输出。 |
-| `src/llm/provider.py` | 统一 OpenAI 兼容 JSON 调用引擎（SSE 流式保活、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`tp-extract` 公告两阶段提取盲提）。 |
+| `src/llm/fencing.py` | 外部不可信文本围栏与消毒（纯标准库、占有量词线性正则、保留脚注数字如 `457¹` 防 NFKC 串改、剥除零宽/双向/标签字符、不动点防嵌套标签逃逸、中和伪造轮次） | **共 5 处生产入口共用**：<br>1. `src/llm/provider.py:render_sections()` —— 保护编排规划 `<skill_menu>` 等全部 Prompt；<br>2. `runtime/skills/tp-extract/engine.py`（单文件 `:ro` 挂载）—— `META_FENCE` / `ANNOUNCEMENT_FENCE` 围栏化韩/越官方公告原文；<br>3. `runtime/skills/tp-extract/twse_labels.py`（懒加载）—— `<twse_remarks>` 围栏化台股月营收备注原文；<br>4. `src/orchestrator/graph.py` —— `SKILL_OUTPUT_FENCE` 围栏化传给跨 Skill `PostHook` 的采集器输出；<br>5. `src/mcp/tools.py` —— `EXTERNAL_TEXT_FENCE` 围栏化只读 MCP 工具返回的新闻/公告/台股备注与数据库文本列。 |
+| `src/llm/provider.py` | 统一 OpenAI 兼容 JSON / Tool Calling 调用引擎（SSE 流式保活、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`call_openai_json`：`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`call_openai_json`：`tp-extract` 公告提取盲提与 `twse_remarks` 台股备注增量标注）；<br>3. `src/research/agent.py`（`call_openai_tools`：交互式只读贸易研究与 `brief.py` 每日跨源盘面速读）。 |
 | `src/llm/trace.py` | 线程安全追加脱敏的每次 LLM 调用完整 Prompt/Response 到 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | 由 `src/llm/provider.py:call_openai_json()` 自动调用（`TPA_LLM_TRACE=1` 时生效）；默认标签由 `src/config.py:default_trace_tag()` 设定。 |
 | `src/config.py` | 路径、模型/代理配置、统一密钥脱敏 `redact_secrets()`、Markdown 动态围栏 `md_fence()` | 全仓库 `src/` 共用（`cli.py`、`orchestrator/*`、`llm/*`、`tools/*`）。 |
 | `src/registry.py` | **15 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、主机组、节律、发布提示、提取源、FAS Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
@@ -303,7 +300,7 @@ sequenceDiagram
 | `runtime/tp/__init__.py` | 懒加载桥接层，把 9 个 `src-*` 目录下的 15 个采集器统一暴露为 `tp.<装载名>` 及 `tp._COLLECTORS` 白名单 | 被 `skill_runner.py`、`runtime/main.py`、`tp-collect/scripts/run_one.py` 统一加载。 |
 | `runtime/skills/kernel/` | `db.py`（SQLite 建表/连接）、`net.py`（纯标准库 HTTP）、`parse.py` & `biffread.py`（HTML/ODS/BIFF8 解析） | 所有 `src-*` 采集器、`skill_runner.py`、`tp-extract`、`tp-verify`、`tp-console` 共用。 |
 | `runtime/skills/src-*`（9 目录 / 15 采集器） | 具体官方数据源拉取与增量落库，每目录含 `SKILL.md` | 由 `skill-runner` 的 `_COLLECT_ADAPTER` 子进程按需调用；人工 debug 时可用 `runtime/skills/tp-collect/scripts/run_one.py` 单跑。 |
-| `runtime/skills/tp-extract/` | `reduce.py`（HTML→MD 缩减）、`specs.py`（声明式 `SourceSpec`）、`engine.py`（围栏 Prompt 编译 + 三道硬守门）、`runner.py`（写审计/徽章镜像与离线导出 `--export-audit`） | 在双容器模式下协同工作：`skill-runner` 调 `reduce.py` / `specs.py` / `engine.py`（守门） / `runner.py`（留痕）；`orchestrator` 只读加载 `specs.py` / `engine.py`（仅编译 Prompt）。 |
+| `runtime/skills/tp-extract/` | `reduce.py`（HTML→MD 缩减）、`specs.py`（声明式 `SourceSpec`）、`engine.py`（围栏 Prompt 编译 + 三道硬守门）、`runner.py`（写审计/徽章镜像与离线导出 `--export-audit`）、`twse_labels.py`（台股月营收备注增量去重标注与硬守门落库） | 在双容器模式下协同工作：`skill-runner` 调 `reduce.py` / `specs.py` / `engine.py`（守门） / `runner.py`（留痕） / `twse_labels.py`（prepare & commit）；`orchestrator` 只读加载 `specs.py` / `engine.py` / `twse_labels.py`（仅编译 Prompt 与校验）；`verifier` 与 `mcp/tools.py` 只读调用 `twse_labels.label_coverage` 统计标注覆盖。 |
 | `runtime/skills/tp-verify/verifier.py` | 跨模块表内/跨表确定性不变式守门 | 在 `verifier` 容器内由 `make verify` 调用。 |
 | `runtime/skills/tp-console/` | 9 节静态观测台 HTML、SVG 图表、CSV、`summary.json` 生成器与中韩字典 | 在 `verifier` 容器内由 `make verify` 调用；产物由 `scripts/snapshot.sh` 暂存并部署到 GitHub Pages。 |
 | `runtime/main.py` | 手工维护 CLI（`backfill` / `collect` / `run` / `backup` / `status`） | `backup` 子命令在 `make verify` 收口阶段调用；其余供人工回填与排查。 |
@@ -315,7 +312,7 @@ sequenceDiagram
 | `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
 | `src/skills/loader.py` | 动态 Skill 自动发现、关键词/同义词检索（`search_skills`）与白名单按需加载（`load_skill`） | 被 `src/mcp/tools.py`、`src/research/agent.py` 及 `cli.py:cmd_research` 复用。 |
 | `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/agent.py` 直接复用。 |
-| `src/research/` | `agent.py`（多轮 Tool-Calling 只读贸易研究会话）、`brief.py`（每日 AI 跨源盘面速读，落盘 `daily-brief.json`）与 `skills/*/SKILL.md`（8 个领域研究方法论 Skill） | 由 `orchestrator/graph.py`（每日收口默认关闭，显式传 `--with-brief` 开启）与 `cli.py:cmd_research`（`make research`）调用。 |
+| `src/research/` | `agent.py`（多轮 Tool-Calling 只读贸易研究会话）、`brief.py`（每日 AI 跨源盘面速读，落盘 `daily-brief.json`）与 `skills/*/SKILL.md`（9 个领域研究方法论 Skill，含台股月营收 `twse-revenue-signals`） | 由 `orchestrator/graph.py`（每日收口默认关闭，显式传 `--with-brief` 开启）与 `cli.py:cmd_research`（`make research`）调用。 |
 | `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 | `scripts/alert_issue.py` | 无人值守自动告警同步器（纯标准库 + `gh` CLI）：连续失败 ≥ 3 次、表超期或关键步骤异常时维护唯一告警 Issue，恢复后自动关闭 | 由 `.github/workflows/daily.yml` 在每日收口时调用（仅主仓 `main` 非 fork）。 |

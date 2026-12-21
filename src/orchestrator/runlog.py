@@ -92,7 +92,7 @@ def format_summary_report(
     if guardrails:
         lines += ["", f"## 安全护栏拉回 ({len(guardrails)})", *[f"- **{g['module']}**: {g['reason']}" for g in guardrails]]
     if ext_only:
-        lines += ["", f"## 存量待提公告补跑 ({len(ext_only)})", *[f"- `{src}`（源采集已跳过，仅执行增量语义提取）" for src in ext_only]]
+        lines += ["", f"## 存量待提/待标补跑 ({len(ext_only)})", *[f"- `{src}`（源采集已跳过，仅执行增量语义提取/标注）" for src in ext_only]]
     if ordered_lanes:
         ok_n = sum(1 for r in ordered_lanes if r.get("ok"))
         lines += ["", f"## 执行结果（固定主机组序 · 成功 {ok_n} / 失败 {len(ordered_lanes) - ok_n}）"]
@@ -316,7 +316,7 @@ class RunRecorder:
             "",
             f"- **参考日期**: `{self.today}` ({self.weekday}) | **WASDE 近 12 期**: `{', '.join(wasde_shown) if wasde_shown else '(未配置)'}`",
             "",
-            "| 模块 | 主机组 | 节律 | 表最新期号(龄期/上限) | 最紧迫龄期 | 超期 | 近期报错 | 待提公告 |",
+            "| 模块 | 主机组 | 节律 | 表最新期号(龄期/上限) | 最紧迫龄期 | 超期 | 近期报错 | 待提/待标 |",
             "|---|---|---|---|---|---|---|---|",
         ]
         for item in menu:

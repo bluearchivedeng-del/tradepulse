@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import time
 from typing import Any, Callable
@@ -15,9 +16,11 @@ from typing import Any, Callable
 import httpx
 
 from .. import config
-from ..llm.provider import call_openai_json, new_usage
+from ..llm.provider import call_openai_json, merge_usage, new_usage
 from ..registry import COLLECTOR_BY_MODULE, COLLECT_TIMEOUT, EXTRACT_SOURCES
 from .schema import SkillRunResult
+
+_TWSE_LABEL_WORKERS = 3
 
 
 def remote_runner_config() -> tuple[str, str]:
@@ -116,20 +119,175 @@ class RemoteSkillRunner:
             extract_ran=False,
         )
 
+    def _extract_twse_remarks(
+        self,
+        *,
+        limit: int | None = None,
+        llm_fn: Callable[[str, str], object] | None = None,
+        model_name: str | None = None,
+    ) -> dict[str, Any]:
+        """台股月营收备注两阶段物理隔离增量标注：prepare(沙箱筛新备注) → 围栏批量标注(主控) → commit(沙箱硬守门写库)。"""
+        usage = new_usage()
+        if llm_fn is None and config.mode() != "deepseek":
+            return _extract_summary_dict(
+                ok=True, usage=usage,
+                summary="未配置完整 LLM Key，跳过台股备注增量标注（原文保留于 tw_revenue_monthly）",
+            )
+
+        prep_body: dict[str, Any] = {"source": "twse_remarks"}
+        if limit is not None:
+            prep_body["limit"] = int(limit)
+        code, prep, err = self._post("/extract/prepare", prep_body, timeout=60.0)
+        if code != 200 or not prep.get("ok"):
+            return _extract_summary_dict(ok=False, usage=usage, summary=f"extract/prepare 失败({err or prep.get('error', '')})")
+
+        pending = prep.get("items") or []
+        if not pending:
+            return _extract_summary_dict(ok=True, usage=usage, summary="无新增台股月营收备注待标注")
+
+        twse_labels = config.load_twse_labels_module()
+        if twse_labels is None:
+            return _extract_summary_dict(ok=False, usage=usage, summary="未找到只读挂载的 tp-extract/twse_labels.py")
+        bsize = max(1, min(int(prep.get("batch_size") or twse_labels.DEFAULT_BATCH_SIZE), twse_labels.MAX_COMMIT_BATCH))
+        win_months = int(prep.get("window_months") or twse_labels.DEFAULT_WINDOW_MONTHS)
+        eff_model = model_name or config.MODEL or "custom"
+        batches = [pending[i : i + bsize] for i in range(0, len(pending), bsize)]
+        # 主线程预编译全部批次围栏 Prompt，避免并发首次加载 fencing 竞态，线程仅执行网络 I/O
+        prepared = [
+            (
+                idx,
+                len(batch),
+                [str(it.get("id") or "") for it in batch],
+                *twse_labels.build_prompt(batch),
+            )
+            for idx, batch in enumerate(batches, 1)
+        ]
+
+        def _run_batch(job: tuple[int, int, list[str], str, str]) -> dict[str, Any]:
+            idx, n_items, batch_ids, sys_p, usr_p = job
+            t_b = time.monotonic()
+            local_usage = new_usage()
+            batch_key = f"batch-{idx}/{len(batches)}({n_items}条)"
+            base_trace = {
+                "item_key": batch_key,
+                "content_hash": batch_ids[0].split("_", 1)[-1][:16] if batch_ids else "",
+                "reduced_md_chars": len(usr_p),
+                "updates": 0,
+                "rejected": 0,
+            }
+            try:
+                if llm_fn is not None:
+                    raw_out = llm_fn(sys_p, usr_p)
+                    if v_err := twse_labels.validate_llm_batch(raw_out, batch_ids):
+                        raise ValueError(v_err)
+                else:
+                    raw_out = call_openai_json(
+                        base_url=config.BASE_URL,
+                        api_key=config.API_KEY,
+                        model=eff_model,
+                        system_prompt=sys_p,
+                        user_content=usr_p,
+                        validator=lambda out, _ids=batch_ids: twse_labels.validate_llm_batch(out, _ids),
+                        usage=local_usage,
+                        label=f"twse-label {idx}/{len(batches)}",
+                        timeout=150.0,
+                        max_retries=3,
+                        stream=True,
+                        max_stream_seconds=360.0,
+                        max_tokens=8192,
+                    )
+            except Exception as e:  # noqa: BLE001 单批失败不阻塞其余批
+                err_s = f"{batch_key}: LLM 失败({type(e).__name__})"
+                return {
+                    "ok": False, "usage": local_usage, "updates": 0, "needs_review": 0, "error": err_s,
+                    "trace": {**base_trace, "elapsed_s": round(time.monotonic() - t_b, 2), "verdict": "error", "error": err_s},
+                }
+
+            c_code, cdata, c_err = self._post(
+                "/extract/commit",
+                {
+                    "source": "twse_remarks",
+                    "batch_ids": batch_ids,
+                    "raw_out": raw_out,
+                    "model": eff_model,
+                    "window_months": win_months,
+                },
+                timeout=60.0,
+            )
+            elapsed_b = round(time.monotonic() - t_b, 2)
+            if c_code != 200 or not cdata.get("ok"):
+                err_s = self._redact(f"{batch_key}: commit 失败({c_err or cdata.get('error', '')})")
+                return {
+                    "ok": False, "usage": local_usage, "updates": 0, "needs_review": 0, "error": err_s,
+                    "trace": {**base_trace, "elapsed_s": elapsed_b, "verdict": "commit_error", "error": err_s},
+                }
+
+            upd_n = int(cdata.get("updates", 0))
+            nr_n = int(cdata.get("needs_review", 0))
+            return {
+                "ok": True,
+                "usage": local_usage,
+                "updates": upd_n,
+                "needs_review": nr_n,
+                "error": "",
+                "trace": {
+                    **base_trace,
+                    "elapsed_s": elapsed_b,
+                    "verdict": str(cdata.get("verdict") or "labeled"),
+                    "updates": upd_n,
+                    "rejected": int(cdata.get("rejected", 0)),
+                    "evidence": self._redact(str(cdata.get("evidence") or ""))[:240],
+                },
+            }
+
+        if len(prepared) <= 1:
+            batch_results = [_run_batch(job) for job in prepared]
+        else:
+            workers = min(_TWSE_LABEL_WORKERS, len(prepared))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(_run_batch, job) for job in prepared]
+                # 按原始批次序回收，保证 item_traces 与留档完全确定
+                batch_results = [fut.result() for fut in futs]
+
+        processed = updates = needs_review = 0
+        errors: list[str] = []
+        item_traces: list[dict[str, Any]] = []
+        for res in batch_results:
+            merge_usage(usage, res["usage"])
+            item_traces.append(res["trace"])
+            if res["ok"]:
+                processed += 1
+                updates += res["updates"]
+                needs_review += res["needs_review"]
+            elif res["error"]:
+                errors.append(res["error"])
+
+        summary = f"标注 {processed}/{len(batches)} 批（写入 {updates} 条，待核 {needs_review} 条）"
+        if errors:
+            summary += "；异常: " + "; ".join(errors)[:160]
+        return _extract_summary_dict(
+            ok=not errors, summary=self._redact(summary), usage=usage,
+            processed=processed, updates=updates, needs_review=needs_review, item_traces=item_traces,
+        )
+
     def extract_source(
         self,
         source: str,
         *,
-        limit: int = 12,
+        limit: int | None = None,
         llm_fn: Callable[[str, str], dict] | None = None,
         model_name: str | None = None,
     ) -> dict[str, Any]:
-        """两阶段物理隔离语义提取：prepare(沙箱) → LLM 盲提(主控统一 provider) → commit(沙箱硬守门)。"""
+        """两阶段物理隔离语义提取/标注：prepare(沙箱) → LLM(主控统一 provider) → commit(沙箱硬守门)。"""
+        if source == "twse_remarks":
+            return self._extract_twse_remarks(limit=limit, llm_fn=llm_fn, model_name=model_name)
+
+        eff_limit = 12 if limit is None else limit
         usage = new_usage()
         if llm_fn is None and config.mode() != "deepseek":
             return _extract_summary_dict(ok=True, usage=usage, summary="未配置完整 LLM Key，跳过提取（原文保留于 text_archive）")
 
-        code, prep, err = self._post("/extract/prepare", {"source": source, "limit": limit}, timeout=60.0)
+        code, prep, err = self._post("/extract/prepare", {"source": source, "limit": eff_limit}, timeout=60.0)
         if code != 200 or not prep.get("ok"):
             return _extract_summary_dict(ok=False, usage=usage, summary=f"extract/prepare 失败({err or prep.get('error', '')})")
 
@@ -181,7 +339,7 @@ class RemoteSkillRunner:
             )
             elapsed_i = round(time.monotonic() - t_item, 2)
             if c_code != 200 or not cdata.get("ok"):
-                err_s = f"{key}: commit 失败({c_err or cdata.get('error', '')})"
+                err_s = self._redact(f"{key}: commit 失败({c_err or cdata.get('error', '')})")
                 errors.append(err_s)
                 item_traces.append({**base_trace, "elapsed_s": elapsed_i, "verdict": "commit_error", "error": err_s})
                 continue

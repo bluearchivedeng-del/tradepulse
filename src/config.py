@@ -4,9 +4,13 @@
 TPA_SCRATCH=/work/scratch);宿主机直跑时自动回退到仓内 runtime/ 子树——
 两边行为一致,这是沙箱内外可互换的前提。
 """
+import importlib.util
+import json
 import os
 from pathlib import Path
 import re
+import sys
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
@@ -184,6 +188,50 @@ def md_code_block(text: str, lang: str = "", *, redact: bool = False) -> str:
     fence = md_fence(safe)
     body = safe if safe.endswith("\n") else safe + "\n"
     return f"{fence}{lang}\n{body}{fence}"
+
+
+def load_twse_labels_module(tp_root: Path | None = None) -> Any:
+    """统一只读加载 runtime/skills/tp-extract/twse_labels.py（供 menu / executor / mcp 共用）。"""
+    cached = sys.modules.get("_tp_twse_labels") or sys.modules.get("twse_labels")
+    if cached is not None:
+        return cached
+    roots: list[Path] = []
+    for base in (tp_root, TP_ROOT):
+        if base is not None and base not in roots:
+            roots.append(base)
+    for base in roots:
+        path = base / "skills" / "tp-extract" / "twse_labels.py"
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("_tp_twse_labels", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["_tp_twse_labels"] = mod
+                spec.loader.exec_module(mod)
+                return mod
+    return None
+
+
+def load_twse_label_window(tp_root: Path | None = None, helper: Any = None) -> int:
+    """统一读取 runtime/config.json 的 twse_label.window_months（安全边界夹紧，供 menu / mcp 共用）。"""
+    mod = helper if helper is not None else load_twse_labels_module(tp_root)
+    roots: list[Path] = []
+    for base in (tp_root, TP_ROOT):
+        if base is not None and base not in roots:
+            roots.append(base)
+    data: dict[str, Any] = {}
+    for base in roots:
+        cfg_path = base / "config.json"
+        if cfg_path.is_file():
+            try:
+                parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    data = parsed
+                break
+            except (OSError, ValueError):
+                break
+    if mod is not None and hasattr(mod, "load_label_config"):
+        return int(mod.load_label_config(data)["window_months"])
+    return 6
 
 
 def ensure_dirs() -> None:

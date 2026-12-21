@@ -8,7 +8,7 @@
 - **区块 ①**：涨价 / 缺料 / 紧缺信号（全行业，按近 24 期滚动频次区分电子与非电子持续标的）
 - **区块 ②**：当月中国大陆相关备注（全行业，精确识别大陆实体与正/中/负倾向）
 
-历史 24 期回填（vibe-coding agent）与后续月度增量（LLM API 脚本）**共用同一张 SQLite 表、同一套 JSON Schema 与同一段提示词**；渲染端保持纯 Python 标准库、零 JS、离线读取，不调用任何外部 API。
+历史 24 期回填（vibe-coding agent）与后续月度增量（双容器 `twse_remarks` 自动化管线，`runtime/skills/tp-extract/twse_labels.py`）**共用同一张 SQLite 表、同一套 JSON Schema 与同一段提示词**；渲染端保持纯 Python 标准库、零 JS、离线读取，不调用任何外部 API。
 
 ---
 
@@ -70,7 +70,7 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
   - `mix_shift`：因产品组合优化、高单价新产品/高阶规格出货占比提升带来的均价上升（非同品提价）。
   - `hurt`：因上游涨价、缺料或终端涨价导致自身成本承压、订单递延或客户拉货放缓/营收下滑。
   - `none`：与涨价/缺料/供需紧缺无关，或仅为「去年同期有较高单价」之类高基期说明。
-- **`segment`**：2–8 字细分赛道标签（如 `存储/DRAM`、`CCL/玻纤`、`PCB`、`被动元件`、`封测/代工`、`航运运价`、`塑化/化工`、`钢铁/金属`、`半导体设备` 等）；`price_type='none'` 且无明确细分时留空 `""`。
+- **`segment`**：**已弃用**（保留列名兼容历史库，增量标注统一填 `""`；落库校验容忍旧客户端省略或置空，最终写库强制为 `""`）。电子行业细分由静态映射表 `runtime/skills/tp-console/company_segment_map.json` 覆盖，非电子行业直接使用官方 `industry` 名称。
 - **`china_related` & `china_sentiment`**：
   - 仅在备注实质提及中国大陆需求、市场、客户、工厂/子公司、关税/政策、黄金周/双十一等事件时标 `1`（单纯列出「上海/深圳」等例行合并子公司清单且未表述经营变化时可标 `0` 或 `neu`）。
   - 当 `china_related=0` 时，`china_sentiment` 必须为 `'none'`。
@@ -146,9 +146,11 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
 6. needs_review：语意极简含糊（如仅写“受市場供需影響”无方向）、正负并存难判断时标 1，否则标 0。
 
 每条输出必须原样回传输入 id。
+严格输出如下顶层 JSON 对象（适配 `response_format={"type": "json_object"}`，落库校验器同时兼容裸 JSON 数组）：
+{"items": [{"id": "<输入id>", "is_noise": 0, "price_type": "none", "segment": "", "china_related": 0, "china_sentiment": "none", "reason_summary": "<简短中文摘要>", "needs_review": 0}]}
 ```
 
-**输入批次示例（建议每批 40–60 条）：**
+**输入批次示例（`twse_label.batch_size` 默认每批 30 条，配合 `max_tokens=8192` 避免输出截断）：**
 ```json
 [
   {
@@ -170,10 +172,11 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
    - 每批 50 条调用上述提示词 → JSON Schema 校验（失败最多重试 2 次）→ 保存中间 JSONL 缓存。
    - 将标签连同公司语境（name/industry/原文）与覆盖统计（`months_count`/`sample_ym`）原子写入去重缓存表
      `tw_remark_labels`（`INSERT OR REPLACE`，唯一键 `(code, remark_hash)`）。
-2. **月度增量更新（LLM API 脚本）**：
-   - 采集器更新完新月份后，仅查询当月 `(code, remark_hash)` **不在 `tw_remark_labels` 历史缓存中**的新备注（预计每月仅 ~150–300 条新唯一文本）。
-   - 已命中的旧模板**无需任何写库**——渲染端按 `(code, remark_hash)` 直接命中历史标签；仅新备注走 API
-     批量标注 + Schema 校验 + 入库（新行 `months_count=1`、`sample_ym=当月`）。
+2. **月度增量更新（已接入双容器 LangGraph 自动化管线：`twse_remarks`）**：
+   - 每月 11 日起 `tp.twse` 采集新月份并回刷近 3 期后，编排器自动在 `twse` 通道内即时触发两阶段物理隔离标注（`runtime/skills/tp-extract/twse_labels.py` + `skill-runner` `/extract/prepare` & `/extract/commit` + `orchestrator` `src/llm/provider.py`）；若采集被跳过但近 6 期仍有未标注新备注，`menu.py` 会自动挂出 `extract_only: ["twse_remarks"]` 补跑。
+   - 仅查询近 `twse_label.window_months`（默认 6）期中 `(code, remark_hash)` **不在 `tw_remark_labels` 历史缓存中**的新备注（预计每月仅 ~150–300 条新唯一文本，按每批 `batch_size=30` 条 + `max_tokens=8192` 走 `<twse_remarks>` 围栏调用统一 LLM）。
+   - 已命中的旧模板**无需任何写库**——渲染端按 `(code, remark_hash)` 直接命中历史标签；仅新备注经 Schema 与跨字段不变式硬守门后原子入库（`segment=""`，`is_elec` 与 `months_count`/`sample_ym` 由沙箱回查库内原文确定性计算）。
+   - **增量只读分析（MCP / Research Skill）**：新增研究方法论 Skill `src/research/skills/twse-revenue-signals/SKILL.md`，并在固定 6 个只读原子 MCP 工具中扩展 `get_data_catalog`（`twse_label_status` 覆盖率 + 56 家电子细分词典映射）、`get_console_snapshot`（`summary.json` `twse_revenue` 摘要）与 `search_texts(source="tw_remarks")`（围栏消毒后的台股备注与标签检索）。
 
 ---
 
@@ -183,7 +186,7 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
 - **区块 ①（全行业涨价 / 紧缺信号，纯事实与 24 期频次）**：
   - 筛选 `is_noise = 0 AND price_type IN ('supply_tight', 'cost_pass')`（`mix_shift` 与 `hurt` 可按需单独折叠备查，绝不混入正面涨价主表）。
   - 分为两个清晰子分组：**电子 7 大行业** / **非电子与传统行业**；每个分组内：
-    - 主表显示 **近 24 期 ≥ 3 次**的高频持续标的（附 `segment` 标签、`price_type`、`X/24` 频次条、营收、同比Δ、YoY%、MoM%、`reason_summary` + 原文）。
+    - 主表显示 **近 24 期 ≥ 3 次**的高频持续标的（电子 7 大行业附 `company_segment_map.json` 静态细分标签、非电子行业按官方 `industry` 归组；含 `price_type`、`X/24` 频次条、营收、同比Δ、YoY%、MoM%、`reason_summary` + 原文）。
     - `<details>` 默认折叠 `1–2/24` 低频 / 新进标的。
 - **区块 ②（当月中国大陆相关备注，全市场 36 行业）**：
   - 直接读取 `is_noise = 0 AND china_related = 1`，彻底取代原有大陆正则与机械倾向判定；顶部保留提及数、较上月增减、历史分位、电子/非电子拆分及 `pos/neu/neg` 计数，下方分组展示高亮备注原文。

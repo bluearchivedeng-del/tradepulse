@@ -1,12 +1,12 @@
 """§八.2 台湾板块折叠补充：台股月营收侧写（LLM 标签驱动 + 静态细分字典 · 纯标准库，零 JS）。
 
-迁自 tw/twse_console.py（2026-12-18 并入 tradepulse；独立整页包装与页眉留在 kit 侧不迁）：
+数据源与渲染边界：
   - 数据源：tw_revenue_monthly JOIN tw_remark_labels（键 code + sha1(TRIM(remark))[:16]），
     电子行业「细分」以 tp-console/company_segment_map.json 静态核验表为准；
-  - 渲染为八.2 台湾外贸晴雨表末尾的可折叠 <details> 补充块（不新增章节），
-    收起时 summary 行仍可见关键计数（高频涨价标的 N 家 · 大陆命中 M 条）；
+  - 渲染为八.2 台湾外贸晴雨表末尾的可折叠 <details id="ea-tw-rev"> 补充块（不新增章节），
+    收起时 summary 行仍可见关键计数（高频涨价标的 N 家 · 大陆命中 M 条 · 标注 K 期）；
   - 与东亚板块其余部分不同，本模块读库需用**原始连接**（哈希须按备注原文计算），
-    输出侧沿用 kit 的全字段 HTML 转义（每处插值均 _html.escape），不依赖 _EscapedConn。
+    输出侧自带全字段 HTML 转义（每处插值均 _html.escape），不依赖 _EscapedConn。
 
 两大区块：
   ① 涨价 / 供需偏紧信号（按主线归组）：默认折叠为高信噪比主题栏（N/M 家 = 当月高频 /
@@ -25,18 +25,38 @@ from tp import parse
 
 _MAP_PATH = Path(__file__).resolve().parent.parent.parent / "company_segment_map.json"
 _PLACEHOLDERS = {"", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0"}
+_PLACEHOLDER_TUPLE = tuple(sorted(_PLACEHOLDERS))
+_PLACEHOLDER_SQL = ",".join("?" * len(_PLACEHOLDER_TUPLE))
+_DEFAULT_CHINA_RE = "中國|大陸|上海|深圳|蘇州|昆山|雙十一|十一長假"
 _SCAN_BACK_MONTHS = 35          # 面板扫描起点 = 目标期往前 35 个月（覆盖 24 期标注窗 + 余量）
 
-# 折叠块样式：外层 .twrev-fold（summary 行）+ 作用域容器 .twrev（与控制台全局样式隔离）
+# 折叠块样式：外层 .twrev-fold（醒目靛蓝边框+左侧色条+浅紫底，默认收起但下滑易一眼识别）
+# + 作用域容器 .twrev（与控制台全局样式隔离，纯 CSS 零脚本）
 TWREV_CSS = """
-.twrev-fold{background:#fff;border:1px solid #e2e8f0;border-radius:8px;margin:14px 0 6px;overflow:hidden}
-.twrev-fold>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
-padding:9px 12px;font-size:.95em;background:#f8fafc;font-weight:700;color:#1e293b}
+.twrev-fold{background:#fff;border:1.5px solid #818cf8;border-left:5px solid #4f46e5;border-radius:8px;
+padding:0;margin:18px 0 10px;overflow:hidden;box-shadow:0 2px 6px rgba(79,70,229,.12)}
+.twrev-fold[open]{border-color:#6366f1;box-shadow:0 3px 10px rgba(79,70,229,.16)}
+.twrev-fold>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;
+padding:11px 14px;font-size:.96em;background:linear-gradient(90deg,#eef2ff 0%,#f5f3ff 100%);
+font-weight:700;color:#312e81}
+.twrev-fold>summary:hover{background:#e0e7ff}
 .twrev-fold>summary::-webkit-details-marker{display:none}
-.twrev-fold[open]>summary{border-bottom:1px solid #e2e8f0}
-.twrev-fold .tr-caret{color:#94a3b8;font-size:.8em;display:inline-block;width:12px}
-.twrev-fold[open] .tr-caret{color:#2563eb}
-.twrev-fold .tr-meta{font-weight:500;color:#64748b;font-size:.86em;font-variant-numeric:tabular-nums}
+.twrev-fold[open]>summary{border-bottom:1.5px solid #c7d2fe;background:#eef2ff;color:#312e81}
+.twrev-fold>summary .tr-caret{color:#4f46e5;font-size:.92em;display:inline-block;width:12px;transition:transform .15s}
+.twrev-fold[open]>summary .tr-caret{color:#3730a3;transform:rotate(90deg)}
+.twrev-fold .tr-pill{display:inline-block;background:#4f46e5;color:#fff;font-size:.74em;font-weight:700;
+padding:2px 8px;border-radius:999px;letter-spacing:.02em;white-space:nowrap}
+.twrev-fold .tr-title{color:#312e81;font-weight:800}
+.twrev-fold .tr-meta{font-weight:600;color:#4338ca;font-size:.86em;font-variant-numeric:tabular-nums}
+.twrev-fold .tr-unlbl{display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;
+font-size:.76em;font-weight:700;padding:1px 7px;border-radius:999px;white-space:nowrap}
+.twrev-fold .tr-cta{margin-left:auto;background:#fff;color:#4f46e5;border:1px solid #c7d2fe;
+border-radius:999px;padding:2px 9px;font-size:.78em;font-weight:700;white-space:nowrap}
+.twrev-fold .tr-cta::after{content:"点击展开 ▾"}
+.twrev-fold[open]>summary .tr-cta{background:#4f46e5;color:#fff;border-color:#4f46e5}
+.twrev-fold[open]>summary .tr-cta::after{content:"收起 ▴"}
+.twrev .tr-caret{color:#94a3b8;font-size:.8em;display:inline-block;width:12px;transition:transform .15s}
+.twrev details.theme-row[open]>summary .tr-caret{color:#2563eb;transform:rotate(90deg)}
 .twrev{padding:10px 12px 12px}
 .twrev .sub-hd{font-size:.88em;font-weight:700;color:#0f172a;margin:10px 0 5px}
 .twrev .theme-list{display:flex;flex-direction:column;gap:6px}
@@ -161,9 +181,7 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
 
     has_labels = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tw_remark_labels'").fetchone()
-    n_labels = (conn.execute("SELECT COUNT(*) FROM tw_remark_labels").fetchone()[0]
-                if has_labels else 0)
-    if n_labels == 0:
+    if not has_labels:
         return {"target_ym": target_ym, "labels_missing": True}
 
     lbl_rows = conn.execute(
@@ -171,6 +189,8 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
         "china_related, china_sentiment, reason_summary, needs_review "
         "FROM tw_remark_labels"
     ).fetchall()
+    if not lbl_rows:
+        return {"target_ym": target_ym, "labels_missing": True}
     label_map = {}
     for code, rh, is_elec, is_noise, pt, cn_rel, cn_sent, rsum, nrev in lbl_rows:
         label_map[(str(code).strip(), rh)] = {
@@ -183,15 +203,21 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
             "needs_review": int(nrev),
         }
 
+    # SQL 层先过滤空值/占位符备注（约跳过 75% 无备注行），大幅降低 36 期扫描内存与哈希开销
     cur = conn.execute(
         "SELECT code, name, industry, rev_current, rev_prev_year_month, "
         "mom_pct, yoy_pct, rev_cum, rev_cum_prev_year, cum_yoy_pct, remark, year_month "
-        "FROM tw_revenue_monthly WHERE year_month BETWEEN ? AND ? ORDER BY year_month, code",
-        (start_ym, target_ym),
+        "FROM tw_revenue_monthly WHERE year_month BETWEEN ? AND ? "
+        f"AND remark IS NOT NULL AND TRIM(remark) NOT IN ({_PLACEHOLDER_SQL}) "
+        "ORDER BY year_month, code, COALESCE(rev_current, 0) DESC",
+        (start_ym, target_ym, *_PLACEHOLDER_TUPLE),
     )
     raw_rows = cur.fetchall()
 
-    cn_ent_re = re.compile(cfg.get("china_entity_regex", "中國|大陸|上海|深圳|蘇州|昆山|雙十一|十一長假"))
+    try:
+        cn_ent_re = re.compile(cfg.get("china_entity_regex") or _DEFAULT_CHINA_RE)
+    except re.error:
+        cn_ent_re = re.compile(_DEFAULT_CHINA_RE)
     cny_smooth = bool(cfg.get("cny_smoothing", True))
     is_cny_target = cny_smooth and (target_ym.endswith("-01") or target_ym.endswith("-02"))
     elec_seg_map = _load_elec_segment_map() if segment_map is None else segment_map
@@ -202,6 +228,7 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
     pu_cur_rows = []
     hurt_cur_rows = []
     cn_cur_rows = []
+    seen_cur_codes = set()       # 同一公司上柜转上市同月跨表出现时去重，防止当月计数重复或 N>M
     unlabeled_cur = 0
     matched_cur = 0
 
@@ -211,6 +238,10 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
         s_rem = (rem or "").strip()
         if s_rem in _PLACEHOLDERS:
             continue
+        if ym == target_ym:
+            if code in seen_cur_codes:
+                continue
+            seen_cur_codes.add(code)
         rh = _remark_hash(s_rem)
         lbl = label_map.get((code, rh))
         if lbl is None:
@@ -225,11 +256,12 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
             continue
 
         pt = lbl["price_type"]
+        seg = elec_seg_map.get(code, "") if lbl["is_elec"] == 1 else ind
         if pt in ("supply_tight", "cost_pass"):
             pu_months_by_code[code].add(ym)
             pu_meta_by_code[code] = {
                 "is_elec": lbl["is_elec"],
-                "segment": (elec_seg_map.get(code, "") if lbl["is_elec"] == 1 else ind),
+                "segment": seg,
                 "industry": ind,
             }
 
@@ -247,18 +279,14 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
             "industry": ind,
             "is_elec": lbl["is_elec"],
             "price_type": pt,
-            "segment": (elec_seg_map.get(code, "") if lbl["is_elec"] == 1 else ind),
-            "china_related": lbl["china_related"],
+            "segment": seg,
             "china_sentiment": lbl["china_sentiment"],
             "reason_summary": lbl["reason_summary"],
             "needs_review": lbl["needs_review"],
             "remark": s_rem,
-            "rev": rev or 0,
             "eff_rev": eff_rev,
-            "eff_prev": eff_prev,
             "rev_delta": rev_delta,
             "mom": mom,
-            "yoy": yoy,
             "eff_yoy": eff_yoy,
         }
         if pt in ("supply_tight", "cost_pass"):
@@ -292,28 +320,31 @@ def compute_twse_llm_facts(conn, cfg, target_ym=None, segment_map=None):
     pu_high_all = _sort_pu([r for r in pu_cur_rows if r["freq_24"] >= 3])
     pu_low_all = _sort_pu([r for r in pu_cur_rows if r["freq_24"] < 3])
 
-    # 主题分母：近 24 期出现过涨价/紧缺信号的标的全集（折叠行「N/M 家」的 M）
+    def _theme_name(is_elec, seg, ind):
+        return (seg or ind or "未分类") if is_elec else (ind or "其他")
+
+    # 主题分母按 (is_elec, tname) 严格隔离（防通信網路業内电信商 is_elec=0 与电子股 is_elec=1 混算分母 M）
     theme_universe = defaultdict(set)
     for code, months in pu_months_by_code.items():
         if not (months & win24_set):
             continue
         m = pu_meta_by_code[code]
-        tname = (m["segment"] or m["industry"] or "未分类") if m["is_elec"] == 1 else (m["industry"] or "其他")
-        theme_universe[tname].add(code)
+        tname = _theme_name(m["is_elec"] == 1, m["segment"], m["industry"])
+        theme_universe[(m["is_elec"], tname)].add(code)
 
     def _group_themes(rows, is_elec, universe):
         buckets = defaultdict(list)
+        elec_key = 1 if is_elec else 0
         for r in rows:
-            tname = (r["segment"] or r["industry"] or "未分类") if is_elec else (r["industry"] or "其他")
+            tname = _theme_name(is_elec, r["segment"], r["industry"])
             buckets[tname].append(r)
         groups = []
         for tname, rs in buckets.items():
-            rs_sorted = _sort_pu(list(rs))
             groups.append({
                 "theme": tname,
-                "rows": rs_sorted,
-                "n": len(rs_sorted),
-                "ever_n": len(universe.get(tname) or {r["code"] for r in rs_sorted}),
+                "rows": rs,
+                "n": len(rs),
+                "ever_n": len(universe.get((elec_key, tname)) or {r["code"] for r in rs}),
             })
         groups.sort(key=lambda g: (-g["n"], g["theme"]))
         return groups
@@ -396,7 +427,7 @@ def _render_slim_table(rows, win24_yms, target_ym, cny_active, show_freq=True, s
             pt_badge = '<span class="pt-cost">成本传导</span>'
         else:
             pt_badge = '<span class="pt-hurt">成本承压</span>'
-        seg_val = r["segment"] or (r["industry"] if r["is_elec"] == 0 else "")
+        seg_val = r["segment"]
         seg_html = f'<span class="seg-tag">{_html.escape(seg_val)}</span>' if seg_val else '<span class="muted">—</span>'
         seg_td = f'<td>{seg_html}</td>' if show_seg else ""
         freq_td = f'<td class="ctr">{_render_freq_strip(r.get("freq_24_months", [target_ym]), win24_yms, target_ym)}</td>' if show_freq else ""
@@ -445,9 +476,9 @@ def _render_cn_table(rows, cn_re, cny_active):
     if not rows:
         return '<div class="empty-tip">当月无符合条件的非噪音大陆关联备注。</div>'
     sent_map = {
-        "pos": ('<span class="dir-pos">正面</span>', "pos"),
-        "neg": ('<span class="dir-neg">负面</span>', "neg"),
-        "neu": ('<span class="dir-neu">中性</span>', "muted"),
+        "pos": '<span class="dir-pos">正面</span>',
+        "neg": '<span class="dir-neg">负面</span>',
+        "neu": '<span class="dir-neu">中性</span>',
     }
     rev_lbl = "累计营收(亿)" if cny_active else "营收(亿)"
     yoy_lbl = "累计YoY%" if cny_active else "YoY%"
@@ -458,7 +489,8 @@ def _render_cn_table(rows, cn_re, cny_active):
         '</tr></thead><tbody>'
     ]
     for r in rows:
-        s_badge, y_cls = sent_map.get(r["china_sentiment"], ('<span class="dir-neu">中性</span>', "muted"))
+        s_badge = sent_map.get(r["china_sentiment"], '<span class="dir-neu">中性</span>')
+        y_cls = "pos" if (r["eff_yoy"] is not None and r["eff_yoy"] > 0) else ("neg" if (r["eff_yoy"] is not None and r["eff_yoy"] < 0) else "muted")
         parts.append(
             f'<tr><td class="nowrap"><b>{_html.escape(r["code"])}</b> {_html.escape(r["name"])}</td>'
             f'<td class="nowrap">{_html.escape(r["industry"])}</td>'
@@ -521,23 +553,60 @@ def _render_body(data):
     return "".join(out)
 
 
-def render_fold(conn, cfg):
-    """八.2 台湾板块末尾的折叠补充块；空库/缺表返回 []（整块跳过，不影响其余章节）。"""
+def render_fold_with_meta(conn, cfg):
+    """八.2 台湾板块末尾的折叠补充块；返回 (HTML 片段列表, 机器可读摘要字典 | None)。"""
     conf = (cfg or {}).get("twse_console") or {}
     data = compute_twse_llm_facts(conn, conf)
     if data is None:
-        return []
+        return [], None
     ym = _html.escape(data["target_ym"])
     if data.get("labels_missing"):
+        meta = {
+            "target_ym": data["target_ym"],
+            "labels_missing": True,
+            "labeled_months": 0,
+            "pu_high_cnt": 0,
+            "cn_cur_cnt": 0,
+            "matched_cur": 0,
+            "unlabeled_cur": 0,
+        }
         return [
-            '<details class="twrev-fold"><summary>'
-            '<span class="tr-caret">▸</span>台股月营收侧写（' + ym + '）'
-            '<span class="tr-meta">标注表缺失，待按规范回填 tw_remark_labels</span></summary></details>'
-        ]
+            '<details id="ea-tw-rev" class="twrev-fold"><summary>'
+            '<span class="tr-caret">▸</span>'
+            '<span class="tr-pill">台股侧写</span>'
+            '<span class="tr-title">台股月营收侧写（' + ym + '）</span>'
+            '<span class="tr-unlbl">标注表缺失，待按规范回填 tw_remark_labels</span>'
+            '<span class="tr-cta" aria-hidden="true"></span>'
+            '</summary></details>'
+        ], meta
     body = _render_body(data)
+    unlbl_badge = (
+        f'<span class="tr-unlbl">待标 {data["unlabeled_cur"]} 条</span>'
+        if data["unlabeled_cur"] > 0
+        else ""
+    )
+    meta = {
+        "target_ym": data["target_ym"],
+        "labels_missing": False,
+        "labeled_months": len(data["win24_yms"]),
+        "pu_high_cnt": data["pu_high_cnt"],
+        "cn_cur_cnt": data["cn_cur_cnt"],
+        "matched_cur": data["matched_cur"],
+        "unlabeled_cur": data["unlabeled_cur"],
+    }
     return [
-        '<details class="twrev-fold"><summary>'
-        '<span class="tr-caret">▸</span>台股月营收侧写（' + ym + '）'
+        '<details id="ea-tw-rev" class="twrev-fold"><summary>'
+        '<span class="tr-caret">▸</span>'
+        '<span class="tr-pill">台股侧写</span>'
+        '<span class="tr-title">台股月营收侧写（' + ym + '）</span>'
         f'<span class="tr-meta">高频涨价标的 {data["pu_high_cnt"]} 家 · 大陆命中 {data["cn_cur_cnt"]} 条 · 标注 {len(data["win24_yms"])} 期</span>'
+        f'{unlbl_badge}'
+        '<span class="tr-cta" aria-hidden="true"></span>'
         f'</summary><div class="twrev">{body}</div></details>'
-    ]
+    ], meta
+
+
+def render_fold(conn, cfg):
+    """八.2 台湾板块末尾的折叠补充块；空库/缺表返回 []（整块跳过，不影响其余章节）。"""
+    frags, _ = render_fold_with_meta(conn, cfg)
+    return frags

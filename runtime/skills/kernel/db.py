@@ -198,6 +198,7 @@ CREATE TABLE IF NOT EXISTS tw_revenue_monthly(
   mom_pct REAL, yoy_pct REAL, rev_cum INTEGER, rev_cum_prev_year INTEGER, cum_yoy_pct REAL,
   remark TEXT, has_remark INTEGER, fetched_at TEXT,
   PRIMARY KEY(year_month, market, registration, code));
+CREATE INDEX IF NOT EXISTS idx_tw_rev_code_ym ON tw_revenue_monthly(code, year_month);
 
 -- 月营收备注 LLM 语义标注去重缓存（键 code+sha1(remark)[:16]，一条标签服务同模板所有月份；
 -- 由编排/研究侧按 docs 标注规范写入，runtime 只读消费——控制台 §八.2 台股侧写的数据源）。

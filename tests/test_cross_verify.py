@@ -138,3 +138,53 @@ def test_verifier_preserves_extract_corrected_and_needs_review_badges(tmp_path, 
     assert kv["2025-10-31|M|prelim"][0] == "verified"
     assert kv["2019-12-31|M|prelim"][0] == "mismatch"
     conn.close()
+
+
+def test_twse_det_gate_checks_completeness_and_label_invariants(tmp_path, runtime_root):
+    """tp-verify twse 守门：核验近 6 期月营收 4 分片完整度（≥1000 家）与 tw_remark_labels 不变式。"""
+    ver = _load_verifier(runtime_root)
+    conn = sqlite3.connect(":memory:")
+    db.ensure_schema(conn)
+
+    # 2026-11：完整 4 分片 × 260 家 = 1040 行 → verified
+    rows_ok = [
+        ("2026-11", mkt, reg, f"{1000 + i}", f"公司{i}", "半導體業", 1000, 900, 800, 10.0, 25.0,
+         None, None, None, "-", 0, "2026-12-11")
+        for mkt, reg in (("TWSE", "domestic"), ("TWSE", "ky"), ("TPEX", "domestic"), ("TPEX", "ky"))
+        for i in range(260)
+    ]
+    # 2026-10：仅 2 分片 20 行 → mismatch
+    rows_bad = [
+        ("2026-10", "TWSE", "domestic", f"{2000 + i}", f"公司{i}", "半導體業", 1000, 900, 800, 10.0, 25.0,
+         None, None, None, "-", 0, "2026-11-11")
+        for i in range(20)
+    ]
+    conn.executemany(
+        "INSERT INTO tw_revenue_monthly VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        rows_ok + rows_bad,
+    )
+    conn.execute(
+        "INSERT INTO tw_remark_labels VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2330_1111222233334444", "2330", "台積電", "半導體業", 1, "1111222233334444", 1, "2026-11",
+         "需求強勁", 0, "supply_tight", "", 0, "none", "需求强劲", 0, "test", "2026-12-11"),
+    )
+    conn.commit()
+
+    out1 = ver.run(conn, modules=["twse"], report_dir=tmp_path)
+    by_k1 = {r["item_key"]: r["verdict"] for r in out1}
+    assert by_k1["rev|2026-11"] == "verified"
+    assert by_k1["rev|2026-10"] == "mismatch"
+    assert by_k1["labels|invariants"] == "verified"
+
+    # 注入一条违反跨字段不变式的脏标签（china_related=0 但 china_sentiment='pos'）→ mismatch
+    conn.execute(
+        "INSERT INTO tw_remark_labels VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2317_2222333344445555", "2317", "鴻海", "其他電子業", 1, "2222333344445555", 1, "2026-11",
+         "異常標籤", 0, "none", "", 0, "pos", "坏数据", 0, "test", "2026-12-11"),
+    )
+    conn.commit()
+    out2 = ver.run(conn, modules=["twse"], report_dir=tmp_path)
+    by_k2 = {r["item_key"]: r for r in out2}
+    assert by_k2["labels|invariants"]["verdict"] == "mismatch"
+    assert "2317_2222333344445555" in (by_k2["labels|invariants"]["evidence"] or "")
+    conn.close()
