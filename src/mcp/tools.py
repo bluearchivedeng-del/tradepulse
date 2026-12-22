@@ -37,7 +37,7 @@ _TEXT_SEP_RE = re.compile(r"[|｜,，、;/]+")
 _MULTI_TERM_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "that", "this", "are", "was"})
 
 
-def _split_search_terms(query: str, *, max_terms: int = 6) -> list[str]:
+def _split_search_terms(query: str, *, max_terms: int = 18) -> list[str]:
     """拆分多关键词文本检索串（保留纯英文短语，支持显式分隔符与中文空格多词）。"""
     q = (query or "").strip()
     if not q:
@@ -139,6 +139,7 @@ _EXTRA_DATE_COLS: dict[str, str] = {
     "text_archive": "fetched_at",
     "cross_verify": "checked_at",
     "console_changelog": "run_date",
+    "llm_extract_log": "checked_at",
 }
 
 
@@ -321,7 +322,7 @@ class AtomicToolkit:
                             "type": "string",
                             "enum": ["all", "news", "archive", "korea_flash", "vnfast"],
                             "default": "all",
-                            "description": "检索范围：all / news(新闻哨兵) / archive(全部公告) / korea_flash / vnfast",
+                            "description": "检索范围：all / news(全球粮食、航运与政策新闻哨兵) / archive(仅存韩国海关与越南统计局官方快报公告) / korea_flash / vnfast",
                         },
                         "since_date": {
                             "type": "string",

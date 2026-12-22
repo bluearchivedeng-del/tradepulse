@@ -259,7 +259,7 @@ def main():
     r.add_argument("--daily-brief", action="store_true", help="立即生成每日 AI 跨源盘面速读并落盘 daily-brief.json")
     r.add_argument("--max-steps", type=int, default=8, help="单轮最大模型步数（默认 8，仅 --engine loop / --daily-brief 生效）")
     r.add_argument("--max-tool-calls", type=int, default=12, help="单轮全局工具调用硬上限（默认 12，防止单步发散撑爆上下文）")
-    r.add_argument("--max-tokens", type=int, default=8192, help="单次模型调用最大输出 Token 上限（默认 8192 锁死成本上界；传 0 表示不限）")
+    r.add_argument("--max-tokens", type=int, default=12288, help="单次模型调用最大输出 Token 上限（默认 12288 锁死成本上界；传 0 表示不限）")
     r.add_argument("--no-stream", action="store_true", help="关闭 SSE 流式保活，退回非流式请求")
     r.add_argument("--reasoning-effort", default="", help="可选思考深度参数（默认不改动；如 low/medium/high）")
     r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")

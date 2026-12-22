@@ -17,10 +17,11 @@ tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 ## 2. 单位与口径红线（严防数量级错算）
 | 表名 | 粒度 / 滞后 | 关键金额列 | **真实单位** | 常见坑点 |
 |---|---|---|---|---|
-| `korea_flash` | 旬/月，滞后 1–2 天 | `exp_usd`, `imp_usd`, `balance_usd`, `semis_usd` | **百万美元 (M USD)** | `seg` 分 `P1`(1-10日)/`P2`(1-20日)/`M`(全月)，`basis` 分 `prelim`/`final`，对比同月务必过滤 `seg='M'` 并注明 `basis` |
-| `korea_kcs_monthly` / `korea_kcs_item` / `korea_kcs_partner` | 月度，滞后 ~6 周 | `exp_usd`, `imp_usd`, `usd` | **美元 (USD)** | 与 `korea_flash` 对比须除以 `1e6`；`korea_kcs_item` 中 `flow='X' AND code='44300'` 为半导体口径 |
+| `korea_flash` | 旬/月，滞后 1–2 天 | `exp_usd`, `imp_usd`, `balance_usd`, `semis_usd`, `exp_yoy`, `dayavg_exp_yoy` | **百万美元 (M USD)** | `seg` 分 `P1`(1-10日)/`P2`(1-20日)/`M`(全月)，`basis` 分 `prelim`/`final`，对比同月务必过滤 `seg='M'` 并注明 `basis`；**注意该表无 `semis_yoy` 列** |
+| `korea_kcs_monthly` / `korea_kcs_partner` | 月度，滞后 ~6 周 | `exp_usd`, `imp_usd` | **美元 (USD)** | 与 `korea_flash` 对比须除以 `1e6` |
+| `korea_kcs_item` | 月度，滞后 ~6 周 | `usd`（**非 `exp_usd`**） | **美元 (USD)** | 与 `korea_flash` 对比须除以 `1e6`；`flow='X' AND code='44300'` 为半导体口径 |
 | `partner_monthly` | 月度（`TW` 次月 7-8 日、`VN` 月末） | `exp_total`, `imp_total`, `exp_to_chn`, `imp_from_chn` | **百万美元 (M USD)** | 共用表，**必须**带 `WHERE country='TW'` 或 `WHERE country='VN'` |
-| `tw_item` / `tw_item_partner` | 月度，次月 7-8 日 | `value_usd` | **美元 (USD)** | 与 `partner_monthly` 对比须除以 `1e6`；`flow='X'` 为出口、`'M'` 为进口 |
+| `tw_item` / `tw_item_partner` | 月度，次月 7-8 日 | `value_usd` | **美元 (USD)** | 与 `partner_monthly` 对比须除以 `1e6`；`flow='X'` 为出口、`'M'` 为进口；**`item` 列存英文 MOF 原名**（非中文），核心 AI/半导体品目为 `'Total'`、`'Electronic Integrated Circuits'`（集成电路）、`'Automatic Data Processing Machines and Units Thereof'`（计算机整机/AI 服务器 HS 8471）、`'Dynamic Random Access Memory Integrated Circuits'`（DRAM）、`'Parts and Accessories of the Machines of Heading no.8471'`（8471 零组件）、`'Discs, Solid-State Non-Volatile Storage Devices...'`（SSD 存储），切勿用 `LIKE '%電腦%'` 等中文词过滤 |
 | `vn_fast_monthly` | 月度快报，次月 5-7 日（M+6） | `exp_b`, `imp_b`, `cum_exp_us_b`, `cum_imp_cn_b` | **十亿美元 (B USD)** | `cum_*` 是**年内累计**而非单月；与 `partner_monthly('VN')` 对比须将后者除以 `1000.0` |
 | `vn_item_monthly` | 月度终值，较总量滞后 ~1 个月 | `value_usd_m` | **百万美元 (M USD)** | 按 `flow`, `goods`, `dest` 拆分 |
 

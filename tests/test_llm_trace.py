@@ -341,4 +341,43 @@ def test_parse_error_on_http_200_still_preserves_usage_accounting(monkeypatch, f
     assert sess_usage["total_tokens"] == 500 and sess_usage["calls"] == 2
 
 
+def test_call_openai_json_recovers_from_empty_content_and_lifts_max_tokens(monkeypatch):
+    """思考模型在 max_tokens 上限内耗尽思考链返回空正文时，重试须自动解除上限并注入精简提示。"""
+    captured = []
+    outcomes = [
+        {
+            "lines": [
+                'data: {"choices": [{"delta": {"reasoning_content": "长思考把 4096 用光了..."}}]}',
+                'data: {"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 4096, "total_tokens": 4396}}',
+                "data: [DONE]",
+            ]
+        },
+        {
+            "lines": [
+                'data: {"choices": [{"delta": {"reasoning_content": "精简思考"}}]}',
+                'data: {"choices": [{"delta": {"content": "{\\"verdict\\": \\"pass\\", \\"feedback\\": [], \\"summary\\": \\"ok\\"}"}}]}',
+                'data: {"choices": [], "usage": {"prompt_tokens": 340, "completion_tokens": 60, "total_tokens": 400}}',
+                "data: [DONE]",
+            ]
+        },
+    ]
+    monkeypatch.setattr(provider.httpx, "Client", _fake_stream_client_cls(outcomes, captured))
+    usage = provider.new_usage()
+
+    out = _call_json(
+        usage=usage,
+        label="critic_empty_recovery",
+        stream=True,
+        max_tokens=4096,
+        max_retries=3,
+    )
+    assert out["verdict"] == "pass"
+    assert len(captured) == 2
+    assert captured[0]["json"]["max_tokens"] == 4096
+    assert "max_tokens" not in captured[1]["json"]
+    assert "思考过程耗尽" in captured[1]["json"]["messages"][-1]["content"]
+    assert usage["calls"] == 2 and usage["total_tokens"] == 4796
+
+
+
 

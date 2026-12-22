@@ -540,6 +540,8 @@ def call_openai_json(
         else timeout
     )
 
+    cur_max_tokens = [max_tokens]
+
     def _build_req() -> dict:
         req: dict = {
             "model": model,
@@ -548,8 +550,8 @@ def call_openai_json(
         }
         if stream:
             req["stream"] = True
-        if max_tokens is not None:
-            req["max_tokens"] = max_tokens
+        if cur_max_tokens[0] is not None:
+            req["max_tokens"] = cur_max_tokens[0]
         return req
 
     def _send_and_handle(client, endpoint, headers, req_json, t_turn):
@@ -573,9 +575,18 @@ def call_openai_json(
             v_err = f"{type(e).__name__}: {e}"
 
         feedback = ""
-        if raw_content:
+        if raw_content.strip():
             feedback = f"上一轮输出未通过格式校验({v_err}),请严格按 JSON 契约修正后重新输出。"
             messages.append({"role": "assistant", "content": raw_content})
+            messages.append({"role": "user", "content": feedback})
+        else:
+            # 思考模型在 max_tokens 内耗尽思考链会导致 content 为空；重试时放开上限并要求大幅精简思考
+            if cur_max_tokens[0] is not None:
+                cur_max_tokens[0] = None
+            feedback = (
+                "上一轮输出为空（通常因思考过程耗尽 max_tokens 上限而未输出正文）。"
+                "请大幅精简思考，立即直接输出合法的单个 JSON 对象。"
+            )
             messages.append({"role": "user", "content": feedback})
         return False, None, u, raw_content, reasoning, v_err, feedback
 
@@ -641,7 +652,7 @@ def call_openai_tools(
     """OpenAI 兼容单步 Tool-Calling 调用引擎（支持 SSE 流式保活与断流半成品抢救）。"""
     sys_txt, user_txt = _format_tool_messages_for_trace(messages)
     stream_wall_limit = (
-        max_stream_seconds if max_stream_seconds is not None else max(timeout * 3.0, 300.0)
+        max_stream_seconds if max_stream_seconds is not None else max(timeout * 4.0, 600.0)
     )
     client_timeout: float | httpx.Timeout = (
         httpx.Timeout(

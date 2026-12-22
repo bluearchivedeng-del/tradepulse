@@ -16,7 +16,7 @@ tools: [get_data_catalog, query_db]
 
 ## 2. 口径与注意事项
 - **`ports_daily`**：IMF PortWatch 日频数据，天然滞后 8–10 天；包含 72 个监控港口的 `portcalls*`（挂靠船次）与 `import_total` / `export_total` / `imports_dry_bulk` / `exports_dry_bulk` / `imports_roro` / `exports_roro`（吨位估算）。
-- **`ports_meta`**：静态港口属性表，含 `portid`, `portname`, `country`, `ISO3`, `industry_top1`..`3`, `share_country_maritime_import`, `share_country_maritime_export`。
+- **`ports_meta`**：静态港口属性表，含 `portid`, `portname`, `country`, `ISO3`, `industry_top1`..`3`, `share_country_maritime_import`, `share_country_maritime_export`（**注意：份额列本身已是 `0–100` 百分数**，如上海 `10.44` 表示 `10.44%`，**严禁再乘 100**；仅看中国大陆港口时用 `country = 'China'`）。
 - **去噪原则**：港口日度数据受台风/锚地排队影响极大，趋势对比务必按 **周（`strftime('%Y-W%W', date)`）** 或 **近 14/30 天均值** 聚合，并注明最新有效日期。
 
 ## 3. 常用只读 SQL 模板

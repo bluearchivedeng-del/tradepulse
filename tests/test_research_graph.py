@@ -69,10 +69,18 @@ def test_search_texts_multi_keyword_or_and_phrase_preservation(tmp_path, runtime
     assert cjk_multi["counts"]["news"] == 1
     assert cjk_multi["matched_terms"] == ["曼德海峡", "大米"]
 
-    # 2. 显式 `|` 分隔中英文多关键词 OR 匹配
+    # 2. 显式 `|` 分隔中英文多关键词 OR 匹配（含 >6 词长串不静默截断后半段）
     pipe_multi = tk.call("search_texts", {"query": "Red Sea | rice | Bosphorus", "source": "news"})
     assert pipe_multi["ok"] is True
     assert pipe_multi["counts"]["news"] == 1
+
+    long_pipe = tk.call(
+        "search_texts",
+        {"query": "词1|词2|词3|词4|词5|词6|词7|词8|词9|rice|Ukraine", "source": "news"},
+    )
+    assert long_pipe["ok"] is True
+    assert long_pipe["counts"]["news"] == 1
+    assert "rice" in long_pipe["matched_terms"]
 
     # 3. 纯英文短语不误拆成单字 OR
     en_phrase_hit = tk.call("search_texts", {"query": "India eases rice", "source": "news"})
@@ -463,6 +471,22 @@ def test_deterministic_critic_rules_catch_defects_without_false_positives():
     )
     assert issues3 == []
 
+    # 4. 单轮已用 >=4 个中英文 OR 宽词检索仍 0 命中时，不再强行打回重试
+    broad_zero_evs = [
+        EvidenceItem(
+            id="E1", round=1, tool="search_texts",
+            arguments={"source": "archive", "query": "PortWatch|chokepoint|Mandeb|Bosphorus|telemetry"},
+            row_count=0, is_error=False,
+        ),
+    ]
+    issues4, _ = _run_deterministic_critic(
+        draft_answer="2026-12-21 公告库宽泛英文多词检索无记录 [E1]。",
+        evidences=broad_zero_evs,
+        relevant_verify_flags=[],
+        current_round=1,
+    )
+    assert issues4 == []
+
 
 def test_graph_security_fencing_readonly_and_secret_redaction(tmp_path, runtime_root, isolated_store, monkeypatch):
     """验证图引擎不回退只读 SQL、外部文本围栏防注入与全链路密钥脱敏。"""
@@ -688,3 +712,90 @@ def test_cli_research_graph_mode_and_progress_output(monkeypatch, capsys):
     assert "[critic R1]" in captured.err
     assert "[finalize]" in captured.err
     assert "完成 [graph]" in captured.err
+
+
+def test_verify_flag_filtering_and_gnews_url_compaction():
+    """验证调用 get_console_snapshot 不泄入无关模块告警，且长 Google News 跳转串被紧凑压缩。"""
+    from src.research.graph import (
+        _build_evidence_item,
+        _collect_domain_tables_and_audit_flag,
+        _filter_relevant_verify_flags,
+    )
+
+    flags = [
+        {"module": "freight", "item_key": "BDI|2026-12-03", "verdict": "mismatch", "checked_at": "2026-12-04"},
+        {"module": "vietnam", "item_key": "2026-11", "verdict": "mismatch", "checked_at": "2026-12-04"},
+        {"module": "korea_flash", "item_key": "2021-12-31", "verdict": "mismatch", "checked_at": "2026-12-21"},
+    ]
+    # 同时存在 get_console_snapshot + 业务表 freight_daily 时，仅保留 freight 相关告警
+    evs = [
+        EvidenceItem(id="E1", tool="get_console_snapshot", tables=["cross_verify", "console_changelog"]),
+        EvidenceItem(id="E2", tool="query_db", tables=["freight_daily"]),
+    ]
+    dom, explicit = _collect_domain_tables_and_audit_flag(evs)
+    assert dom == {"freight_daily"} and explicit is False
+    filtered = _filter_relevant_verify_flags(flags, dom, explicit_audit=explicit)
+    assert [f["module"] for f in filtered] == ["freight"]
+
+    # 显式 query_db 查询 cross_verify 时放行全量告警
+    audit_evs = [EvidenceItem(id="E1", tool="query_db", tables=["cross_verify"])]
+    dom2, explicit2 = _collect_domain_tables_and_audit_flag(audit_evs)
+    assert explicit2 is True
+    assert len(_filter_relevant_verify_flags(flags, dom2, explicit_audit=explicit2)) == 3
+
+    # Google News 超长 base64 URL 压缩
+    long_url = "https://news.google.com/rss/articles/" + ("A" * 180) + "?oc=5"
+    ev_news = _build_evidence_item(
+        eid="E3",
+        round_no=1,
+        tool_name="search_texts",
+        parsed_args={"source": "news"},
+        raw_res={
+            "ok": True,
+            "counts": {"news": 1},
+            "fenced_texts": f'<external_trade_text>\n{{"news": [{{"title": "Black Sea", "link": "{long_url}"}}]}}\n</external_trade_text>',
+        },
+        tool_text="{}",
+        is_err=False,
+        elapsed_s=0.01,
+        known_tables={"news_event"},
+        table_freshness={},
+    )
+    assert "A" * 50 not in ev_news["rows_excerpt"]
+    assert "https://news.google.com/rss/articles/[...]" in ev_news["rows_excerpt"]
+    assert "<external_trade_text>" in ev_news["rows_excerpt"]
+
+    # get_data_catalog 显式查询 tables/lookup_term 时，schemas 与 dictionary_matches 必须保留不被 32 表清单截掉
+    huge_tables = {f"tbl_{i}": {"latest": "2026-12-01", "rows": 1000 + i, "module": f"mod_{i}"} for i in range(40)}
+    ev_cat = _build_evidence_item(
+        eid="E4",
+        round_no=1,
+        tool_name="get_data_catalog",
+        parsed_args={"tables": ["tw_item"], "lookup_term": "计算机"},
+        raw_res={
+            "ok": True,
+            "as_of_today": "2026-12-22",
+            "tables": huge_tables,
+            "schemas": {"tw_item": [{"name": "month", "type": "TEXT"}, {"name": "item", "type": "TEXT"}]},
+            "dictionary_matches": [{"kind": "hs6", "key": "847130", "cn": "便携式自动数据处理设备"}],
+        },
+        tool_text="{}",
+        is_err=False,
+        elapsed_s=0.05,
+        known_tables={"tw_item"},
+        table_freshness={},
+    )
+    assert '"schemas"' in ev_cat["rows_excerpt"]
+    assert '"item"' in ev_cat["rows_excerpt"]
+    assert "847130" in ev_cat["rows_excerpt"]
+    assert "tbl_39" not in ev_cat["rows_excerpt"]
+
+    # 审计表 llm_extract_log 即使尚未进入 table_freshness，也应被 _extract_tables_from_sql 正确识别
+    from src.research.graph import _extract_tables_from_sql
+
+    assert _extract_tables_from_sql("SELECT source, verdict FROM llm_extract_log LIMIT 5", set()) == [
+        "llm_extract_log"
+    ]
+
+
+

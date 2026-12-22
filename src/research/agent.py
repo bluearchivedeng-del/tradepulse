@@ -24,7 +24,7 @@ from ..mcp.tools import AtomicToolkit
 
 _UNSET = object()
 _ROW_COUNT_RE = re.compile(r'"row_count"\s*:\s*(\d+)')
-DEFAULT_MAX_TOKENS = 8192
+DEFAULT_MAX_TOKENS = 12288
 DEFAULT_MAX_TOOL_CALLS = 12
 
 RESEARCH_SYSTEM_PROMPT = """你是 tradepulse 全球贸易流只读研究助手。你面向的是全球海运咽喉、中国港口、航贸运价、USDA 粮食供需与东亚外贸（韩/台/越）实盘数据库。
