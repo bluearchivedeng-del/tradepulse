@@ -59,7 +59,7 @@
 
 ---
 
-### 阶段二：LangGraph 有状态循环图 + Critic 反思校验（下一步核心）
+### 阶段二：LangGraph 有状态循环图 + Critic 反思校验（已完成）
 
 #### 目标图结构（Cyclic Graph）
 
@@ -93,11 +93,11 @@ flowchart TD
   - LLM Critic 审计：检查跨源截止日期标注、对照腿完整性（如历史同期/百分位核验、数据断点排查）与无证据数字拦截。
 - [x] 补齐 0 Token 单测覆盖首轮打回补查、最大轮次/工具预算安全熔断与围栏/只读边界（`tests/test_research_graph.py`）。
 - [x] 在 `src/cli.py`（及 `Makefile`）接入新图引擎并输出紧凑节点流转进度（默认 `--engine graph`，保留 `--engine loop` 供基线对比）；
-- [ ] 使用基准题 1、2 及扩充题（共 5 题）与阶段一 Baseline 实测对比。
+- [x] 使用基准题 1、2 及扩充题（共 5 题，覆盖全部 8 个研究 Skill）与阶段一 Baseline 实测对比并完成逐题巡检调优（详录见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md) 与 [RESEARCH_PROGRESS.md](RESEARCH_PROGRESS.md)）。
 
 ---
 
-### 阶段三：LLM-as-a-Judge 离线评测、Langfuse 可视化可观测 & 每日速读重构
+### 阶段三：LLM-as-a-Judge 离线评测 & 每日速读重构
 
 - [ ] 构建跨源贸易评测集（`src/research/evals/questions.json`，15~20 题），覆盖全部 8 个研究专题 Skill，标注 `expected_skills`、`required_tables`、`must_check_points`。
 - [ ] 实现 `src/research/evals/runner.py` 自动化评测脚本，输出结构化 JSON 评分（1~5 分 + 理由）：
@@ -105,15 +105,19 @@ flowchart TD
   2. **跨源洞察深度（Cross-Source Synthesis）**
   3. **口径与滞后严谨度（Freshness & Caveat Discipline）**
   4. **成本与效率统计**（平均 Token、平均耗时、平均 Critic 返工次数）
-- [ ] **接入开源自托管 Langfuse 可观测与评测看板（可选开发态）**：
-  - 仅在配置 `LANGFUSE_HOST` / Key 时按需启用（默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）；
-  - 全链路采集 LangGraph 节点 Span、`State` 摘要、工具 SQL、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，便于团队成员与接手者直观查看数据流动；
-  - 将 15~20 题基准评测集与单循环 vs LangGraph 循环图 A/B 跑分写入 Langfuse Dataset / Scores，实现可视化版本对比。
 - [ ] 执行单循环基线 vs LangGraph 循环反思架构的 A/B 量化对比并归档评测结果。
 - [ ] 重构 `src/research/brief.py`：
   - 改为确定性预取当日摘要/异动/告警 + 轻量单轮结构化生成（或新引擎 `max_rounds=1` 轻量档位）；
   - 解决 `daily-brief` 与 `verifier` 生成 `summary.json` 的执行时序错位；
   - 确认单日成本与出稿稳定性后，评估是否在 `.github/workflows/daily.yml` 重新开启 `--with-brief`。
+
+---
+
+### 阶段四：Langfuse 开源自托管可观测与评测可视化看板（专项学习里程碑）
+
+- [ ] 本地开发态部署开源自托管 **Langfuse**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
+- [ ] 接入 LangGraph 回调 / Span 上报：全链路可视化追踪节点流转、`State` 摘要、工具 SQL、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，便于直观理解数据流动与定位瓶颈。
+- [ ] 将阶段三的 15~20 题基准评测集与单循环 vs LangGraph 循环图 A/B 跑分写入 Langfuse Dataset / Scores，实现可视化版本对比与回归看板。
 
 ---
 

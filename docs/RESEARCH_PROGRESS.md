@@ -1,9 +1,10 @@
 # Research Agent 开发进度与会话交接记录
 
 - **分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
-- **最近更新**：2026-12-18
+- **最近更新**：2026-12-22
 - **总体方案**：见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)
 - **阶段二全生命周期图谱与研读手册**：见 [RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)
+- **阶段二 5 题实盘验证与三层问题归因复盘**：见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md)
 
 ---
 
@@ -40,41 +41,55 @@
 - **CLI 与报告落盘接入（`src/research/agent.py`、`src/research/__init__.py`、`src/cli.py`、`Makefile`）**：`research` 默认启用 `--engine graph --max-rounds 2`（支持 `--engine loop` 回退单循环对比，支持 `make research Q="..." SAVE=1 ENGINE=graph|loop ROUNDS=2`），`stderr` 实时输出 `[plan R1] → [gather R1] → [synthesize R1] → [critic R1] → [finalize]` 进度，落盘报告增补节点流转轨迹与 Critic 审校表。
 - **0-Token 回归单测（`tests/test_research_graph.py`，+9 项）**：覆盖 Reducer/校验器、多词文本检索、双轮返工与上下文隔离断言、`max_rounds` 与 `max_tool_calls` 双熔断、确定性 Critic 规则、截断/断流自愈、只读 SQL/外部围栏/脱敏边界及 CLI 进度输出。全量 `make test` 通过（**`171 passed, 2 skipped`**）。
 
+### 1.5 阶段二实盘 5 题验证与逐题巡检调优（2026-12-22 完成，阶段二闭环）
+在实盘库（`runtime/data/trade_pulse.db`，2026-12-21）上跑通覆盖全部 8 个研究 Skill 的 5 道基准/扩充题，每题结束后逐份拆解 Trace 并落地修复（全量回归 `make test` → **`173 passed, 2 skipped`**）：
+- **程序底座修复（模型无关的长期资产）**：
+  - `src/mcp/tools.py`：`_split_search_terms` `max_terms` `6 → 18`（修复长多词 OR 静默截掉后半段关键词导致 0 命中）；`_EXTRA_DATE_COLS` 补 `llm_extract_log: checked_at`；说明 `source="archive"` 仅存韩/越官方公告。
+  - `src/llm/provider.py`：`call_openai_json` 遇到空正文时自动解除 `max_tokens` 并追加精简重试反馈（根治思考模型撞墙 3 次相同重试）；`call_openai_tools` SSE 总时长上限对齐至 `600s`（空闲读超时保持 `90s`）。
+  - `src/research/graph.py`：`get_data_catalog(tables/lookup_term)` 优先序列化 `schemas` 与 `dictionary_matches` 防被 32 表清单截断；修复 `_filter_relevant_verify_flags` 防 `get_console_snapshot` 放行无关模块告警；压缩 Google News 超长跳转 URL；`_extract_tables_from_sql` 补齐审计/辅表白名单；确定性硬规则对已用 `>=4` 个 OR 宽词仍 0 命中不再误打回；R2 `synthesize` 失败优雅降级保留 R1 有效草稿；预取 `summary.anomalies` 关键分位与同比减少 `gather` 冗余查元数据。
+- **思考模型参数与节点分层适配（换模型可配）**：
+  - `DEFAULT_MAX_TOKENS` 升至 `12288`，`synthesize` 安全封顶 `24576`，`critic` 不再被 `4096` 硬截死；
+  - 针对默认开启无限思考的模型，在 `graph.py` 启用节点级默认 `reasoning_effort="low"`（Z.ai 实测仅支持 `low`/`high`/`max`，传不支持值时由 `provider.py` 自动剥离重试；用户显式传 `--reasoning-effort high` 可一键切深度模式）。
+- **SOP/知识库口径补齐**：
+  - `eastasia-supply-chain` & `eastasia-destination-collapse`：补明 `tw_item`/`tw_item_partner` 的 `item` 列存英文 MOF 原名、`korea_flash` 无 `semis_yoy`、`korea_kcs_item` 金额列为 `usd`。
+  - `china-ports-structure`：补明 `ports_meta` 的 `share_country_maritime_*` 已是 `0–100` 百分数，严禁再乘 100。
+  - `data-quality-health-audit`：补明 `cross_verify` 无 `table_name` 列与 `korea_flash` 百万美元口径。
+
 ---
 
-## 2. 实盘基线观测（2026-12-17 · 基准题 1）
+## 2. 实盘基线观测与阶段二 5 题实测汇总
+
+### 2.1 基准题 1 四版本演进对比（`glm-5.3-flash`）
 
 - **测试题**：*“最近曼德海峡和博斯普鲁斯海峡通行量处于极端低位，结合航贸运价（BDI/BDTI）与乌克兰主权债走势，这是真实断流风险还是遥测噪音？”*
-- **实盘库**：`db-20261217.gz`（本地 `runtime/data/trade_pulse.db`，142MB，已忽略不入库）
-- **本地留档位置**（`scratch/` 已忽略，仅存于当前工作区）：
-  - 基线研报：`scratch/reports/research-20261217-075419.md`
-  - 完整交互 Trace：`scratch/llm-traces/llm-research-20261217.md`（SSE 实测记录从 L872 起）
 
-### 实测前后对比（`glm-5.3-flash`）
+| 版本 | 引擎 / 轮次 | 总耗时 | Token（prompt / out / total） | 工具数 | 核心观测 |
+|---|---|---:|---|---:|---|
+| 阶段一加固前（12-17） | `loop` / 失败 | 282s | 66,935+（丢账） | 26 | 第 6 步非流式 90s 超时失败 |
+| **阶段一 Baseline（12-17）** | `loop` / 1 轮 OK | **172.4s** | 45,785 / 9,266 / **55,051**（Prompt 83.2%） | 12 | 仅 14 天环比；中文新闻 0 命中无事件锚；无 `[E#]` 溯源 |
+| 阶段二首跑（12-22 调优前） | `graph` / R1 OK | 722.7s | 71,299 / 41,376 / 112,675 | 10 | 30 天+去年同期+新闻锚，但暴露 `max_terms=6` 与 `critic 4096` 失败 3 次 |
+| 阶段二中版（深度思考 R2） | `graph` / **2 轮 pass** | 1549.9s | 125,863 / 92,417 / 218,280 | 15 | 首次跑通 2 轮反思；挖出 11-29 毛刺、乌债 2029D 报价冻结与 14 条黑海新闻 |
+| **阶段二终版（全调优默认档）** | `graph` / **1 轮 pass** | **73.2s** | 42,863 / 3,496 / **46,359** | **7** | **比 Baseline 快 2.35× 且省 16% Token**；0 报错 0 截断，12 条新闻锚 + `[E1..E5]` 完整溯源 |
 
-| 指标 | 加固前（非流式 90s / 无工具上限） | 加固后（SSE 流式 / `max_tokens=8192` / `max_tool_calls=12`） |
-|---|---|---|
-| 结果 | 第 6 步 90.35s `ReadTimeout` 失败 | `OK (finish_reason=stop)` 完整出稿 |
-| 命中 Skill | 1 个（漏 `policy-sovereign-risk`） | 2/2 精准命中（`maritime-chokepoints` + `policy-sovereign-risk`） |
-| 工具调用次数 | 26 次（1 条 SQL 报错，输入 42,618 字） | 12 次（0 报错，输入 26,159 字） |
-| 总耗时 | 4m42s（失败） | 2m53s（172.4s，其中末步 SSE 流式稳跑 122.85s / 6,508 out tokens） |
-| Token 用量 | 66,935+（末步超时丢账） | 55,051（prompt=45,785 / completion=9,266 / 5 calls） |
+### 2.2 阶段二 5 题实盘全覆盖验收（覆盖全部 8 个研究 Skill，2026-12-22）
 
-### 基线暴露的 4 个核心改进靶点（直接驱动下一阶段设计）
+| 题号 | 专题与激活 Skill | 引擎 / 轮次 / 状态 | 耗时 | Token（in / out / total） | 实盘亮眼验证点与巡检收获 |
+|---|---|---|---:|---|---|
+| **Q1** | 海峡 × 运价 × 乌债（`maritime-chokepoints`, `policy-sovereign-risk`） | `graph` R1 `pass`（终版） | **73.2s** | 42,863 / 3,496 / **46,359** | 12 条黑海/康斯坦察/白俄走廊新闻锚 + 滞后/BDI `mismatch` 披露；调优前中版曾触发 R2 反思并暴露 7 处底座/思考上限问题 |
+| **Q2** | 东亚半导体 × AI 硬件链（`eastasia-supply-chain`, `eastasia-destination-collapse`） | `graph` R1 `pass`（修后） | **382.5s** *(synth 仍退回 high 占 336s；其余 3 节点共 45s)* | 50,864 / 21,164 / **72,028** | 精准拆出台湾 ADP `-18.5%`（非美 `-41.5%` vs 美国 `-3.7%`）、IC 加速至 `+55.7%`、韩国日均同比 `+95.4%` 日历效应；暴露 `get_data_catalog` 截断、`tw_item` 英文名与 Z.ai 不支持 `medium` |
+| **Q3** | 粮食库存时钟 × 对华采购链（`grain-wasde-chain`, `global-grain-stocks-clock`） | `graph` **R2 `pass`** | **151.3s** | 88,820 / 8,110 / **96,930** | **教科书级 Critic 拦错**：R1 草稿把玉米消费下修写反成上修、小麦(107)误标玉米，被 `critic R1` 15s 精准打回 R2 全部修准 |
+| **Q4** | 中国 72 港分化 × 运价（`china-ports-structure`, `maritime-chokepoints`） | `graph` **R2 `pass`** | **178.8s** | 84,700 / 8,796 / **93,496** | R1→R2 补齐海峡三窗对照腿并核查 BDI/BDTI 逐日路径；主动发现 `ports_meta` 份额列已是 `0–100` 百分数，推动补齐 SOP |
+| **Q5** | 全平台数据健康体检（`data-quality-health-audit`） | `graph` R1 `pass` | **70.2s** | 42,652 / 3,251 / **45,903** | 精准定位唯一超期 `freight_daily`、`cross_verify` 分布及 Token 空值断点；推动补齐 `llm_extract_log` 识别与日期列 |
 
-1. **检索无效消耗预算**：用带空格的中文复合词（如 `"曼德海峡 红海"`）调 `search_texts` 触发整串 `LIKE` 0 命中，浪费 2 个工具名额且无自动换词补查机制。
-2. **历史窗口对照缺口**：仅对比近 14 天 vs 前 14 天，未自动复核 30 天 vs 去年同期/历史百分位，无法解释控制台“极端低位”标记与 14 天环比走高（+7.3%）之间的表面矛盾。
-3. **异常波动未深挖路径**：乌债仅比对了 30 天首尾两点（-12%~-15%），未自动追查逐日曲线排查是否存在单日数据源断点。
-4. **Prompt Token 占比高达 83%（45,785 / 55,051）**：单对话历史每步重复重发两份 `SKILL.md` 与原始 JSON，亟需结构化证据池与节点级上下文隔离。
+*(注：本地实盘留档均位于已忽略的 `scratch/reports/research-20261222-*.md` 与 `scratch/llm-traces/llm-research-20261222.md`。)*
 
 ---
 
-## 3. 下一步推进清单（实盘对比验证 → 阶段三评测与速读重构）
+## 3. 下一步推进清单（阶段三评测与速读重构 → 阶段四 Langfuse 可观测）
 
-1. **实盘 A/B 对比验证（基准题 1、2 及扩充题）**：
-   - 使用本地实盘库 `runtime/data/trade_pulse.db` 运行 `make research Q="..." SAVE=1`（新 LangGraph 循环图），与 2026-12-17 单循环 Baseline 逐项对比：Prompt Token 占比、工具调用命中率、30 天历史对照腿/乌债逐日路径完整性、告警披露与总耗时。
-2. **阶段三：LLM-as-a-Judge 离线评测、Langfuse 可视化可观测与 `brief.py` 每日速读重构**：
-   - 构建 15~20 题评测集 `src/research/evals/questions.json`（覆盖全部 8 个研究专题 Skill）与 `src/research/evals/runner.py`；
-   - 接入开源自托管 **Langfuse**（可选本地开发态开启，上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL、Token 瀑布流与 A/B 评测打分对比；
+1. **阶段三：LLM-as-a-Judge 离线评测与 `brief.py` 每日速读重构**（当前下一阶段）：
+   - 构建 15~20 题评测集 `src/research/evals/questions.json`（可直接复用 Q1~Q5 作为首批种子题，覆盖全部 8 个研究专题 Skill）与 `src/research/evals/runner.py`；
    - 执行单循环基线 vs LangGraph 循环反思架构的量化 A/B 评测并归档；
    - 重构 `src/research/brief.py`（确定性预取 + `max_rounds=1` 轻量生成，修复与 `verifier` 生成 `summary.json` 的执行时序错位）。
+2. **阶段四：Langfuse 开源自托管可观测与评测可视化看板（专项学习里程碑）**：
+   - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL、Token 瀑布流，并挂载阶段三评测 Dataset / Scores 做可视化版本对比。
