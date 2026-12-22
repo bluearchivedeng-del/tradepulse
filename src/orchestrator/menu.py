@@ -5,6 +5,7 @@ import datetime as _dt
 import json
 from pathlib import Path
 import sqlite3
+import sys
 
 from .. import config
 from ..registry import COLLECTORS, SKILL_FILE, TABLE_PARTITIONS
@@ -35,7 +36,12 @@ def load_wasde_release_dates(*, tp_root: Path | None = None) -> list[str]:
 
 
 def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | None = None) -> dict[str, int]:
-    """只读统计待提取/待标注条数（text_archive 未提或 needs_review + tw_revenue_monthly 未标新备注）。"""
+    """只读统计待提取/待标注条数。
+
+    公告源：text_archive 尚无审计记录，或 needs_review 且尚未在当前提示词/规约指纹下重提
+    （与 /extract/prepare 同口径；指纹未变的待复核条目留给人工/强模型复核，不再触发每日空跑）；
+    台股：tw_revenue_monthly 近窗未标新备注。
+    """
     path = db_path or config.live_db()
     if not path.exists():
         return {}
@@ -52,17 +58,19 @@ def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | Non
                     "SELECT source, COUNT(*) FROM text_archive GROUP BY source"
                 ).fetchall()
             else:
-                rows = conn.execute(
-                    "SELECT a.source, COUNT(*) "
+                cur_fp = _current_spec_fingerprints(tp_root=tp_root)
+                fp_col = "l.spec_fp" if "spec_fp" in {
+                    r[1] for r in conn.execute("PRAGMA table_info(llm_extract_log)")} else "NULL"
+                for src, verdict, fp in conn.execute(
+                    "SELECT a.source, l.verdict, " + fp_col + " "
                     "FROM text_archive a "
                     "LEFT JOIN llm_extract_log l "
                     "  ON l.source = a.source AND l.item_key = a.item_key "
-                    "WHERE l.item_key IS NULL OR l.verdict = 'needs_review' "
-                    "GROUP BY a.source"
-                ).fetchall()
-            for src, cnt in rows:
-                if cnt:
-                    out[str(src)] = int(cnt)
+                ):
+                    if verdict is None or (
+                            verdict == "needs_review"
+                            and (cur_fp is None or (str(src) in cur_fp and fp != cur_fp[str(src)]))):
+                        out[str(src)] = out.get(str(src), 0) + 1
 
         if "tw_revenue_monthly" in tables:
             helper = config.load_twse_labels_module(tp_root)
@@ -216,3 +224,24 @@ def format_menu_for_llm(menu: list[SkillMenuItem]) -> list[dict]:
         }
         for item in menu
     ]
+
+
+# ==================== 公告源规约指纹 ====================
+
+def _current_spec_fingerprints(*, tp_root: Path | None = None) -> dict[str, str] | None:
+    """只读加载 tp-extract 规约并计算各公告源当前提示词/规约指纹（engine.spec_fingerprint），供 collect_pending_extracts 使用。
+
+    加载失败返回 None，此时退回旧口径（全部 needs_review 计为待提），绝不阻塞菜单构造。
+    """
+    try:
+        root = Path(tp_root) if tp_root is not None else config.TP_ROOT
+        saved = sys.path[:]
+        sys.path[:0] = [str(root), str(root / "skills" / "tp-extract")]
+        try:
+            import engine as ext_engine  # noqa: PLC0415
+            import specs as ext_specs  # noqa: PLC0415
+        finally:
+            sys.path[:] = saved
+        return {src: ext_engine.spec_fingerprint(spec) for src, spec in ext_specs.SPECS.items()}
+    except Exception:  # noqa: BLE001
+        return None

@@ -300,9 +300,15 @@ def _llm_extract_leg_status(c, cfg=None):
     ]
     active_sources = tuple(src for src, _ in legs)
     placeholders = ",".join("?" * len(active_sources))
+
+    def _brief_evidence(ev, head=140, tail=59):
+        """evidence 首尾截断：尾部常是「缺少必填字段(...)」「不变式拦截(...)」等裁决关键信息，纯头部截断会把它丢掉。"""
+        ev = ev or ""
+        return ev if len(ev) <= head + tail + 1 else ev[:head] + "…" + ev[-tail:]
+
     try:
         nr = c.execute(
-            "SELECT source, item_key, substr(coalesce(evidence,''),1,80) FROM llm_extract_log"
+            "SELECT source, item_key, coalesce(evidence,'') FROM llm_extract_log"
             f" WHERE verdict='needs_review' AND source IN ({placeholders})"
             " ORDER BY source, item_key",
             active_sources,
@@ -310,7 +316,7 @@ def _llm_extract_leg_status(c, cfg=None):
     except Exception:  # noqa: BLE001
         nr = []
     if nr:
-        shown = "；".join(f"{_esc(s)}/{_esc(k)}({_esc(e)})"
+        shown = "；".join(f"{_esc(s)}/{_esc(k)}({_esc(_brief_evidence(e))})"
                          for s, k, e in nr[:12])
         more = f" …等共 {len(nr)} 条" if len(nr) > 12 else ""
         out.append(

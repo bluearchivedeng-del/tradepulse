@@ -312,6 +312,40 @@ def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, run
         conn.close()
 
 
+def test_needs_review_warnline_keeps_evidence_tail(tmp_path, runtime_root, eastasia_console):
+    """warnline 的 evidence 不得截掉尾部的裁决关键信息（线上曾把「缺少必填字段(exp_usd,imp_usd)」显示成「缺少必填字段()」）。"""
+    db, rc = eastasia_console
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    cur = conn.cursor()
+    _ins(cur, "llm_extract_log", source="korea_flash", item_key="2099-11-30|M|final", content_hash="ab",
+         verdict="needs_review", raw_json="{}", checked_at="2099-12-21 00:51:34",
+         model="glm-5.3-flash", system_prompt="s", user_prompt="u", extracted_json="{}",
+         evidence="exp_usd: 拦截(引文未在原文命中); imp_usd: 拦截(引文未在原文命中); "
+                  "balance_usd: 拦截(引文未在原文命中); 缺少必填字段(exp_usd,imp_usd)")
+    # 超长 evidence：首尾均保留（头部=首批拦截字段，尾部=不变式/缺字段裁决），中段才截断
+    _ins(cur, "llm_extract_log", source="vnfast", item_key="2099-09", content_hash="ce",
+         verdict="needs_review", raw_json="{}", checked_at="2099-12-21 00:51:34",
+         model="glm-5.3-flash", system_prompt="s", user_prompt="u", extracted_json="{}",
+         evidence="HEAD" + ("x" * 400) + "TAIL不变式拦截(x=1)")
+    # 常规长度 evidence 含 XSS 探针：完整展示且仍全量 HTML 转义
+    _ins(cur, "llm_extract_log", source="vnfast", item_key="2099-10", content_hash="cd",
+         verdict="needs_review", raw_json="{}", checked_at="2099-12-21 00:51:34",
+         model="glm-5.3-flash", system_prompt="s", user_prompt="u", extracted_json="{}",
+         evidence=f"exp_b: 拦截({XSS})")
+    conn.commit()
+    try:
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
+        assert "语义提取待复核 3 条" in html_out
+        assert "korea_flash/2099-11-30|M|final(exp_usd: 拦截(引文未在原文命中)" in html_out
+        assert "缺少必填字段(exp_usd,imp_usd)" in html_out and "缺少必填字段()" not in html_out
+        assert "HEAD" in html_out and "…" in html_out and "不变式拦截(x=1)" in html_out
+        assert "x" * 400 not in html_out
+        assert XSS not in html_out and "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+    finally:
+        conn.close()
+
+
 def test_freshness_section_korea_flash_legacy_fallback_status(tmp_path, runtime_root, eastasia_console):
     """korea_flash 尚未有新期进 text_archive/llm_extract_log 时，展示历史已入库状态而非误导待首跑。"""
     db, rc = eastasia_console
