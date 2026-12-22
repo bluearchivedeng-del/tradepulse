@@ -7,12 +7,15 @@
      单位换算与符号合成全部由确定性 Python 代码执行。
   3. 三道硬守门：
      ① Schema / 数值量级 / 单位线索校验（拦截 100 倍单位错乱与越界幻觉）；
-     ② 逐字引文（含上下文长度与同行省略号跨度限制）+ 词边界无符号原值锚定 + 正负号一致性校验；
+     ② 逐字引文（含上下文长度与同行省略号跨度限制；「 | 」跳列引文须同一原文行按序命中）
+        + 词边界无符号原值锚定 + 正负号一致性校验；
      ③ 源级业务不变式校验（SourceSpec.check_invariants）；被拦截字段拒写并记 needs_review，
         必填字段缺失或整条不变式未通过则整条拒写。
 """
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import re
 import sys
@@ -115,9 +118,11 @@ def build_prompt(spec, meta, md_text):
         f"1. {ANNOUNCEMENT_FENCE.notice}{META_FENCE.notice}\n"
         "2. 只提取 <announcement> 中明确支持且严格符合 <meta> 目标期间与口径的数值。\n"
         "3. 每个字段输出 JSON 对象：{\"value\": <无符号数字或null>, \"unit\": \"<允许单位枚举>\", "
-        "\"sign\": \"pos|neg|zero\", \"quote\": \"<原文逐字短引文,≤90字>\"}。\n"
+        "\"sign\": \"pos|neg|zero\", \"quote\": \"<原文逐字短引文,≤120字>\"}。\n"
         "4. quote 必须取自 value 所在的同一句或同一表行，且 quote 内必须逐字包含所填的 value"
-        "（如 value=48609 取自 백만 달러 表，quote 须抄含 48609 的表行，不可改贴含 486억 的摘要句）。\n"
+        "（如 value=48609 取自 백만 달러 表，quote 须抄含 48609 的表行，不可改贴含 486억 的摘要句）。"
+        "quote 必须是原文连续片段；表行过长需跳过中间单元格时，必须用 … 标出省略"
+        "（如 수출 … 11,111 | 22,222），严禁不带 … 地用 | 拼接不相邻的单元格。\n"
         "5. 严禁心算单位换算！按原文实际单位如实填写 value 与 unit（例如表头单位为 백만 달러 则填 "
         "million_usd，正文写 억 달러 则填 eok_usd）。\n"
         "6. 原文未提及、缺失或口径模糊的字段必须填 value=null，严禁编造或用累计/上年/他期值替代。\n"
@@ -160,6 +165,28 @@ def build_prompt(spec, meta, md_text):
         "", ann_block,
     ]
     return system, "\n".join(lines)
+
+
+def _module_source_digest(name):
+    """提取模块源码摘要（只读；打包或缺文件时退化为空串），使守门/不变式函数的代码变更同样能触发重提。"""
+    path = getattr(sys.modules.get(name), "__file__", None)
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else ""
+    except OSError:
+        return ""
+
+
+def spec_fingerprint(spec):
+    """提示词/规约指纹：system 模板、口径规则、反例、字段表、字段守门参数或提取模块源码任一变更即变化。
+
+    /extract/prepare 据此判定 needs_review 条目是否值得在当前规约下自动重提一次；
+    指纹未变的待复核条目留给人工/强模型复核，不重复消耗 Token。
+    """
+    system, user = build_prompt(spec, {}, "")
+    head = user.split(ANNOUNCEMENT_FENCE.open, 1)[0]
+    fields = json.dumps([asdict(f) for f in spec.fields], sort_keys=True, ensure_ascii=False)
+    source = "".join(_module_source_digest(n) for n in ("engine", "specs"))
+    return hashlib.sha256(f"{system}\n{head}\n{fields}\n{source}".encode("utf-8")).hexdigest()[:16]
 
 
 # ==================== 原文引文与词边界数字锚定 ====================
@@ -255,7 +282,7 @@ def _ellipsis_match(nm_nl, parts, max_gap=_ELLIPSIS_MAX_GAP, max_newlines=1):
 
 
 def _quote_in_text(md_text, quote):
-    """引文（支持同行/相邻行省略号 ... / … 与韩/中排版散空格）是否真实存在于原文中。"""
+    """引文是否真实存在于原文中（支持同行/相邻行省略号 ... / …、同一表行内「 | 」跳列与韩/中排版散空格）。"""
     for compact in (False, True):
         nq = _norm_stream(quote, compact_cjk=compact)
         nm = _norm_stream(md_text, compact_cjk=compact)
@@ -263,11 +290,21 @@ def _quote_in_text(md_text, quote):
             return False
         if nq in nm:
             return True
+        nm_nl = None
         if _ELLIPSIS_RE.search(nq):
             parts = [p.strip() for p in _ELLIPSIS_RE.split(nq) if len(p.strip()) >= 2]
             if len(parts) >= 2:
                 nm_nl = _norm_stream(md_text, compact_cjk=compact, keep_nl=True)
                 if _ellipsis_match(nm_nl, parts):
+                    return True
+        if "|" in quote:
+            # 「 | 」跳列摘录（压缩宽表行的常见写法）：各单元格须在同一原文行内按序命中、间距沿用省略号上限，
+            # 不跨行——强度不低于同行省略号路径。
+            cells = [c for c in (_norm_stream(p, compact_cjk=compact) for p in quote.split("|")) if len(c) >= 2]
+            if len(cells) >= 2:
+                if nm_nl is None:
+                    nm_nl = _norm_stream(md_text, compact_cjk=compact, keep_nl=True)
+                if any(_ellipsis_match(ln, cells) for ln in nm_nl.split("\n")):
                     return True
     return False
 

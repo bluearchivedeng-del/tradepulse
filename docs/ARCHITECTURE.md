@@ -187,7 +187,7 @@ sequenceDiagram
 #### 阶段 1：`observe_context` —— 构造实时 Skill 菜单（`src/orchestrator/menu.py`）
 读取 4 类纯只读上下文，为 `src/registry.py` 中声明的 **15 个现役采集器**逐一构造 `SkillMenuItem`：
 1. **表新鲜度与分片龄期**：调用 `freshness.collect()`，并按 `TABLE_PARTITIONS` 解析共用物理表（`partner_monthly:TW` 归属 `taiwan`、`partner_monthly:VN` 归属 `vietnam`），避免台/越互遮，计算每模块 `age_days` 与是否 `overdue`。
-2. **存量待提/待标数**：只读查询 `text_archive LEFT JOIN llm_extract_log` 统计未提取或上次为 `needs_review` 的公告条数，以及扫描近 `twse_label.window_months` 期 `tw_revenue_monthly` 与 `tw_remark_labels` 统计尚未缓存的唯一台股月营收新备注条数（`pending_extract`）。
+2. **存量待提/待标数**：只读查询 `text_archive LEFT JOIN llm_extract_log` 统计未提取、或上次为 `needs_review` 且尚未在当前提示词/规约指纹（`llm_extract_log.spec_fp`）下重提的公告条数（与 `/extract/prepare` 同口径：指纹变更才自动重提一次，指纹未变留待人工/强模型复核），以及扫描近 `twse_label.window_months` 期 `tw_revenue_monthly` 与 `tw_remark_labels` 统计尚未缓存的唯一台股月营收新备注条数（`pending_extract`）。
 3. **近期未恢复失败**：读取近 3 天 `scratch/recent_failures.json` 中尚未跑通的模块（`failed_recently`）。
 4. **技能元信息与官方日历**：读取各目录 `SKILL.md` frontmatter 的 `description` 及 `runtime/config.json` 中的 `wasde_release_dates`。
 

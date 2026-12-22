@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 import importlib.util
 from pathlib import Path
@@ -491,6 +492,88 @@ def test_skill_runner_http_auth_whitelist_body_limit_and_fail_closed(tmp_path, m
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_extract_prepare_and_menu_count_share_needs_review_fingerprint_rule(tmp_path, monkeypatch, runtime_root):
+    """/extract/prepare 与菜单待提统计同口径：needs_review 仅在提示词/规约指纹变更（含历史无指纹）
+    或显式 retry_review 时重提一次；指纹未变的待复核条目留给人工复核，不再触发每日空跑。"""
+    monkeypatch.setattr(config, "TP_ROOT", runtime_root)
+    from tp import db
+
+    sr = _load_skill_runner_mod(runtime_root)
+    db_file = tmp_path / "fp.db"
+    html = (
+        "<html><body><h2>2026년 11월 수출입 현황 [확정치]</h2><p>단위: 백만 달러</p>"
+        "<table><tr><td>수출</td><td>121674</td></tr><tr><td>수입</td><td>73024</td></tr>"
+        "<tr><td>무역수지</td><td>48650</td></tr></table>"
+        "<p>전년동기대비 수출 100.3% 증가, 수입 42.4% 증가.</p></body></html>"
+    )
+    conn = sqlite3.connect(db_file)
+    db.ensure_schema(conn)
+    conn.execute(
+        "INSERT INTO text_archive(source, item_key, content, raw_content)"
+        " VALUES('korea_flash', '2026-11-30|M|final', ?, ?)", (html, html))
+    conn.commit()
+    conn.close()
+    backend = sr.SkillRunnerBackend(token="fp-rule-token-0123456789abcdef", db_path=db_file)
+    kf = sr._extract_specs.SPECS["korea_flash"]
+    key = "2026-11-30|M|final"
+    chash = sr._extract_reduce.content_hash(
+        sr._extract_reduce.reduce_announcement(html, kf.reduce_spec))
+
+    def prep(**extra):
+        code, body = backend.handle_extract_prepare({"source": "korea_flash", **extra})
+        assert code == 200 and body["ok"] is True
+        return [it["item_key"] for it in body["items"]]
+
+    def commit(raw_out):
+        code, body = backend.handle_extract_commit(
+            {"source": "korea_flash", "item_key": key, "content_hash": chash, "model": "mock", "raw_out": raw_out})
+        assert code == 200 and body["ok"] is True
+        return body["verdict"]
+
+    def pending():
+        return menu_mod.collect_pending_extracts(db_path=db_file, tp_root=runtime_root)
+
+    def logged():
+        conn = sqlite3.connect(db_file)
+        try:
+            return conn.execute("SELECT verdict, spec_fp FROM llm_extract_log").fetchone()
+        finally:
+            conn.close()
+
+    hallucinated = {"fields": {"exp_usd": {
+        "value": 121674, "unit": "million_usd", "sign": "pos", "quote": "수출 | 99999"}}}
+    valid = {"fields": {
+        "exp_usd": {"value": 121674, "unit": "million_usd", "sign": "pos", "quote": "수출 | 121674"},
+        "exp_yoy": {"value": 100.3, "unit": "pct", "sign": "pos", "quote": "수출 100.3% 증가"},
+        "imp_usd": {"value": 73024, "unit": "million_usd", "sign": "pos", "quote": "수입 | 73024"},
+        "imp_yoy": {"value": 42.4, "unit": "pct", "sign": "pos", "quote": "수입 42.4% 증가"},
+        "balance_usd": {"value": 48650, "unit": "million_usd", "sign": "pos", "quote": "무역수지 | 48650"},
+    }}
+
+    # 1) 未提取 → 待提；幻觉引文被拦 → needs_review 并记录当前规约指纹
+    assert prep() == [key] and pending() == {"korea_flash": 1}
+    assert commit(hallucinated) == "needs_review"
+    cur_fp = sr._extract_runner.engine.spec_fingerprint(kf)
+    assert logged() == ("needs_review", cur_fp)
+    # 2) 指纹未变：不再重提、不再计入待提（此前每天被菜单当成"待触发"空跑）；显式 retry_review 可强制重提
+    assert prep() == [] and pending() == {}
+    assert prep(retry_review=True) == [key]
+    # 3) 历史无指纹的旧行（线上卡住的 2026-11-30|M|final 即此形态）→ 部署后自动补提一次
+    conn = sqlite3.connect(db_file)
+    conn.execute("UPDATE llm_extract_log SET spec_fp=NULL")
+    conn.commit()
+    conn.close()
+    assert prep() == [key] and pending() == {"korea_flash": 1}
+    assert commit(hallucinated) == "needs_review" and prep() == [] and pending() == {}
+    # 4) 规约变更（指纹变化）→ 自动重提一次，修复后落库
+    monkeypatch.setitem(sr._extract_specs.SPECS, "korea_flash", dataclasses.replace(
+        kf, prompt_rules=kf.prompt_rules + ("(测试) 新口径",)))
+    assert logged()[1] != sr._extract_runner.engine.spec_fingerprint(sr._extract_specs.SPECS["korea_flash"])
+    assert prep() == [key] and pending() == {"korea_flash": 1}
+    assert commit(valid) == "extracted"
+    assert prep() == [] and pending() == {}
 
 
 def test_two_container_remote_runner_prepare_fenced_llm_commit_and_toctou(

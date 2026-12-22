@@ -160,7 +160,9 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
         "'needs_review','暂确漂移超阈值',NULL,'2026-12-10 01:00:00')"
     )
     conn.execute(
-        "INSERT INTO llm_extract_log VALUES('korea_flash','2026-11-30|M|final','abc123','verified',"
+        "INSERT INTO llm_extract_log(source, item_key, content_hash, verdict, raw_json, checked_at,"
+        " model, system_prompt, user_prompt, extracted_json, evidence)"
+        " VALUES('korea_flash','2026-11-30|M|final','abc123','verified',"
         "'{}','2026-12-10 01:05:00','deepseek-chat','sys','usr','{}','证据句')"
     )
     conn.execute(

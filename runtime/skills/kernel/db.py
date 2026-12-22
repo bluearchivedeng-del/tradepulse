@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS llm_extract_log(
   user_prompt    TEXT,
   extracted_json TEXT,
   evidence       TEXT,
+  spec_fp        TEXT,        -- 上次裁决所用提示词/规约指纹(engine.spec_fingerprint);NULL=历史无指纹
   PRIMARY KEY(source, item_key));
 
 -- 控制台 §〇 近期更新动态流水（随 db-*.gz 跨日持久化，支持多日异步回溯）:
@@ -232,6 +233,7 @@ _MIGRATIONS = (
     ("llm_extract_log", "user_prompt", "TEXT"),
     ("llm_extract_log", "extracted_json", "TEXT"),
     ("llm_extract_log", "evidence", "TEXT"),
+    ("llm_extract_log", "spec_fp", "TEXT"),
     ("console_changelog", "token_usage", "TEXT"),
     ("console_changelog", "daily_brief", "TEXT"),
 )

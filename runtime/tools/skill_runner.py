@@ -303,12 +303,14 @@ class SkillRunnerBackend:
         with self._db_lock:
             conn = db.connect(init_schema=False, db_path=self.db_path)
             try:
+                # item_key → (content_hash, 是否需重提)；needs_review 仅在 retry_review 或提示词/规约指纹变更
+                # （含历史无指纹）时自动重提一次，与 runner.run 及菜单待提统计同口径
+                cur_fp = _extract_runner.engine.spec_fingerprint(spec)
                 done = {} if force else {
-                    k: h
-                    for k, h, v in conn.execute(
-                        "SELECT item_key, content_hash, verdict FROM llm_extract_log WHERE source=?", (source,),
+                    k: (h, _extract_runner.review_retryable(v, fp, cur_fp, retry_review=retry_review))
+                    for k, h, v, fp in conn.execute(
+                        "SELECT item_key, content_hash, verdict, spec_fp FROM llm_extract_log WHERE source=?", (source,),
                     )
-                    if not (retry_review and v == "needs_review")
                 }
                 synced = 0
                 for key in spec.list_keys(conn, include_legacy=include_legacy):
@@ -325,7 +327,8 @@ class SkillRunnerBackend:
                         continue
                     chash = _extract_reduce.content_hash(md)
                     synced += _extract_runner._sync_reduced_archive(conn, source, key, md)
-                    if done.get(key) != chash:
+                    prev = done.get(key)
+                    if prev is None or prev[0] != chash or prev[1]:
                         items.append({"item_key": key, "content_hash": chash, "meta": item.get("meta") or {}, "reduced_md": md})
                 if synced:
                     conn.commit()
