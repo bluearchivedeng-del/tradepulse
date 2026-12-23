@@ -114,5 +114,9 @@
      - **视图免换算列**：`runtime/skills/kernel/db.py` 的 `v_esr_weekly` 增补 `net_sales_wan_t`/`weekly_exports_wan_t`/`outstanding_wan_t`/`accum_exports_wan_t`（万吨）并支持存量库 `ensure_schema` 幂等升级（零三方依赖）；
      - **0-Token 确定性 Critic 守门**：`_run_deterministic_critic` 新增 `freshness_false_stale_guard`（拦截误报非超期表为 STALE）与 `inline_pct_change_arithmetic_guard`（拦截正文内联 `A → B (±X%)` 明显心算误差）；
      - **双层安全计算沙盒（`src/research/safe_calc.py`）**：纯 AST 白名单步进解释器（无 `exec`/`eval`、禁 `import` 与 `__*__` 属性、防 DoS 步数/幂/内存上限）+ `python3 -I` `env={}` 零环境变量隔离子进程（`RLIMIT_CPU/AS/FSIZE`）+ 可插拔 `CalcBackend` 协议；仅作为 `gather_evidence` 内部工具 `run_python_calc` 开放（对外 MCP 严守固定 6 工具），支持 `datasets["E#"]` / `E#` 零抄数直传，全量对抗逃逸测试纳入 `tests/test_security_hardening.py`。
-2. **阶段四：Langfuse 开源自托管可观测与评测可视化看板（下一里程碑）**：
-   - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL/沙盒脚本、Token 瀑布流，并挂载阶段三评测 Dataset / Scores 做可视化版本对比。
+2. **阶段四（下一里程碑）：Langfuse 开源自托管可观测与评测可视化看板**：
+   - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL/沙盒脚本、Token 瀑布流，并挂载阶段三评测 Dataset / Scores 与日常真实难例沉淀。
+3. **阶段五（里程碑 5）：专职 CodeAgent 计算演进**：
+   - 沿阶段三预留的可插拔 `CalcBackend` 接口，演进专职处理中间复杂统计/跨表对齐/回归分位计算的 CodeAgent 能力（支持可选断网无密钥 Docker `code-sandbox` 容器后端与多步代码报错自愈闭环，继续强制 `datasets["E#"]` 零抄数直传与安全对抗回归）。
+4. **阶段六（里程碑 6）：受控离线 RSI（递归自我改进）演化闭环**：
+   - 复用阶段三 V2 客观评测与阶段四沉淀的 `Train / Holdout` 题库，按「Skill 检索与路由（第 1 层）→ MCP 工具描述（第 2 层）→ 受控 `SKILL.md` 精炼（第 3 层）」离线演化候选补丁，严格经 `make test` + 盲测 `Holdout` + 跨模型回归 + 人工 PR 审阅合入，严禁在线自改。

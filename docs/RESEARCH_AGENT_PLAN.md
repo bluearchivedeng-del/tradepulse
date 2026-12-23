@@ -119,8 +119,29 @@ flowchart TD
 ### 阶段四：Langfuse 开源自托管可观测与评测可视化看板（专项学习里程碑）
 
 - [ ] 本地开发态部署开源自托管 **Langfuse**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
-- [ ] 接入 LangGraph 回调 / Span 上报：全链路可视化追踪节点流转、`State` 摘要、工具 SQL、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，便于直观理解数据流动与定位瓶颈。
-- [ ] 将阶段三的 15~20 题基准评测集与单循环 vs LangGraph 循环图 A/B 跑分写入 Langfuse Dataset / Scores，实现可视化版本对比与回归看板。
+- [ ] 接入 LangGraph 回调 / Span 上报：全链路可视化追踪节点流转、`State` 摘要、工具 SQL、沙盒计算脚本、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，便于直观理解数据流动与定位瓶颈。
+- [ ] 将阶段三的 18 题基准评测集与多版本 A/B 跑分写入 Langfuse Dataset / Scores，并将日常真实提问暴露的难例持续沉淀为后续训练/盲测题库。
+
+---
+
+### 阶段五：专职 CodeAgent 计算演进（专门处理中间复杂数值与统计计算）
+
+基于阶段三已落地的 `src/research/safe_calc.py`（路线 A：纯 AST 白名单 + 零密钥隔离子进程）与可插拔 `CalcBackend` 协议，面向跨表统计、滚动窗口、相关性、回归、分位检验与贡献度拆解等中间计算任务做专职演进：
+
+- [ ] **物理容器级计算沙盒（路线 B 可选后端 `code-sandbox`）**：在 `compose.yaml` 中规划独立断网无密钥容器（`network_mode: none`、零密钥、`read_only: true`、`cap_drop: ALL`、CPU/内存/PIDs 硬限额），通过 `CalcBackend` 协议无缝对接，按需支持更完整的科学计算生态（同时保留轻量路线 A 供无重依赖快速运行）。
+- [ ] **专职计算子闭环（CodeAgent Compute Sub-loop）**：在研究图中强化“读取 `datasets["E#"]` 零抄数 → 生成临时 Python 计算脚本 → 沙盒执行与报错自动修复（如自愈语法/字段名）→ 结构化结果入 `[E#]` 证据池”的专职计算流程，进一步压低大模型手抄数字与心算风险。
+- [ ] **计算专项评测与安全对抗回归**：在评测集中增补高复杂度跨表统计/计量基准题，并在 `tests/test_security_hardening.py` 持续覆盖容器/沙盒逃逸与资源炸弹回归。
+
+---
+
+### 阶段六：受控离线 RSI（Recursive Self-Improvement）演化闭环
+
+复用阶段三 V2 客观评测器（`skill_f1` / `tool_error_rate` / `rubric_score` / `task_pass`）与阶段四 Langfuse 沉淀的真实难例，建设**仅限离线分支 + PR 审阅制**（严禁运行态在线自改、严禁触碰安全红线代码）的分层自我改进闭环：
+
+- [ ] **严格防过拟合的数据划分与门禁**：拆分 `Train`（诊断演化集）与 `Holdout`（优化器不可见的盲测验收集），强约束候选变更须同时通过 `make test` 全绿（含安全加固回归）+ `Train` 客观提分 + `Holdout` 及跨模型回归不退化 + 文本长度预算上限（鼓励精炼、防止 Prompt 膨胀）。
+- [ ] **第 1 层（优先落地）：Skill 检索与路由命中率 RSI** — 离线演化 9 份 `SKILL.md` 的 YAML `description`/`tags`、`src/skills/loader.py` 同义词词典与 `PLAN_SYSTEM_PROMPT`，冲刺 `Skill F1` 与 Top-2 召回率（近 0 成本、跨模型通用）。
+- [ ] **第 2 层：MCP 工具描述与参数命中率 RSI** — 演化 6 个固定原子工具及 `run_python_calc` 的 Schema 描述与 `GATHER_SYSTEM_PROMPT`，压低 SQL/参数报错率，同时惠及外部 MCP 客户端。
+- [ ] **第 3 层（审慎受控）：`SKILL.md` 正文精炼** — 仅允许沉淀跨多题复现的通用数据口径与陷阱，坚持“能用确定性代码/视图/Critic 根治的绝不靠 Prompt 补丁”的工程原则。
 
 ---
 
