@@ -110,11 +110,17 @@ def _parse_date(latest: str) -> _dt.date | None:
     return None   # 营销年("2026/27")等非日历键 → 不评
 
 
-def evaluate(freshness: dict[str, str],
-             today: _dt.date | None = None) -> list[dict]:
-    """纯函数:表最新值 → 超龄发现列表。"""
+def parse_latest_date(latest: str) -> _dt.date | None:
+    """解析表最新期号字符串（YYYY-MM-DD / YYYY-MM），无法解析返回 None。"""
+    return _parse_date(latest or "")
+
+
+def evaluate_all(
+    freshness: dict[str, str],
+    today: _dt.date | None = None,
+) -> dict[str, dict[str, Any]]:
+    """纯函数：按 registry.CADENCE / TABLE_PARTITIONS 计算全部受控表的 age_days、max_age_days 与 stale 状态。"""
     today = today or _dt.date.today()
-    out = []
     checks: list[tuple[str, str, int]] = []
     for table, (module, max_age) in CADENCE.items():
         parts = TABLE_PARTITIONS.get(table)
@@ -122,17 +128,43 @@ def evaluate(freshness: dict[str, str],
             checks.extend(parts)
         else:
             checks.append((table, module, max_age))
+    out: dict[str, dict[str, Any]] = {}
     for table, module, max_age in checks:
         latest = (freshness.get(table) or "").strip()
         if not latest:
-            out.append({"module": module, "table": table, "latest": "(空/缺表)",
-                        "age": None, "max_age": max_age})
+            out[table] = {
+                "module": module,
+                "latest": "",
+                "age_days": None,
+                "max_age_days": max_age,
+                "stale": True,
+            }
             continue
         d = _parse_date(latest)
-        if d is None:
+        age = (today - d).days if d is not None else None
+        out[table] = {
+            "module": module,
+            "latest": latest,
+            "age_days": age,
+            "max_age_days": max_age,
+            "stale": bool(age is not None and age > max_age),
+        }
+    return out
+
+
+def evaluate(freshness: dict[str, str],
+             today: _dt.date | None = None) -> list[dict]:
+    """纯函数:表最新值 → 超龄发现列表。"""
+    statuses = evaluate_all(freshness, today=today)
+    out = []
+    for table, st in statuses.items():
+        if not st["stale"]:
             continue
-        age = (today - d).days
-        if age > max_age:
-            out.append({"module": module, "table": table, "latest": latest,
-                        "age": age, "max_age": max_age})
+        out.append({
+            "module": st["module"],
+            "table": table,
+            "latest": st["latest"] or "(空/缺表)",
+            "age": st["age_days"],
+            "max_age": st["max_age_days"],
+        })
     return out

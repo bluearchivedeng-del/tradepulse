@@ -145,8 +145,8 @@ def test_eval_question_bank_covers_all_9_skills_and_real_schema(tmp_path, runtim
 
 
 def test_candidate_specs_and_trajectory_precision_recall_f1_overselection():
-    """验证候选解析、多选无关 Skill 暴露在 precision/F1/extra_skills、视图等价及重复工具检测。"""
-    assert eval_runner._split_candidate_specs("loop,graph") == ["loop", "graph"]
+    """验证候选解析（拒绝已退休 loop）、多选无关 Skill 暴露在 precision/F1/extra_skills、视图等价及重复工具检测。"""
+    assert eval_runner._split_candidate_specs("graph:rounds=1,graph:rounds=2") == ["graph:rounds=1", "graph:rounds=2"]
     assert eval_runner._split_candidate_specs(
         "glm=graph:model=qwen:72b,rounds=2,ds=graph:model=deepseek-chat"
     ) == ["glm=graph:model=qwen:72b,rounds=2", "ds=graph:model=deepseek-chat"]
@@ -154,6 +154,8 @@ def test_candidate_specs_and_trajectory_precision_recall_f1_overselection():
     assert (s1.name, s1.engine, s1.max_rounds, s1.reasoning_effort, s1.max_tokens, s1.stream) == (
         "r1", "graph", 1, "high", None, False
     )
+    with pytest.raises(ValueError, match="退休"):
+        parse_candidate_spec("loop")
 
     # 预期 {china-ports-structure, maritime-chokepoints}，实际加载了 3 个（多选 grain-wasde-chain）且顺序调换
     _, qs = load_questions(ids=["Q04"])
@@ -395,28 +397,37 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
     conn.close()
     tk = AtomicToolkit(db_path=db_path, tp_root=tmp_path / "tp", today=date(2026, 12, 21))
 
-    trial_counter = {"loop": 0, "graph": 0}
+    trial_counter = {"r1": 0, "r2": 0}
 
     def fake_runner(spec: CandidateSpec, q, rec_tk):
-        trial_counter[spec.engine] += 1
-        if spec.engine == "loop":
+        trial_counter[spec.name] += 1
+        if spec.name == "r1":
             rec_tk.call_as_text("query_db", {"sql": "SELECT date, n_total FROM chokepoints_daily LIMIT 5"})
             return ResearchTurnResult(
                 question=q.question,
-                answer=f"普通单循环回答 T{trial_counter['loop']} sk-secret1234567890abcdef",
+                answer=f"单轮初版回答 T{trial_counter['r1']} sk-secret1234567890abcdef",
                 ok=True,
                 loaded_skills=["maritime-chokepoints"],
                 steps=[{"tool": "query_db", "arguments": {"sql": "SELECT date, n_total FROM chokepoints_daily LIMIT 5"}, "is_error": False}],
+                rounds=1,
                 elapsed_s=12.0,
                 usage={"prompt_tokens": 2000, "completion_tokens": 400, "total_tokens": 2400, "calls": 3},
-                engine="single_loop",
+                engine="graph",
             )
         return ResearchTurnResult(
             question=q.question,
-            answer=f"深度 LangGraph 回答 T{trial_counter['graph']} [E1]：检出毛刺并披露 BDI mismatch",
+            answer=f"深度 LangGraph 回答 T{trial_counter['r2']} [E1]：检出毛刺并披露 BDI mismatch",
             ok=True,
             loaded_skills=list(q.expected_skills),
-            evidences=[{"id": "E1", "tool": "query_db", "tables": list(q.required_tables), "is_error": False, "sql_or_query": "SELECT 1", "summary": "ok"}],
+            evidences=[{
+                "id": "E1",
+                "tool": "query_db",
+                "tables": list(q.required_tables),
+                "is_error": False,
+                "query": "SELECT date, n_total FROM chokepoints_daily",
+                "summary": "1 行, 列=date,n_total",
+                "rows_excerpt": "date | n_total\n2026-12-20 | 10",
+            }],
             steps=[{"tool": "query_db", "arguments": {"sql": "SELECT * FROM chokepoints_daily"}, "is_error": False}],
             rounds=2,
             elapsed_s=20.0,
@@ -429,7 +440,7 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
         ans = payload["answer"]
         if "LangGraph" in ans:
             return _make_rubric_out(n_cp, claim_verdicts=("supported", "supported"), cp_statuses=tuple("pass" for _ in range(n_cp)))
-        # loop 模拟第 1 次失败、第 2 次勉强过（验证 pass@2 vs pass^2 差异）
+        # r1 模拟第 1 次失败、第 2 次勉强过（验证 pass@2 vs pass^2 差异）
         if "T1" in ans:
             return _make_rubric_out(n_cp, claim_verdicts=("supported", "contradicted"), cp_statuses=tuple("fail" for _ in range(n_cp)), grounding="fail")
         return _make_rubric_out(n_cp, claim_verdicts=("supported", "supported"), cp_statuses=tuple("pass" for _ in range(n_cp)))
@@ -444,7 +455,7 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
         }
 
     res = run_evaluation(
-        candidates=[parse_candidate_spec("loop"), parse_candidate_spec("graph")],
+        candidates=[parse_candidate_spec("r1=graph:rounds=1"), parse_candidate_spec("r2=graph:rounds=2")],
         ids=["Q01"],
         trials=2,
         toolkit=tk,
@@ -455,11 +466,15 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
         pairwise_llm_fn=fake_pairwise,
     )
 
-    # loop 2 次试验 1 胜 1 负 → pass@2=1.0, pass^2=0.25；graph 2/2 全过 → pass@2=1.0, pass^2=1.0
-    assert res["summary"]["loop"]["pass_at_k"] == 1.0
-    assert res["summary"]["loop"]["pass_pow_k"] == 0.25
-    assert res["summary"]["graph"]["pass_at_k"] == 1.0
-    assert res["summary"]["graph"]["pass_pow_k"] == 1.0
+    # r1 2 次试验 1 胜 1 负 → pass@2=1.0, pass^2=0.25；r2 2/2 全过 → pass@2=1.0, pass^2=1.0
+    assert res["summary"]["r1"]["pass_at_k"] == 1.0
+    assert res["summary"]["r1"]["pass_pow_k"] == 0.25
+    assert res["summary"]["r2"]["pass_at_k"] == 1.0
+    assert res["summary"]["r2"]["pass_pow_k"] == 1.0
+    # 验证 build_evidence_bundle_for_judge 正确提取 graph EvidenceItem 的 query 与 rows_excerpt
+    graph_item = next(it for it in res["items"] if it["candidate"] == "r2")
+    assert "SELECT date, n_total" in graph_item["evidences"][0]["sql_or_query"]
+    assert "2026-12-20 | 10" in graph_item["evidences"][0]["summary"]
 
     ab = res["ab_comparison"]
     assert ab["record"] == {"wins_a": 0, "wins_b": 2, "ties": 0, "basis": "pairwise_swap"}
@@ -476,7 +491,7 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
     blind_raw = json.loads(blind_path.read_text(encoding="utf-8"))
     for ann in blind_raw["annotations"]:
         assert "candidate" not in ann
-        # 人工给所有含 LangGraph 的标 pass，单循环 T1 标 fail，T2 故意与自动裁判唱反调标 fail
+        # 人工给所有含 LangGraph 的标 pass，单轮初版 T1 标 fail，T2 故意与自动裁判唱反调标 fail
         ann["human_pass"] = "LangGraph" in ann["answer_preview"]
         ann["human_note"] = "人工复核"
     blind_path.write_text(json.dumps(blind_raw, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -486,7 +501,7 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
     assert cal["agreements"] == 3
     assert cal["agreement_rate"] == 0.75
     assert len(cal["disagreements"]) == 1
-    assert cal["disagreements"][0]["candidate"] == "loop"
+    assert cal["disagreements"][0]["candidate"] == "r1"
 
     # 验证断点重评与跨文件比对
     rj = rejudge_saved_run(
@@ -497,5 +512,5 @@ def test_pass_k_metrics_cohens_kappa_and_full_v2_ab_pipeline(tmp_path, runtime_r
         write_outputs=True,
     )
     assert rj["ab_comparison"]["record"]["wins_b"] == 2
-    cmp_res = compare_eval_runs(json_path, Path(rj["output_json"]), candidate_a="loop", candidate_b="graph", write_output=True)
+    cmp_res = compare_eval_runs(json_path, Path(rj["output_json"]), candidate_a="r1", candidate_b="r2", write_output=True)
     assert cmp_res["common_questions"] == 2

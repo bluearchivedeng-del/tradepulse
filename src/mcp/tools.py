@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from .. import config
 from ..llm import fencing
-from ..registry import CADENCE, COLLECTOR_BY_MODULE
+from ..registry import CADENCE, COLLECTOR_BY_MODULE, TABLE_PARTITIONS
 from ..skills import SkillIndex, default_skill_roots
 from ..tools import freshness as fw, query_db as qdb
 
@@ -477,7 +477,11 @@ def _extract_table_code_maps(
                     if isinstance(c, dict) and c.get("code") is not None
                 }
                 if commodities or countries:
-                    out[t] = {"commodities": commodities, "countries": countries}
+                    out[t] = {
+                        "unit": "esr_weekly 原始数值列单位为公吨(MT)；v_esr_weekly 已附带折算万吨列 (*_wan_t = 原始列 / 1e4)",
+                        "commodities": commodities,
+                        "countries": countries,
+                    }
                     first_esr_tbl = t
         elif t in _PORT_CODE_MAP_TABLES:
             if first_port_tbl:
@@ -851,23 +855,41 @@ class AtomicToolkit:
         try:
             existing = qdb.existing_tables(conn)
             views = qdb.existing_views(conn)
+            ref_day = self._ref_day()
             fresh_info = fw.collect_table_stats(
                 conn, extra_date_cols=_EXTRA_DATE_COLS, existing=existing,
             )
             fresh_map = {t: info["latest"] for t, info in fresh_info.items()}
-            stale = fw.evaluate(fresh_map, today=self._ref_day())
+            cadence_status = fw.evaluate_all(fresh_map, today=ref_day)
+            stale = fw.evaluate(fresh_map, today=ref_day)
             out["stale_alerts"] = stale
             if views:
                 out["views"] = sorted(views)
 
+            part_cadence = {
+                pk: (mod, max_age)
+                for parts in TABLE_PARTITIONS.values()
+                for pk, mod, max_age in parts
+            }
             for tbl, info in fresh_info.items():
                 meta: dict[str, Any] = dict(info)
+                latest_s = str(info.get("latest") or "").strip()
+                parsed_d = fw.parse_latest_date(latest_s) if latest_s else None
+                age_days = (ref_day - parsed_d).days if parsed_d is not None else None
+                if age_days is not None:
+                    meta["age_days"] = age_days
                 base_tbl = tbl.split(":", 1)[0]
-                if base_tbl in CADENCE:
-                    mod, max_age = CADENCE[base_tbl]
+                cad_entry = part_cadence.get(tbl) or CADENCE.get(base_tbl)
+                if cad_entry is not None:
+                    mod, max_age = cad_entry
                     col_spec = COLLECTOR_BY_MODULE.get(mod)
                     meta["module"] = mod
                     meta["max_age_days"] = max_age
+                    meta["age_days"] = age_days
+                    if tbl in cadence_status:
+                        meta["stale"] = bool(cadence_status[tbl]["stale"])
+                    else:
+                        meta["stale"] = (not latest_s) or (age_days is not None and age_days > max_age)
                     if col_spec:
                         meta["cadence"] = col_spec.cadence
                 out["tables"][tbl] = meta

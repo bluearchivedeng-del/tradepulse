@@ -208,15 +208,17 @@ class ResearchState(TypedDict, total=False):
 
     # 确定性只读环境元数据（0 Token 预取，跨节点按需裁剪喂入）
     table_freshness: dict[str, str]
+    table_freshness_meta: dict[str, dict[str, Any]]
     stale_alerts: list[dict[str, Any]]
     verify_flags: list[dict[str, Any]]
     console_extremes: list[str]
     prefetched_table_context: Annotated[dict[str, Any], merge_table_context]
 
-    # 全生命周期 0-Token 去重索引与查证交接便签
+    # 全生命周期 0-Token 去重索引、沙盒计算数据集与查证交接便签
     tool_fingerprints: Annotated[dict[str, str], merge_dict]
     result_fingerprints: Annotated[dict[str, str], merge_dict]
     seen_text_keys: Annotated[list[str], merge_unique_str_list]
+    evidence_datasets: Annotated[dict[str, list[dict[str, Any]]], merge_dict]
     gather_notes: str
 
     # 结构化证据池与全流程可观测轨迹

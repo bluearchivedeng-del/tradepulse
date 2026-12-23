@@ -269,7 +269,11 @@ SELECT e.commodity_code,
        e.week_end, e.market_year,
        e.gross_new, e.net_sales, e.weekly_exports,
        e.outstanding, e.accum_exports,
-       e.nextmy_net, e.nextmy_outstanding
+       e.nextmy_net, e.nextmy_outstanding,
+       ROUND(e.net_sales / 1e4, 2) AS net_sales_wan_t,
+       ROUND(e.weekly_exports / 1e4, 2) AS weekly_exports_wan_t,
+       ROUND(e.outstanding / 1e4, 2) AS outstanding_wan_t,
+       ROUND(e.accum_exports / 1e4, 2) AS accum_exports_wan_t
 FROM esr_weekly e
 LEFT JOIN dim_esr_codes dc ON dc.kind = 'commodity' AND dc.code = e.commodity_code
 LEFT JOIN dim_esr_codes dn ON dn.kind = 'country' AND dn.code = e.country_code;
@@ -280,7 +284,14 @@ SELECT r.year_month, r.market, r.registration, r.code, r.name, r.industry,
        ROUND(COALESCE(r.rev_current, 0) / 1e5, 2) AS rev_yi_twd,
        r.mom_pct, r.yoy_pct, r.rev_cum, r.rev_cum_prev_year, r.cum_yoy_pct,
        r.has_remark, r.remark,
-       l.is_elec, l.is_noise, l.price_type,
+       CASE
+           WHEN r.industry IN (
+               '半導體業','電腦及週邊設備業','光電業','通信網路業',
+               '電子零組件業','電子通路業','其他電子業'
+           ) AND r.code NOT IN ('2412','3045','4904') THEN 1
+           ELSE 0
+       END AS is_elec,
+       l.is_noise, l.price_type,
        l.china_related, l.china_sentiment, l.reason_summary, l.needs_review,
        s.segment AS verified_segment
 FROM tw_revenue_monthly r
@@ -391,13 +402,66 @@ def sync_reference_dims(conn, cfg_path=None, segment_map_path=None):
     }
 
 
+_V_ESR_WEEKLY_SQL = """
+CREATE VIEW v_esr_weekly AS
+SELECT e.commodity_code,
+       COALESCE(dc.name, CAST(e.commodity_code AS TEXT)) AS commodity_name,
+       e.country_code,
+       COALESCE(dn.name, CAST(e.country_code AS TEXT)) AS country_name,
+       e.week_end, e.market_year,
+       e.gross_new, e.net_sales, e.weekly_exports,
+       e.outstanding, e.accum_exports,
+       e.nextmy_net, e.nextmy_outstanding,
+       ROUND(e.net_sales / 1e4, 2) AS net_sales_wan_t,
+       ROUND(e.weekly_exports / 1e4, 2) AS weekly_exports_wan_t,
+       ROUND(e.outstanding / 1e4, 2) AS outstanding_wan_t,
+       ROUND(e.accum_exports / 1e4, 2) AS accum_exports_wan_t
+FROM esr_weekly e
+LEFT JOIN dim_esr_codes dc ON dc.kind = 'commodity' AND dc.code = e.commodity_code
+LEFT JOIN dim_esr_codes dn ON dn.kind = 'country' AND dn.code = e.country_code;
+"""
+
+
+_V_TW_REVENUE_LABELED_SQL = """
+CREATE VIEW v_tw_revenue_labeled AS
+SELECT r.year_month, r.market, r.registration, r.code, r.name, r.industry,
+       r.rev_current, r.rev_prev_month, r.rev_prev_year_month,
+       ROUND(COALESCE(r.rev_current, 0) / 1e5, 2) AS rev_yi_twd,
+       r.mom_pct, r.yoy_pct, r.rev_cum, r.rev_cum_prev_year, r.cum_yoy_pct,
+       r.has_remark, r.remark,
+       CASE
+           WHEN r.industry IN (
+               '半導體業','電腦及週邊設備業','光電業','通信網路業',
+               '電子零組件業','電子通路業','其他電子業'
+           ) AND r.code NOT IN ('2412','3045','4904') THEN 1
+           ELSE 0
+       END AS is_elec,
+       l.is_noise, l.price_type,
+       l.china_related, l.china_sentiment, l.reason_summary, l.needs_review,
+       s.segment AS verified_segment
+FROM tw_revenue_monthly r
+LEFT JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark)
+LEFT JOIN dim_twse_segments s ON s.code = r.code;
+"""
+
+
 def ensure_schema(conn, cfg_path=None, segment_map_path=None):
-    """幂等建表、建二级索引、平滑补齐新增审计列并同步维度参考表（绝不破坏存量数据）。"""
+    """幂等建表、建二级索引、平滑补齐新增审计列与升级分析视图并同步维度参考表（绝不破坏存量数据）。"""
     conn.executescript(SCHEMA)
     for tbl, col, typ in _MIGRATIONS:
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
         if col not in cols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {typ}")
+    esr_view_cols = {r[1] for r in conn.execute("PRAGMA table_info(v_esr_weekly)")}
+    if "net_sales_wan_t" not in esr_view_cols:
+        conn.execute("DROP VIEW IF EXISTS v_esr_weekly")
+        conn.executescript(_V_ESR_WEEKLY_SQL)
+    tw_view_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='view' AND name='v_tw_revenue_labeled'"
+    ).fetchone()
+    if tw_view_row is None or "CASE" not in str(tw_view_row[0] or "").upper():
+        conn.execute("DROP VIEW IF EXISTS v_tw_revenue_labeled")
+        conn.executescript(_V_TW_REVENUE_LABELED_SQL)
     sync_reference_dims(conn, cfg_path=cfg_path, segment_map_path=segment_map_path)
     conn.commit()
 

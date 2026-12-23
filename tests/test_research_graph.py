@@ -145,9 +145,9 @@ def test_graph_cyclic_revision_loop_and_context_isolation(tmp_path, runtime_root
 
     def fake_gather(messages, tools, usage):
         gather_calls["n"] += 1
-        # gather 仅暴露 4 个只读数据工具（不含 search_skills / load_skill）
+        # gather 暴露 4 个只读数据工具 + 图内部沙盒计算工具 run_python_calc（不含 search_skills / load_skill）
         tool_names = {t["function"]["name"] for t in tools}
-        assert tool_names == {"query_db", "search_texts", "get_data_catalog", "get_console_snapshot"}
+        assert tool_names == {"query_db", "search_texts", "get_data_catalog", "get_console_snapshot", "run_python_calc"}
         usage["prompt_tokens"] += 300
         usage["completion_tokens"] += 60
         usage["total_tokens"] += 360
@@ -705,9 +705,7 @@ def test_cli_research_graph_mode_and_progress_output(monkeypatch, capsys):
         search_skills=None,
         category="",
         ask="测试海运问题",
-        engine="graph",
         max_rounds=2,
-        max_steps=8,
         max_tool_calls=12,
         max_tokens=8192,
         no_stream=False,
@@ -1498,6 +1496,246 @@ def test_research_graph_closes_all_prefetch_and_global_state_dedup_gaps(tmp_path
     assert "schemas" not in e1_obj
     assert "code_maps" not in e1_obj
     assert "sample_rows" not in e1_obj
+
+
+def test_deterministic_critic_catches_false_stale_and_inline_pct_math_without_false_positives():
+    """方案 3 确定性 Critic 回归：0-Token 拦截误报非超期表为 STALE（Q05）与内联涨跌幅算术错误（Q06），且对合法表达零误报。"""
+    evs = [EvidenceItem(id="E1", round=1, tool="query_db", as_of_date="2026-12-21", row_count=5, is_error=False)]
+    meta = {
+        "ports_daily": {"latest": "2026-12-11", "age_days": 10, "max_age_days": 14, "stale": False},
+        "chokepoints_daily": {"latest": "2026-12-13", "age_days": 8, "max_age_days": 14, "stale": False},
+        "freight_daily": {"latest": "2026-12-17", "age_days": 6, "max_age_days": 4, "stale": True},
+    }
+
+    # 1. Q05 实盘翻车复现：把 max_age_days=14 的 ports_daily / chokepoints_daily 误报为 STALE
+    bad_stale_draft = (
+        "| 表名 | 最新日期 | 滞后天数 | 状态 |\n"
+        "|---|---|---|---|\n"
+        "| ports_daily | 2026-12-11 | 10 | STALE |\n"
+        "| chokepoints_daily | 2026-12-13 | 8 | 已超期 |\n"
+        "| freight_daily | 2026-12-17 | 6 | STALE |\n"
+        "综上见 [E1]。"
+    )
+    issues_stale, rules = _run_deterministic_critic(
+        draft_answer=bad_stale_draft,
+        evidences=evs,
+        relevant_verify_flags=[],
+        current_round=1,
+        table_freshness_meta=meta,
+    )
+    assert "freshness_false_stale_guard" in rules
+    assert "inline_pct_change_arithmetic_guard" in rules
+    joined = "\n".join(issues_stale)
+    assert "ports_daily" in joined and "14天" in joined
+    assert "chokepoints_daily" in joined
+    assert "freight_daily" not in joined  # 真超期表不误报
+
+    # 2. Q06 实盘翻车复现：967.6 → 927.3 正确环比应为 -4.16%，心算成 -5.2% 必须被拦截
+    bad_math_draft = (
+        "电子七业月营收自 967.6 亿 TWD 回落至 927.3 亿 TWD（环比 -5.2%）[E1]；"
+        "另高粱签约 100 → 120（-20.0%）[E1]。"
+    )
+    issues_math, _ = _run_deterministic_critic(
+        draft_answer=bad_math_draft,
+        evidences=evs,
+        relevant_verify_flags=[],
+        current_round=1,
+        table_freshness_meta=meta,
+    )
+    assert len(issues_math) == 2
+    assert "-4.16%" in issues_math[0]
+    assert "+20.00%" in issues_math[1]
+
+    # 3. 合法写法零误报校验：正常表声明未超期、同句提及真超期表、四舍五入合理误差、百分点、同比注释、年份区间
+    good_draft = (
+        "| 表名 | 最新日期 | 滞后 | 阈值 | 状态 |\n"
+        "|---|---|---|---|---|\n"
+        "| ports_daily | 2026-12-11 | 10天 | 14天 | 正常(非STALE) |\n"
+        "| freight_daily | 2026-12-17 | 6天 | 4天 | STALE |\n\n"
+        "ports_daily 与 chokepoints_daily 均未超期，仅 freight_daily 触发超期告警 [E1]。"
+        "电子七业 967.6 → 927.3 亿 TWD（环比 -4.2%）；"
+        "另月度均值 967.6 → 927.3（同比 +12.3%）；"
+        "份额由 5.0% 升至 7.0%（+2.0 个百分点）；"
+        "2025 → 2026（+8.5%）平稳增长 [E1]。"
+    )
+    issues_good, _ = _run_deterministic_critic(
+        draft_answer=good_draft,
+        evidences=evs,
+        relevant_verify_flags=[],
+        current_round=1,
+        table_freshness_meta=meta,
+    )
+    assert issues_good == []
+
+
+def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
+    tmp_path, runtime_root, isolated_store,
+):
+    """端到端回归：研究图内部 run_python_calc 零抄数直读 datasets['E1']、跨轮复用、MCP 仍锁 6 工具与可插拔后端。"""
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    db_file = tp_dir / "data" / "trade_pulse.db"
+    tk = AtomicToolkit(db_path=db_file, tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+    # 对外 MCP 工具契约严格保持 6 个不变
+    assert len(tk.mcp_tool_schemas()) == 6
+
+    synth_inputs: list[str] = []
+    critic_evs: list[list[dict]] = []
+
+    def fake_plan(payload, valid_skills, usage):
+        usage["calls"] += 1
+        return {
+            "sub_questions": ["核查台股营收并用沙盒 Python 精确计算环比"],
+            "selected_skills": [],
+            "rationale": "测试沙盒计算与跨轮数据集复用",
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["calls"] += 1
+        assert any(t["function"]["name"] == "run_python_calc" for t in tools)
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [{
+                    "id": "q1",
+                    "type": "function",
+                    "function": {
+                        "name": "query_db",
+                        "arguments": '{"sql": "SELECT code, rev_current, rev_prev_month FROM tw_revenue_monthly"}',
+                    },
+                }],
+            }
+        if g_step["n"] == 2:
+            # 零抄数直接读取 E1 原始行算精确环比与亿 TWD
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [{
+                    "id": "calc1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_python_calc",
+                        "arguments": json.dumps({
+                            "purpose": "精确计算台股样例月营收亿 TWD 与环比",
+                            "code": (
+                                "cur = sum(r['rev_current'] for r in datasets['E1'])\n"
+                                "prev = sum(r['rev_prev_month'] for r in datasets['E1'])\n"
+                                "result = {'cur_yi': round(cur / 1e5, 2), 'prev_yi': round(prev / 1e5, 2), "
+                                "'mom_pct': round(pct_change(cur, prev), 2)}"
+                            ),
+                        }),
+                    },
+                }],
+            }
+        if g_step["n"] == 3:
+            return {"role": "assistant", "content": "- [E2] 已用沙盒精确算得环比 +7.14%。", "finish_reason": "stop"}
+        if g_step["n"] == 4:
+            # R2 跨轮仍可直接引用 R1 的 datasets['E1']
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [{
+                    "id": "calc2",
+                    "type": "function",
+                    "function": {
+                        "name": "run_python_calc",
+                        "arguments": json.dumps({
+                            "purpose": "R2 跨轮验证 E1 差额",
+                            "code": "result = {'diff_k': E1[0]['rev_current'] - E1[0]['rev_prev_month']}",
+                        }),
+                    },
+                }],
+            }
+        return {"role": "assistant", "content": "- [E3] R2 差额 70,000 千元 TWD。", "finish_reason": "stop"}
+
+    def fake_synth(messages, usage):
+        synth_inputs.append(messages[1]["content"])
+        usage["calls"] += 1
+        return {
+            "role": "assistant",
+            "content": "台股 2026-11 样例营收由 9.80 亿 TWD 升至 10.50 亿 TWD（环比 +7.14%）[E1][E2]。",
+            "finish_reason": "stop",
+        }
+
+    def fake_critic(payload, usage):
+        critic_evs.append(payload["evidences"])
+        usage["calls"] += 1
+        if payload["round"] == 1:
+            return {"verdict": "revise", "feedback": ["补算绝对差额"], "summary": "补差额"}
+        return {"verdict": "pass", "feedback": [], "summary": "通过"}
+
+    res = run_research_graph(
+        "精确计算台股 2026-11 营收环比",
+        toolkit=tk,
+        max_rounds=2,
+        save_report=True,
+        planner_llm_fn=fake_plan,
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+    )
+    assert res.ok is True and res.rounds == 2
+    assert [e["tool"] for e in res.evidences] == ["query_db", "run_python_calc", "run_python_calc"]
+    # E2 继承 E1 的 tables 与 as_of_date，并产出精确结果 +7.14%
+    e2 = res.evidences[1]
+    assert e2["tables"] == ["tw_revenue_monthly"]
+    assert e2["as_of_date"] == "2026-11"
+    assert "7.14" in e2["rows_excerpt"]
+    # R2 E3 成功跨轮读取 R1 的 E1
+    assert "70000" in res.evidences[2]["rows_excerpt"]
+    # synthesize / critic 均收到 table_freshness_status 与 calc 源码
+    assert "<table_freshness_status>" in synth_inputs[0]
+    assert any(ev.get("tool") == "run_python_calc" and "pct_change" in str(ev.get("code") or "") for ev in critic_evs[0])
+    # 落盘报告包含沙盒计算 Python 代码块
+    report_md = Path(res.report_path).read_text(encoding="utf-8")
+    assert "`run_python_calc`" in report_md
+    assert "```python" in report_md
+
+    # 验证可插拔 CalcBackend 接口（未来切独立 Docker code-sandbox 零改动）
+    backend_seen: list[tuple[str, list[str]]] = []
+
+    class _StubRemoteBackend:
+        name = "stub_remote_sandbox"
+
+        def execute(self, code, datasets, *, timeout_s=3.0):
+            backend_seen.append((code, sorted(datasets.keys())))
+            return {"ok": True, "result": {"remote_val": 42}, "steps": 1, "backend": self.name}
+
+    g2 = {"n": 0}
+
+    def fake_gather_stub(messages, tools, usage):
+        g2["n"] += 1
+        if g2["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [{
+                    "id": "rc1",
+                    "type": "function",
+                    "function": {"name": "run_python_calc", "arguments": '{"code": "result = 42"}'},
+                }],
+            }
+        return {"role": "assistant", "content": "done", "finish_reason": "stop"}
+
+    res_stub = run_research_graph(
+        "测试可插拔沙盒后端",
+        toolkit=tk,
+        max_rounds=1,
+        calc_backend=_StubRemoteBackend(),
+        planner_llm_fn=fake_plan,
+        gather_llm_fn=fake_gather_stub,
+        synthesize_llm_fn=lambda m, u: {"role": "assistant", "content": "远端沙盒结果 42 [E1]。", "finish_reason": "stop"},
+    )
+    assert res_stub.ok is True
+    assert backend_seen == [("result = 42", [])]
+    assert '"remote_val": 42' in res_stub.evidences[0]["rows_excerpt"]
 
 
 

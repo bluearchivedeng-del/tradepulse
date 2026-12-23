@@ -1,4 +1,4 @@
-"""动态 Skill 检索/加载、固定 6 个只读原子工具、MCP stdio 服务端与多轮研究 Agent 回归测试。"""
+"""动态 Skill 检索/加载、固定 6 个只读原子工具、MCP stdio 服务端与 SSE 流式 Tool-Calling 回归测试。"""
 from __future__ import annotations
 
 import datetime as _dt
@@ -10,7 +10,6 @@ import sqlite3
 from src import config
 from src.llm import provider
 from src.mcp import AtomicToolkit, MCPServer, run_stdio_server
-from src.research import ResearchSession, run_research_turn
 from src.skills import SkillIndex
 
 
@@ -159,11 +158,18 @@ def test_atomic_toolkit_fixed_six_tools_and_readonly_queries(tmp_path, runtime_r
     assert len(tk.mcp_tool_schemas()) == 6
     assert len(tk.openai_tool_schemas()) == 6
 
-    # 1. get_data_catalog：表新鲜度、分片、列结构与 HS6 词典查询
+    # 1. get_data_catalog：表新鲜度、官方 age_days/max_age_days/stale、分片模块归属、列结构与 HS6 词典查询
     cat = tk.call("get_data_catalog", {"tables": ["korea_flash"], "lookup_term": "8542"})
     assert cat["ok"] is True
+    assert cat["tables"]["korea_flash"]["age_days"] == 13
+    assert cat["tables"]["korea_flash"]["max_age_days"] == 20
+    assert cat["tables"]["korea_flash"]["stale"] is False
     assert cat["tables"]["partner_monthly:TW"]["latest"] == "2026-11"
+    assert cat["tables"]["partner_monthly:TW"]["module"] == "taiwan"
+    assert cat["tables"]["partner_monthly:TW"]["stale"] is False
     assert cat["tables"]["partner_monthly:VN"]["latest"] == "2026-11"
+    assert cat["tables"]["partner_monthly:VN"]["module"] == "vietnam"
+    assert cat["tables"]["partner_monthly:VN"]["stale"] is False
     assert any(c["name"] == "semis_usd" for c in cat["schemas"]["korea_flash"])
     assert any(h["key"].startswith("8542") for h in cat["dictionary_matches"])
 
@@ -261,97 +267,6 @@ def test_mcp_server_jsonrpc_and_stdio_both_framings(tmp_path, runtime_root):
     assert len(json.loads(body)["result"]["tools"]) == 6
 
 
-def test_research_session_dynamic_skill_then_query_loop(tmp_path, runtime_root, isolated_store):
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    # 模拟多轮 Tool-Calling：Turn 1 搜 Skill → Turn 2 加载 Skill → Turn 3 查库 → Turn 4 总结
-    scripted = iter([
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{
-                "id": "c1",
-                "type": "function",
-                "function": {"name": "search_skills", "arguments": json.dumps({"query": "韩国 半导体"})},
-            }],
-        },
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{
-                "id": "c2",
-                "type": "function",
-                "function": {"name": "load_skill", "arguments": json.dumps({"name": "eastasia-supply-chain"})},
-            }],
-        },
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{
-                "id": "c3",
-                "type": "function",
-                "function": {
-                    "name": "query_db",
-                    "arguments": json.dumps({"sql": "SELECT period, exp_usd, semis_usd FROM korea_flash WHERE seg='M'"}),
-                },
-            }],
-        },
-        {
-            "role": "assistant",
-            "content": "2026-11 韩国全月出口 58,000 M USD，其中半导体 12,500 M USD（截止 2026-11-30）。",
-        },
-    ])
-    seen_tool_counts: list[int] = []
-
-    def fake_llm(messages, tools, usage):
-        seen_tool_counts.append(len(tools))
-        usage["prompt_tokens"] += 100
-        usage["completion_tokens"] += 30
-        usage["total_tokens"] += 130
-        usage["calls"] += 1
-        return next(scripted)
-
-    res = run_research_turn(
-        "查一下韩国最新全月出口和半导体规模",
-        toolkit=tk,
-        save_report=True,
-        llm_fn=fake_llm,
-    )
-    assert res.ok is True
-    assert "58,000" in res.answer
-    assert res.loaded_skills == ["eastasia-supply-chain"]
-    assert [s["tool"] for s in res.steps] == ["search_skills", "load_skill", "query_db"]
-    # 无论未来增加多少 Skill，每次传给模型的工具 Schema 恒定为 6 个
-    assert seen_tool_counts == [6, 6, 6, 6]
-    assert res.usage["calls"] == 4
-    assert res.report_path and Path(res.report_path).is_file()
-
-
-def test_research_session_enforces_max_steps_ceiling(tmp_path, runtime_root):
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    def looping_llm(messages, tools, usage):
-        if tools:
-            return {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{
-                    "id": "loop",
-                    "type": "function",
-                    "function": {"name": "search_skills", "arguments": '{"query":"东亚"}'},
-                }],
-            }
-        return {"role": "assistant", "content": "已达步数上限，基于已有信息给出简要结论。"}
-
-    sess = ResearchSession(toolkit=tk, max_steps=2, llm_fn=looping_llm)
-    res = sess.ask("测试步数上限")
-    assert res.ok is True
-    assert len(res.steps) == 2
-    assert "已达步数上限" in res.answer
-
-
 def test_call_openai_tools_parses_tool_calls_and_traces(monkeypatch, isolated_store, fake_httpx_client):
     body = {
         "choices": [{
@@ -385,211 +300,6 @@ def test_call_openai_tools_parses_tool_calls_and_traces(monkeypatch, isolated_st
     assert usage["total_tokens"] == 145 and usage["calls"] == 1
     assert sent and sent[0]["tool_choice"] == "auto"
     assert "max_tokens" not in sent[0]
-
-
-def test_research_session_recovers_from_truncation_after_tool_calls(tmp_path, runtime_root, isolated_store):
-    """复现 2026-12-16 线上坑：工具查完后思考模型因 finish_reason=length 空正文截断，须自动补救收口而非静默返回空。"""
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    calls_meta: list[dict] = []
-    scripted = iter([
-        {
-            "role": "assistant",
-            "content": "",
-            "finish_reason": "tool_calls",
-            "tool_calls": [{
-                "id": "c1",
-                "type": "function",
-                "function": {
-                    "name": "query_db",
-                    "arguments": json.dumps({
-                        "sql": "SELECT period, exp_usd, semis_usd FROM korea_flash WHERE seg='M'",
-                    }),
-                },
-            }],
-        },
-        # 模拟思考模型耗尽 max_tokens：无 tool_calls 且无正文，finish_reason=length
-        {
-            "role": "assistant",
-            "content": "",
-            "reasoning": "正在反复推演...",
-            "finish_reason": "length",
-        },
-        # 补救调用：应关闭工具并输出精炼结论
-        {
-            "role": "assistant",
-            "content": "补救完成：韩国 2026-11 出口 58,000 M USD，半导体 12,500 M USD（截止 2026-11-30）。",
-            "finish_reason": "stop",
-        },
-    ])
-
-    def fake_llm(messages, tools, usage):
-        calls_meta.append({"n_tools": len(tools), "last_role": messages[-1]["role"], "last_text": messages[-1].get("content", "")})
-        usage["prompt_tokens"] += 100
-        usage["completion_tokens"] += 40
-        usage["total_tokens"] += 140
-        usage["calls"] += 1
-        return next(scripted)
-
-    sess = ResearchSession(toolkit=tk, max_steps=6, llm_fn=fake_llm)
-    res = sess.ask("查韩国 11 月出口与半导体", save_report=True)
-
-    assert res.ok is True
-    assert res.recovered_from_truncation is True
-    assert res.finish_reason == "stop"
-    assert "58,000" in res.answer
-    assert calls_meta[2]["n_tools"] == 0
-    assert "finish_reason=length" in calls_meta[2]["last_text"]
-    # 核验增强轨迹字段与完整 SQL 落盘
-    assert len(res.steps) == 1
-    assert res.steps[0]["row_count"] == 1
-    assert "elapsed_s" in res.steps[0] and res.steps[0]["elapsed_s"] >= 0.0
-    assert "1 行" in res.steps[0]["result_summary"]
-    report_md = Path(res.report_path).read_text(encoding="utf-8")
-    assert "OK (截断自愈)" in report_md
-    assert "SQL 与文本检索明细" in report_md
-    assert "SELECT period, exp_usd, semis_usd FROM korea_flash WHERE seg='M'" in report_md
-
-
-def test_research_session_truncation_before_any_tool_keeps_tools_enabled(tmp_path, runtime_root):
-    """首步尚未查库即发生长度截断时，补救重试应保留工具权限，避免无证据强行作答。"""
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    seen_tool_counts: list[int] = []
-    scripted = iter([
-        {"role": "assistant", "content": "", "finish_reason": "length"},
-        {
-            "role": "assistant",
-            "content": "",
-            "finish_reason": "tool_calls",
-            "tool_calls": [{
-                "id": "c1",
-                "type": "function",
-                "function": {"name": "query_db", "arguments": '{"sql": "SELECT exp_usd FROM korea_flash"}'},
-            }],
-        },
-        {"role": "assistant", "content": "查证完毕：韩国 11 月出口 58,000 M USD。", "finish_reason": "stop"},
-    ])
-
-    def fake_llm(messages, tools, usage):
-        seen_tool_counts.append(len(tools))
-        usage["calls"] += 1
-        return next(scripted)
-
-    sess = ResearchSession(toolkit=tk, max_steps=4, llm_fn=fake_llm)
-    res = sess.ask("韩国出口多少？")
-    assert res.ok is True
-    assert res.recovered_from_truncation is True
-    assert seen_tool_counts == [6, 6, 6]
-    assert len(res.steps) == 1
-
-
-def test_research_session_fails_honestly_when_recovery_still_empty(tmp_path, runtime_root, isolated_store):
-    """补救后仍为空响应或仍被截断时，绝不静默返回 ok=True，且不污染会话历史。"""
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    scripted = iter([
-        {"role": "assistant", "content": "", "finish_reason": "length"},
-        {"role": "assistant", "content": "", "finish_reason": "length"},
-    ])
-
-    def fake_llm(messages, tools, usage):
-        usage["calls"] += 1
-        return next(scripted)
-
-    sess = ResearchSession(toolkit=tk, max_steps=1, llm_fn=fake_llm)
-    orig_len = len(sess.messages)
-    res = sess.ask("测试连续截断失败", save_report=True)
-
-    assert res.ok is False
-    assert "finish_reason=length" in res.error
-    assert len(sess.messages) == orig_len  # 失败轮次不污染会话历史
-    assert res.report_path and Path(res.report_path).is_file()
-    assert "FAILED" in Path(res.report_path).read_text(encoding="utf-8")
-
-
-def test_research_session_forwards_reasoning_effort_and_lifts_max_tokens_on_recovery(
-    tmp_path, runtime_root, isolated_store, monkeypatch, fake_httpx_client,
-):
-    """验证 extra_body/reasoning_effort 透传，且截断补救调用自动解除低 max_tokens 限制。"""
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    resp_tool = (
-        {
-            "choices": [{
-                "finish_reason": "tool_calls",
-                "message": {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "search_skills", "arguments": '{"query": "韩国"}'},
-                    }],
-                },
-            }],
-            "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
-        },
-        200,
-        "",
-    )
-    resp_trunc = (
-        {
-            "choices": [{
-                "finish_reason": "length",
-                "message": {"role": "assistant", "content": "", "reasoning_content": "思考被截断"},
-            }],
-            "usage": {"prompt_tokens": 80, "completion_tokens": 1024, "total_tokens": 1104},
-        },
-        200,
-        "",
-    )
-    resp_ok = (
-        {
-            "choices": [{
-                "finish_reason": "stop",
-                "message": {"role": "assistant", "content": "已基于检索结果完成总结。"},
-            }],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 30, "total_tokens": 130},
-        },
-        200,
-        "",
-    )
-    sent: list[dict] = []
-    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client([resp_tool, resp_trunc, resp_ok], sent_payloads=sent))
-
-    sess = ResearchSession(
-        toolkit=tk,
-        api_key="sk-test-research-key-99999",
-        base_url="https://api.example.invalid",
-        model="demo-reasoner",
-        max_tokens=1024,
-        stream=False,
-        reasoning_effort="low",
-    )
-    res = sess.ask("韩国出口情况")
-
-    assert res.ok is True
-    assert res.recovered_from_truncation is True
-    assert len(sent) == 3
-    assert sent[0]["reasoning_effort"] == "low" and sent[0]["max_tokens"] == 1024
-    assert sent[1]["reasoning_effort"] == "low" and sent[1]["max_tokens"] == 1024
-    # 第 3 次为截断补救：关闭 tools 且不再传造成截断的 max_tokens=1024
-    assert "tools" not in sent[2]
-    assert "max_tokens" not in sent[2]
-    assert sent[2]["reasoning_effort"] == "low"
-    assert res.usage["total_tokens"] == 70 + 1104 + 130
-    # 验证多轮 LLM Trace 完整留档了中间 tool 返回与截断原因，且零密钥泄漏
-    trace_files = list(config.llm_traces_dir().glob("llm-*.md"))
-    assert trace_files
-    trace_md = trace_files[0].read_text(encoding="utf-8")
-    assert "tool (search_skills)" in trace_md
-    assert "[empty response; finish_reason=length]" in trace_md
-    assert "sk-test-research-key-99999" not in trace_md
 
 
 def _make_fake_sse_client(outcomes, captured_reqs=None):
@@ -691,109 +401,6 @@ def test_call_openai_tools_sse_streaming_assembles_chunked_tool_calls(monkeypatc
     assert msg["tool_calls"][1]["id"] == "call_b"
     assert json.loads(msg["tool_calls"][1]["function"]["arguments"]) == {"query": "乌债"}
     assert usage == {"prompt_tokens": 300, "completion_tokens": 90, "total_tokens": 390, "calls": 1}
-
-
-def test_research_session_recovers_from_sse_disconnect_with_partial_reasoning(
-    tmp_path, runtime_root, isolated_store, monkeypatch,
-):
-    """SSE 半路 ReadTimeout 断连时，将已收到的 partial_reasoning 喂回单次自愈重试且不改动思考强度。"""
-    import httpx
-
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    step1_lines = [
-        'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_q1", "type": "function", "function": {"name": "query_db", "arguments": "{\\"sql\\": \\"SELECT period, exp_usd FROM korea_flash WHERE seg=\'M\'\\"}"}}]}}]}',
-        'data: {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}',
-        'data: {"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}}',
-        "data: [DONE]",
-    ]
-    # 第 2 步思考了一半遇到 ReadTimeout 断流
-    step2_lines = [
-        'data: {"choices": [{"delta": {"reasoning_content": "韩国11月全月出口58000百万美元，准备整理结论..."}}]}',
-    ]
-    # 第 3 步（断流自愈）：成功完成输出
-    step3_lines = [
-        'data: {"choices": [{"delta": {"content": "断流恢复结论：韩国 2026-11 全月出口 58,000 M USD（截止 2026-11-30）。"}}]}',
-        'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}',
-        'data: {"choices": [], "usage": {"prompt_tokens": 260, "completion_tokens": 40, "total_tokens": 300}}',
-        "data: [DONE]",
-    ]
-
-    reqs: list[dict] = []
-    monkeypatch.setattr(
-        provider.httpx,
-        "Client",
-        _make_fake_sse_client(
-            [
-                {"lines": step1_lines},
-                {"lines": step2_lines, "mid_exc": httpx.ReadTimeout("stream idle timeout")},
-                {"lines": step3_lines},
-            ],
-            reqs,
-        ),
-    )
-
-    sess = ResearchSession(
-        toolkit=tk,
-        api_key="sk-test-sse-recover-9999",
-        base_url="https://api.example.invalid",
-        model="demo-reasoner",
-        max_tokens=8192,
-        stream=True,
-    )
-    res = sess.ask("查韩国 11 月出口", save_report=True)
-
-    assert res.ok is True
-    assert res.recovered_from_disconnect is True
-    assert "58,000" in res.answer
-    assert len(reqs) == 3
-    # 断流自愈：关闭工具、保留原 max_tokens 安全封顶、不擅自注入 reasoning_effort
-    assert "tools" not in reqs[2]
-    assert reqs[2]["max_tokens"] == 8192
-    assert "reasoning_effort" not in reqs[2]
-    # 中断前的部分思考草稿已注入恢复提示
-    last_user_msg = reqs[2]["messages"][-1]["content"]
-    assert "韩国11月全月出口58000百万美元" in last_user_msg
-    report_md = Path(res.report_path).read_text(encoding="utf-8")
-    assert "OK (断流自愈)" in report_md
-
-
-def test_research_session_enforces_global_max_tool_calls_budget_safely(tmp_path, runtime_root):
-    """全局 max_tool_calls 预算拦截：单步超额并行调用时不执行超额项，但仍回传配对 tool_call_id 保持协议合法。"""
-    tp_dir = _make_sample_db(tmp_path, runtime_root)
-    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir)
-
-    seen_reqs: list[tuple[int, list[dict]]] = []
-
-    def fake_llm(messages, tools, usage):
-        seen_reqs.append((len(tools), list(messages)))
-        usage["calls"] += 1
-        if len(seen_reqs) == 1:
-            return {
-                "role": "assistant",
-                "content": "",
-                "finish_reason": "tool_calls",
-                "tool_calls": [
-                    {"id": f"c{i}", "type": "function", "function": {"name": "search_skills", "arguments": '{"query": "韩国"}'}}
-                    for i in range(4)
-                ],
-            }
-        return {"role": "assistant", "content": "已按预算完成结论整理。", "finish_reason": "stop"}
-
-    sess = ResearchSession(toolkit=tk, max_steps=6, max_tool_calls=2, llm_fn=fake_llm)
-    res = sess.ask("测试全局工具预算")
-
-    assert res.ok is True
-    assert len(res.steps) == 2  # 只真正执行了 2 次
-    assert len(seen_reqs) == 2
-    assert seen_reqs[1][0] == 0  # 下一步已达预算，自动关闭工具
-    # 协议完整性检查：4 个 tool_call_id 全有配对的 role=tool 响应，其中后 2 条为超预算提示
-    tool_msgs = [m for m in seen_reqs[1][1] if m.get("role") == "tool"]
-    assert [m["tool_call_id"] for m in tool_msgs] == ["c0", "c1", "c2", "c3"]
-    assert "全局工具调用上限" in tool_msgs[2]["content"]
-    assert "全局工具调用上限" in tool_msgs[3]["content"]
-
 
 
 def test_action_total_token_usage_written_and_rendered_at_console_top(

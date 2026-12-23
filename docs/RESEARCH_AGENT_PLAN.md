@@ -13,7 +13,7 @@
 |---|---|---|
 | 动态 Skill 检索 | `src/skills/loader.py` | 自动发现并索引 `src/research/skills/*/SKILL.md`（9 个研究专题）与 `runtime/skills/*/SKILL.md`，支持 `search_skills` 轻量检索与 `load_skill` 按需加载。 |
 | 固定 6 个只读原子工具 | `src/mcp/tools.py`、`src/mcp/server.py` | `search_skills`、`load_skill`、`get_data_catalog`、`get_console_snapshot`、`query_db`、`search_texts`；工具 Schema 恒定 `O(1)`，全库 `URI mode=ro` 只读，含超时中断与围栏消毒。 |
-| 研究执行引擎 | `src/research/graph.py`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含混合 Critic 审校与 0-Token 去重）及单循环基线（`ResearchSession`），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘。 |
+| 研究执行引擎 | `src/research/graph.py`、`src/research/safe_calc.py`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含 0-Token 确定性+LLM 混合 Critic 审校、0-Token 去重与图内部双层沙盒临时 Python 计算 `run_python_calc`），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘（旧版单循环 `loop` 已在阶段三 5–0–1 A/B 验收后退休）。 |
 | CLI 与回归单测 | `src/cli.py`、`Makefile`、`tests/test_mcp_and_skills.py`、`tests/test_research_graph.py`、`tests/test_console_integrity_and_skills_eval.py` | 支持 `make research Q="..." SAVE=1`、`make mcp`、`make test`；当前离线单测覆盖协议、检索召回与图状态流转，待补充端到端问答评测集。 |
 
 ### 1.2 线上 Trace 暴露的关键问题
@@ -106,7 +106,11 @@ flowchart TD
   3. **匿名双向位置交换盲评（`--pairwise` Swap-Testing）**：Pass 1 (A前B后) + Pass 2 (B前A后) 剥离标签盲评，反转自动判平并输出位置一致率；
   4. **跨家族独立裁判 + 稳定性 + 人工校准**：支持 `--judge-base-url` / `--judge-api-key-env` / `--judge-model`、`--trials k`（`pass@k` / `pass^k`）、`--export-blind` 真匿名盲审模板与 `--calibrate`（一致率 + Cohen's Kappa）。
 - [x] 补齐 0-Token 确定性单测（`tests/test_research_evals.py`：题库 9 Skill & 真实 Schema 守门、候选规格解析、确定性指标、Judge 校验与静态围栏、A/B/重评/跨文件对比与脱敏）。
-- [ ] 执行实盘 `loop` vs `graph` A/B 量化对比并归档评测结果（按需运行 `make eval SUITE=seed5 CANDIDATES=loop,graph` 或 `SUITE=seed`）。
+- [x] 执行实盘 `loop` vs `graph`（`SUITE=seed` 6 题覆盖全 9 技能）V2 零主观打分 + 双向 Swap-Testing A/B 验收并归档结果（`graph` **5 胜 0 负 1 平**、位置一致率 100%、客观达成率 `48.0% → 70.8%`、`task_pass` `0% → 50%`、二元采分点 `54.2% → 79.2%`、Skill F1 `77.8% → 91.7%`）；随即正式退休并删除旧版单循环 `loop` 引擎。
+- [x] 基于实盘评测暴露的 3 类计算/阈值硬伤，落地零 Prompt 补丁的确定性代码防线与 CodeAgent 风格双层沙盒计算：
+  - `get_data_catalog` 与图预取直出全表官方 `age_days`/`max_age_days`/`stale`；`v_esr_weekly` 补充预折算 `*_wan_t` 万吨列并支持存量库幂等升级；
+  - `_run_deterministic_critic` 新增 0-Token 官方超期防误报与内联涨跌幅算术核验；
+  - 新建 `src/research/safe_calc.py`（纯 AST 白名单步进解释器 + `python3 -I` `env={}` 零密钥隔离子进程 + `resource.setrlimit` + 可插拔 `CalcBackend` 接口），仅作为研究图内部工具 `run_python_calc` 开放（对外 MCP 严守固定 6 工具），支持 `datasets["E#"]` 零抄数直传，全量对抗逃逸单测纳入 `tests/test_security_hardening.py`。
 
 *(原规划中的「每日速读 `brief.py` 重构」已按产品定位取消，相关代码与控制台展示位已彻底移除。)*
 

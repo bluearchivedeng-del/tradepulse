@@ -43,7 +43,6 @@ from ...registry import CADENCE
 from ..agent import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MAX_TOOL_CALLS,
-    ResearchSession,
     ResearchTurnResult,
 )
 from ..graph import (
@@ -58,7 +57,7 @@ from ..schema import DEFAULT_MAX_ROUNDS
 DEFAULT_QUESTIONS_PATH = Path(__file__).resolve().parent / "questions.json"
 DEFAULT_JUDGE_MAX_TOKENS = 4096
 _CITATION_RE = re.compile(r"\[E(\d+)\]")
-_NEW_CANDIDATE_RE = re.compile(r"^(?:[^:=]+=)?(?:graph|loop)(?::|$)", re.IGNORECASE)
+_NEW_CANDIDATE_RE = re.compile(r"^(?:[^:=]+=)?graph(?::|$)", re.IGNORECASE)
 
 # 归一化视图与其底层事实表/维表的双向等价映射（查归一化视图即视同覆盖对应底层表）
 _VIEW_TO_BASE_TABLES: dict[str, frozenset[str]] = {
@@ -217,13 +216,12 @@ class EvalQuestion:
 
 @dataclass(frozen=True)
 class CandidateSpec:
-    """单个待测候选配置（支持 graph / loop 以及任意模型/轮次/思考档组合）。"""
+    """单个待测候选配置（面向 LangGraph 循环图的任意模型/轮次/思考档/预算 A/B 组合）。"""
 
     name: str
     engine: str = "graph"
     model: str = ""
     max_rounds: int = DEFAULT_MAX_ROUNDS
-    max_steps: int = 8
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     max_tokens: int | None = DEFAULT_MAX_TOKENS
     reasoning_effort: str = ""
@@ -234,8 +232,7 @@ class CandidateSpec:
             "name": self.name,
             "engine": self.engine,
             "model": self.model or config.MODEL,
-            "max_rounds": self.max_rounds if self.engine == "graph" else None,
-            "max_steps": self.max_steps if self.engine == "loop" else None,
+            "max_rounds": self.max_rounds,
             "max_tool_calls": self.max_tool_calls,
             "max_tokens": self.max_tokens,
             "reasoning_effort": self.reasoning_effort,
@@ -343,7 +340,7 @@ def load_questions(
 
 
 def parse_candidate_spec(raw: str) -> CandidateSpec:
-    """解析候选规格字符串（支持 `graph`、`loop`、`graph:rounds=1,effort=high`、`glm=graph:model=qwen:72b`）。"""
+    """解析候选规格字符串（支持 `graph`、`graph:rounds=1,effort=high`、`glm=graph:model=qwen:72b`）。"""
     text = (raw or "").strip()
     if not text:
         raise ValueError("候选规格不能为空")
@@ -362,8 +359,8 @@ def parse_candidate_spec(raw: str) -> CandidateSpec:
         eng_part, opts_part = body, ""
 
     engine = eng_part.strip().lower()
-    if engine not in ("graph", "loop"):
-        raise ValueError(f"不支持的引擎类型 {engine!r}（仅支持 graph / loop）")
+    if engine != "graph":
+        raise ValueError(f"不支持的引擎类型 {engine!r}（当前统一使用 graph；旧版单循环 loop 引擎已在 A/B 验收后退休）")
 
     kwargs: dict[str, Any] = {"name": custom_name or text, "engine": engine}
     if opts_part.strip():
@@ -377,8 +374,6 @@ def parse_candidate_spec(raw: str) -> CandidateSpec:
             kl = k.lower()
             if kl in ("rounds", "max_rounds"):
                 kwargs["max_rounds"] = max(1, min(int(v), 4))
-            elif kl in ("steps", "max_steps"):
-                kwargs["max_steps"] = max(1, min(int(v), 20))
             elif kl in ("tools", "max_tool_calls"):
                 kwargs["max_tool_calls"] = max(1, min(int(v), 40))
             elif kl in ("tokens", "max_tokens"):
@@ -834,14 +829,18 @@ def build_evidence_bundle_for_judge(
     for idx, ev in enumerate(source_items[:16], 1):
         if not isinstance(ev, dict):
             continue
+        sql_raw = ev.get("query") or ev.get("sql_or_query") or ""
+        if not sql_raw and isinstance(ev.get("arguments"), dict):
+            sql_raw = ev["arguments"].get("sql") or ev["arguments"].get("query") or ""
+        body_raw = ev.get("rows_excerpt") or ev.get("summary") or ""
         compact_items.append({
             "id": str(ev.get("id") or f"E{idx}"),
             "tool": str(ev.get("tool") or ""),
             "tables": list(ev.get("tables") or ()),
             "as_of_date": str(ev.get("as_of_date") or ""),
             "is_error": bool(ev.get("is_error", False)),
-            "sql_or_query": config.redact_secrets(str(ev.get("sql_or_query") or ""))[:450],
-            "summary": config.redact_secrets(str(ev.get("summary") or ""))[:1400],
+            "sql_or_query": config.redact_secrets(str(sql_raw))[:600],
+            "summary": config.redact_secrets(str(body_raw))[:1800],
         })
 
     parts: list[str] = []
@@ -1329,35 +1328,22 @@ def _execute_candidate_on_question(
         res = runner_fn(spec, question, rec_tk)
         return res, rec_tk.records
 
-    if spec.engine == "graph":
-        res = run_research_graph(
-            question.question,
-            toolkit=rec_tk,  # type: ignore[arg-type]
-            model=spec.model,
-            max_rounds=spec.max_rounds,
-            max_tool_calls=spec.max_tool_calls,
-            max_tokens=spec.max_tokens,
-            stream=spec.stream,
-            reasoning_effort=spec.reasoning_effort,
-            save_report=False,
-            on_node_event=(
-                (lambda node, rnd, summary, el: on_progress(f"  [{spec.name} {question.id} {node} R{rnd}] {summary} ({el:.1f}s)"))
-                if on_progress
-                else None
-            ),
-        )
-        return res, rec_tk.records
-
-    sess = ResearchSession(
+    res = run_research_graph(
+        question.question,
         toolkit=rec_tk,  # type: ignore[arg-type]
         model=spec.model,
-        max_steps=spec.max_steps,
+        max_rounds=spec.max_rounds,
         max_tool_calls=spec.max_tool_calls,
         max_tokens=spec.max_tokens,
         stream=spec.stream,
         reasoning_effort=spec.reasoning_effort,
+        save_report=False,
+        on_node_event=(
+            (lambda node, rnd, summary, el: on_progress(f"  [{spec.name} {question.id} {node} R{rnd}] {summary} ({el:.1f}s)"))
+            if on_progress
+            else None
+        ),
     )
-    res = sess.ask(question.question, save_report=False)
     return res, rec_tk.records
 
 
@@ -2212,13 +2198,14 @@ def build_arg_parser(ap: argparse.ArgumentParser | None = None) -> argparse.Argu
         description="Research Agent V2 客观离线评测与 A/B 对比运行器（零主观打分 + 双向盲评 + 人工校准）",
     )
     parser.add_argument("--questions", default="", help=f"自定义题库 JSON 路径（默认 {DEFAULT_QUESTIONS_PATH.name}）")
+    parser.add_argument("--db", default="", help="可选只读 SQLite 快照路径（用于冻结快照离线评测，默认使用主库）")
     parser.add_argument("--suite", default="", help="题库分组：seed5(原Q01-Q05) / seed(Q01-Q06 全9技能) / full(全18题)")
     parser.add_argument("--ids", default="", help="指定题号逗号列表（如 Q01,Q02,Q06）")
     parser.add_argument("--skill", default="", help="按预期研究 Skill 过滤题目")
     parser.add_argument("--list-questions", action="store_true", help="免 Key 列出筛选后的评测题目清单并退出")
     parser.add_argument(
         "--candidates", default="graph",
-        help="待测候选列表（如 graph / loop,graph / graph:rounds=1,graph:rounds=2）",
+        help="待测候选列表（如 graph / graph:rounds=1,graph:rounds=2 / a=graph:effort=low,b=graph:effort=high）",
     )
     parser.add_argument("--trials", type=int, default=1, help="每题重复试验次数（1~5，用于计算 pass@k 与 pass^k）")
     parser.add_argument("--no-judge", action="store_true", help="关闭客观核查裁判，仅跑轨迹硬指标")
@@ -2294,6 +2281,7 @@ def run_cli(args: argparse.Namespace) -> int:
 
     cand_raw = getattr(args, "candidates", "graph") or "graph"
     specs = [parse_candidate_spec(tok) for tok in _split_candidate_specs(cand_raw)]
+    db_arg = Path(args.db) if getattr(args, "db", "") else None
     res = run_evaluation(
         candidates=specs,
         questions_path=q_path,
@@ -2301,6 +2289,7 @@ def run_cli(args: argparse.Namespace) -> int:
         ids=ids_list,
         skill=getattr(args, "skill", ""),
         trials=int(getattr(args, "trials", 1) or 1),
+        db_path=db_arg,
         judge_config=jcfg,
         write_outputs=not bool(getattr(args, "no_save", False)),
         on_progress=_prog,

@@ -40,6 +40,7 @@ from .agent import (
     _summarize_tool_result,
     save_research_report,
 )
+from . import safe_calc
 from .schema import (
     CriticResult,
     DEFAULT_MAX_GATHER_STEPS,
@@ -58,7 +59,38 @@ _DATA_TOOL_NAMES = frozenset({
     "search_texts",
     "get_data_catalog",
     "get_console_snapshot",
+    "run_python_calc",
 })
+
+_RUN_PYTHON_CALC_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "run_python_calc",
+        "description": (
+            "在无密钥、无网络、纯 AST 白名单隔离子进程沙盒中执行临时 Python 数值统计脚本（无 exec/eval、禁 import）。"
+            "可直接读取本会话已查出的 query_db 原始数据 `datasets['E1']`（或直接 `E1`，均为字典列表，零手工抄数！），"
+            "支持 sum/min/max/round/sorted/lambda、math、statistics(mean/median/stdev/quantiles/correlation/linear_regression)"
+            "与贸易算子 pct_change/ratio/cagr/percentile_rank/quantile/zscore/corr/ols_slope/to_num。"
+            "将最终结构化结果赋给 `result` 变量（或 print 输出），适用于跨表对齐二次计算、精确涨跌幅/环比/同比、"
+            "贡献度拆解、相关性与分位数检验，彻底消除心算误差。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "description": "临时 Python 计算脚本（将结果赋给 `result`，如 `rows = datasets['E1']; result = {'mom_pct': round(pct_change(cur, prev), 2)}`）",
+                },
+                "purpose": {
+                    "type": "string",
+                    "description": "一句话说明本次沙盒计算目的",
+                },
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 _SQL_TABLE_RE = re.compile(r"\b(?:from|join)\s+([`\"']?)([A-Za-z_][A-Za-z0-9_]*)\1", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?)\b")
@@ -111,10 +143,10 @@ _TABLE_VERIFY_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 PLAN_SYSTEM_PROMPT = """你是 tradepulse 全球贸易流研究规划器（plan_and_route）。
-你的任务是将用户的贸易研究问题拆解为 1~4 个可查证的子问题，并从给定的轻量 Skill 目录中选择 0~2 个最相关的研究方法论 Skill 供下一阶段加载使用。
+你的任务是将用户的贸易研究问题拆解为 1~4 个可查证的子问题，并从给定的轻量 Skill 目录中选择 0~3 个最相关的研究方法论 Skill 供下一阶段加载使用（单领域问题选 1~2 个，多领域交叉题可选至多 3 个）。
 
 规则（严格遵守）：
-1. **精准选 Skill**：仅从 <skill_catalog> 列出的精确 name 中选择最相关的 1~2 个 Skill；若已有 <loaded_skills> 覆盖所需领域，无需重复选择（可返回空列表或仅补充新领域 Skill）。
+1. **精准选 Skill**：仅从 <skill_catalog> 列出的精确 name 中选择最相关的 1~2 个 Skill（跨 3 个独立域的复合问题可至多选 3 个，避免遗漏核心域）；若已有 <loaded_skills> 覆盖所需领域，无需重复选择（可返回空列表或仅补充新领域 Skill）。
 2. **严谨拆解对照腿**：
    - 若问题或 <console_extremes> 涉及“极端低位/异常/拐点”，务必安排“短窗环比 + 长窗历史对照（如 30 天 vs 去年同期或历史百分位）”两腿核验；
    - 若涉及运价/主权债/出口大幅涨跌，务必安排“逐日/逐月路径核查”以排查单日数据源断点；
@@ -130,13 +162,14 @@ PLAN_SYSTEM_PROMPT = """你是 tradepulse 全球贸易流研究规划器（plan_
 }"""
 
 GATHER_SYSTEM_PROMPT = """你是 tradepulse 只读贸易数据查证员（gather_evidence）。
-你将获得当前轮次的待查子问题、已加载的研究方法论 SKILL.md、已预取的表结构与样例行，以及可用只读工具（query_db / search_texts / get_data_catalog / get_console_snapshot）。
+你将获得当前轮次的待查子问题、已加载的研究方法论 SKILL.md、已预取的表结构与样例行，以及可用只读工具（query_db / search_texts / get_data_catalog / get_console_snapshot / run_python_calc）。
 
 工作原则（严格遵守）：
-1. **避免重复拉取已预取元数据**：`<table_freshness>`、`<stale_alerts>`、`<console_extremes>` 以及已选 Skill 涉及表的 `<table_schemas_and_samples>`（含列结构、最新样例行与码表映射）已在规划阶段 0-Token 预取完成，且 `cross_verify` 告警会自动按所查表过滤并注入下游审校——即使 `SKILL.md` 常规步骤里写着先查 `get_data_catalog`、`get_console_snapshot` 或 `SELECT ... FROM cross_verify`，也**不要无故重调浪费配额与上下文**（仅在查清单外的新表结构、查 HS6 词典 `lookup_term`，或问题本身要求近 14 天 changelog / 平台健康体检时才调）。
-2. **查表先看结构与样例行，严格遵循口径**：写第一条 SQL 前先核对 `<table_schemas_and_samples>` 中的精确列名、文本语言（如台湾 `tw_item.item` 为英文 MOF 品名）、数值量纲（如 `ports_meta` 份额已是 0–100 百分数，切勿再 `* 100`；`tw_revenue_monthly` 金额为千元 TWD 须 `/ 1e5` 折算亿 TWD）与编码字典（如 `esr_weekly` 品种/国别码、中国 72 港官方区域、台股 `price_type`/`china_sentiment` 与 56 家电子细分）；**严禁把上轮 SQL 的列别名如 `tk`/`bk` 当成原始列名**。若临时决定查询 `<table_schemas_and_samples>` 之外的新表，或需核实某表更多样例行与分类列真实取值，请先调 `get_data_catalog(tables=["新表"], sample_limit=3, include_distinct=True)` 看清后再写 SQL。
-3. **高效合并查询，节约预算**：
-   - 同表多对象查询请合并到单条 SQL（如用 `WHERE portname LIKE '%mand%' OR portname LIKE '%bosp%'` 一次查两海峡），避免无谓拆成多条；
+1. **避免重复拉取已预取元数据**：`<table_freshness>`、`<table_freshness_status>`（已含各表官方 `age_days`/`max_age_days`/`stale`）、`<stale_alerts>`、`<console_extremes>` 以及已选 Skill 涉及表的 `<table_schemas_and_samples>`（含列结构、最新样例行与码表映射）已在规划阶段 0-Token 预取完成，且 `cross_verify` 告警会自动按所查表过滤并注入下游审校——即使 `SKILL.md` 常规步骤里写着先查 `get_data_catalog`、`get_console_snapshot` 或 `SELECT ... FROM cross_verify`，也**不要无故重调浪费配额与上下文**（仅在查清单外的新表结构、查 HS6 词典 `lookup_term`，或问题本身要求近 14 天 changelog / 平台健康体检时才调）。
+2. **查表先看结构与样例行，严格遵循口径**：写第一条 SQL 前先核对 `<table_schemas_and_samples>` 中的精确列名、文本语言（如台湾 `tw_item.item` 为英文 MOF 品名）、数值量纲（如 `ports_meta` 份额已是 0–100 百分数，切勿再 `* 100`；`tw_revenue_monthly` 金额为千元 TWD 须 `/ 1e5` 折算亿 TWD；`v_esr_weekly` 已预折算 `*_wan_t` 万吨列）与编码字典（如 `esr_weekly` 品种/国别码、中国 72 港官方区域、台股 `price_type`/`china_sentiment` 与 56 家电子细分）；**严禁把上轮 SQL 的列别名如 `tk`/`bk` 当成原始列名**。若临时决定查询 `<table_schemas_and_samples>` 之外的新表，或需核实某表更多样例行与分类列真实取值，请先调 `get_data_catalog(tables=["新表"], sample_limit=3, include_distinct=True)` 看清后再写 SQL。
+3. **高效合并查询与沙盒精确计算**：
+   - 同表多对象查询请合并到单条 SQL（如用 `WHERE portname LIKE '%mand%' OR portname LIKE '%bosp%'` 一次查两海峡），常规聚合/同比/环比直接在 SQL 里算完；
+   - 遇到 SQLite 不便完成的统计或跨多条 SQL 结果二次运算（如相关性 `corr`、Z-Score `zscore`、历史分位 `percentile_rank`/`quantile`、线性趋势 `ols_slope`、多行业加权贡献度拆解或跨表环比/比值验算），请调用沙盒工具 **`run_python_calc`**，直接引用内存数据集 **`datasets['E1']` / `E1`**（零手工抄数！），不要靠心算或把几十行数字手抄进脚本；
    - 严禁重复执行 `<existing_evidences>` 中已经查过且成功的相同查询；若某次 `query_db` 返回超限轮廓提示（`truncated_profile=true`），请先确认是否漏写筛选条件并改用 SQL 聚合或分段重查；
    - 遇到历史极端/异常验证，用单条 CTE 同时返回近期均值与长窗/去年同期或历史百分位；遇到价格急跌/跳变，返回逐日序列（或极值+关键转折日）以排查断点。
 4. **文本检索技巧**：调用 `search_texts` 时可用 `|` 分隔中英文多关键词 OR 匹配（例如 `query="红海|曼德|Red Sea|Bab el-Mandeb|Bosphorus|Black Sea|Ukraine"` 或 `query="supply_tight|cost_pass"`）；注意 `source="archive"` **仅存放韩国海关与越南统计局官方快报公告**，海运/粮食/乌债等全球新闻归因请只查 `source="news"`，台股月营收备注与涨价/大陆关联原文请查 `source="tw_remarks"`，切勿对 `archive` 搜无关主题。若 `news` 返回 0 命中可留空 `query` 拉取最新头条核对。
@@ -148,8 +181,8 @@ SYNTHESIZE_SYSTEM_PROMPT = """你是 tradepulse 高级全球贸易研究分析�
 
 强制规范（逐条遵守）：
 1. **证据编号溯源（强制）**：每个关键数字、区间涨跌幅、排名与核心判断后，必须用 `[E1]`、`[E2]` 等编号标注其直接来源证据（仅允许引用 <evidences> 中真实存在的 `id`）。
-2. **绝对零幻觉与 SQL 口径严格一致**：严禁编造任何未出现在 <evidences> 中的数字或事件；撰写样本范围、时间窗口与单位口径时，务必核对每条 `query_db` 证据附带的 `sql` 真实过滤条件与计算表达式（例如 `WHERE` 仅筛选了 6 个核心港则须写“6 大核心港”而非“全国 72 港”；若某条证据返回 0 行或执行报错，须如实说明查证局限）。
-3. **透明口径与滞后声明**：必须标明每个引用数据源的最新有效日期（`as_of_date`），明确指出跨表天然滞后差异（如 PortWatch 海峡滞后 8–10 天 vs 运价 1–2 天）及单位口径（如百万美元 vs 亿美元）。
+2. **绝对零幻觉、零心算偏差与 SQL 口径严格一致**：严禁编造任何未出现在 <evidences> 中的数字或事件；所有汇总涨跌幅与统计指标须直接引用 SQL 或 `run_python_calc` 证据原值，切勿擅自心算或换算挪错小数点；撰写样本范围、时间窗口与单位口径时，务必核对每条 `query_db` 证据附带的 `sql` 真实过滤条件与计算表达式（例如 `WHERE` 仅筛选了 6 个核心港则须写“6 大核心港”而非“全国 72 港”；若某条证据返回 0 行或执行报错，须如实说明查证局限）。
+3. **透明口径与官方超期阈值**：必须标明每个引用数据源的最新有效日期（`as_of_date`），明确指出跨表天然滞后差异（如 PortWatch 海峡滞后 8–10 天 vs 运价 1–2 天）及单位口径；判断各表是否超期（STALE/OK）必须严格以 `<table_freshness_status>` 与 `<stale_alerts>` 中的官方 `max_age_days` 为准，严禁自编阈值。
 4. **交接便签信任红线**：若存在 `<gather_handoff_notes>`，仅可作为 `SKILL.md` 行业口径提示与查证线索参考；**所有具体数值必须以 `<evidences>` 原始数据为准、所有校验告警必须以 `<relevant_verify_flags>` 为准（查证节点未见告警明细），严禁盲抄便签中的数字**。
 5. **强制披露校验告警**：若 `<relevant_verify_flags>` 非空，必须在「口径与风险告警」章节显著提示相关 `cross_verify` 的 `mismatch` 或 `needs_review` 告警证据。
 6. **响应审校返工**：若存在 `<critic_feedback>`，请结合新补充的证据逐项修复全部指出问题，输出完整更新版研报（非补丁片段）。
@@ -500,6 +533,9 @@ def _normalize_tool_request(tool_name: str, parsed_args: dict[str, Any]) -> str:
         except (TypeError, ValueError):
             lim = 8
         return f"search_texts:src={src}|q={q}|since={since}|limit={lim}"
+    if tool_name == "run_python_calc":
+        norm_code = "\n".join(ln.rstrip() for ln in str(parsed_args.get("code") or "").strip().splitlines())
+        return f"run_python_calc:{hashlib.sha256(norm_code.encode('utf-8')).hexdigest()[:16]}"
     return f"{tool_name}:{json.dumps(parsed_args, ensure_ascii=False, sort_keys=True)}"
 
 
@@ -741,6 +777,7 @@ def _build_evidence_item(
     elapsed_s: float,
     known_tables: set[str],
     table_freshness: dict[str, str],
+    existing_evidences: list[EvidenceItem] | None = None,
 ) -> EvidenceItem:
     """将单次原子工具调用结果提炼为结构化 EvidenceItem（全量脱敏与围栏消毒）。"""
     res_summary, row_count = _summarize_tool_result(tool_name, tool_text, is_err)
@@ -833,6 +870,43 @@ def _build_evidence_item(
             else:
                 compact = config.redact_secrets(json.dumps(raw_res, ensure_ascii=False))
                 excerpt = compact[:2200] + ("...[truncated]" if len(compact) > 2200 else "")
+    elif tool_name == "run_python_calc":
+        code_s = str(parsed_args.get("code") or "").strip()
+        query_s = config.redact_secrets(code_s)
+        ref_eids = safe_calc.extract_referenced_eids(code_s)
+        ev_by_id = {str(e.get("id") or ""): e for e in (existing_evidences or ()) if e.get("id")}
+        inherited_tables: list[str] = []
+        inherited_dates: list[str] = []
+        for ref in ref_eids:
+            ref_ev = ev_by_id.get(ref)
+            if not ref_ev:
+                continue
+            for t in ref_ev.get("tables") or ():
+                if t not in inherited_tables:
+                    inherited_tables.append(t)
+            if ref_ev.get("as_of_date"):
+                inherited_dates.append(str(ref_ev["as_of_date"]))
+        tables = inherited_tables
+        if inherited_dates:
+            as_of = max(inherited_dates)
+        if is_err:
+            excerpt = config.redact_secrets(str(raw_res.get("error") or tool_text))[:600]
+        else:
+            calc_out: dict[str, Any] = {
+                "result": raw_res.get("result"),
+            }
+            purpose = str(parsed_args.get("purpose") or "").strip()
+            if purpose:
+                calc_out["purpose"] = purpose
+            if ref_eids:
+                calc_out["referenced_evidences"] = ref_eids
+            if raw_res.get("stdout"):
+                calc_out["stdout"] = raw_res["stdout"]
+            compact = config.redact_secrets(json.dumps(calc_out, ensure_ascii=False))
+            excerpt = (
+                compact[:DEFAULT_QUERY_EXCERPT_MAX_CHARS]
+                + ("...[truncated]" if len(compact) > DEFAULT_QUERY_EXCERPT_MAX_CHARS else "")
+            )
     else:
         query_s = config.redact_secrets(json.dumps(parsed_args, ensure_ascii=False))
         if is_err:
@@ -977,12 +1051,268 @@ def _extract_console_extremes(snap: dict[str, Any]) -> list[str]:
     return out[:18]
 
 
+_POS_STALE_EN_RE = re.compile(r"(?<![A-Za-z0-9_])stale(?![A-Za-z0-9_=])", re.IGNORECASE)
+_POS_STALE_CN_RE = re.compile(r"(?:已超期|超期告警|判定超期|触发超期|滞后超期|超龄告警|\|\s*(?:🔴|⚠️|❌)?\s*超期\s*\|)")
+_NEG_STALE_PREFIX_RE = re.compile(r"(?:未|非|无|不|not\s+|no\s+|non-|is_)\s*$", re.IGNORECASE)
+_STALE_META_SUFFIX_RE = re.compile(r"^\s*(?:[:=]\s*false|_?alert)", re.IGNORECASE)
+
+_UNIT_SCALES: dict[str, tuple[str, float]] = {
+    "": ("any", 1.0),
+    "千": ("num", 1e3),
+    "k": ("num", 1e3),
+    "万": ("num", 1e4),
+    "万元": ("num", 1e4),
+    "百万": ("num", 1e6),
+    "m": ("num", 1e6),
+    "百万美元": ("usd", 1e6),
+    "千万": ("num", 1e7),
+    "亿": ("num", 1e8),
+    "亿元": ("num", 1e8),
+    "亿美元": ("usd", 1e8),
+    "亿twd": ("twd", 1e8),
+    "千元twd": ("twd", 1e3),
+    "b": ("num", 1e9),
+    "万亿": ("num", 1e12),
+    "吨": ("mass", 1.0),
+    "公吨": ("mass", 1.0),
+    "mt": ("mass", 1.0),
+    "万吨": ("mass", 1e4),
+}
+
+_UNIT_PAT = r"(?:万亿|亿美元|百万美元|亿元|万元|亿\s*TWD|千元\s*TWD|万吨|公吨|百万|千万|万|千|吨|MT|[MBK])"
+_NUM_PAT = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_INLINE_ARROW_PCT_RE = re.compile(
+    rf"(?<![\d\-.:/])"
+    rf"(?P<a>{_NUM_PAT})\s*(?P<ua>{_UNIT_PAT})?(?![\s]*(?:%|％|个?百分点|pp\b|bp\b|\-\d))"
+    rf"\s*(?:→|->|➡)\s*"
+    rf"(?P<b>{_NUM_PAT})\s*(?P<ub>{_UNIT_PAT})?(?![\s]*(?:%|％|个?百分点|pp\b|bp\b|\-\d))"
+    rf"\s*[(（](?P<paren>[^()（）]{{1,40}})[)）]",
+    re.IGNORECASE,
+)
+_INLINE_CN_TRANS_PCT_RE = re.compile(
+    rf"(?:从|由|自)\s*"
+    rf"(?P<a>{_NUM_PAT})\s*(?P<ua>{_UNIT_PAT})?(?![\s]*(?:%|％|个?百分点|pp\b|bp\b|\-\d))"
+    rf"\s*(?:降至|升至|回落至|增至|跌至|涨至|上升至|下降至|下滑至|扩大至|收窄至|变动至|变为)\s*"
+    rf"(?P<b>{_NUM_PAT})\s*(?P<ub>{_UNIT_PAT})?(?![\s]*(?:%|％|个?百分点|pp\b|bp\b|\-\d))"
+    rf"\s*[(（](?P<paren>[^()（）]{{1,40}})[)）]",
+    re.IGNORECASE,
+)
+_PAREN_PCT_RE = re.compile(r"(?P<sign>[+\-−–])?\s*(?P<val>\d+(?:\.\d+)?)\s*[%％]")
+_PAREN_DISQUALIFY_RE = re.compile(
+    r"(?:百分点|pp\b|bp\b|同比|yoy|分位|占比|份额|权重|cagr|年化|累计|较去年|去年同期)",
+    re.IGNORECASE,
+)
+_PAREN_DELTA_WORDS_RE = re.compile(r"(?:环比|mom|较上|较前|变动|变化|降|跌|回落|下滑|收窄|减|升|涨|增|扩)", re.IGNORECASE)
+_PAREN_NEG_WORDS_RE = re.compile(r"(?:降|跌|回落|下滑|收窄|减)")
+_PAREN_POS_WORDS_RE = re.compile(r"(?:升|涨|增|扩)")
+
+
+def _format_freshness_status_summary(
+    table_freshness_meta: dict[str, dict[str, Any]],
+    *,
+    tables_filter: set[str] | None = None,
+) -> dict[str, str]:
+    """把各受控表的最新期号、官方 age_days / max_age_days 与 stale 状态格式化为紧凑摘要。"""
+    if not table_freshness_meta:
+        return {}
+    out: dict[str, str] = {}
+    for tbl, info in sorted(table_freshness_meta.items()):
+        if not isinstance(info, dict):
+            continue
+        if tables_filter:
+            base = tbl.split(":", 1)[0]
+            if tbl not in tables_filter and base not in tables_filter:
+                continue
+        latest = str(info.get("latest") or "(空)")
+        age = info.get("age_days")
+        max_age = info.get("max_age_days")
+        stale = info.get("stale")
+        if max_age is None:
+            continue
+        age_s = f"age={age}d" if age is not None else "age=N/A"
+        status_s = "STALE" if stale else "OK"
+        out[tbl] = f"{latest} ({age_s}, max={max_age}d, {status_s})"
+    return out
+
+
+def _has_positive_stale_assertion(clause: str) -> bool:
+    for m in _POS_STALE_EN_RE.finditer(clause):
+        prefix = clause[max(0, m.start() - 10) : m.start()]
+        suffix = clause[m.end() : m.end() + 16]
+        if _NEG_STALE_PREFIX_RE.search(prefix) or _STALE_META_SUFFIX_RE.search(suffix):
+            continue
+        return True
+    for m in _POS_STALE_CN_RE.finditer(clause):
+        prefix = clause[max(0, m.start() - 4) : m.start()]
+        if _NEG_STALE_PREFIX_RE.search(prefix):
+            continue
+        return True
+    return False
+
+
+def _check_false_stale_claims(
+    draft: str,
+    table_freshness_meta: dict[str, dict[str, Any]] | None,
+) -> list[str]:
+    """0-Token 确定性核验：拦截草稿将官方 stale=False 的正常表误报为 STALE/超期。"""
+    if not draft or not table_freshness_meta:
+        return []
+    non_stale = {
+        tbl: info
+        for tbl, info in table_freshness_meta.items()
+        if isinstance(info, dict) and info.get("stale") is False and info.get("max_age_days") is not None
+    }
+    if not non_stale:
+        return []
+    stale_tables = [
+        tbl
+        for tbl, info in table_freshness_meta.items()
+        if isinstance(info, dict) and info.get("stale") is True
+    ]
+    ordered_non_stale = sorted(non_stale.items(), key=lambda kv: len(kv[0]), reverse=True)
+    flagged: dict[str, str] = {}
+
+    for raw_line in draft.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        clauses = [line] if line.startswith("|") else [c.strip() for c in re.split(r"[。；;！？]", line) if c.strip()]
+        for clause in clauses:
+            if not _has_positive_stale_assertion(clause):
+                continue
+            # 若同一子句提及了真实超期表，再按逗号细分以防误伤“ports_daily 正常，freight_daily STALE”
+            sub_clauses = (
+                [clause]
+                if clause.startswith("|")
+                else [sc.strip() for sc in re.split(r"[，,]", clause) if sc.strip()]
+            )
+            for sc in sub_clauses:
+                if not _has_positive_stale_assertion(sc):
+                    continue
+                if any(
+                    re.search(rf"(?<![A-Za-z0-9_:]){re.escape(st)}(?![A-Za-z0-9_:])", sc, re.IGNORECASE)
+                    for st in stale_tables
+                ):
+                    continue
+                for tbl, info in ordered_non_stale:
+                    if tbl in flagged:
+                        continue
+                    if not re.search(rf"(?<![A-Za-z0-9_:]){re.escape(tbl)}(?![A-Za-z0-9_:])", sc, re.IGNORECASE):
+                        continue
+                    latest = info.get("latest") or "-"
+                    age = info.get("age_days")
+                    max_age = info.get("max_age_days")
+                    age_s = f"{age}天" if age is not None else "N/A"
+                    flagged[tbl] = (
+                        f"草稿将未超期表 `{tbl}`（最新 {latest}，age={age_s} <= 官方 max_age_days={max_age}天，stale=false）"
+                        "误判为超期/STALE；请严格对照 `<table_freshness_status>` 与 `<stale_alerts>` 修正。"
+                    )
+                    if len(flagged) >= 4:
+                        return list(flagged.values())
+    return list(flagged.values())
+
+
+def _parse_scale_unit(raw_u: str | None) -> tuple[str, float] | None:
+    key = re.sub(r"\s+", "", str(raw_u or "")).lower()
+    return _UNIT_SCALES.get(key)
+
+
+def _check_inline_pct_change_math(draft: str) -> list[str]:
+    """0-Token 确定性算术核验：拦截草稿内联 `A → B (±X%)` 或 `从 A 降至 B (±X%)` 明显心算偏差。"""
+    if not draft:
+        return []
+    issues: list[str] = []
+    seen_spans: set[tuple[int, int]] = set()
+    matches = sorted(
+        list(_INLINE_ARROW_PCT_RE.finditer(draft)) + list(_INLINE_CN_TRANS_PCT_RE.finditer(draft)),
+        key=lambda x: x.start(),
+    )
+
+    for m in matches:
+        span = m.span()
+        if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in seen_spans):
+            continue
+        paren = (m.group("paren") or "").strip()
+        if not paren or _PAREN_DISQUALIFY_RE.search(paren):
+            continue
+        pm = _PAREN_PCT_RE.search(paren)
+        if not pm:
+            continue
+
+        raw_sign = pm.group("sign") or ""
+        pct_abs = float(pm.group("val"))
+        if raw_sign in ("-", "−", "–"):
+            claimed = -pct_abs
+        elif raw_sign == "+":
+            claimed = pct_abs
+        else:
+            prefix_p = paren[: pm.start()]
+            if _PAREN_NEG_WORDS_RE.search(prefix_p):
+                claimed = -pct_abs
+            elif _PAREN_POS_WORDS_RE.search(prefix_p):
+                claimed = pct_abs
+            else:
+                continue
+
+        # 括号内除数字与涨跌/环比词外若含过多无关内容则跳过防误报
+        rest_text = _PAREN_PCT_RE.sub("", paren).strip(" ,，、:;：")
+        if rest_text and not _PAREN_DELTA_WORDS_RE.search(rest_text):
+            continue
+
+        raw_a, raw_b = m.group("a"), m.group("b")
+        ua_raw, ub_raw = m.group("ua") or "", m.group("ub") or ""
+        try:
+            a_num = float(raw_a.replace(",", ""))
+            b_num = float(raw_b.replace(",", ""))
+        except ValueError:
+            continue
+        if a_num <= 0.0 or b_num <= 0.0:
+            continue
+        # 跳过纯年份区间（如 2025 → 2026）
+        if (
+            not ua_raw
+            and not ub_raw
+            and "." not in raw_a
+            and "." not in raw_b
+            and 1990 <= a_num <= 2099
+            and 1990 <= b_num <= 2099
+        ):
+            continue
+
+        su_a = _parse_scale_unit(ua_raw)
+        su_b = _parse_scale_unit(ub_raw)
+        if su_a is None or su_b is None:
+            continue
+        if not ua_raw or not ub_raw or ua_raw.lower() == ub_raw.lower():
+            a_scaled, b_scaled = a_num, b_num
+        elif su_a[0] == su_b[0]:
+            a_scaled, b_scaled = a_num * su_a[1], b_num * su_b[1]
+        else:
+            continue
+
+        expected = (b_scaled - a_scaled) / a_scaled * 100.0
+        diff = abs(claimed - expected)
+        sign_flip = abs(expected) >= 1.0 and abs(claimed) >= 0.5 and (expected * claimed < 0)
+        tol = max(0.5, abs(expected) * 0.05)
+        if sign_flip or diff > tol:
+            seen_spans.add(span)
+            issues.append(
+                f"草稿内联涨跌幅算术核验不符：`{raw_a}{ua_raw} → {raw_b}{ub_raw}` 标称 `{claimed:+.2f}%`，"
+                f"但确定性计算 `(B-A)/A = {expected:+.2f}%`（偏差 {diff:.2f} 个百分点）；"
+                "请核对原始证据数字或调用 `run_python_calc` 精确复算修正。"
+            )
+            if len(issues) >= 3:
+                return issues
+    return issues
+
+
 def _run_deterministic_critic(
     *,
     draft_answer: str,
     evidences: list[EvidenceItem],
     relevant_verify_flags: list[dict[str, Any]],
     current_round: int,
+    table_freshness_meta: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """0-Token 确定性前置硬规则审校，返回 (issues, checked_rules)。"""
     issues: list[str] = []
@@ -993,6 +1323,8 @@ def _run_deterministic_critic(
         "evidence_citations",
         "verify_flag_disclosure",
         "multi_source_as_of_dates",
+        "freshness_false_stale_guard",
+        "inline_pct_change_arithmetic_guard",
     ]
 
     valid_evidences = [e for e in evidences if not e.get("is_error")]
@@ -1089,6 +1421,12 @@ def _run_deterministic_critic(
             "草稿未标明各数据源最新有效日期与滞后差异。"
         )
 
+    # 7. 官方超期阈值防误报：禁止将 stale=False 的正常表标为 STALE/超期
+    issues.extend(_check_false_stale_claims(draft, table_freshness_meta))
+
+    # 8. 内联涨跌幅算术核验：拦截 A → B (±X%) 明显心算误差
+    issues.extend(_check_inline_pct_change_math(draft))
+
     return issues, checked
 
 
@@ -1183,6 +1521,16 @@ def _structured_evidences_for_llm(evidences: list[EvidenceItem]) -> list[dict[st
                 item["is_truncated_profile"] = True
         elif ev.get("tool") == "search_texts":
             item["search_args"] = ev.get("arguments") or {}
+        elif ev.get("tool") == "run_python_calc":
+            raw_code = str(ev.get("query") or "").strip()
+            if raw_code:
+                item["code"] = EXTERNAL_TEXT_FENCE.sanitize_text(
+                    config.redact_secrets(raw_code),
+                    max_chars=_SQL_PASSTHROUGH_MAX_CHARS,
+                )
+            purpose = str((ev.get("arguments") or {}).get("purpose") or "").strip()
+            if purpose:
+                item["purpose"] = purpose
         out.append(item)
     return out
 
@@ -1227,6 +1575,7 @@ def build_research_graph(
     extra_body: dict[str, Any] | None = None,
     reasoning_effort: str = "",
     audit_on_final_round: bool | None = None,
+    calc_backend: safe_calc.CalcBackend | None = None,
     on_node_event: Callable[[str, int, str, float], None] | None = None,
     on_tool_call: Callable[[str, dict[str, Any], bool], None] | None = None,
     planner_llm_fn: Callable[[dict[str, Any], set[str], dict[str, int]], dict[str, Any]] | None = None,
@@ -1276,7 +1625,7 @@ def build_research_graph(
     data_tool_schemas = [
         s for s in tk.openai_tool_schemas()
         if str((s.get("function") or {}).get("name") or "") in _DATA_TOOL_NAMES
-    ]
+    ] + [_RUN_PYTHON_CALC_TOOL_SCHEMA]
 
     def _emit_node(node: str, round_no: int, summary: str, elapsed_s: float) -> None:
         if on_node_event:
@@ -1330,9 +1679,10 @@ def build_research_graph(
         question = str(state.get("question") or "").strip()
         node_usage = new_usage()
 
-        # 首轮确定性 0-Token 只读预取：轻量 Skill 目录 + 表新鲜度 + cross_verify 告警与盘面极端摘要
+        # 首轮确定性 0-Token 只读预取：轻量 Skill 目录 + 表新鲜度（含官方阈值/超期判定）+ cross_verify 告警与盘面极端摘要
         skill_catalog = list(state.get("skill_catalog") or ())
         table_freshness = dict(state.get("table_freshness") or {})
+        table_freshness_meta = dict(state.get("table_freshness_meta") or {})
         stale_alerts = list(state.get("stale_alerts") or ())
         verify_flags = list(state.get("verify_flags") or ())
         console_extremes = list(state.get("console_extremes") or ())
@@ -1346,10 +1696,23 @@ def build_research_graph(
             if not table_freshness:
                 cat = tk.call("get_data_catalog", {})
                 if cat.get("ok"):
+                    cat_tables = cat.get("tables") or {}
                     table_freshness = {
                         str(tbl): str(info.get("latest") or "")
-                        for tbl, info in (cat.get("tables") or {}).items()
+                        for tbl, info in cat_tables.items()
                         if isinstance(info, dict) and info.get("latest")
+                    }
+                    table_freshness_meta = {
+                        str(tbl): {
+                            "latest": str(info.get("latest") or ""),
+                            "age_days": info.get("age_days"),
+                            "max_age_days": info.get("max_age_days"),
+                            "stale": bool(info.get("stale", False)),
+                            "module": str(info.get("module") or ""),
+                            **({"cadence": str(info["cadence"])} if info.get("cadence") else {}),
+                        }
+                        for tbl, info in cat_tables.items()
+                        if isinstance(info, dict) and info.get("max_age_days") is not None
                     }
                     stale_alerts = list(cat.get("stale_alerts") or ())
                     new_tool_fingerprints["get_data_catalog:overview"] = "prefetched:table_freshness"
@@ -1529,6 +1892,7 @@ def build_research_graph(
             "loaded_skills": newly_loaded,
             "loaded_skill_order": newly_loaded_order,
             "table_freshness": table_freshness,
+            "table_freshness_meta": table_freshness_meta,
             "stale_alerts": stale_alerts,
             "verify_flags": verify_flags,
             "console_extremes": console_extremes,
@@ -1577,6 +1941,8 @@ def build_research_graph(
             round_limit = remaining_global
 
         table_freshness = dict(state.get("table_freshness") or {})
+        table_freshness_meta = dict(state.get("table_freshness_meta") or {})
+        freshness_status = _format_freshness_status_summary(table_freshness_meta)
         known_tables = set(table_freshness.keys()) | {k.split(":", 1)[0] for k in table_freshness}
         loaded_skills = dict(state.get("loaded_skills") or {})
         skill_order = list(state.get("loaded_skill_order") or loaded_skills.keys())
@@ -1592,6 +1958,8 @@ def build_research_graph(
             "sub_questions": list(state.get("sub_questions") or ()),
             "table_freshness": table_freshness,
         }
+        if freshness_status:
+            gather_payload["table_freshness_status"] = freshness_status
         if formatted_table_ctx:
             gather_payload["table_schemas_and_samples"] = formatted_table_ctx
         if state.get("stale_alerts"):
@@ -1625,6 +1993,8 @@ def build_research_graph(
         result_fps = dict(state.get("result_fingerprints") or {})
         seen_text_set = set(state.get("seen_text_keys") or ())
         new_seen_text_keys: list[str] = []
+        evidence_datasets: dict[str, list[dict[str, Any]]] = dict(state.get("evidence_datasets") or {})
+        new_evidence_datasets: dict[str, list[dict[str, Any]]] = {}
         added_table_ctx: dict[str, dict[str, Any]] = {"schemas": {}, "sample_rows": {}, "code_maps": {}}
         stop_note = ""
         rec_disconnect = bool(state.get("recovered_from_disconnect", False))
@@ -1799,6 +2169,14 @@ def build_research_graph(
                         raw_res: dict[str, Any] = {"ok": False, "error": arg_err}
                         tool_text = json.dumps(raw_res, ensure_ascii=False)
                         is_err = True
+                    elif t_name == "run_python_calc":
+                        raw_res = safe_calc.run_python_calc(
+                            str(effective_args.get("code") or ""),
+                            evidence_datasets,
+                            backend=calc_backend,
+                        )
+                        is_err = not bool(raw_res.get("ok", False))
+                        tool_text = _serialize_tool_text(raw_res)
                     elif t_name == "search_texts" and hasattr(tk, "call_search_texts_deduped"):
                         used_pre_fence_dedup = True
                         raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
@@ -1894,7 +2272,19 @@ def build_research_graph(
                         elapsed_s=tool_elapsed,
                         known_tables=known_tables,
                         table_freshness=table_freshness,
+                        existing_evidences=existing_evidences + new_evidences,
                     )
+                    if not is_err and t_name == "query_db":
+                        q_cols = [str(c) for c in (raw_res.get("columns") or ())]
+                        q_rows_list = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
+                        if q_cols and q_rows_list:
+                            row_dicts = [
+                                {q_cols[i]: r[i] for i in range(min(len(q_cols), len(r)))}
+                                for r in q_rows_list[:200]
+                                if isinstance(r, (list, tuple))
+                            ]
+                            evidence_datasets[eid] = row_dicts
+                            new_evidence_datasets[eid] = row_dicts
                     if text_dup_skipped > 0:
                         ev["summary"] = f"{ev.get('summary', '')} (去重跳过 {text_dup_skipped} 条重复)".strip()
                     if skipped_catalog_tables:
@@ -1990,6 +2380,7 @@ def build_research_graph(
             "tool_fingerprints": tool_fps,
             "result_fingerprints": result_fps,
             "seen_text_keys": new_seen_text_keys,
+            "evidence_datasets": new_evidence_datasets,
             "gather_notes": merged_notes,
             "steps": new_steps,
             "recovered_from_truncation": rec_trunc,
@@ -2020,11 +2411,16 @@ def build_research_graph(
 
         evidences = list(state.get("evidences") or ())
         table_freshness = dict(state.get("table_freshness") or {})
+        table_freshness_meta = dict(state.get("table_freshness_meta") or {})
         tables_used, explicit_audit = _collect_domain_tables_and_audit_flag(evidences)
         rel_freshness = {
             k: v for k, v in table_freshness.items()
             if k in tables_used or k.split(":", 1)[0] in tables_used
         }
+        rel_freshness_status = _format_freshness_status_summary(
+            table_freshness_meta,
+            tables_filter=None if explicit_audit else (tables_used or None),
+        )
         rel_flags = _filter_relevant_verify_flags(
             list(state.get("verify_flags") or ()),
             tables_used,
@@ -2040,6 +2436,8 @@ def build_research_graph(
             "relevant_table_freshness": rel_freshness or table_freshness,
             "relevant_verify_flags": rel_flags,
         }
+        if rel_freshness_status:
+            synth_payload["table_freshness_status"] = rel_freshness_status
         if state.get("console_extremes"):
             synth_payload["console_extremes_context"] = list(state.get("console_extremes") or ())
         if state.get("stale_alerts"):
@@ -2216,6 +2614,7 @@ def build_research_graph(
             evidences=evidences,
             relevant_verify_flags=rel_flags,
             current_round=round_no,
+            table_freshness_meta=dict(state.get("table_freshness_meta") or {}),
         )
 
         # Layer B: LLM Critic 深度审计
@@ -2432,6 +2831,7 @@ def run_research_graph(
     extra_body: dict[str, Any] | None = None,
     reasoning_effort: str = "",
     audit_on_final_round: bool | None = None,
+    calc_backend: safe_calc.CalcBackend | None = None,
     save_report: bool = False,
     on_node_event: Callable[[str, int, str, float], None] | None = None,
     on_tool_call: Callable[[str, dict[str, Any], bool], None] | None = None,
@@ -2462,6 +2862,7 @@ def run_research_graph(
         extra_body=extra_body,
         reasoning_effort=reasoning_effort,
         audit_on_final_round=audit_on_final_round,
+        calc_backend=calc_backend,
         on_node_event=on_node_event,
         on_tool_call=on_tool_call,
         planner_llm_fn=planner_llm_fn,
@@ -2483,6 +2884,8 @@ def run_research_graph(
         "tool_fingerprints": {},
         "result_fingerprints": {},
         "seen_text_keys": [],
+        "evidence_datasets": {},
+        "table_freshness_meta": {},
         "gather_notes": "",
         "evidences": [],
         "steps": [],

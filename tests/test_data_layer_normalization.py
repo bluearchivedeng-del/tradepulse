@@ -191,23 +191,49 @@ def test_readonly_query_db_and_catalog_expose_normalized_dims_and_views(tmp_path
     assert q_ports["ok"] is True
     assert q_ports["rows"] == [["port1069", "青岛", "环渤海", 120]]
 
-    # 2. 只读 query_db 查 v_esr_weekly：自带 SORGHUM / CHINA 名称
+    # 2. 只读 query_db 查 v_esr_weekly：自带 SORGHUM / CHINA 名称与预折算万吨列 (*_wan_t)
     q_esr = qdb.query(
-        "SELECT commodity_code, commodity_name, country_code, country_name, net_sales FROM v_esr_weekly",
+        "SELECT commodity_code, commodity_name, country_code, country_name, net_sales, "
+        "net_sales_wan_t, weekly_exports_wan_t, outstanding_wan_t, accum_exports_wan_t "
+        "FROM v_esr_weekly",
         db_path=db_file,
     )
     assert q_esr["ok"] is True
-    assert q_esr["rows"] == [[701, "SORGHUM", 5700, "CHINA", 75000.0]]
+    assert q_esr["rows"] == [[701, "SORGHUM", 5700, "CHINA", 75000.0, 7.5, 6.5, 22.0, 41.0]]
 
-    # 2b. 只读 query_db 查 v_tw_revenue_labeled：自带折算亿 TWD 与核验电子细分
+    # 2a. 验证 ensure_schema 可将存量旧版 v_esr_weekly（无 *_wan_t 列）幂等平滑升级而不触碰业务数据
+    conn_up = sqlite3.connect(db_file)
+    conn_up.execute("DROP VIEW v_esr_weekly")
+    conn_up.execute("CREATE VIEW v_esr_weekly AS SELECT commodity_code, net_sales FROM esr_weekly")
+    conn_up.commit()
+    db.ensure_schema(conn_up, cfg_path=runtime_root / "config.json")
+    up_cols = {r[1] for r in conn_up.execute("PRAGMA table_info(v_esr_weekly)")}
+    conn_up.close()
+    assert {"net_sales_wan_t", "outstanding_wan_t", "accum_exports_wan_t"}.issubset(up_cols)
+
+    # 2b. 只读 query_db 查 v_tw_revenue_labeled：自带折算亿 TWD、确定性 is_elec（无备注电子公司亦为 1、剔除 3 电信商）与核验电子细分
+    conn_tw = sqlite3.connect(db_file)
+    conn_tw.execute(
+        "INSERT OR REPLACE INTO tw_revenue_monthly VALUES('2026-11','TWSE','domestic','2330','台積電','半導體業',"
+        "56190000,58690000,34360000,-4.25,63.52,NULL,NULL,NULL,'',0,'2026-12-11')"
+    )
+    conn_tw.execute(
+        "INSERT OR REPLACE INTO tw_revenue_monthly VALUES('2026-11','TWSE','domestic','2412','中華電','通信網路業',"
+        "2000000,1980000,1950000,1.0,2.5,NULL,NULL,NULL,'',0,'2026-12-11')"
+    )
+    conn_tw.commit()
+    conn_tw.close()
+
     q_tw = qdb.query(
-        "SELECT year_month, code, rev_yi_twd, price_type, verified_segment FROM v_tw_revenue_labeled",
+        "SELECT code, rev_yi_twd, is_elec, price_type, verified_segment FROM v_tw_revenue_labeled ORDER BY code",
         db_path=db_file,
     )
     assert q_tw["ok"] is True
-    assert len(q_tw["rows"]) == 1
-    assert q_tw["rows"][0][:4] == ["2026-11", "5289", 10.5, "supply_tight"]
-    assert "DRAM" in str(q_tw["rows"][0][4])
+    by_code = {r[0]: r for r in q_tw["rows"]}
+    assert by_code["2330"][1:4] == [561.9, 1, None]  # 无备注半导体大厂 is_elec=1 而非 NULL
+    assert by_code["2412"][2] == 0                    # 电信运营商 2412 剔除出电子硬件口径
+    assert by_code["5289"][1:4] == [10.5, 1, "supply_tight"]
+    assert "DRAM" in str(by_code["5289"][4])
 
     # 3. MCP get_data_catalog 暴露 views 列表，并支持查询视图/维表的 schemas、sample_rows 与 code_maps
     tk = AtomicToolkit(db_path=db_file, tp_root=tp_dir, today=_dt.date(2026, 12, 13))
