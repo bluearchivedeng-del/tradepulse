@@ -52,7 +52,7 @@ WHERE date >= date((SELECT MAX(date) FROM freight_daily), '-45 days')
 ORDER BY index_id, date DESC
 LIMIT 150
 ```
-- **中国港口按周汇总挂靠与干散货/进出口吞吐**：
+- **中国 72 港按周汇总挂靠与干散货/进出口吞吐（走索引标量子查询 + 归一化视图）**：
 ```sql
 SELECT strftime('%Y-W%W', date) AS iso_week,
        COUNT(DISTINCT date) AS days,
@@ -60,8 +60,8 @@ SELECT strftime('%Y-W%W', date) AS iso_week,
        ROUND(SUM(import_total), 0) AS imp_total,
        ROUND(SUM(export_total), 0) AS exp_total,
        ROUND(SUM(imports_dry_bulk), 0) AS imp_dry_bulk
-FROM ports_daily
-WHERE date >= date((SELECT MAX(date) FROM ports_daily), '-90 days')
+FROM v_china_ports_daily
+WHERE date >= (SELECT date(MAX(date), '-90 days') FROM ports_daily)
 GROUP BY iso_week
 ORDER BY iso_week DESC
 ```

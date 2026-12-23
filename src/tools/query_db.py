@@ -29,6 +29,15 @@ def existing_tables(conn: sqlite3.Connection) -> set[str]:
     }
 
 
+def existing_views(conn: sqlite3.Connection) -> set[str]:
+    """返回数据库内全部只读视图名集合（供 get_data_catalog 展示与列结构探测使用）。"""
+    return {
+        str(r[0])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()
+        if r and r[0] and not str(r[0]).startswith("sqlite_")
+    }
+
+
 def _strip_sql_comments(sql: str) -> str:
     """剥离块注释(/* ... */)与前导行注释(-- ...),避免带注释的合法 SELECT 被首词检查误拒。"""
     cleaned = _BLOCK_COMMENT_RE.sub(" ", sql)

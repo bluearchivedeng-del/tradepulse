@@ -105,9 +105,9 @@ def cmd_mcp(args):
 
 
 def cmd_research(args):
-    """基于动态加载 Skill + 固定 6 个原子工具的只读贸易研究入口。"""
+    """基于动态加载 Skill + 固定 6 个原子工具的只读贸易研究入口（支持 LangGraph 循环图与单循环基线）。"""
     from .mcp import AtomicToolkit
-    from .research import ResearchSession
+    from .research import ResearchSession, run_research_graph
 
     toolkit = AtomicToolkit()
     if args.list_skills:
@@ -136,23 +136,81 @@ def cmd_research(args):
     def _on_tool(name: str, tool_args: dict, is_err: bool) -> None:
         arg_s = config.redact_secrets(json.dumps(tool_args, ensure_ascii=False))[:120]
         flag = "✗" if is_err else "→"
-        sys.stderr.write(f"[research] {flag} {name}({arg_s})\n")
+        sys.stderr.write(f"[research]   {flag} {name}({arg_s})\n")
         sys.stderr.flush()
 
-    sess = ResearchSession(
-        toolkit=toolkit,
-        max_steps=args.max_steps,
-        on_tool_call=_on_tool,
+    _node_short = {
+        "plan_and_route": "plan",
+        "gather_evidence": "gather",
+        "synthesize": "synthesize",
+        "critic_audit": "critic",
+        "finalize": "finalize",
+    }
+
+    def _on_node(node: str, round_no: int, summary: str, elapsed_s: float) -> None:
+        tag = _node_short.get(node, node)
+        rnd_s = f" R{round_no}" if node != "finalize" else ""
+        sys.stderr.write(f"[research] [{tag}{rnd_s}] {summary} ({elapsed_s:.1f}s)\n")
+        sys.stderr.flush()
+
+    engine = getattr(args, "engine", "graph") or "graph"
+    eff_max_tokens = None if (args.max_tokens is not None and args.max_tokens <= 0) else args.max_tokens
+    sess = (
+        ResearchSession(
+            toolkit=toolkit,
+            max_steps=args.max_steps,
+            max_tool_calls=args.max_tool_calls,
+            max_tokens=eff_max_tokens,
+            stream=not bool(args.no_stream),
+            reasoning_effort=args.reasoning_effort,
+            on_tool_call=_on_tool,
+        )
+        if engine == "loop"
+        else None
     )
 
     def _ask_and_print(question: str, *, leading_blank: bool = False) -> bool:
-        res = sess.ask(question, save_report=bool(args.save))
+        if engine == "graph":
+            res = run_research_graph(
+                question,
+                toolkit=toolkit,
+                max_rounds=args.max_rounds,
+                max_tool_calls=args.max_tool_calls,
+                max_tokens=eff_max_tokens,
+                stream=not bool(args.no_stream),
+                reasoning_effort=args.reasoning_effort,
+                save_report=bool(args.save),
+                on_node_event=_on_node,
+                on_tool_call=_on_tool,
+            )
+        else:
+            assert sess is not None
+            res = sess.ask(question, save_report=bool(args.save))
         if not res.ok:
             print(f"[ERROR] {res.error}", file=sys.stderr)
+            if res.report_path:
+                print(f"[research] 失败轨迹已写入 {res.report_path}", file=sys.stderr)
             return False
         print(f"\n{res.answer}" if leading_blank else res.answer)
+        skills_s = ",".join(res.loaded_skills) if res.loaded_skills else "无"
+        rec_parts = []
+        if res.recovered_from_disconnect:
+            rec_parts.append("断流自愈")
+        if res.recovered_from_truncation:
+            rec_parts.append("截断自愈")
+        if res.circuit_breaker:
+            rec_parts.append(f"熔断:{res.circuit_breaker}")
+        rec_tag = f" | {'+'.join(rec_parts)}" if rec_parts else ""
+        round_tag = f"轮次 {res.rounds} | 证据 {len(res.evidences)} 条 | " if res.engine == "graph" else ""
+        print(
+            f"\n[research] 完成 [{res.engine}] ({round_tag}{res.elapsed_s:.1f}s | 工具 {len(res.steps)} 次 | Skill: {skills_s} | "
+            f"Token total={res.usage.get('total_tokens', 0)} "
+            f"[in={res.usage.get('prompt_tokens', 0)}, out={res.usage.get('completion_tokens', 0)}, "
+            f"calls={res.usage.get('calls', 0)}]{rec_tag})",
+            file=sys.stderr,
+        )
         if res.report_path:
-            print(f"\n[research] 简报已写入 {res.report_path}", file=sys.stderr)
+            print(f"[research] 简报已写入 {res.report_path}", file=sys.stderr)
         return True
 
     if args.ask:
@@ -193,11 +251,17 @@ def main():
     m.add_argument("--list-tools", action="store_true", help="仅打印固定原子工具的 MCP Schema 并退出")
     m.set_defaults(fn=cmd_mcp)
 
-    r = sub.add_parser("research", help="只读贸易研究（动态加载 Skill + 6 个固定原子工具）")
+    r = sub.add_parser("research", help="只读贸易研究（默认 LangGraph 循环审校图，支持 --engine loop 回退单循环）")
     r.add_argument("--ask", default="", help="单次研究问题（省略则进入多轮交互终端）")
+    r.add_argument("--engine", choices=["graph", "loop"], default="graph", help="研究引擎：graph(LangGraph 循环图，默认) / loop(单循环基线)")
+    r.add_argument("--max-rounds", type=int, default=2, help="LangGraph 研究图最大反思轮次（默认 2，上限 4，仅 --engine graph 生效）")
     r.add_argument("--save", action="store_true", help="将研究结论与工具轨迹落盘到 scratch/reports/")
     r.add_argument("--daily-brief", action="store_true", help="立即生成每日 AI 跨源盘面速读并落盘 daily-brief.json")
-    r.add_argument("--max-steps", type=int, default=8, help="单轮最大工具调用步数（默认 8）")
+    r.add_argument("--max-steps", type=int, default=8, help="单轮最大模型步数（默认 8，仅 --engine loop / --daily-brief 生效）")
+    r.add_argument("--max-tool-calls", type=int, default=12, help="单轮全局工具调用硬上限（默认 12，防止单步发散撑爆上下文）")
+    r.add_argument("--max-tokens", type=int, default=12288, help="单次模型调用最大输出 Token 上限（默认 12288 锁死成本上界；传 0 表示不限）")
+    r.add_argument("--no-stream", action="store_true", help="关闭 SSE 流式保活，退回非流式请求")
+    r.add_argument("--reasoning-effort", default="", help="可选思考深度参数（默认不改动；如 low/medium/high）")
     r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")
     r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")
     r.add_argument("--category", default="", help="配合 --list-skills/--search-skills 过滤分类（research/collector/platform）")

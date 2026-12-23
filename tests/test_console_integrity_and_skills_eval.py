@@ -51,14 +51,14 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
         )
         conn.execute(
             "INSERT INTO ports_daily VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (day, "port999", "Shanghai", "China", 180 + (i % 7), 90, 40, 20, 10,
+            (day, "port1188", "Shanghai", "China", 180 + (i % 7), 90, 40, 20, 10,
              450000.0, 520000.0, 150000.0, 40000.0, 5000.0, 22000.0),
         )
         conn.execute("INSERT INTO freight_daily VALUES('BDI', ?, ?)", (day, 1800.0 + i * 5.0))
         conn.execute("INSERT INTO freight_daily VALUES('BDTI', ?, ?)", (day, 950.0 + i * 2.0))
     conn.execute(
-        "INSERT INTO ports_meta VALUES('port999','Shanghai','China','CHN',31.2,121.5,"
-        "1000,200,'Container','Dry Bulk','Auto',0.22,0.28,'CNSHA')"
+        "INSERT INTO ports_meta VALUES('port1188','Shanghai','China','CHN',31.2,121.5,"
+        "1000,200,'Container','Dry Bulk','Auto',10.44,12.80,'CNSHA')"
     )
     for m in range(1, 13):
         conn.execute("INSERT INTO wto_monthly VALUES('TN_CHN_M', ?, ?)", (f"2026-{m:02d}", 100.0 + m))

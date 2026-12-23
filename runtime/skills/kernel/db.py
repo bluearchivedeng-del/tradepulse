@@ -1,9 +1,12 @@
 """SQLite 存储层：表结构定义、幂等写入与新鲜度查询。"""
+import json
 import sqlite3
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DB_PATH = REPO_ROOT / "data" / "trade_pulse.db"
+CONFIG_PATH = REPO_ROOT / "config.json"
+SEGMENT_MAP_PATH = REPO_ROOT / "skills" / "tp-console" / "company_segment_map.json"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chokepoints_daily(
@@ -223,6 +226,66 @@ CREATE TABLE IF NOT EXISTS tw_remark_labels(
   model_id         TEXT NOT NULL,
   labeled_at       TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rl_pk ON tw_remark_labels(code, remark_hash);
+
+-- ===== 维度归一化表与只读分析视图（与 runtime/config.json 及静态映射表幂等同步）=====
+CREATE TABLE IF NOT EXISTS dim_china_ports(
+  portid   TEXT PRIMARY KEY,
+  portname TEXT,
+  label    TEXT,
+  region   TEXT,
+  role     TEXT,
+  grain    INTEGER DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS dim_esr_codes(
+  kind TEXT NOT NULL,
+  code INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY(kind, code));
+
+CREATE TABLE IF NOT EXISTS dim_twse_segments(
+  code    TEXT PRIMARY KEY,
+  name    TEXT,
+  segment TEXT);
+
+-- ports_daily 全球大表二级索引（按港口/国别 + 日期区间走索引，避免百万行全表扫）:
+CREATE INDEX IF NOT EXISTS idx_ports_daily_port_date ON ports_daily(portid, date);
+CREATE INDEX IF NOT EXISTS idx_ports_daily_country_date ON ports_daily(country, date);
+
+CREATE VIEW IF NOT EXISTS v_china_ports_daily AS
+SELECT p.date, p.portid, p.portname, d.label, d.region, d.role, d.grain,
+       p.country, p.portcalls, p.portcalls_container, p.portcalls_dry_bulk,
+       p.portcalls_tanker, p.portcalls_roro,
+       p.import_total, p.export_total,
+       p.imports_dry_bulk, p.exports_dry_bulk,
+       p.imports_roro, p.exports_roro
+FROM ports_daily p
+JOIN dim_china_ports d ON d.portid = p.portid;
+
+CREATE VIEW IF NOT EXISTS v_esr_weekly AS
+SELECT e.commodity_code,
+       COALESCE(dc.name, CAST(e.commodity_code AS TEXT)) AS commodity_name,
+       e.country_code,
+       COALESCE(dn.name, CAST(e.country_code AS TEXT)) AS country_name,
+       e.week_end, e.market_year,
+       e.gross_new, e.net_sales, e.weekly_exports,
+       e.outstanding, e.accum_exports,
+       e.nextmy_net, e.nextmy_outstanding
+FROM esr_weekly e
+LEFT JOIN dim_esr_codes dc ON dc.kind = 'commodity' AND dc.code = e.commodity_code
+LEFT JOIN dim_esr_codes dn ON dn.kind = 'country' AND dn.code = e.country_code;
+
+CREATE VIEW IF NOT EXISTS v_tw_revenue_labeled AS
+SELECT r.year_month, r.market, r.registration, r.code, r.name, r.industry,
+       r.rev_current, r.rev_prev_month, r.rev_prev_year_month,
+       ROUND(COALESCE(r.rev_current, 0) / 1e5, 2) AS rev_yi_twd,
+       r.mom_pct, r.yoy_pct, r.rev_cum, r.rev_cum_prev_year, r.cum_yoy_pct,
+       r.has_remark, r.remark,
+       l.is_elec, l.is_noise, l.price_type,
+       l.china_related, l.china_sentiment, l.reason_summary, l.needs_review,
+       s.segment AS verified_segment
+FROM tw_revenue_monthly r
+LEFT JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark)
+LEFT JOIN dim_twse_segments s ON s.code = r.code;
 """
 
 _MIGRATIONS = (
@@ -239,13 +302,104 @@ _MIGRATIONS = (
 )
 
 
-def ensure_schema(conn):
-    """幂等建表并对历史旧库平滑补齐新增审计列（绝不破坏存量数据）。"""
+def sync_reference_dims(conn, cfg_path=None, segment_map_path=None):
+    """从 runtime/config.json 与台股电子细分映射表幂等同步参考维表（纯标准库，不触碰历史业务表）。"""
+    path = Path(cfg_path) if cfg_path is not None else CONFIG_PATH
+    port_rows = []
+    esr_rows = []
+    if path.is_file():
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = None
+        if isinstance(cfg, dict):
+            for p in cfg.get("ports") or ():
+                if not isinstance(p, dict) or not p.get("id"):
+                    continue
+                port_rows.append((
+                    str(p["id"]).strip(),
+                    str(p.get("name") or "").strip(),
+                    str(p.get("label") or "").strip(),
+                    str(p.get("region") or "").strip(),
+                    str(p.get("role") or "").strip(),
+                    1 if p.get("grain") else 0,
+                ))
+            if port_rows:
+                conn.execute("DELETE FROM dim_china_ports")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO dim_china_ports(portid, portname, label, region, role, grain) "
+                    "VALUES(?, ?, ?, ?, ?, ?)",
+                    port_rows,
+                )
+
+            es = cfg.get("exportsales")
+            if isinstance(es, dict):
+                for kind, key in (("commodity", "commodities"), ("country", "countries")):
+                    for item in es.get(key) or ():
+                        if not isinstance(item, dict) or item.get("code") is None or not item.get("id"):
+                            continue
+                        esr_rows.append((kind, int(item["code"]), str(item["id"]).strip()))
+            if esr_rows:
+                conn.execute("DELETE FROM dim_esr_codes")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO dim_esr_codes(kind, code, name) VALUES(?, ?, ?)",
+                    esr_rows,
+                )
+
+    seg_candidates = []
+    if segment_map_path is not None:
+        seg_candidates.append(Path(segment_map_path))
+    else:
+        if cfg_path is not None:
+            seg_candidates.append(Path(cfg_path).parent / "skills" / "tp-console" / "company_segment_map.json")
+        seg_candidates.append(SEGMENT_MAP_PATH)
+
+    seg_rows = []
+    for sp in seg_candidates:
+        if not sp.is_file():
+            continue
+        try:
+            raw_seg = json.loads(sp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        segs = raw_seg.get("segments", raw_seg) if isinstance(raw_seg, dict) else {}
+        if not isinstance(segs, dict):
+            continue
+        for code, val in segs.items():
+            code_s = str(code).strip()
+            if not code_s or code_s.startswith("_"):
+                continue
+            if isinstance(val, dict):
+                name_s = str(val.get("name") or "").strip()
+                seg_s = str(val.get("segment") or "").strip()
+            else:
+                name_s, seg_s = "", str(val or "").strip()
+            if seg_s:
+                seg_rows.append((code_s, name_s, seg_s))
+        if seg_rows:
+            break
+    if seg_rows:
+        conn.execute("DELETE FROM dim_twse_segments")
+        conn.executemany(
+            "INSERT OR REPLACE INTO dim_twse_segments(code, name, segment) VALUES(?, ?, ?)",
+            seg_rows,
+        )
+
+    return {
+        "ports": len(port_rows),
+        "esr_codes": len(esr_rows),
+        "twse_segments": len(seg_rows),
+    }
+
+
+def ensure_schema(conn, cfg_path=None, segment_map_path=None):
+    """幂等建表、建二级索引、平滑补齐新增审计列并同步维度参考表（绝不破坏存量数据）。"""
     conn.executescript(SCHEMA)
     for tbl, col, typ in _MIGRATIONS:
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
         if col not in cols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {typ}")
+    sync_reference_dims(conn, cfg_path=cfg_path, segment_map_path=segment_map_path)
     conn.commit()
 
 

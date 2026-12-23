@@ -25,6 +25,20 @@ def _load_tp():
     return tp
 
 
+def table_date_columns(
+    extra_date_cols: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """返回各表对应的日期列名映射（合并 runtime/kernel FRESHNESS_TABLES 与附加日期列）。"""
+    date_cols: dict[str, str] = dict(extra_date_cols or {})
+    try:
+        tp = _load_tp()
+        for tbl, dcol in getattr(tp.db, "FRESHNESS_TABLES", ()):
+            date_cols[str(tbl)] = str(dcol)
+    except Exception:  # noqa: BLE001 无挂载时安全退回附加表集合
+        pass
+    return date_cols
+
+
 def collect_table_stats(
     conn: sqlite3.Connection,
     *,
@@ -35,13 +49,7 @@ def collect_table_stats(
     from .query_db import existing_tables
 
     tables = existing if existing is not None else existing_tables(conn)
-    date_cols: dict[str, str] = dict(extra_date_cols or {})
-    try:
-        tp = _load_tp()
-        for tbl, dcol in getattr(tp.db, "FRESHNESS_TABLES", ()):
-            date_cols[str(tbl)] = str(dcol)
-    except Exception:  # noqa: BLE001 无挂载时安全退回附加表集合
-        pass
+    date_cols = table_date_columns(extra_date_cols)
 
     out: dict[str, dict[str, Any]] = {}
     for tbl in sorted(tables):

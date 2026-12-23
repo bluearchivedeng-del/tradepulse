@@ -112,12 +112,18 @@ def _parse_json_response(body: object) -> tuple[str, str, dict]:
     if not isinstance(body, dict):
         raise TypeError(f"响应顶层非 JSON 对象: {type(body).__name__}")
     u = body.get("usage")
-    msg = body["choices"][0]["message"]
-    raw_content = msg["content"]
-    if not isinstance(raw_content, str):
-        raise TypeError(f"message.content 非字符串: {type(raw_content).__name__}")
-    reasoning = msg.get("reasoning_content")
-    return raw_content, (reasoning if isinstance(reasoning, str) else ""), (u if isinstance(u, dict) else {})
+    usage_dict = u if isinstance(u, dict) else {}
+    try:
+        msg = body["choices"][0]["message"]
+        raw_content = msg["content"]
+        if not isinstance(raw_content, str):
+            raise TypeError(f"message.content 非字符串: {type(raw_content).__name__}")
+        reasoning = msg.get("reasoning_content")
+    except (KeyError, IndexError, TypeError, ValueError) as e:
+        if usage_dict:
+            setattr(e, "_partial_usage", usage_dict)
+        raise
+    return raw_content, (reasoning if isinstance(reasoning, str) else ""), usage_dict
 
 
 def _consume_sse_response(
@@ -175,7 +181,7 @@ def _consume_sse_response(
                 reasoning_parts.append(rc)
             if isinstance(ct := delta.get("content"), str) and ct:
                 content_parts.append(ct)
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as e:
         setattr(e, "_partial_content", "".join(content_parts))
         setattr(e, "_partial_reasoning", "".join(reasoning_parts))
         setattr(e, "_partial_usage", u)
@@ -189,7 +195,18 @@ def _parse_tool_message(body: object) -> tuple[dict, dict]:
     if not isinstance(body, dict):
         raise TypeError(f"响应顶层非 JSON 对象: {type(body).__name__}")
     u = body.get("usage")
-    msg = body["choices"][0]["message"]
+    usage_dict = u if isinstance(u, dict) else {}
+    try:
+        choice = body["choices"][0]
+        msg = choice["message"]
+        if not isinstance(msg, dict):
+            raise TypeError(f"choices[0].message 非对象: {type(msg).__name__}")
+    except (KeyError, IndexError, TypeError, ValueError) as e:
+        if usage_dict:
+            setattr(e, "_partial_usage", usage_dict)
+        raise
+    finish_raw = choice.get("finish_reason")
+    finish_s = str(finish_raw).strip() if finish_raw is not None else ""
     content = msg.get("content")
     content_s = content if isinstance(content, str) else ""
     reasoning = msg.get("reasoning_content")
@@ -211,10 +228,133 @@ def _parse_tool_message(body: object) -> tuple[dict, dict]:
                 "type": "function",
                 "function": {"name": name, "arguments": args_s},
             })
-    assistant_msg: dict = {"role": "assistant", "content": content_s, "reasoning": reasoning_s}
+    assistant_msg: dict = {
+        "role": "assistant",
+        "content": content_s,
+        "reasoning": reasoning_s,
+        "finish_reason": finish_s,
+    }
     if tool_calls:
         assistant_msg["tool_calls"] = tool_calls
-    return assistant_msg, (u if isinstance(u, dict) else {})
+    return assistant_msg, usage_dict
+
+
+def _consume_sse_tool_response(
+    resp: httpx.Response,
+    *,
+    max_stream_seconds: float,
+    t_start: float,
+) -> tuple[dict, dict]:
+    """消费支持 tool_calls 的 OpenAI 兼容 SSE 流式响应，返回 (assistant_msg, usage)。"""
+    if resp.status_code >= 400:
+        resp.read()
+        resp.raise_for_status()
+    headers = getattr(resp, "headers", None) or {}
+    content_type = str(headers.get("content-type", "")).lower()
+    if "application/json" in content_type and "event-stream" not in content_type:
+        resp.read()
+        return _parse_tool_message(resp.json())
+
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    # 按 tool_call index 分桶拼装流式分片（兼容 OpenAI / DeepSeek / GLM 增量与整包模式）
+    tc_buckets: dict[int, dict] = {}
+    finish_reason = ""
+    u: dict = {}
+    got_any_chunk = False
+    try:
+        for raw_line in resp.iter_lines():
+            if time.monotonic() - t_start > max_stream_seconds:
+                raise httpx.ReadTimeout(
+                    f"SSE stream exceeded {max_stream_seconds:.0f}s total wall time"
+                )
+            line = raw_line.strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str:
+                continue
+            if data_str == "[DONE]":
+                break
+            got_any_chunk = True
+            chunk = json.loads(data_str)
+            if not isinstance(chunk, dict):
+                raise TypeError(f"SSE chunk 非 JSON 对象: {type(chunk).__name__}")
+            if chunk.get("error"):
+                raise ValueError(f"SSE 服务端返回错误: {chunk['error']}")
+            cu = chunk.get("usage")
+            if isinstance(cu, dict) and cu:
+                u = cu
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            choice0 = choices[0]
+            if isinstance(choice0, dict):
+                fr = choice0.get("finish_reason")
+                if fr is not None and str(fr).strip():
+                    finish_reason = str(fr).strip()
+            delta = choice0.get("delta") if isinstance(choice0, dict) else None
+            if not isinstance(delta, dict):
+                delta = choice0.get("message") if isinstance(choice0, dict) else None
+            if not isinstance(delta, dict):
+                continue
+            if isinstance(rc := delta.get("reasoning_content"), str) and rc:
+                reasoning_parts.append(rc)
+            if isinstance(ct := delta.get("content"), str) and ct:
+                content_parts.append(ct)
+            raw_tcs = delta.get("tool_calls")
+            if isinstance(raw_tcs, list):
+                for pos, tc in enumerate(raw_tcs):
+                    if not isinstance(tc, dict):
+                        continue
+                    raw_idx = tc.get("index")
+                    idx = int(raw_idx) if isinstance(raw_idx, int) else pos
+                    slot = tc_buckets.setdefault(idx, {"id": "", "name": "", "args": []})
+                    tc_id = tc.get("id")
+                    if isinstance(tc_id, str) and tc_id.strip():
+                        slot["id"] = tc_id.strip()
+                    fn = tc.get("function")
+                    if isinstance(fn, dict):
+                        fn_name = fn.get("name")
+                        if isinstance(fn_name, str) and fn_name:
+                            if not slot["name"]:
+                                slot["name"] = fn_name
+                            elif fn_name != slot["name"]:
+                                slot["name"] += fn_name
+                        fn_args = fn.get("arguments")
+                        if isinstance(fn_args, str) and fn_args:
+                            slot["args"].append(fn_args)
+                        elif fn_args is not None and not isinstance(fn_args, str):
+                            slot["args"].append(json.dumps(fn_args, ensure_ascii=False))
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as e:
+        setattr(e, "_partial_content", "".join(content_parts))
+        setattr(e, "_partial_reasoning", "".join(reasoning_parts))
+        setattr(e, "_partial_usage", u)
+        setattr(e, "_got_any_chunk", got_any_chunk)
+        raise
+
+    tool_calls: list[dict] = []
+    for idx in sorted(tc_buckets):
+        slot = tc_buckets[idx]
+        name = str(slot["name"] or "").strip()
+        if not name:
+            continue
+        args_s = "".join(slot["args"]) or "{}"
+        tool_calls.append({
+            "id": str(slot["id"] or f"call_{idx}"),
+            "type": "function",
+            "function": {"name": name, "arguments": args_s},
+        })
+
+    assistant_msg: dict = {
+        "role": "assistant",
+        "content": "".join(content_parts),
+        "reasoning": "".join(reasoning_parts),
+        "finish_reason": finish_reason,
+    }
+    if tool_calls:
+        assistant_msg["tool_calls"] = tool_calls
+    return assistant_msg, u
 
 
 def _run_chat_loop(
@@ -243,6 +383,8 @@ def _run_chat_loop(
     headers = {"Authorization": f"Bearer {api_key}"}
     last_err = ""
     last_kind = "validation"
+    last_partial_content = ""
+    last_partial_reasoning = ""
     started_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     t0_total = time.monotonic()
     call_usage = new_usage()
@@ -287,14 +429,16 @@ def _run_chat_loop(
                 except httpx.HTTPError as e:
                     last_err, last_kind = f"{type(e).__name__}: {e}", "network"
                     partial_usage = getattr(e, "_partial_usage", None) or {}
+                    last_partial_content = str(getattr(e, "_partial_content", "") or "")
+                    last_partial_reasoning = str(getattr(e, "_partial_reasoning", "") or "")
                     if partial_usage:
                         _add_usage(usage, partial_usage, track_session=True)
                         _add_usage(call_usage, partial_usage)
                     _log_turn(
                         attempt, t_turn, type(e).__name__,
                         error=last_err, usage=partial_usage,
-                        reasoning=getattr(e, "_partial_reasoning", ""),
-                        raw_content=getattr(e, "_partial_content", ""),
+                        reasoning=last_partial_reasoning,
+                        raw_content=last_partial_content,
                     )
                     # 读超时或已收块断流立即止损防重复计费；连接类错误保留重试
                     if isinstance(e, httpx.ReadTimeout) or bool(getattr(e, "_got_any_chunk", False)):
@@ -304,7 +448,18 @@ def _run_chat_loop(
                     continue
                 except (KeyError, IndexError, TypeError, ValueError) as e:
                     last_err, last_kind = f"{type(e).__name__}: {e}", "validation"
-                    _log_turn(attempt, t_turn, "校验未通过", error=last_err)
+                    partial_usage = getattr(e, "_partial_usage", None) or {}
+                    last_partial_content = str(getattr(e, "_partial_content", "") or "")
+                    last_partial_reasoning = str(getattr(e, "_partial_reasoning", "") or "")
+                    if partial_usage:
+                        _add_usage(usage, partial_usage, add_call=True, track_session=True)
+                        _add_usage(call_usage, partial_usage, add_call=True)
+                    _log_turn(
+                        attempt, t_turn, "校验未通过",
+                        error=last_err, usage=partial_usage,
+                        reasoning=last_partial_reasoning,
+                        raw_content=last_partial_content,
+                    )
                     continue
 
                 _add_usage(usage, u, add_call=True, track_session=True)
@@ -324,8 +479,15 @@ def _run_chat_loop(
         attempts_done = len(turns)
         safe_err = config.redact_secrets(last_err, extra=(api_key,))
         if last_kind == "validation" and attempts_done == max_retries:
-            raise RuntimeError(f"{label} 连续 {attempts_done} 次输出不合法({safe_err})")
-        raise RuntimeError(f"{label} 第 {attempts_done}/{max_retries} 次调用失败({safe_err})")
+            exc = RuntimeError(f"{label} 连续 {attempts_done} 次输出不合法({safe_err})")
+        else:
+            exc = RuntimeError(f"{label} 第 {attempts_done}/{max_retries} 次调用失败({safe_err})")
+        setattr(exc, "_error_kind", last_kind)
+        if last_partial_content:
+            setattr(exc, "_partial_content", last_partial_content)
+        if last_partial_reasoning:
+            setattr(exc, "_partial_reasoning", last_partial_reasoning)
+        raise exc
     finally:
         try:
             _write_llm_trace(
@@ -378,6 +540,8 @@ def call_openai_json(
         else timeout
     )
 
+    cur_max_tokens = [max_tokens]
+
     def _build_req() -> dict:
         req: dict = {
             "model": model,
@@ -386,8 +550,8 @@ def call_openai_json(
         }
         if stream:
             req["stream"] = True
-        if max_tokens is not None:
-            req["max_tokens"] = max_tokens
+        if cur_max_tokens[0] is not None:
+            req["max_tokens"] = cur_max_tokens[0]
         return req
 
     def _send_and_handle(client, endpoint, headers, req_json, t_turn):
@@ -411,9 +575,18 @@ def call_openai_json(
             v_err = f"{type(e).__name__}: {e}"
 
         feedback = ""
-        if raw_content:
+        if raw_content.strip():
             feedback = f"上一轮输出未通过格式校验({v_err}),请严格按 JSON 契约修正后重新输出。"
             messages.append({"role": "assistant", "content": raw_content})
+            messages.append({"role": "user", "content": feedback})
+        else:
+            # 思考模型在 max_tokens 内耗尽思考链会导致 content 为空；重试时放开上限并要求大幅精简思考
+            if cur_max_tokens[0] is not None:
+                cur_max_tokens[0] = None
+            feedback = (
+                "上一轮输出为空（通常因思考过程耗尽 max_tokens 上限而未输出正文）。"
+                "请大幅精简思考，立即直接输出合法的单个 JSON 对象。"
+            )
             messages.append({"role": "user", "content": feedback})
         return False, None, u, raw_content, reasoning, v_err, feedback
 
@@ -427,6 +600,38 @@ def call_openai_json(
     )
 
 
+def _format_tool_messages_for_trace(
+    messages: list[dict],
+    *,
+    per_msg_limit: int = 4000,
+) -> tuple[str, str]:
+    """提炼多轮 Tool-Calling 完整交互历史供 Markdown Trace 留档（含 assistant/tool 中间轮次）。"""
+    sys_txt = ""
+    non_sys: list[dict] = []
+    for m in messages:
+        if m.get("role") == "system" and not sys_txt:
+            sys_txt = str(m.get("content") or "")
+        else:
+            non_sys.append(m)
+    if len(non_sys) == 1 and non_sys[0].get("role") == "user":
+        return sys_txt, str(non_sys[0].get("content") or "")
+    parts: list[str] = []
+    for idx, m in enumerate(non_sys, 1):
+        role = str(m.get("role") or "?")
+        name = str(m.get("name") or "").strip()
+        header = f"[{idx}] {role}" + (f" ({name})" if name else "")
+        body_pieces: list[str] = []
+        content = str(m.get("content") or "")
+        if content:
+            if len(content) > per_msg_limit:
+                content = content[:per_msg_limit] + f"\n...[trace truncated, total {len(content)} chars]"
+            body_pieces.append(content)
+        if tcs := m.get("tool_calls"):
+            body_pieces.append("tool_calls: " + json.dumps(tcs, ensure_ascii=False))
+        parts.append(f"{header}\n" + ("\n".join(body_pieces) if body_pieces else "(empty)"))
+    return sys_txt, "\n\n".join(parts)
+
+
 def call_openai_tools(
     *,
     base_url: str,
@@ -437,42 +642,67 @@ def call_openai_tools(
     usage: dict[str, int],
     label: str = "research_turn",
     timeout: float = 90.0,
-    max_retries: int = 2,
-    max_tokens: int | None = 2048,
+    max_retries: int = 3,
+    stream: bool = False,
+    max_stream_seconds: float | None = None,
+    max_tokens: int | None = None,
     tool_choice: str | dict = "auto",
     extra_body: dict | None = None,
 ) -> dict:
-    """OpenAI 兼容单步 Tool-Calling 调用引擎（供交互式研究 Agent 多轮循环使用）。"""
-    sys_txt, user_txt = "", ""
-    for m in messages:
-        if m.get("role") == "system" and not sys_txt:
-            sys_txt = str(m.get("content") or "")
-        elif m.get("role") == "user":
-            user_txt = str(m.get("content") or "")
+    """OpenAI 兼容单步 Tool-Calling 调用引擎（支持 SSE 流式保活与断流半成品抢救）。"""
+    sys_txt, user_txt = _format_tool_messages_for_trace(messages)
+    stream_wall_limit = (
+        max_stream_seconds if max_stream_seconds is not None else max(timeout * 4.0, 600.0)
+    )
+    client_timeout: float | httpx.Timeout = (
+        httpx.Timeout(
+            connect=min(30.0, timeout),
+            read=timeout,
+            write=min(60.0, timeout),
+            pool=min(30.0, timeout),
+        )
+        if stream
+        else timeout
+    )
 
     def _build_req() -> dict:
         req: dict = {"model": model, "messages": messages}
         if tools:
             req["tools"] = tools
             req["tool_choice"] = tool_choice
+        if stream:
+            req["stream"] = True
         if max_tokens is not None:
             req["max_tokens"] = max_tokens
         return req
 
-    def _send_and_handle(client, endpoint, headers, req_json, _t_turn):
-        resp = client.post(endpoint, headers=headers, json=req_json)
-        resp.raise_for_status()
-        assistant_msg, u = _parse_tool_message(resp.json())
-        trace_summary = assistant_msg.get("content") or json.dumps(
-            assistant_msg.get("tool_calls") or [], ensure_ascii=False,
-        )
+    def _send_and_handle(client, endpoint, headers, req_json, t_turn):
+        if stream:
+            with client.stream("POST", endpoint, headers=headers, json=req_json) as resp:
+                assistant_msg, u = _consume_sse_tool_response(
+                    resp, max_stream_seconds=stream_wall_limit, t_start=t_turn,
+                )
+        else:
+            resp = client.post(endpoint, headers=headers, json=req_json)
+            resp.raise_for_status()
+            assistant_msg, u = _parse_tool_message(resp.json())
+        parts: list[str] = []
+        if assistant_msg.get("content"):
+            parts.append(assistant_msg["content"])
+        if assistant_msg.get("tool_calls"):
+            parts.append("tool_calls: " + json.dumps(assistant_msg["tool_calls"], ensure_ascii=False))
+        if parts:
+            trace_summary = "\n".join(parts)
+        else:
+            fr = assistant_msg.get("finish_reason") or "unknown"
+            trace_summary = f"[empty response; finish_reason={fr}]"
         return True, assistant_msg, u, trace_summary, assistant_msg.get("reasoning", ""), "", ""
 
     return _run_chat_loop(  # type: ignore[return-value]
         base_url=base_url, api_key=api_key, model=model, label=label,
         trace_system=sys_txt, trace_user=user_txt,
-        client_timeout=timeout, max_retries=max_retries, stream=False,
-        extra_body=extra_body, reserved_keys=("model", "messages", "tools", "tool_choice"),
+        client_timeout=client_timeout, max_retries=max_retries, stream=stream,
+        extra_body=extra_body, reserved_keys=("model", "messages", "tools", "tool_choice", "stream"),
         rate_limit_sleep=15.0, usage=usage,
         build_req=_build_req, send_and_handle=_send_and_handle,
     )

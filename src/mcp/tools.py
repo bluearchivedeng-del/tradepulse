@@ -3,7 +3,7 @@
 工具总数固定为 6 个，无论后续新增多少 SKILL.md，初始化工具 Schema 体积保持常数 O(1)：
   1. search_skills         动态检索可用 Skill 轻量摘要（渐进式披露入口）
   2. load_skill            按需加载指定 Skill 的完整方法论与数据口径
-  3. get_data_catalog      只读查库表清单/列结构/新鲜度滞后/东亚 HS6 与台股电子细分词典映射
+  3. get_data_catalog      只读查库表/视图清单、列结构、可配置样例行、低基数枚举取值、编码字典与跨源词典映射
   4. get_console_snapshot  读取控制台同口径 summary.json、校验告警与近期异动
   5. query_db              执行单条只读 SELECT/WITH SQL（带超时、截断与围栏消毒）
   6. search_texts          只读检索新闻哨兵、官方公告与台股月营收备注原文（强制外部文本围栏消毒）
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import datetime as _dt
 import json
 from pathlib import Path
+import re
 import sqlite3
 import time
 from typing import Any, Callable
@@ -33,6 +34,38 @@ EXTERNAL_TEXT_FENCE = fencing.Fence(
 )
 
 _MAX_TOOL_RESULT_CHARS = 16_000
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_TEXT_SEP_RE = re.compile(r"[|｜,，、;/]+")
+_MULTI_TERM_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "that", "this", "are", "was"})
+
+
+def _split_search_terms(query: str, *, max_terms: int = 18) -> list[str]:
+    """拆分多关键词文本检索串（保留纯英文短语，支持显式分隔符与中文空格多词）。"""
+    q = (query or "").strip()
+    if not q:
+        return []
+    if _TEXT_SEP_RE.search(q):
+        raw_parts = _TEXT_SEP_RE.split(q)
+    elif _CJK_CHAR_RE.search(q) and any(ch.isspace() for ch in q):
+        raw_parts = q.split()
+    else:
+        return [q]
+
+    terms: list[str] = []
+    seen: set[str] = set()
+    for part in raw_parts:
+        tok = part.strip()
+        if not tok:
+            continue
+        low = tok.lower()
+        if not _CJK_CHAR_RE.search(tok) and (len(tok) < 2 or low in _MULTI_TERM_STOPWORDS):
+            continue
+        if low not in seen:
+            seen.add(low)
+            terms.append(tok)
+            if len(terms) >= max_terms:
+                break
+    return terms or [q]
 
 
 @dataclass(frozen=True)
@@ -94,7 +127,22 @@ def _load_twse_segment_map(tp_root: Path) -> dict[str, Any]:
     return {}
 
 
-def _lookup_krzh(tp_root: Path, term: str, limit: int = 25) -> list[dict[str, str]]:
+_ESR_CN_ALIASES: dict[tuple[str, str], str] = {
+    ("commodity", "801"): "大豆 (SOYBEANS)",
+    ("commodity", "401"): "玉米 (CORN)",
+    ("commodity", "701"): "高粱 (SORGHUM)",
+    ("country", "5700"): "中国 (CHINA)",
+    ("country", "9990"): "未知目的地 (UNKNOWN)",
+}
+
+
+def _lookup_krzh(
+    tp_root: Path,
+    term: str,
+    limit: int = 25,
+    *,
+    project_root: Path | None = None,
+) -> list[dict[str, str]]:
     q = (term or "").strip().lower()
     if not q:
         return []
@@ -113,7 +161,7 @@ def _lookup_krzh(tp_root: Path, term: str, limit: int = 25) -> list[dict[str, st
             if q in code_s.lower() or q in cn_s.lower():
                 hits.append({"kind": kind, "key": code_s, "cn": cn_s})
                 if len(hits) >= limit:
-                    return hits
+                    return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
     segs = _load_twse_segment_map(tp_root)
     for code, val in segs.items():
         if isinstance(val, dict):
@@ -125,22 +173,366 @@ def _lookup_krzh(tp_root: Path, term: str, limit: int = 25) -> list[dict[str, st
         if q in code_s.lower() or q in name_s.lower() or q in seg_s.lower():
             hits.append({"kind": "twse_segment", "key": code_s, "name": name_s, "cn": seg_s})
             if len(hits) >= limit:
-                return hits
-    return hits
+                return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
+
+    cfg = _load_runtime_config(tp_root, project_root)
+    es = cfg.get("exportsales") if isinstance(cfg, dict) else None
+    if isinstance(es, dict):
+        for kind, key in (("esr_commodity", "commodities"), ("esr_country", "countries")):
+            alias_kind = "commodity" if kind == "esr_commodity" else "country"
+            for item in es.get(key) or ():
+                if not isinstance(item, dict) or item.get("code") is None:
+                    continue
+                code_s = str(item["code"])
+                id_s = str(item.get("id") or "")
+                cn_s = _ESR_CN_ALIASES.get((alias_kind, code_s), id_s)
+                if q in code_s.lower() or q in id_s.lower() or q in cn_s.lower():
+                    hits.append({"kind": kind, "key": code_s, "name": id_s, "cn": cn_s})
+                    if len(hits) >= limit:
+                        return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
+
+    ports = cfg.get("ports") if isinstance(cfg, dict) else None
+    if isinstance(ports, list):
+        for p in ports:
+            if not isinstance(p, dict) or not p.get("id"):
+                continue
+            pid = str(p.get("id") or "")
+            pname = str(p.get("name") or "")
+            plabel = str(p.get("label") or "")
+            pregion = str(p.get("region") or "")
+            if (
+                q in pid.lower()
+                or q in pname.lower()
+                or q in plabel.lower()
+                or q in pregion.lower()
+            ):
+                hits.append({
+                    "kind": "china_port",
+                    "key": pid,
+                    "name": pname,
+                    "cn": f"{plabel} ({pregion})" if pregion else plabel,
+                })
+                if len(hits) >= limit:
+                    return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
+    return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
 
 
 _EXTRA_DATE_COLS: dict[str, str] = {
     "text_archive": "fetched_at",
     "cross_verify": "checked_at",
     "console_changelog": "run_date",
+    "llm_extract_log": "checked_at",
     "tw_remark_labels": "sample_ym",
+    "v_china_ports_daily": "date",
+    "v_esr_weekly": "week_end",
+    "v_tw_revenue_labeled": "year_month",
 }
 _TW_REMARK_PLACEHOLDERS = ("", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0")
+_TWSE_ELEC_INDUSTRIES_DEFAULT = (
+    "光電業",
+    "其他電子業",
+    "半導體業",
+    "通信網路業",
+    "電腦及週邊設備業",
+    "電子通路業",
+    "電子零組件業",
+)
+_TWSE_PRICE_TYPE_DESC: dict[str, str] = {
+    "supply_tight": "供不应求/缺货/需求驱动涨价",
+    "cost_pass": "原料成本传导涨价",
+    "mix_shift": "高阶产品组合优化(非涨价)",
+    "hurt": "上游涨价导致自身承压",
+    "none": "无关涨价/高基期对比",
+}
+_TWSE_CHINA_SENTIMENT_DESC: dict[str, str] = {
+    "pos": "正向拉动",
+    "neu": "中性提及",
+    "neg": "负向承压",
+    "none": "无大陆关联",
+}
 
 
 def _escape_like(term: str) -> str:
     """转义 SQLite LIKE 通配符，避免含 % / _ / \\ 的关键词退化为宽匹配。"""
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+_SAMPLE_ROW_LIMIT = 2
+_SAMPLE_ROW_MAX = 10
+_SAMPLE_CELL_MAX_CHARS = 80
+_DISTINCT_SCAN_LIMIT = 2000
+_DISTINCT_VALUE_CAP = 20
+_DISTINCT_COL_CAP = 8
+_PORT_CODE_MAP_TABLES = frozenset({"ports_daily", "ports_meta", "dim_china_ports", "v_china_ports_daily"})
+_ESR_CODE_MAP_TABLES = frozenset({"esr_weekly", "dim_esr_codes", "v_esr_weekly"})
+_PSD_CODE_MAP_TABLES = frozenset({"psd_annual", "psd_vintage"})
+_TWSE_CODE_MAP_TABLES = frozenset({
+    "tw_revenue_monthly",
+    "tw_remark_labels",
+    "dim_twse_segments",
+    "v_tw_revenue_labeled",
+})
+_SAMPLE_ORDER_OVERRIDES: dict[str, tuple[tuple[str, str], ...]] = {
+    "tw_revenue_monthly": (("year_month", "DESC"), ("has_remark", "DESC"), ("rev_current", "DESC")),
+    "v_tw_revenue_labeled": (("year_month", "DESC"), ("has_remark", "DESC"), ("rev_current", "DESC")),
+    "tw_remark_labels": (("sample_ym", "DESC"), ("is_noise", "ASC"), ("months_count", "DESC")),
+}
+_DISTINCT_SKIP_COLS = frozenset({
+    "date", "month", "period", "week_end", "year_month", "sample_ym", "snapshot_date",
+    "run_date", "base_date", "published", "fetched_at", "fetched_on", "checked_at",
+    "updated_at", "labeled_at", "id", "eventid", "content_hash", "remark_hash",
+    "title", "title_cn", "content", "raw_content", "url", "link", "remark",
+    "reason_summary", "evidence", "system_prompt", "user_prompt", "raw_json",
+    "extracted_json", "highlights", "routines", "extremes", "token_usage",
+    "daily_brief", "extra", "item_key", "dom", "ai", "spec_fp", "locode",
+})
+_DISTINCT_INT_COLS = frozenset({
+    "commodity_code", "country_code", "market_year", "lvl",
+    "is_elec", "is_noise", "china_related", "needs_review", "grain", "has_remark",
+})
+
+
+def _load_runtime_config(tp_root: Path, project_root: Path | None = None) -> dict[str, Any]:
+    """从 runtime/config.json 读取静态业务配置（单一事实源，不含任何密钥）。"""
+    candidates: list[Path] = [tp_root / "config.json"]
+    for extra in (
+        config.TP_ROOT / "config.json",
+        (project_root / "runtime" / "config.json") if project_root is not None else None,
+    ):
+        if extra is not None and extra not in candidates:
+            candidates.append(extra)
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def _sanitize_sample_cell(val: Any, *, max_chars: int = _SAMPLE_CELL_MAX_CHARS) -> Any:
+    """对数据库样例单元格先脱敏再围栏消毒并截断，防止半截密钥残留与提示词注入。"""
+    if isinstance(val, str):
+        redacted = config.redact_secrets(val)
+        return EXTERNAL_TEXT_FENCE.sanitize_text(redacted, max_chars=max_chars)
+    return val
+
+
+def _build_sample_order_sql(table: str, col_names: list[str], dcol: str | None) -> str:
+    """构造表样例行排序子句（TWSE 表优先展示有备注/非噪音代表样本，其余按日期列倒序）。"""
+    col_set = set(col_names)
+    override = _SAMPLE_ORDER_OVERRIDES.get(table)
+    if override:
+        parts = [f'"{col}" {direction}' for col, direction in override if col in col_set]
+        if parts:
+            return " ORDER BY " + ", ".join(parts)
+    if dcol and dcol in col_set:
+        return f' ORDER BY "{dcol}" DESC'
+    return ""
+
+
+def _collect_table_distinct_values(
+    conn: sqlite3.Connection,
+    table: str,
+    cols: list[dict[str, Any]],
+    dcol: str | None,
+) -> dict[str, Any]:
+    """对指定表/视图的分类/枚举列做有界近期抽样（至多扫描 2000 行、每列返 Top 20 消毒取值）。"""
+    col_names = [str(c.get("name") or "") for c in cols]
+    order_sql = f' ORDER BY "{dcol}" DESC' if (dcol and dcol in col_names) else ""
+    candidates: list[str] = []
+    for c in cols:
+        cname = str(c.get("name") or "")
+        low = cname.lower()
+        ctype = str(c.get("type") or "").upper()
+        if not cname or low in _DISTINCT_SKIP_COLS:
+            continue
+        if ("TEXT" in ctype or "CHAR" in ctype or not ctype) or low in _DISTINCT_INT_COLS:
+            candidates.append(cname)
+            if len(candidates) >= _DISTINCT_COL_CAP:
+                break
+
+    out: dict[str, Any] = {}
+    for cname in candidates:
+        try:
+            rows = conn.execute(
+                f'SELECT "{cname}", COUNT(*) AS _cnt FROM ('
+                f'SELECT "{cname}" FROM "{table}"{order_sql} LIMIT {_DISTINCT_SCAN_LIMIT}'
+                f') WHERE "{cname}" IS NOT NULL AND TRIM(CAST("{cname}" AS TEXT)) != \'\' '
+                f'GROUP BY "{cname}" ORDER BY _cnt DESC, "{cname}" ASC LIMIT {_DISTINCT_VALUE_CAP + 1}'
+            ).fetchall()
+        except sqlite3.OperationalError:
+            raise
+        except Exception:  # noqa: BLE001 单列探测异常不阻断其它列
+            continue
+        if not rows:
+            continue
+        truncated = len(rows) > _DISTINCT_VALUE_CAP
+        vals = [_sanitize_sample_cell(r[0], max_chars=_SAMPLE_CELL_MAX_CHARS) for r in rows[:_DISTINCT_VALUE_CAP]]
+        out[cname] = {"values": vals, "truncated": truncated}
+    return out
+
+
+def _extract_table_code_maps(
+    cfg: dict[str, Any],
+    req_tables: list[str],
+    *,
+    tp_root: Path | None = None,
+) -> dict[str, Any]:
+    """按请求表从 runtime/config.json 与静态映射表提炼直接相关的紧凑码表映射（仅附加命中表）。"""
+    if not req_tables:
+        return {}
+
+    out: dict[str, Any] = {}
+    first_port_tbl = ""
+    first_esr_tbl = ""
+    first_psd_tbl = ""
+    first_twse_tbl = ""
+
+    for raw_t in req_tables:
+        t = str(raw_t).strip()
+        if not t or t in out:
+            continue
+
+        if t in _TWSE_CODE_MAP_TABLES:
+            if first_twse_tbl:
+                out[t] = {"same_as": first_twse_tbl}
+                continue
+            segs = _load_twse_segment_map(tp_root or config.TP_ROOT)
+            compact_segs = [
+                [
+                    str(code),
+                    str(val.get("name") or "") if isinstance(val, dict) else "",
+                    str(val.get("segment") or "") if isinstance(val, dict) else str(val or ""),
+                ]
+                for code, val in segs.items()
+                if not str(code).startswith("_")
+            ]
+            helper = config.load_twse_labels_module(tp_root or config.TP_ROOT)
+            elec_inds = (
+                sorted(str(x) for x in helper.ELEC_INDUSTRIES)
+                if helper is not None and hasattr(helper, "ELEC_INDUSTRIES")
+                else list(_TWSE_ELEC_INDUSTRIES_DEFAULT)
+            )
+            telecom_codes = (
+                sorted(str(x) for x in helper.TELECOM_CODES)
+                if helper is not None and hasattr(helper, "TELECOM_CODES")
+                else ["2412", "3045", "4904"]
+            )
+            twse_entry: dict[str, Any] = {
+                "unit": "rev_* 单位为千元 TWD（折算亿 TWD 须除以 1e5）；v_tw_revenue_labeled 已提供 rev_yi_twd",
+                "market": {"TWSE": "上市", "TPEX": "上柜"},
+                "registration": {"domestic": "本国", "foreign": "外国企业(KY)"},
+                "elec_industries": elec_inds,
+                "excluded_telecom_codes": telecom_codes,
+                "price_type": dict(_TWSE_PRICE_TYPE_DESC),
+                "china_sentiment": dict(_TWSE_CHINA_SENTIMENT_DESC),
+                "join_hint": "tw_revenue_monthly r JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark) WHERE l.is_noise = 0（或直查 v_tw_revenue_labeled）",
+            }
+            if compact_segs:
+                twse_entry["verified_elec_segments"] = {
+                    "format": ["code", "name", "segment"],
+                    "count": len(compact_segs),
+                    "items": compact_segs,
+                }
+            out[t] = twse_entry
+            first_twse_tbl = t
+            continue
+
+        if not cfg:
+            continue
+
+        if t in _ESR_CODE_MAP_TABLES:
+            if first_esr_tbl:
+                out[t] = {"same_as": first_esr_tbl}
+                continue
+            es = cfg.get("exportsales")
+            if isinstance(es, dict):
+                commodities = {
+                    str(c["code"]): str(c.get("id") or "")
+                    for c in (es.get("commodities") or ())
+                    if isinstance(c, dict) and c.get("code") is not None
+                }
+                countries = {
+                    str(c["code"]): str(c.get("id") or "")
+                    for c in (es.get("countries") or ())
+                    if isinstance(c, dict) and c.get("code") is not None
+                }
+                if commodities or countries:
+                    out[t] = {"commodities": commodities, "countries": countries}
+                    first_esr_tbl = t
+        elif t in _PORT_CODE_MAP_TABLES:
+            if first_port_tbl:
+                out[t] = {"same_as": first_port_tbl}
+                continue
+            ports = cfg.get("ports")
+            if isinstance(ports, list) and ports:
+                compact_ports = [
+                    [
+                        str(p.get("id") or ""),
+                        str(p.get("name") or ""),
+                        str(p.get("label") or ""),
+                        str(p.get("region") or ""),
+                    ]
+                    for p in ports
+                    if isinstance(p, dict) and p.get("id")
+                ]
+                if compact_ports:
+                    out[t] = {
+                        "format": ["id", "name", "label", "region"],
+                        "count": len(compact_ports),
+                        "ports": compact_ports,
+                    }
+                    first_port_tbl = t
+        elif t == "chokepoints_daily":
+            cps = cfg.get("chokepoints")
+            if isinstance(cps, list) and cps:
+                out[t] = [
+                    {"name": str(c.get("name") or ""), "label": str(c.get("label") or "")}
+                    for c in cps
+                    if isinstance(c, dict) and c.get("name")
+                ]
+        elif t == "freight_daily":
+            fr = cfg.get("freight")
+            if isinstance(fr, dict) and isinstance(fr.get("indices"), list):
+                out[t] = [
+                    {"index_id": str(x.get("index_id") or ""), "col": str(x.get("col") or "")}
+                    for x in fr["indices"]
+                    if isinstance(x, dict) and x.get("index_id")
+                ]
+        elif t == "bond_daily":
+            ub = cfg.get("ukrbonds")
+            if isinstance(ub, dict) and isinstance(ub.get("isins"), dict) and ub["isins"]:
+                out[t] = {str(k): str(v) for k, v in ub["isins"].items()}
+        elif t in _PSD_CODE_MAP_TABLES:
+            if first_psd_tbl:
+                out[t] = {"same_as": first_psd_tbl}
+                continue
+            psd_list = cfg.get("psd")
+            psd_countries = cfg.get("psd_countries")
+            if isinstance(psd_list, list) and psd_list:
+                out[t] = {
+                    "commodities": [
+                        {
+                            "id": str(p.get("id") or ""),
+                            "name": str(p.get("name") or ""),
+                            "code": str(p.get("code") or ""),
+                        }
+                        for p in psd_list
+                        if isinstance(p, dict) and p.get("id")
+                    ],
+                    **(
+                        {"countries": [str(c) for c in psd_countries]}
+                        if isinstance(psd_countries, list) and psd_countries
+                        else {}
+                    ),
+                }
+                first_psd_tbl = t
+
+    return EXTERNAL_TEXT_FENCE.sanitize_value(out, max_chars=120) if out else {}
 
 
 def _read_sanitized_json(path: Path) -> Any:
@@ -233,8 +625,11 @@ class AtomicToolkit:
             ToolSpec(
                 name="get_data_catalog",
                 description=(
-                    "只读查看生产库表清单、各表最新期号/行数/超期状态、台股月营收备注增量标注覆盖、指定表的列结构，"
-                    "并支持检索韩/越 HS6 品名与台股 56 家电子细分中文词典映射。"
+                    "只读查看生产库表与分析视图清单、各表最新期号/行数/超期状态及台股月营收备注标注覆盖；"
+                    "传入 tables 时同步返回指定表/视图的精确列结构（PRAGMA table_info）、可配置条数的真实样例行"
+                    "（sample_limit 默认 2，经脱敏与围栏消毒）、可选分类列真实取值预览（include_distinct）及相关业务码表"
+                    "（USDA ESR 码、中国 72 港官方区域、台股口径/枚举与 56 家电子细分、海峡/运价/乌债/PSD）；"
+                    "并支持跨东亚 HS6、台股电子细分、中国港口与 ESR 码表模糊词典检索。"
                 ),
                 input_schema={
                     "type": "object",
@@ -242,11 +637,23 @@ class AtomicToolkit:
                         "tables": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "可选：返回这些指定表的精确列结构（PRAGMA table_info）",
+                            "description": "可选：返回这些指定表或视图的精确列结构、最新样例行及相关编码字典",
+                        },
+                        "sample_limit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": _SAMPLE_ROW_MAX,
+                            "default": _SAMPLE_ROW_LIMIT,
+                            "description": "可选：传入 tables 时每表返回的真实数据库样例行数（默认 2，范围 0~10；设 0 仅看列结构）",
+                        },
+                        "include_distinct": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "可选：传入 tables 时附带主要分类/枚举列的真实取值预览（基于近 2000 行有界扫描，每列至多 20 项）",
                         },
                         "lookup_term": {
                             "type": "string",
-                            "description": "可选：在东亚品名/HS6/台股电子细分词典中模糊检索（如 '半导体'、'8542'、'5289' 或 '玻纤'）",
+                            "description": "可选：在东亚品名/HS6、台股电子细分、中国 72 港与 ESR 码表中模糊检索（如 '半导体'、'8542'、'5289'、'玻纤'、'青岛' 或 '701'）",
                         },
                     },
                     "additionalProperties": False,
@@ -317,13 +724,13 @@ class AtomicToolkit:
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "可选关键词（匹配标题、中文译题、正文、公司名/代码、营收备注或标注类型；留空按最新时间返回）",
+                            "description": "可选关键词（匹配标题、中文译题、正文、公司名/代码、营收备注或标注类型；支持中文空格或 `|`/`、` 分隔多备选词 OR 匹配，建议中英混检如 '红海|Red Sea|Bosphorus' 或 'supply_tight|cost_pass'；留空按最新时间返回）",
                         },
                         "source": {
                             "type": "string",
                             "enum": ["all", "news", "archive", "korea_flash", "vnfast", "tw_remarks"],
                             "default": "all",
-                            "description": "检索范围：all / news(新闻哨兵) / archive(全部公告) / korea_flash / vnfast / tw_remarks(台股月营收备注)",
+                            "description": "检索范围：all / news(全球粮食、航运与政策新闻哨兵) / archive(仅存韩国海关与越南统计局官方快报公告) / korea_flash / vnfast / tw_remarks(台股月营收备注原文与语义标签)",
                         },
                         "since_date": {
                             "type": "string",
@@ -403,6 +810,8 @@ class AtomicToolkit:
         if isinstance(req_tables, str):
             req_tables = [req_tables]
         lookup_term = str(args.get("lookup_term") or "").strip()
+        sample_limit = _safe_int(args.get("sample_limit"), _SAMPLE_ROW_LIMIT, 0, _SAMPLE_ROW_MAX)
+        include_distinct = bool(args.get("include_distinct", False))
 
         out: dict[str, Any] = {
             "ok": True,
@@ -413,21 +822,28 @@ class AtomicToolkit:
         }
 
         if lookup_term:
-            out["dictionary_matches"] = _lookup_krzh(self.tp_root, lookup_term)
+            out["dictionary_matches"] = _lookup_krzh(
+                self.tp_root, lookup_term, project_root=self.project_root,
+            )
 
         if not self.db_path.exists():
             out["note"] = f"只读生产库尚不存在({self.db_path})，可先执行 make restore-db 拉取最新快照"
             return out
 
         conn = qdb.ro_connect(self.db_path)
+        deadline = time.monotonic() + 5.0
+        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
         try:
             existing = qdb.existing_tables(conn)
+            views = qdb.existing_views(conn)
             fresh_info = fw.collect_table_stats(
                 conn, extra_date_cols=_EXTRA_DATE_COLS, existing=existing,
             )
             fresh_map = {t: info["latest"] for t, info in fresh_info.items()}
             stale = fw.evaluate(fresh_map, today=self._ref_day())
             out["stale_alerts"] = stale
+            if views:
+                out["views"] = sorted(views)
 
             for tbl, info in fresh_info.items():
                 meta: dict[str, Any] = dict(info)
@@ -450,19 +866,64 @@ class AtomicToolkit:
                         out["twse_label_status"] = EXTERNAL_TEXT_FENCE.sanitize_value(cov, max_chars=120)
 
             if req_tables:
+                cleaned_req = [str(raw_t).strip() for raw_t in req_tables[:15] if str(raw_t).strip()]
+                date_cols = fw.table_date_columns(_EXTRA_DATE_COLS)
+                inspectable = existing | views
                 schemas: dict[str, Any] = {}
-                for raw_t in req_tables[:15]:
-                    t = str(raw_t).strip()
-                    if t in existing:
+                sample_rows: dict[str, Any] = {}
+                distinct_values: dict[str, Any] = {}
+                for t in cleaned_req:
+                    if t in inspectable:
                         cols = [
                             {"name": r[1], "type": r[2], "pk": bool(r[5])}
                             for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall()
                         ]
                         schemas[t] = cols
+                        col_names = [str(c["name"]) for c in cols]
+                        dcol = date_cols.get(t)
+                        if sample_limit > 0:
+                            order_sql = _build_sample_order_sql(t, col_names, dcol)
+                            try:
+                                raw_samples = conn.execute(
+                                    f'SELECT * FROM "{t}"{order_sql} LIMIT ?',
+                                    (sample_limit,),
+                                ).fetchall()
+                                sample_rows[t] = [
+                                    {
+                                        col_names[i]: _sanitize_sample_cell(row[i])
+                                        for i in range(min(len(col_names), len(row)))
+                                    }
+                                    for row in raw_samples
+                                ]
+                            except sqlite3.OperationalError:
+                                raise
+                            except Exception:  # noqa: BLE001 样例行读取失败不阻断列结构返回
+                                sample_rows[t] = []
+                        else:
+                            sample_rows[t] = []
+                        if include_distinct:
+                            dv = _collect_table_distinct_values(conn, t, cols, dcol)
+                            if dv:
+                                distinct_values[t] = dv
                     else:
                         schemas[t] = {"error": "表不存在"}
                 out["schemas"] = schemas
+                out["sample_rows"] = sample_rows
+                if include_distinct and distinct_values:
+                    out["distinct_values"] = distinct_values
+                cfg_data = _load_runtime_config(self.tp_root, self.project_root)
+                code_maps = _extract_table_code_maps(cfg_data, cleaned_req, tp_root=self.tp_root)
+                if code_maps:
+                    out["code_maps"] = code_maps
+        except sqlite3.OperationalError as e:
+            if "interrupted" in str(e).lower():
+                return {"ok": False, "error": "数据目录探测超时(>5.0s)，请减少 tables 数量或关闭 include_distinct"}
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         finally:
+            try:
+                conn.set_progress_handler(None, 0)
+            except sqlite3.Error:
+                pass
             conn.close()
         return out
 
@@ -559,7 +1020,16 @@ class AtomicToolkit:
         source = str(args.get("source") or "all").strip().lower()
         since = str(args.get("since_date") or "").strip()
         limit = _safe_int(args.get("limit"), 8, 1, 20)
-        like_pat = f"%{_escape_like(q)}%" if q else ""
+        terms = _split_search_terms(q)
+        like_pats = [f"%{_escape_like(t)}%" for t in terms]
+
+        def _build_or_clause(cols: tuple[str, ...]) -> tuple[str, list[Any]]:
+            per_term: list[str] = []
+            clause_params: list[Any] = []
+            for pat in like_pats:
+                per_term.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in cols) + ")")
+                clause_params.extend([pat] * len(cols))
+            return "(" + " OR ".join(per_term) + ")", clause_params
 
         conn = qdb.ro_connect(self.db_path)
         deadline = time.monotonic() + 5.0
@@ -571,12 +1041,10 @@ class AtomicToolkit:
             if source in ("all", "news") and "news_event" in existing:
                 clauses: list[str] = []
                 params: list[Any] = []
-                if q:
-                    clauses.append(
-                        "(title LIKE ? ESCAPE '\\' OR title_cn LIKE ? ESCAPE '\\' "
-                        "OR group_label LIKE ? ESCAPE '\\' OR publisher LIKE ? ESCAPE '\\')"
-                    )
-                    params.extend([like_pat, like_pat, like_pat, like_pat])
+                if like_pats:
+                    or_sql, or_params = _build_or_clause(("title", "title_cn", "group_label", "publisher"))
+                    clauses.append(or_sql)
+                    params.extend(or_params)
                 if since:
                     clauses.append("published >= ?")
                     params.append(since)
@@ -605,9 +1073,10 @@ class AtomicToolkit:
                 if source in ("korea_flash", "vnfast"):
                     clauses.append("source = ?")
                     params.append(source)
-                if q:
-                    clauses.append("(title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR item_key LIKE ? ESCAPE '\\')")
-                    params.extend([like_pat, like_pat, like_pat])
+                if like_pats:
+                    or_sql, or_params = _build_or_clause(("title", "content", "item_key"))
+                    clauses.append(or_sql)
+                    params.extend(or_params)
                 if since:
                     clauses.append("(item_key >= ? OR fetched_at >= ?)")
                     params.extend([since, since])
@@ -641,25 +1110,26 @@ class AtomicToolkit:
                 ph = ",".join("?" * len(tw_placeholders))
                 clauses = [f"r.remark IS NOT NULL AND TRIM(r.remark) NOT IN ({ph})"]
                 params = list(tw_placeholders)
-                if q:
-                    if has_lbl:
-                        clauses.append(
-                            "(r.code LIKE ? ESCAPE '\\' OR r.name LIKE ? ESCAPE '\\' "
-                            "OR r.industry LIKE ? ESCAPE '\\' OR r.remark LIKE ? ESCAPE '\\' "
-                            "OR COALESCE(l.reason_summary, '') LIKE ? ESCAPE '\\' "
-                            "OR COALESCE(l.price_type, '') LIKE ? ESCAPE '\\')"
+                if like_pats:
+                    tw_cols = (
+                        (
+                            "r.code",
+                            "r.name",
+                            "r.industry",
+                            "r.remark",
+                            "COALESCE(l.reason_summary, '')",
+                            "COALESCE(l.price_type, '')",
                         )
-                        params.extend([like_pat, like_pat, like_pat, like_pat, like_pat, like_pat])
-                    else:
-                        clauses.append(
-                            "(r.code LIKE ? ESCAPE '\\' OR r.name LIKE ? ESCAPE '\\' "
-                            "OR r.industry LIKE ? ESCAPE '\\' OR r.remark LIKE ? ESCAPE '\\')"
-                        )
-                        params.extend([like_pat, like_pat, like_pat, like_pat])
+                        if has_lbl
+                        else ("r.code", "r.name", "r.industry", "r.remark")
+                    )
+                    or_sql, or_params = _build_or_clause(tw_cols)
+                    clauses.append(or_sql)
+                    params.extend(or_params)
                 if since:
                     clauses.append("r.year_month >= ?")
                     params.append(since[:7])
-                elif not q:
+                elif not like_pats:
                     # 无关键词与日期过滤时仅扫最新 3 期，避免对全史 20 万行做全量排序
                     clauses.append(
                         "r.year_month >= ("
@@ -717,4 +1187,5 @@ class AtomicToolkit:
             "notice": EXTERNAL_TEXT_FENCE.notice,
             "fenced_texts": EXTERNAL_TEXT_FENCE.fence_payload(payload, max_chars=12_000),
             "counts": {k: len(v) for k, v in payload.items()},
+            **({"matched_terms": terms} if len(terms) > 1 else {}),
         }

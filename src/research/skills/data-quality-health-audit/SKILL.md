@@ -18,6 +18,7 @@ tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 1. 调用 `get_data_catalog()` 读取全部现役表最新期号与 `stale_alerts` 超期清单（注意结合各源天然滞后判断真断采 vs 正常节律）。
 2. 调用 `get_console_snapshot(include_changelog_days=14, include_verify_flags=True)` 获取全部 `cross_verify` 告警与近 14 天更新日志/Token 消耗。
 3. 使用 `query_db` 查 `llm_extract_log` 核对近期 `needs_review` 条目，必要时用 `search_texts` 对照 `text_archive` 原文。
+4. **表列与口径提醒**：`cross_verify` 列为 `module, item_key, metric, db_value, verdict, evidence, checked_at`（**无 `table_name` 列**）；`korea_flash` 金额/差额单位为**百万美元 (M USD)**（非千美元）。
 
 ## 3. 常用只读 SQL 模板
 - **近 15 条公告语义提取审计日志（优先看非 verified/extracted 条目）**：
