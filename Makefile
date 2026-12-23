@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: build check test daily orchestrate orchestrate-dry verify restore-db mcp research eval
+.PHONY: build check test daily orchestrate orchestrate-dry verify restore-db mcp research eval langfuse-init langfuse-up langfuse-down langfuse-status
 
 build:       ## 构建容器镜像
 	docker compose build
@@ -62,3 +62,15 @@ eval:        ## Research Agent V2 客观离线评测与 A/B 对比（支持 SUIT
 		$(if $(COMPARE),--compare $(COMPARE)) \
 		$(if $(EXPORT_BLIND),--export-blind "$(EXPORT_BLIND)") \
 		$(if $(CALIBRATE),--calibrate $(CALIBRATE))
+
+langfuse-init: ## 首次生成本地 Langfuse v3 强随机密钥文件 .env.langfuse（不覆盖已有文件、不回显明文）
+	python3 scripts/init_langfuse_env.py
+
+langfuse-up:   ## 在本地高配机按需拉起独立 Langfuse v3 可观测看板（仅监听 127.0.0.1:3000）
+	docker compose -f compose.langfuse.yaml --env-file .env.langfuse up -d
+
+langfuse-down: ## 停止本地 Langfuse v3 容器以释放内存（数据持久化在 Docker 命名卷）
+	docker compose -f compose.langfuse.yaml --env-file .env.langfuse down
+
+langfuse-status: ## 查看本地 Langfuse v3 各容器健康状态
+	docker compose -f compose.langfuse.yaml --env-file .env.langfuse ps

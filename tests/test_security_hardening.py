@@ -52,16 +52,21 @@ def test_query_db_enforces_readonly_single_statement(tmp_path, monkeypatch):
 
 def test_secret_redaction_covers_keys_urls_and_headers(monkeypatch):
     monkeypatch.setenv("FAS_API_KEY", "MYFASSECRET999888")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-11112222-3333-4444-5555-666677778888")
     fake_sk = "sk-" + "x" * 24
     raw = (
         "GET https://api.fas.usda.gov/x?api_key=MYFASSECRET999888 "
         "Authorization: Bearer tok_secret_1234567890 "
+        "Authorization: Basic cGstbGYtdGVzdDpzay1sZi10ZXN0 "
         "proxy=http://alice:p#ss@proxy.local:8080 "
+        "lf=sk-lf-11112222-3333-4444-5555-666677778888 "
         f"key={fake_sk}"
     )
     redacted = config.redact_secrets(raw, extra=("MYFASSECRET999888",))
     assert "MYFASSECRET999888" not in redacted
     assert "tok_secret_1234567890" not in redacted
+    assert "cGstbGYtdGVzdDpzay1sZi10ZXN0" not in redacted
+    assert "sk-lf-11112222" not in redacted
     assert "alice:p#ss" not in redacted
     assert fake_sk not in redacted
     assert config.redact_url("http://alice:p#ss@proxy.local:8080") == "http://[REDACTED]@proxy.local:8080"

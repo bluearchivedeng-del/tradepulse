@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+!.env.langfuse.example
 scratch/*
 !scratch/.gitkeep
 __pycache__/

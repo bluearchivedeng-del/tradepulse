@@ -61,6 +61,7 @@ PROXY = _raw_env("TPA_PROXY", "")
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&]api_key=)[^&\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"(Authorization\s*:\s*Bearer\s+)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(Authorization\s*:\s*Basic\s+)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"(\bBearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1[REDACTED]"),
     (re.compile(r"(X-Api-Key\s*:\s*)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"(Ocp-Apim-Subscription-Key\s*:\s*)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
@@ -102,6 +103,7 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
         os.environ.get("GH_TOKEN", "").strip(),
         os.environ.get("GITHUB_TOKEN", "").strip(),
         os.environ.get("TPA_RUNNER_TOKEN", "").strip(),
+        os.environ.get("LANGFUSE_SECRET_KEY", "").strip(),
         *extra,
     ]
     for secret in candidates:
