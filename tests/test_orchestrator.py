@@ -1186,3 +1186,36 @@ def test_deterministic_plan_respects_twse_11th_filing_window(runtime_root):
     )
     plan_12 = deterministic_plan(items_12, _dt.date(2026, 12, 12), wasde_dates=["2026-12-10"])
     assert "twse" not in plan_12["selected"]
+
+    # 4. 12 日后上月仍未入库时护栏强制拉回（防模型漏选延迟整月）
+    items_12_miss = build_skill_menu(
+        today=_dt.date(2026, 12, 12),
+        freshness_map=fm_prev,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    req_12_miss = guardrail_required_modules(items_12_miss, _dt.date(2026, 12, 12), wasde_dates=["2026-12-10"])
+    assert "twse" in req_12_miss and "2026-11" in req_12_miss["twse"]
+
+    # 5. 每月 15 日（及 2 月 18 日春节顺延）即便上月已入库，护栏与确定性规划仍触发一次月中回刷
+    items_15 = build_skill_menu(
+        today=_dt.date(2026, 12, 15),
+        freshness_map=fm_done,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    assert "twse" in guardrail_required_modules(items_15, _dt.date(2026, 12, 15), wasde_dates=["2026-12-10"])
+    assert "twse" in deterministic_plan(items_15, _dt.date(2026, 12, 15), wasde_dates=["2026-12-10"])["selected"]
+
+    fm_feb = {**_fresh_mid_dec_map(), "tw_revenue_monthly": "2027-01"}
+    items_feb18 = build_skill_menu(
+        today=_dt.date(2027, 2, 18),
+        freshness_map=fm_feb,
+        pending_extracts={},
+        recent_failures=set(),
+        tp_root=runtime_root,
+    )
+    assert "twse" in guardrail_required_modules(items_feb18, _dt.date(2027, 2, 18), wasde_dates=["2027-02-10"])
+    assert "twse" in deterministic_plan(items_feb18, _dt.date(2027, 2, 18), wasde_dates=["2027-02-10"])["selected"]

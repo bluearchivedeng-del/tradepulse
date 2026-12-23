@@ -2,7 +2,7 @@
 name: twse-revenue-signals
 category: research
 description: 台股上市/上柜全市场月营收与备注语义标签（涨价/紧缺/大陆关联）增量追踪、行业轮动及台湾 MOF 出口交叉印证方法论。
-tags: [台股, 台湾, 月营收, 营收备注, 涨价, 紧缺, 缺料, 成本传导, 大陆需求, 存储, 玻纤, PCB, CCL, TWSE, MOPS, twse, tw_revenue_monthly, tw_remark_labels]
+tags: [台股, 台湾, 月营收, 营收备注, 涨价, 紧缺, 缺料, 成本传导, 大陆需求, 半导体, 电子股, 台积电, 鸿海, 晶圆代工, 封测, 存储, 内存, DRAM, 玻纤, PCB, CCL, 被动元件, MLCC, 上市, 上柜, TWSE, TPEX, MOPS, twse, tw_revenue_monthly, tw_remark_labels]
 tables: [tw_revenue_monthly, tw_remark_labels, v_tw_revenue_labeled, dim_twse_segments, partner_monthly, tw_item, tw_item_partner]
 tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 ---
@@ -26,6 +26,7 @@ tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 
 - **1–2 月春节平滑口径**：遇到 `-01` / `-02` 期号，单月 `yoy_pct` 易受春节错月干扰，必须同时核对累计口径（`rev_cum` 与 `cum_yoy_pct`）。
 - **正面信号与承压信号隔离**：正面涨价/紧缺主线仅含 `price_type IN ('supply_tight', 'cost_pass')`；`mix_shift`（产品结构优化）与 `hurt`（上游涨价导致自身承压）必须分开列示，绝不混入正面涨价计数。
+- **简繁字符与视图降级提示**：`tw_revenue_monthly` 中的 `name`/`industry`/`remark` 为**繁体中文**（如 `台積電`、`半導體業`、`電子零組件業`、`記憶體`），SQL 过滤公司或行业名时优先用 `code` 或繁体全名；`tw_remark_labels.reason_summary` 与 `dim_twse_segments.segment` 为**简体中文**；`search_texts(source="tw_remarks")` 与 `get_data_catalog(lookup_term=...)` 已内置简繁互查。若遇到未执行视图升级的旧快照（`v_tw_revenue_labeled` 暂不存在），直接回退使用下方 `tw_revenue_monthly JOIN tw_remark_labels` 模板。
 
 ## 3. 标准增量分析步骤
 1. 调用 `get_data_catalog(tables=["tw_revenue_monthly", "tw_remark_labels", "v_tw_revenue_labeled"], lookup_term=细分或公司关键词)` 核实最新营收期号、`twse_label_status` 未标注缺口、真实样例行与 `code_maps`（含口径枚举与 56 家核验电子细分映射；如需查看全部行业或 `price_type` 取值可传 `include_distinct=True`）。

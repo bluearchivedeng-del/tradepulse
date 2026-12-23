@@ -25,7 +25,7 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 # 常见查询同义词/域词映射，提升零向量依赖下的中文自然语言召回率
 _SYNONYMS: dict[str, tuple[str, ...]] = {
-    "半导体": ("semis", "8542", "korea", "taiwan", "东亚", "韩国", "台湾"),
+    "半导体": ("semis", "8542", "korea", "taiwan", "东亚", "韩国", "台湾", "twse-revenue-signals"),
     "芯片": ("semis", "8542", "半导体", "korea", "taiwan"),
     "转口": ("东亚", "越南", "台湾", "韩国", "vietnam", "taiwan", "korea", "eastasia"),
     "抢出口": ("东亚", "越南", "台湾", "韩国", "eastasia"),
@@ -33,6 +33,18 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "韩国": ("korea", "koreacustoms", "koreakcs", "korea_flash", "korea_kcs_monthly"),
     "台湾": ("taiwan", "taiwanitem", "twse", "tw_item", "tw_revenue_monthly", "partner_monthly"),
     "台股": ("twse", "twse-revenue-signals", "tw_revenue_monthly", "tw_remark_labels", "月营收"),
+    "台积电": ("twse", "twse-revenue-signals", "tw_revenue_monthly", "台股", "半导体"),
+    "鸿海": ("twse", "twse-revenue-signals", "tw_revenue_monthly", "台股"),
+    "联发科": ("twse", "twse-revenue-signals", "tw_revenue_monthly", "台股", "半导体"),
+    "电子股": ("twse", "twse-revenue-signals", "tw_revenue_monthly", "tw_remark_labels", "台股"),
+    "晶圆": ("twse-revenue-signals", "eastasia-supply-chain", "半导体", "台股"),
+    "封测": ("twse-revenue-signals", "eastasia-supply-chain", "半导体", "台股"),
+    "内存": ("twse-revenue-signals", "tw_remark_labels", "存储", "DRAM", "台股"),
+    "dram": ("twse-revenue-signals", "tw_remark_labels", "存储", "台股", "tw_item"),
+    "pcb": ("twse-revenue-signals", "tw_remark_labels", "台股"),
+    "ccl": ("twse-revenue-signals", "tw_remark_labels", "台股"),
+    "玻纤": ("twse-revenue-signals", "tw_remark_labels", "台股"),
+    "被动元件": ("twse-revenue-signals", "tw_remark_labels", "台股", "MLCC"),
     "月营收": ("twse", "twse-revenue-signals", "tw_revenue_monthly", "tw_remark_labels", "台股"),
     "营收备注": ("twse-revenue-signals", "tw_remark_labels", "tw_revenue_monthly", "涨价", "紧缺"),
     "涨价": ("twse-revenue-signals", "tw_remark_labels", "supply_tight", "cost_pass", "紧缺"),

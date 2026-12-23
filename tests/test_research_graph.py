@@ -1689,8 +1689,9 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
     assert "7.14" in e2["rows_excerpt"]
     # R2 E3 成功跨轮读取 R1 的 E1
     assert "70000" in res.evidences[2]["rows_excerpt"]
-    # synthesize / critic 均收到 table_freshness_status 与 calc 源码
+    # synthesize / critic 均收到 table_freshness_status、twse_label_status 与 calc 源码
     assert "<table_freshness_status>" in synth_inputs[0]
+    assert "<twse_label_status>" in synth_inputs[0]
     assert any(ev.get("tool") == "run_python_calc" and "pct_change" in str(ev.get("code") or "") for ev in critic_evs[0])
     # 落盘报告包含沙盒计算 Python 代码块
     report_md = Path(res.report_path).read_text(encoding="utf-8")

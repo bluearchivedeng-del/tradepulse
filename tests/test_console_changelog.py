@@ -256,4 +256,39 @@ def test_changelog_detects_twse_monthly_update(tmp_path, runtime_root):
     assert "至 2026-11（2 家）" in html
     assert "href='#ea-tw-rev'" in html
     assert changelog._safe_anchor("ea-tw-rev") == "ea-tw-rev"
+
+    # 同日兼有备注增量标注时合并至单条播报；仅增量补标日独立播报「台股备注增量标注」
+    conn.execute(
+        "INSERT INTO tw_remark_labels VALUES"
+        "('2330_1111222233334444','2330','台積電','半導體業',1,'1111222233334444',1,'2026-11','產能滿載',"
+        "0,'supply_tight','',0,'none','产能满载',0,'mock','2026-12-11T00:00:00+00:00')"
+    )
+    conn.commit()
+    html_merged = changelog.record_and_render(conn, cfg, today_extremes=[], backup_dir=bdir, today=date(2026, 12, 11))
+    assert "至 2026-11（2 家），增量标注 +1 条" in html_merged
+    assert "台股备注增量标注" not in html_merged
+
+    # 次日仅补标 1 条新备注（营收表未变）→ 独立播报「台股备注增量标注」
+    _write_gz_db(bdir / "db-20261211.gz", lambda c: (
+        seed_prev(c),
+        [c.execute(
+            "INSERT INTO tw_revenue_monthly VALUES"
+            "('2026-11','TWSE','domestic',?,'公司','半導體業',120,100,90,20,33,1120,890,26,'-',0,'2026-12-11')",
+            (code,),
+        ) for code in ("2330", "2317")],
+        c.execute(
+            "INSERT INTO tw_remark_labels VALUES"
+            "('2330_1111222233334444','2330','台積電','半導體業',1,'1111222233334444',1,'2026-11','產能滿載',"
+            "0,'supply_tight','',0,'none','产能满载',0,'mock','2026-12-11T00:00:00+00:00')"
+        ),
+    ), db)
+    conn.execute(
+        "INSERT INTO tw_remark_labels VALUES"
+        "('2317_aaaa1111bbbb2222','2317','鴻海','其他電子業',1,'aaaa1111bbbb2222',1,'2026-11','AI需求強勁',"
+        "0,'supply_tight','',0,'none','AI需求强劲',0,'mock','2026-12-12T00:00:00+00:00')"
+    )
+    conn.commit()
+    html_lbl_only = changelog.record_and_render(conn, cfg, today_extremes=[], backup_dir=bdir, today=date(2026, 12, 12))
+    assert "台股备注增量标注" in html_lbl_only
+    assert "至 2026-11（新增 +1 条，累计 2 条）" in html_lbl_only
     conn.close()

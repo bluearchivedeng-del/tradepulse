@@ -181,7 +181,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         tables={"tw_revenue_monthly": 90},
         timeout=600,                           # 增量约 15 秒;backfill 手工跑,不受此限
         cadence="monthly",
-        release_hint="月频(法定次月 10 日前申报上月月营收,11 日起可得);上月入库后当月其余日期无需重复抓取;增量=最近 6 个月窗口内缺月+近 3 个月回刷吸收迟到申报与修订;落库后自动触发 twse_remarks 增量备注标注",
+        release_hint="月频(法定次月 10 日前申报上月月营收,11 日起可得);上月入库后常规日期跳过,但每月 15 日(2 月春节顺延另含 18 日)回刷一次吸收假日顺延与迟报修订;增量=最近 6 个月窗口内缺月+近 3 个月回刷;落库后自动触发 twse_remarks 增量备注标注",
         extract_source="twse_remarks",
     ),
 )

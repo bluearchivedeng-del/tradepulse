@@ -692,8 +692,8 @@ def _dedupe_search_texts_result(
     return updated, added_keys, skipped, False
 
 
-def _extract_valid_table_context(cat_res: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """从 get_data_catalog 结果中提取有效库表的列结构、样例行与码表映射。"""
+def _extract_valid_table_context(cat_res: dict[str, Any]) -> dict[str, Any]:
+    """从 get_data_catalog 结果中提取有效库表的列结构、样例行、码表映射与台股标注覆盖状态。"""
     raw_schemas = cat_res.get("schemas")
     if not isinstance(raw_schemas, dict):
         return {}
@@ -713,11 +713,17 @@ def _extract_valid_table_context(cat_res: dict[str, Any]) -> dict[str, dict[str,
             valid_codes[tbl] = raw_codes[tbl]
     if not valid_schemas:
         return {}
-    return {
+    out: dict[str, Any] = {
         "schemas": valid_schemas,
         "sample_rows": valid_samples,
         "code_maps": valid_codes,
     }
+    tw_status = cat_res.get("twse_label_status")
+    if isinstance(tw_status, dict) and tw_status and any(
+        t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in valid_schemas
+    ):
+        out["twse_label_status"] = dict(tw_status)
+    return out
 
 
 def _format_prefetched_table_context(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -739,6 +745,12 @@ def _format_prefetched_table_context(ctx: dict[str, Any]) -> dict[str, Any]:
         out["sample_rows"] = ctx["sample_rows"]
     if isinstance(ctx.get("code_maps"), dict) and ctx["code_maps"]:
         out["code_maps"] = ctx["code_maps"]
+    if (
+        isinstance(ctx.get("twse_label_status"), dict)
+        and ctx["twse_label_status"]
+        and any(t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in compact_schemas)
+    ):
+        out["twse_label_status"] = ctx["twse_label_status"]
     return out
 
 
@@ -1691,6 +1703,7 @@ def build_research_graph(
         console_extremes = list(state.get("console_extremes") or ())
         new_tool_fingerprints: dict[str, str] = {}
 
+        cat_twse_status: dict[str, Any] = {}
         if round_no == 1:
             if not skill_catalog:
                 skill_catalog = tk.skill_index.search("", category="research", limit=20)
@@ -1700,6 +1713,8 @@ def build_research_graph(
                 cat = tk.call("get_data_catalog", {})
                 if cat.get("ok"):
                     cat_tables = cat.get("tables") or {}
+                    if isinstance(cat.get("twse_label_status"), dict) and cat["twse_label_status"]:
+                        cat_twse_status = dict(cat["twse_label_status"])
                     table_freshness = {
                         str(tbl): str(info.get("latest") or "")
                         for tbl, info in cat_tables.items()
@@ -1861,9 +1876,9 @@ def build_research_graph(
                         domain_prefetch.append(tbl)
         tables_to_prefetch = (domain_prefetch + audit_prefetch)[:30]
 
-        new_prefetched_ctx: dict[str, dict[str, Any]] = {}
+        new_prefetched_ctx: dict[str, Any] = {}
         if tables_to_prefetch:
-            merged_pf: dict[str, dict[str, Any]] = {"schemas": {}, "sample_rows": {}, "code_maps": {}}
+            merged_pf: dict[str, Any] = {"schemas": {}, "sample_rows": {}, "code_maps": {}}
             for i in range(0, len(tables_to_prefetch), 15):
                 batch = tables_to_prefetch[i : i + 15]
                 meta_res = tk.call("get_data_catalog", {"tables": batch})
@@ -1872,6 +1887,8 @@ def build_research_graph(
                     merged_pf = merge_table_context(merged_pf, chunk_ctx)
             if merged_pf["schemas"]:
                 new_prefetched_ctx = merged_pf
+        if cat_twse_status and "twse_label_status" not in new_prefetched_ctx:
+            new_prefetched_ctx = merge_table_context(new_prefetched_ctx, {"twse_label_status": cat_twse_status})
 
         elapsed = round(time.monotonic() - t0, 3)
         sk_tag = f"加载 Skill: {', '.join(newly_loaded_order)}" if newly_loaded_order else (
@@ -2441,6 +2458,12 @@ def build_research_graph(
         }
         if rel_freshness_status:
             synth_payload["table_freshness_status"] = rel_freshness_status
+        twse_lbl_status = (state.get("prefetched_table_context") or {}).get("twse_label_status")
+        if isinstance(twse_lbl_status, dict) and twse_lbl_status and (
+            explicit_audit
+            or any(t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in tables_used)
+        ):
+            synth_payload["twse_label_status"] = twse_lbl_status
         if state.get("console_extremes"):
             synth_payload["console_extremes_context"] = list(state.get("console_extremes") or ())
         if state.get("stale_alerts"):
@@ -2644,6 +2667,12 @@ def build_research_graph(
                 "relevant_verify_flags": rel_flags,
                 "deterministic_issues": det_issues,
             }
+            twse_lbl_status = (state.get("prefetched_table_context") or {}).get("twse_label_status")
+            if isinstance(twse_lbl_status, dict) and twse_lbl_status and (
+                explicit_audit
+                or any(t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in tables_used)
+            ):
+                critic_payload["twse_label_status"] = twse_lbl_status
             try:
                 if critic_llm_fn is not None:
                     c_out = critic_llm_fn(critic_payload, node_usage)

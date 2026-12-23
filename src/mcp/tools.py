@@ -52,6 +52,104 @@ def text_item_dedup_key(section: str, item: dict[str, Any]) -> str:
     )
 
 
+_TW_SC_TC_PAIRS: tuple[tuple[str, str], ...] = (
+    ("积", "積"), ("电", "電"), ("鸿", "鴻"), ("乔", "喬"), ("华", "華"),
+    ("创", "創"), ("见", "見"), ("刚", "剛"), ("联", "聯"), ("腾", "騰"),
+    ("辉", "輝"), ("导", "導"), ("体", "體"), ("涨", "漲"), ("价", "價"),
+    ("陆", "陸"), ("纤", "纖"), ("铜", "銅"), ("记", "記"), ("忆", "憶"),
+    ("储", "儲"), ("广", "廣"), ("达", "達"), ("纬", "緯"), ("国", "國"),
+    ("兴", "興"), ("亚", "亞"), ("荣", "榮"), ("长", "長"), ("阳", "陽"),
+    ("万", "萬"), ("实", "實"), ("业", "業"), ("组", "組"), ("机", "機"),
+    ("设", "設"), ("备", "備"), ("资", "資"), ("讯", "訊"), ("网", "網"),
+    ("产", "產"), ("厂", "廠"), ("销", "銷"), ("货", "貨"), ("紧", "緊"),
+    ("单", "單"), ("订", "訂"), ("车", "車"), ("载", "載"), ("显", "顯"),
+    ("驱", "驅"), ("动", "動"), ("测", "測"), ("装", "裝"), ("线", "線"),
+    ("锡", "錫"), ("铝", "鋁"), ("镍", "鎳"), ("铁", "鐵"), ("钢", "鋼"),
+    ("银", "銀"), ("贵", "貴"), ("属", "屬"), ("类", "類"), ("规", "規"),
+    ("阶", "階"), ("应", "應"), ("满", "滿"), ("热", "熱"), ("壳", "殼"),
+    ("连", "連"), ("频", "頻"), ("圆", "圓"), ("双", "雙"), ("节", "節"),
+    ("周", "週"), ("关", "關"), ("税", "稅"), ("汇", "匯"), ("币", "幣"),
+    ("营", "營"), ("进", "進"), ("转", "轉"), ("减", "減"), ("缓", "緩"),
+    ("递", "遞"), ("优", "優"), ("强", "強"), ("劲", "勁"), ("际", "際"),
+    ("运", "運"), ("经", "經"), ("济", "濟"), ("区", "區"), ("场", "場"),
+    ("点", "點"), ("贸", "貿"), ("湾", "灣"), ("苏", "蘇"), ("厦", "廈"),
+    ("东", "東"), ("宁", "寧"), ("无", "無"), ("汉", "漢"), ("庆", "慶"),
+    ("为", "為"), ("旧", "舊"), ("换", "換"), ("发", "發"), ("开", "開"),
+    ("专", "專"), ("门", "門"), ("统", "統"), ("稳", "穩"), ("较", "較"),
+    ("与", "與"), ("对", "對"), ("将", "將"), ("从", "從"), ("来", "來"),
+    ("后", "後"), ("于", "於"), ("系", "係"), ("该", "該"), ("这", "這"),
+    ("个", "個"), ("并", "並"), ("仅", "僅"), ("虽", "雖"), ("处", "處"),
+    ("认", "認"), ("调", "調"), ("报", "報"), ("议", "議"), ("计", "計"),
+    ("买", "買"), ("卖", "賣"), ("质", "質"), ("数", "數"), ("额", "額"),
+    ("总", "總"), ("历", "歷"), ("纪", "紀"), ("录", "錄"), ("验", "驗"),
+    ("证", "證"), ("审", "審"), ("药", "藥"), ("医", "醫"), ("疗", "療"),
+    ("筑", "築"), ("仓", "倉"), ("环", "環"), ("绿", "綠"), ("风", "風"),
+    ("辆", "輛"), ("胶", "膠"), ("纺", "紡"), ("织", "織"), ("纸", "紙"),
+    ("气", "氣"), ("观", "觀"), ("饮", "飲"), ("险", "險"), ("云", "雲"),
+    ("软", "軟"), ("笔", "筆"), ("顶", "頂"), ("触", "觸"), ("镜", "鏡"),
+    ("头", "頭"), ("钻", "鑽"), ("针", "針"), ("树", "樹"), ("极", "極"),
+    ("卫", "衛"), ("声", "聲"), ("学", "學"), ("麦", "麥"), ("扬", "揚"),
+    ("仪", "儀"), ("齿", "齒"), ("轮", "輪"), ("轴", "軸"),
+    ("丝", "絲"), ("铸", "鑄"), ("锻", "鍛"), ("压", "壓"), ("冲", "衝"),
+    ("锂", "鋰"), ("镁", "鎂"), ("钛", "鈦"), ("钨", "鎢"), ("钼", "鉬"),
+    ("钯", "鈀"), ("铂", "鉑"), ("铅", "鉛"), ("锌", "鋅"), ("锰", "錳"),
+    ("钴", "鈷"), ("维", "維"), ("涂", "塗"), ("农", "農"), ("饲", "飼"),
+    ("柜", "櫃"), ("游", "遊"), ("饭", "飯"), ("赁", "賃"), ("尘", "塵"),
+    ("洁", "潔"), ("净", "淨"), ("颖", "穎"), ("铨", "銓"), ("凯", "凱"),
+    ("准", "準"), ("润", "潤"), ("远", "遠"), ("传", "傳"), ("宝", "寶"),
+    ("杰", "傑"), ("顺", "順"), ("圣", "聖"), ("丰", "豐"), ("亿", "億"),
+    ("硅", "矽"), ("硕", "碩"), ("晖", "暉"), ("伟", "偉"), ("诚", "誠"),
+    ("义", "義"), ("乐", "樂"), ("众", "眾"),
+)
+_TW_SC_TO_TC = str.maketrans({s: t for s, t in _TW_SC_TC_PAIRS if s != t})
+_TW_TC_TO_SC = str.maketrans({t: s for s, t in _TW_SC_TC_PAIRS if s != t})
+_TW_PHRASE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("内存", "記憶體"),
+    ("存储器", "記憶體"),
+    ("服务器", "伺服器"),
+    ("芯片", "晶片"),
+    ("硅晶圆", "矽晶圓"),
+    ("硅片", "矽晶圓"),
+    ("集成电路", "積體電路"),
+    ("计算机", "電腦"),
+    ("光模块", "光收發模組"),
+)
+
+
+def _to_tw_sc(text: str) -> str:
+    """将台湾繁中公司名/术语折算为简体小写，用于零依赖简繁宽松匹配。"""
+    return (text or "").translate(_TW_TC_TO_SC).lower()
+
+
+def _expand_tw_search_terms(terms: list[str], *, max_terms: int = 36) -> list[str]:
+    """为台股备注检索自动补齐简繁变体与两岸电子术语（如 台积电↔台積電、富乔↔富喬、内存↔記憶體）。"""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _push(tok: str) -> None:
+        s = tok.strip()
+        if not s:
+            return
+        low = s.lower()
+        if low not in seen and len(out) < max_terms:
+            seen.add(low)
+            out.append(s)
+
+    for t in terms:
+        _push(t)
+        if _CJK_CHAR_RE.search(t):
+            tc = t.translate(_TW_SC_TO_TC)
+            sc = t.translate(_TW_TC_TO_SC)
+            _push(tc)
+            _push(sc)
+            for p_sc, p_tc in _TW_PHRASE_PAIRS:
+                if p_sc in t:
+                    _push(t.replace(p_sc, p_tc))
+                if p_tc in t:
+                    _push(t.replace(p_tc, p_sc))
+    return out
+
+
 def _split_search_terms(query: str, *, max_terms: int = 18) -> list[str]:
     """拆分多关键词文本检索串（保留纯英文短语，支持显式分隔符与中文空格多词）。"""
     q = (query or "").strip()
@@ -176,6 +274,7 @@ def _lookup_krzh(
                 if len(hits) >= limit:
                     return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
     segs = _load_twse_segment_map(tp_root)
+    q_sc = _to_tw_sc(q)
     for code, val in segs.items():
         code_s = str(code)
         if code_s.startswith("_"):
@@ -185,7 +284,13 @@ def _lookup_krzh(
             seg_s = str(val.get("segment") or "")
         else:
             name_s, seg_s = "", str(val or "")
-        if q in code_s.lower() or q in name_s.lower() or q in seg_s.lower():
+        if (
+            q in code_s.lower()
+            or q in name_s.lower()
+            or q in seg_s.lower()
+            or q_sc in _to_tw_sc(name_s)
+            or q_sc in _to_tw_sc(seg_s)
+        ):
             hits.append({"kind": "twse_segment", "key": code_s, "name": name_s, "cn": seg_s})
             if len(hits) >= limit:
                 return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
@@ -277,7 +382,20 @@ _SAMPLE_ROW_MAX = 10
 _SAMPLE_CELL_MAX_CHARS = 80
 _DISTINCT_SCAN_LIMIT = 2000
 _DISTINCT_VALUE_CAP = 20
-_DISTINCT_COL_CAP = 8
+_DISTINCT_COL_CAP = 12
+_DISTINCT_TABLE_SKIP_COLS: dict[str, frozenset[str]] = {
+    # 剔除高基数公司代号/名称、已弃用 segment 与视图折算数值列，防止挤占枚举列配额
+    "tw_revenue_monthly": frozenset({"code", "name"}),
+    "tw_remark_labels": frozenset({"code", "name", "segment"}),
+    "v_tw_revenue_labeled": frozenset({"code", "name", "rev_yi_twd"}),
+    "v_esr_weekly": frozenset({
+        "net_sales_wan_t",
+        "weekly_exports_wan_t",
+        "outstanding_wan_t",
+        "accum_exports_wan_t",
+    }),
+}
+_DISTINCT_VIEW_NUMERIC_SUFFIXES = ("_wan_t", "_yi_twd", "_usd", "_usd_m", "_pct", "_tons")
 _PORT_CODE_MAP_TABLES = frozenset({"ports_daily", "ports_meta", "dim_china_ports", "v_china_ports_daily"})
 _ESR_CODE_MAP_TABLES = frozenset({"esr_weekly", "dim_esr_codes", "v_esr_weekly"})
 _PSD_CODE_MAP_TABLES = frozenset({"psd_annual", "psd_vintage"})
@@ -358,12 +476,15 @@ def _collect_table_distinct_values(
     """对指定表/视图的分类/枚举列做有界近期抽样（至多扫描 2000 行、每列返 Top 20 消毒取值）。"""
     col_names = [str(c.get("name") or "") for c in cols]
     order_sql = f' ORDER BY "{dcol}" DESC' if (dcol and dcol in col_names) else ""
+    table_skips = _DISTINCT_TABLE_SKIP_COLS.get(table, frozenset())
     candidates: list[str] = []
     for c in cols:
         cname = str(c.get("name") or "")
         low = cname.lower()
         ctype = str(c.get("type") or "").upper()
-        if not cname or low in _DISTINCT_SKIP_COLS:
+        if not cname or low in _DISTINCT_SKIP_COLS or low in table_skips:
+            continue
+        if not ctype and low.endswith(_DISTINCT_VIEW_NUMERIC_SUFFIXES):
             continue
         if ("TEXT" in ctype or "CHAR" in ctype or not ctype) or low in _DISTINCT_INT_COLS:
             candidates.append(cname)
@@ -949,7 +1070,8 @@ class AtomicToolkit:
                 if include_distinct and distinct_values:
                     out["distinct_values"] = distinct_values
                 cfg_data = _load_runtime_config(self.tp_root, self.project_root)
-                code_maps = _extract_table_code_maps(cfg_data, cleaned_req, tp_root=self.tp_root)
+                existing_req = [t for t in cleaned_req if t in inspectable]
+                code_maps = _extract_table_code_maps(cfg_data, existing_req, tp_root=self.tp_root)
                 if code_maps:
                     out["code_maps"] = code_maps
         except sqlite3.OperationalError as e:
@@ -1140,6 +1262,7 @@ class AtomicToolkit:
 
             if source in ("all", "tw_remarks") and "tw_revenue_monthly" in existing:
                 has_lbl = "tw_remark_labels" in existing
+                has_seg = "dim_twse_segments" in existing
                 helper = config.load_twse_labels_module(self.tp_root)
                 tw_placeholders = (
                     tuple(sorted(helper.PLACEHOLDERS))
@@ -1149,26 +1272,23 @@ class AtomicToolkit:
                 ph = ",".join("?" * len(tw_placeholders))
                 clauses = [f"r.remark IS NOT NULL AND TRIM(r.remark) NOT IN ({ph})"]
                 params = list(tw_placeholders)
-                if like_pats:
-                    tw_cols = (
-                        (
-                            "r.code",
-                            "r.name",
-                            "r.industry",
-                            "r.remark",
-                            "COALESCE(l.reason_summary, '')",
-                            "COALESCE(l.price_type, '')",
-                        )
-                        if has_lbl
-                        else ("r.code", "r.name", "r.industry", "r.remark")
-                    )
-                    or_sql, or_params = _build_or_clause(tw_cols)
-                    clauses.append(or_sql)
-                    params.extend(or_params)
+                tw_terms = _expand_tw_search_terms(terms) if terms else []
+                tw_like_pats = [f"%{_escape_like(t)}%" for t in tw_terms]
+                if tw_like_pats:
+                    tw_cols_list = ["r.code", "r.name", "r.industry", "r.remark"]
+                    if has_lbl:
+                        tw_cols_list.extend(["COALESCE(l.reason_summary, '')", "COALESCE(l.price_type, '')"])
+                    if has_seg:
+                        tw_cols_list.append("COALESCE(s.segment, '')")
+                    per_term: list[str] = []
+                    for pat in tw_like_pats:
+                        per_term.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in tw_cols_list) + ")")
+                        params.extend([pat] * len(tw_cols_list))
+                    clauses.append("(" + " OR ".join(per_term) + ")")
                 if since:
                     clauses.append("r.year_month >= ?")
                     params.append(since[:7])
-                elif not like_pats:
+                elif not tw_like_pats:
                     # 无关键词与日期过滤时仅扫最新 3 期，避免对全史 20 万行做全量排序
                     clauses.append(
                         "r.year_month >= ("
@@ -1182,14 +1302,16 @@ class AtomicToolkit:
                     if has_lbl
                     else "NULL, NULL, NULL, NULL, NULL"
                 )
+                seg_col = "s.segment" if has_seg else "NULL"
                 lbl_join = (
                     "LEFT JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark) "
                     if has_lbl
                     else ""
                 )
+                seg_join = "LEFT JOIN dim_twse_segments s ON s.code = r.code " if has_seg else ""
                 sql = (
-                    f"SELECT r.year_month, r.code, r.name, r.industry, r.rev_current, r.yoy_pct, r.remark, {lbl_cols} "
-                    f"FROM tw_revenue_monthly r {lbl_join}{where} "
+                    f"SELECT r.year_month, r.code, r.name, r.industry, r.rev_current, r.yoy_pct, r.remark, {lbl_cols}, {seg_col} "
+                    f"FROM tw_revenue_monthly r {lbl_join}{seg_join}{where} "
                     "ORDER BY r.year_month DESC, ABS(COALESCE(r.rev_current, 0) - COALESCE(r.rev_prev_year_month, 0)) DESC "
                     "LIMIT ?"
                 )
@@ -1207,6 +1329,7 @@ class AtomicToolkit:
                             "remark": r[6],
                             **({"is_noise": r[7], "price_type": r[8], "china_related": r[9],
                                 "china_sentiment": r[10], "reason_summary": r[11]} if r[8] is not None else {}),
+                            **({"verified_segment": r[12]} if r[12] else {}),
                         }
                         for r in rows
                     ]

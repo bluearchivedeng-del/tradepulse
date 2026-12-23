@@ -726,3 +726,39 @@ def test_mcp_database_examples_distinct_values_twse_code_maps_and_multiterm_rema
     assert multi_tw["counts"]["tw_remarks"] == 2
     assert multi_tw["matched_terms"] == ["supply_tight", "cost_pass"]
     assert "宜鼎" in multi_tw["fenced_texts"] and "富喬" in multi_tw["fenced_texts"]
+
+    # 4. distinct_values 剔除高基数 code/name、弃用 segment 与视图折算列，完整保留 china_sentiment/needs_review/verified_segment
+    assert "china_sentiment" in dv_lbl and "needs_review" in dv_lbl
+    assert "segment" not in dv_lbl and "code" not in dv_lbl and "name" not in dv_lbl
+    dv_view = cat["distinct_values"]["v_tw_revenue_labeled"]
+    assert {"price_type", "china_sentiment", "needs_review", "verified_segment"} <= set(dv_view)
+    assert "rev_yi_twd" not in dv_view and "code" not in dv_view
+
+    # 5. 台股简繁互查与细分联查：简体查「富乔」「英柏得」命中繁体公司名；备注检索支持简繁与 verified_segment
+    sc_lookup = tk.call("get_data_catalog", {"lookup_term": "富乔"})
+    assert any(h["kind"] == "twse_segment" and h["key"] == "1815" and "玻纤" in h["cn"]
+               for h in sc_lookup["dictionary_matches"])
+    emb_lookup = tk.call("get_data_catalog", {"lookup_term": "英柏得"})
+    assert any(h["kind"] == "twse_segment" and h["key"] == "7843" and "DRAM" in h["cn"]
+               for h in emb_lookup["dictionary_matches"])
+
+    sc_rem = tk.call("search_texts", {"source": "tw_remarks", "query": "富乔", "limit": 5})
+    assert sc_rem["ok"] is True and sc_rem["counts"]["tw_remarks"] == 1
+    assert "电子级玻纤布" in sc_rem["fenced_texts"]
+
+    seg_rem = tk.call("search_texts", {"source": "tw_remarks", "query": "电子级玻纤布", "limit": 5})
+    assert seg_rem["ok"] is True and seg_rem["counts"]["tw_remarks"] == 1 and "1815" in seg_rem["fenced_texts"]
+
+    # 6. search_skills 覆盖台股头部公司与半导体查询
+    tsmc_sk = tk.call("search_skills", {"query": "台积电 半导体", "limit": 5})
+    assert any(r["name"] == "twse-revenue-signals" for r in tsmc_sk["results"])
+
+    # 7. 旧库缺 v_tw_revenue_labeled 视图时，code_maps 不得向不存在视图生成悬空 same_as 指针
+    conn_drop = sqlite3.connect(db_file)
+    conn_drop.execute("DROP VIEW IF EXISTS v_tw_revenue_labeled")
+    conn_drop.commit()
+    conn_drop.close()
+    cat_old = tk.call("get_data_catalog", {"tables": ["v_tw_revenue_labeled", "tw_revenue_monthly"], "sample_limit": 0})
+    assert cat_old["schemas"]["v_tw_revenue_labeled"] == {"error": "表不存在"}
+    assert "v_tw_revenue_labeled" not in cat_old["code_maps"]
+    assert "千元 TWD" in cat_old["code_maps"]["tw_revenue_monthly"]["unit"]

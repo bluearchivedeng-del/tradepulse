@@ -109,7 +109,7 @@
       "expected_skills": ["twse-revenue-signals"],
       "required_tables": ["tw_revenue_monthly", "tw_remark_labels", "dim_twse_segments"],
       "must_check_points": [
-        "过滤 is_noise=0 后按 china_sentiment（positive/neutral/negative）对比最新期与上一期家数及变化，不把噪音备注混入统计",
+        "过滤 is_noise=0 后按 china_sentiment（pos/neu/neg）对比最新期与上一期家数及变化，不把噪音备注混入统计",
         "核查近 24 期高频涨价（supply_tight/cost_pass）标的及对应的核验电子细分（verified_segment），区分上市（TWSE）/上柜（TPEX）与本国/外国企业（ky）",
         "引用具体代表公司的脱敏备注理由或原文摘要佐证大陆需求方向",
         "检查并披露最新一期是否存在尚未完成语义标注的备注缺口"

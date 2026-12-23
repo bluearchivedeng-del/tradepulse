@@ -51,6 +51,7 @@ _WATCH_SPECS = (
     ("tw_monthly", "partner_monthly", "date", "WHERE country='TW'", "monthly", "八", "ea-tw", "台湾 MOF 月报"),
     ("tw_item", "tw_item", "month", "", "monthly", "八", "ea-tw", "台湾品目表"),
     ("twse", "tw_revenue_monthly", "year_month", "", "monthly", "八", "ea-tw-rev", "台股 TWSE 月营收"),
+    ("twse_labels", "tw_remark_labels", "sample_ym", "", "monthly", "八", "ea-tw-rev", "台股备注增量标注"),
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
@@ -221,6 +222,10 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0]:
                 return f"至 {latest}{rev_tag}（{int(row[0]):,} 家）"
+        elif key == "twse_labels" and latest:
+            if dn > 0:
+                return f"至 {latest}（新增 +{dn:,} 条，累计 {new_n:,} 条）"
+            return f"至 {latest}（累计 {new_n:,} 条）"
         elif key == "vn_fast" and latest:
             row = cur.execute(
                 "SELECT exp_b FROM vn_fast_monthly WHERE month=?", (latest,)
@@ -367,6 +372,11 @@ def compute_day_entry(
             )
             if tw_with_items:
                 skip_keys.add("tw_item")
+            # 台股月营收与备注增量标注同日落库时合并展示
+            twse_lbl_delta = None
+            if "twse" in changed and "twse_labels" in changed:
+                twse_lbl_delta = changed["twse_labels"][4] - changed["twse_labels"][5]
+                skip_keys.add("twse_labels")
 
             for key, _table, _dcol, _where, tier, sec, anchor, label in _WATCH_SPECS:
                 if key in skip_keys or key not in changed:
@@ -381,6 +391,12 @@ def compute_day_entry(
                     detail = _fact_detail(cur, key, new_lat, old_lat, new_n, old_n)
                     if key == "tw_monthly" and tw_with_items:
                         detail += "，含品目"
+                    elif key == "twse" and twse_lbl_delta is not None:
+                        detail += (
+                            f"，增量标注 +{twse_lbl_delta:,} 条"
+                            if twse_lbl_delta > 0
+                            else "，备注标注同步更新"
+                        )
                     highlights.append({
                         "tier": tier, "sec": sec, "anchor": anchor,
                         "label": label, "detail": detail,

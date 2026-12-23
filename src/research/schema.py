@@ -114,13 +114,14 @@ def merge_table_context(
     left: dict[str, Any] | None,
     right: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """按子字典合并已预取的表结构、样例行与码表映射（跨轮次/跨批次增量补充并折叠重复大码表）。"""
-    out: dict[str, dict[str, Any]] = {
+    """按子字典合并已预取的表结构、样例行、码表映射与台股标注覆盖状态（跨轮次/跨批次增量补充并折叠重复大码表）。"""
+    out: dict[str, Any] = {
         "schemas": {},
         "sample_rows": {},
         "code_maps": {},
     }
     raw_codes: dict[str, Any] = {}
+    twse_status: dict[str, Any] | None = None
     for src in (left, right):
         if not isinstance(src, dict):
             continue
@@ -131,6 +132,8 @@ def merge_table_context(
         sub_codes = src.get("code_maps")
         if isinstance(sub_codes, dict):
             raw_codes.update(sub_codes)
+        if isinstance(src.get("twse_label_status"), dict) and src["twse_label_status"]:
+            twse_status = dict(src["twse_label_status"])
 
     seen_canon: dict[str, str] = {}
     for tbl, val in raw_codes.items():
@@ -144,6 +147,8 @@ def merge_table_context(
         else:
             seen_canon[sig] = tbl
             out["code_maps"][tbl] = val
+    if twse_status:
+        out["twse_label_status"] = twse_status
     return out
 
 
