@@ -546,7 +546,7 @@ def call_openai_json(
         req: dict = {
             "model": model,
             "response_format": {"type": "json_object"},
-            "messages": messages,
+            "messages": list(messages),
         }
         if stream:
             req["stream"] = True
@@ -587,14 +587,20 @@ def call_openai_json(
                 "上一轮输出为空（通常因思考过程耗尽 max_tokens 上限而未输出正文）。"
                 "请大幅精简思考，立即直接输出合法的单个 JSON 对象。"
             )
-            messages.append({"role": "user", "content": feedback})
+            if messages and messages[-1].get("role") == "user":
+                messages[-1] = {
+                    "role": "user",
+                    "content": f"{messages[-1].get('content') or ''}\n\n{feedback}",
+                }
+            else:
+                messages.append({"role": "user", "content": feedback})
         return False, None, u, raw_content, reasoning, v_err, feedback
 
     return _run_chat_loop(  # type: ignore[return-value]
         base_url=base_url, api_key=api_key, model=model, label=label,
         trace_system=system_prompt, trace_user=resolved_user,
         client_timeout=client_timeout, max_retries=max_retries, stream=stream,
-        extra_body=extra_body, reserved_keys=("model", "messages", "response_format", "stream"),
+        extra_body=extra_body, reserved_keys=("model", "messages", "response_format", "stream", "max_tokens"),
         rate_limit_sleep=45.0, usage=usage,
         build_req=_build_req, send_and_handle=_send_and_handle,
     )
@@ -702,7 +708,7 @@ def call_openai_tools(
         base_url=base_url, api_key=api_key, model=model, label=label,
         trace_system=sys_txt, trace_user=user_txt,
         client_timeout=client_timeout, max_retries=max_retries, stream=stream,
-        extra_body=extra_body, reserved_keys=("model", "messages", "tools", "tool_choice", "stream"),
+        extra_body=extra_body, reserved_keys=("model", "messages", "tools", "tool_choice", "stream", "max_tokens"),
         rate_limit_sleep=15.0, usage=usage,
         build_req=_build_req, send_and_handle=_send_and_handle,
     )

@@ -110,16 +110,20 @@ def _s6_cell(m, d, pct, pct_only, mid=""):
 
 
 def _excn_series(cache, com):
+    """全球(除中国)可用月数：分子=世界库存−中国库存，分母=世界国内消费−中国国内消费（不重复计出口）。"""
     w_d = cache.get(com, {}).get("World", {})
     cn_d = cache.get(com, {}).get("China", {})
-    ts_d, st_d = w_d.get("total_supply", {}), w_d.get("ending_stocks", {})
-    ts_cn, st_cn = cn_d.get("total_supply", {}), cn_d.get("ending_stocks", {})
+    st_d, st_cn = w_d.get("ending_stocks", {}), cn_d.get("ending_stocks", {})
     out_s = []
-    for my in sorted(set(st_d) & set(ts_d)):
+    for my in sorted(st_d):
+        w_cons = _psd_cons(w_d, my)
+        cn_cons = _psd_cons(cn_d, my) or 0.0
+        if st_d.get(my) is None or w_cons is None:
+            continue
         try:
-            num = st_d[my] - st_cn.get(my, 0)
-            den = (ts_d[my] - ts_cn.get(my, 0)) - num
-            if den > 0 and num:
+            num = st_d[my] - (st_cn.get(my) or 0.0)
+            den = w_cons - cn_cons
+            if den > 0 and num >= 0:
                 out_s.append((my, 12.0 * num / den))
         except TypeError:
             pass
@@ -177,11 +181,12 @@ def _build_psd_view(c, cfg, snap):
         excn_pairs = _excn_series(cache, e["id"])
         excn_hist = [v for _, v in excn_pairs]
         excn_m = dict(excn_pairs).get(my)
+        excn_prior = [v for m_y, v in excn_pairs if m_y != my]
         psd_items.append({
             "id": e["id"], "name": e["name"], "my": my, "first_my": wser[0][0],
             "excn": excn_m, "excn_hist": excn_hist,
-            "excn_pct": (indicators.percentile_of(excn_m, excn_hist)
-                         if excn_m and len(excn_hist) >= 6 else None),
+            "excn_pct": (indicators.percentile_of(excn_m, excn_prior)
+                         if excn_m is not None and len(excn_hist) >= 6 else None),
         })
     psd_my = max((it["my"] for it in psd_items), default=None)
     psd_first = min((it["first_my"] for it in psd_items), default="—")
@@ -191,7 +196,7 @@ def _build_psd_view(c, cfg, snap):
 
     mtx = [
         "<div class='s6-wrap'><table class='s6'><tr><th style='width:158px'>视角 / 粮仓</th>"
-        + "".join(f"<th>{cn_of[x]}<br><span class='note'>{psd_my} 季末结转</span></th>" for x in cols)
+        + "".join(f"<th>{_esc(cn_of[x])}<br><span class='note'>{_esc(psd_my or '—')} 季末结转</span></th>" for x in cols)
         + "</tr><tr><td class='s6-cty s6-cty-world'>🌍 世界<span class='s6-badge'>仅消费分母</span></td>",
         *(_render_psd_cell(_mo_series(cache, x, "World"), True, spark=True) for x in cols),
         "</tr><tr><td class='s6-cty s6-cty-agg'>全球(除中国)<span class='s6-badge'>可贸易</span></td>",
@@ -266,8 +271,8 @@ def _render_wasde_archaeology(c, snap_dates, win, sync, psd_items, psd_my, today
         d0, d1 = win["base"], sync
         if d1 is None:
             out.append(
-                f"<p class='note'>⏸ <b>月度修订幅度表:待数据</b>——<b>{win['v1']} 月 WASDE</b> "
-                f"已于 {win['r']} 发布,发布前基线 {d0} 之后尚未检测到数值变更快照:PSD 接口随发布更新偶有延后"
+                f"<p class='note'>⏸ <b>月度修订幅度表:待数据</b>——<b>{_esc(win['v1'])} 月 WASDE</b> "
+                f"已于 {_esc(win['r'])} 发布,发布前基线 {_esc(d0)} 之后尚未检测到数值变更快照:PSD 接口随发布更新偶有延后"
                 "(数小时至数日),每日 collect 检测到变更即追加当日快照,数值入档当天本表自动出现。</p>")
         else:
             c0, c1 = _load_psd_cache(c, d0), _load_psd_cache(c, d1)
@@ -305,9 +310,9 @@ def _render_wasde_archaeology(c, snap_dates, win, sync, psd_items, psd_my, today
             else:
                 pend, nb = "日历已尽——请补次年发布日程(USDA 每年 12 月)", None
             out.append(
-                f"<p class='note'>⏸ <b>月度修订幅度表:待命</b>——现有快照({snap_dates[0]}→{snap_dates[-1]})"
-                f"均在最近一次发布之后,无发布前基线可比;{pend}"
-                + (f",发布前基线 {nb} 已在档" if nb else "")
+                f"<p class='note'>⏸ <b>月度修订幅度表:待命</b>——现有快照({_esc(snap_dates[0])}→{_esc(snap_dates[-1])})"
+                f"均在最近一次发布之后,无发布前基线可比;{_esc(pend)}"
+                + (f",发布前基线 {_esc(nb)} 已在档" if nb else "")
                 + "。数值变更快照入档当天本表自动出现;窗口锚定官方发布日历。</p>")
     return out
 
@@ -341,11 +346,12 @@ def _render_rolling_revisions(c, cfg, snap_dates, win, sync, psd_items, psd_my, 
                     for com, ct, at, _ in movers:
                         by_com.setdefault(com, {}).setdefault(_CTY_CN.get(ct, ct), []).append(_ATTR_CN.get(at, at))
                     parts = [
-                        f"{com_cn.get(k, k)}——" + "、".join(f"{ct}({'/'.join(ats)})" for ct, ats in v.items())
+                        f"{_esc(com_cn.get(k, k))}——"
+                        + "、".join(f"{_esc(ct)}({'/'.join(_esc(a) for a in ats)})" for ct, ats in v.items())
                         for k, v in by_com.items()]
-                    batches.append(f"📄 {s}:" + ";".join(parts))
+                    batches.append(f"📄 {_esc(s)}:" + ";".join(parts))
                 elif n_all:
-                    batches.append(f"📄 {s} 批次:仅历史营销年微调({n_all} 行)")
+                    batches.append(f"📄 {_esc(s)} 批次:仅历史营销年微调({n_all} 行)")
             out.append(f"<p class='note'>{'<br>'.join(batches)}</p>" if batches
                        else "<p class='note'>📋 当前 PSD 与定稿一致,无滚动修订。</p>")
             if pend_n:
@@ -406,9 +412,9 @@ def _render_psd(c, cfg, today):
     out = [
         "<h2 id='s6'>六、全球粮食供需与库存时钟</h2>"
         "<p class='note'>数据来源:USDA PSD。</p>"
-        f"<p class='note'>数据窗口:{psd_first} 至 {psd_my} 营销年(WASDE 月度修订)。</p>",
+        f"<p class='note'>数据窗口:{_esc(psd_first)} 至 {_esc(psd_my or '—')} 营销年(WASDE 月度修订)。</p>",
         mtx_html,
-        f"<p class='note'>各列={psd_my or '—'} 营销年季末结转——季末日期随国家而异,"
+        f"<p class='note'>各列={_esc(psd_my or '—')} 营销年季末结转——季末日期随国家而异,"
         "南半球(巴/阿/澳)错约半年,勿与北半球行比水平。"
         "格内:主数=<b>可撑月数</b>,「分位%」=自身历史分位,微柱=较上年增减"
         "(左<b>绿</b>=变薄·利多/右<b>红</b>=变厚·利空);红/橙格=分位告警,"
@@ -416,7 +422,7 @@ def _render_psd(c, cfg, today):
         "「全球(除中国)」=剔国储后的可贸易缓冲。</p>",
     ]
     if sync and win:
-        out.append(f"<p class='note'>本矩阵锚={win['v1']} 月 WASDE 定稿快照({sync});"
+        out.append(f"<p class='note'>本矩阵锚={_esc(win['v1'])} 月 WASDE 定稿快照({_esc(sync)});"
                    "其后的 PSD 滚动修订见下方对应节。</p>")
 
     out.extend(_render_wasde_archaeology(c, snap_dates, win, sync, psd_items, psd_my, today))

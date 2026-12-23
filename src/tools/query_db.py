@@ -8,6 +8,10 @@ from urllib.parse import quote
 from .. import config
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_SQL_LEXER_STRIP_RE = re.compile(
+    r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`[^`]*`|\[[^\]]*\]|/\*.*?\*/|--[^\n]*",
+    re.S,
+)
 _WRITE_KEYWORDS_RE = re.compile(
     r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|pragma|vacuum|reindex)\b",
     re.IGNORECASE,
@@ -69,9 +73,9 @@ def query(
         return {"ok": False, "error": "只读工具:仅允许 SELECT / WITH"}
     if ";" in s:
         return {"ok": False, "error": "禁止多语句"}
-    # 剥除字符串字面量后再核验，防止在 WITH CTE 等复杂语句中夹带写操作关键字
-    no_strings = re.sub(r"'(?:''|[^'])*'", "''", s)
-    if _WRITE_KEYWORDS_RE.search(no_strings):
+    # 按词法单遍剥除字面量、引号标识符与行内/块注释后再核验写关键字，既允许合法行尾注释，也防止引号含 -- 绕过
+    scrubbed = _SQL_LEXER_STRIP_RE.sub(" ", s)
+    if _WRITE_KEYWORDS_RE.search(scrubbed):
         return {"ok": False, "error": "只读工具:检测到非只读 SQL 关键字"}
 
     eff_limit = max(1, min(int(limit), 500))

@@ -22,8 +22,10 @@ _TABLES = [
 # T8/9 伙伴白名单: 控制台 §八.2 仅消费大陆(CHN)与美国(USA)
 _PARTNERS = [("Mainland China", "CHN"), ("U.S.A.", "USA")]
 _SKIP_T67 = re.compile(
-    r"^(Table|Selected Commodity|Unit|Year|Amount|Comparison|%|"
-    r"Sept|Jan|Feb|Mar|Apr|May|June|July|Aug|Sep|Oct|Nov|Dec)", re.I)
+    r"^(?:(?:Table|Selected Commodity|Unit|Year|Amount|Comparison|"
+    r"Sept|Jan|Feb|Mar|Apr|May|June|Jun|July|Jul|Aug|Sep|Oct|Nov|Dec)\b|%)",
+    re.I,
+)
 
 
 def _norm(s):

@@ -190,10 +190,21 @@ def _render_china_grain(c, zoom6):
             continue
         s = indicators.stats(rows, window=4)
         w4 = rows[-4:]
-        ly4 = sum(
-            next((t for x, t in rows
-                  if abs(_date.fromisoformat(x).toordinal() - (_date.fromisoformat(w).toordinal() - 364)) <= 14), 0.0)
-            for w, _ in w4)
+        # 一对一最近周配对(±6 天，严禁多周重复命中同一历史行或早偏 2 周)
+        row_ords = [(_date.fromisoformat(x).toordinal(), t) for x, t in rows]
+        w4_ords = [_date.fromisoformat(w).toordinal() - 364 for w, _ in w4]
+        pairs = sorted(
+            (abs(xo - tgt), wi, xi)
+            for wi, tgt in enumerate(w4_ords)
+            for xi, (xo, _) in enumerate(row_ords)
+            if abs(xo - tgt) <= 6
+        )
+        used_w, used_x, ly4 = set(), set(), 0.0
+        for _, wi, xi in pairs:
+            if wi not in used_w and xi not in used_x:
+                used_w.add(wi)
+                used_x.add(xi)
+                ly4 += row_ords[xi][1]
         cur4 = sum(t for _, t in w4)
         yoy = 100.0 * (cur4 - ly4) / ly4 if ly4 else None
         yoy_tag = ""
@@ -226,15 +237,23 @@ def _render_china_grain(c, zoom6):
             "WHERE commodity_code=? AND country_code=5700 ORDER BY week_end", (cc,)).fetchall()
         if not hist:
             continue
-        w, ns, out_v = hist[-1]
+        hist_by_w = {d: (n, o) for d, n, o in hist}
+        w = esr_grid[-1] if esr_grid else hist[-1][0]
+        if w in hist_by_w:
+            ns, out_v = hist_by_w[w]
+        else:
+            # 全球 ESR 已发新周但缺 5700 行 = 当周对华零活动（无新签约且无在手订单）
+            ns, out_v = 0.0, 0.0
         unk = c.execute(
             "SELECT outstanding FROM esr_weekly WHERE commodity_code=? AND country_code=9990 AND week_end=?",
             (cc, w)).fetchone()
         unk_out = unk[0] if unk else 0
-        net4 = sum(v or 0 for _, v, _ in hist[-4:])
+        tail4 = esr_grid[-4:] if esr_grid else [d for d, _, _ in hist[-4:]]
+        tail8 = esr_grid[-8:] if esr_grid else [d for d, _, _ in hist[-8:]]
+        net4 = sum((hist_by_w.get(d, (0.0, 0.0))[0] or 0.0) for d in tail4)
         esr_data[fg_name] = dict(
             cc=cc, cn=cn, ns=ns or 0, net4=net4, out=out_v or 0,
-            ns8=[(d, v or 0) for d, v, _ in hist[-8:]],
+            ns8=[(d, (hist_by_w.get(d, (0.0, 0.0))[0] or 0.0)) for d in tail8],
             season_pct=_esr_season_pct(c, cc), win4=_esr_win4(c, cc))
         if len(hist) > 30:
             otag = "【枯竭·停买】" if not out_v else f"【在手 {indicators.fmt(out_v)} 吨】"
@@ -270,6 +289,9 @@ def _render_china_grain(c, zoom6):
         elif "摩擦" in lite:
             parts.append(f"🔴 {e['cn']}摩擦信号")
             alert = True
+        elif "单腿异常" in lite:
+            sub = "签约断流" if ri.get("fric") else "检验偏低"
+            parts.append(f"🟡 {e['cn']}单腿异常({sub})")
         elif (e["ns"] or 0) < 0:
             parts.append(f"{e['cn']}洗船 {e['ns'] / _WT:+.1f} 万吨")
         elif "正常" in lite and ri.get("net4"):
@@ -342,7 +364,7 @@ def _render_china_grain(c, zoom6):
         fg_d = dict(fgis_by_grain.get(g) or [])
         for w_end, ns, out_v, nmo in wk:
             wk_rows.append(
-                f"<tr><td class='note'>{w_end}</td><td><b>{e['cn']}</b></td>"
+                f"<tr><td class='note'>{_esc(w_end)}</td><td><b>{e['cn']}</b></td>"
                 f"<td class='{'s5-neg' if (ns or 0) < 0 else 's5-pos' if ns else 's5-zero'}'>{(ns or 0) / _WT:+,.1f}</td>"
                 f"<td class='note'>{(wk_u.get(w_end) or 0) / _WT:+,.1f}</td>"
                 f"<td>{(out_v or 0) / _WT:,.1f}</td>"
@@ -366,15 +388,21 @@ def _render_china_grain(c, zoom6):
         "<li><b>在手同季分位</b>:本季累计净签约在历史各季同进度累计的分布中的分位。</li>"
         "</ul></details>")
 
-    # L2 抽屉 3: 序列图
-    fig_order = [g for g, _ in ordered if g in fg_by_g]
+    # L2 抽屉 3: 序列图（任一腿有图均纳入展示，杜绝磁盘孤立 SVG）
+    esr_fig_grains = {fg_g for fg_g, _ in esr_figs}
+    fig_order = list(dict.fromkeys(
+        [g for g, _ in ordered if g in fg_by_g or g in esr_fig_grains]
+        + [g for g in fg_by_g if g not in esr_data]
+    ))
     all_figs = []
     for g in fig_order:
-        all_figs.append(fg_by_g[g][4])
+        if g in fg_by_g:
+            all_figs.append(fg_by_g[g][4])
         all_figs.extend(fig for fg_g, fig in esr_figs if fg_g == g)
     if all_figs:
         tagline = " · ".join(
-            f"{esr_data[g]['cn']} {radar_info.get(esr_data[g]['cn'], {}).get('light', '—')}"
+            f"{(esr_data[g]['cn'] if g in esr_data else FGIS_CN.get(g, g))} "
+            f"{radar_info.get(esr_data[g]['cn'] if g in esr_data else FGIS_CN.get(g, g), {}).get('light', '—')}"
             for g in fig_order)
         out.append(
             f"<details><summary>📊 {len(all_figs)} 张对华采购序列图"

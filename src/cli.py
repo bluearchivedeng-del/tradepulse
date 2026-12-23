@@ -261,7 +261,7 @@ def main():
     r.add_argument("--max-tool-calls", type=int, default=12, help="单轮全局工具调用硬上限（默认 12，防止单步发散撑爆上下文）")
     r.add_argument("--max-tokens", type=int, default=12288, help="单次模型调用最大输出 Token 上限（默认 12288 锁死成本上界；传 0 表示不限）")
     r.add_argument("--no-stream", action="store_true", help="关闭 SSE 流式保活，退回非流式请求")
-    r.add_argument("--reasoning-effort", default="", help="可选思考深度参数（默认不改动；如 low/medium/high）")
+    r.add_argument("--reasoning-effort", default="", help="可选思考深度参数（--engine graph 节点默认 low；按所用网关支持传 low/high 等）")
     r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")
     r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")
     r.add_argument("--category", default="", help="配合 --list-skills/--search-skills 过滤分类（research/collector/platform）")

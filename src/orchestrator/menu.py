@@ -54,9 +54,11 @@ def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | Non
         tables = query_db.existing_tables(conn)
         if "text_archive" in tables:
             if "llm_extract_log" not in tables:
-                rows = conn.execute(
+                for src, cnt in conn.execute(
                     "SELECT source, COUNT(*) FROM text_archive GROUP BY source"
-                ).fetchall()
+                ):
+                    if cnt:
+                        out[str(src)] = out.get(str(src), 0) + int(cnt)
             else:
                 cur_fp = _current_spec_fingerprints(tp_root=tp_root)
                 fp_col = "l.spec_fp" if "spec_fp" in {

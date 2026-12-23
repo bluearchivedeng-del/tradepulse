@@ -20,6 +20,7 @@ import shutil as _sh
 import sqlite3 as _sq
 import sys
 import tempfile as _tf
+from urllib.parse import quote as _url_quote
 
 _CONSOLE_DIR = Path(__file__).resolve().parent
 _RUNTIME_ROOT = _CONSOLE_DIR.parent.parent
@@ -309,7 +310,7 @@ def compute_day_entry(
         try:
             base_ext = prev_extremes
             if base_ext is None:
-                old_con = _sq.connect(f"file:{tmp_path}?mode=ro", uri=True)
+                old_con = _sq.connect(f"file:{_url_quote(str(tmp_path), safe='/:')}?mode=ro", uri=True)
                 try:
                     base_ext = _extract_old_extremes(old_con, cfg)
                 finally:
@@ -878,7 +879,7 @@ def backfill_from_dir(conn, backup_dir: Path, cfg, *, max_days: int = _DISPLAY_D
         ymd = cur_gz.stem[3:]
         run_date = f"{ymd[0:4]}-{ymd[4:6]}-{ymd[6:8]}"
         with _extract_gz_db(cur_gz) as tmp_path:
-            day_conn = _sq.connect(f"file:{tmp_path}?mode=ro", uri=True)
+            day_conn = _sq.connect(f"file:{_url_quote(str(tmp_path), safe='/:')}?mode=ro", uri=True)
             try:
                 entry = compute_day_entry(
                     day_conn, base_gz, cfg, run_date, prev_extremes=prev_ext

@@ -440,7 +440,7 @@ def _extract_table_code_maps(
             twse_entry: dict[str, Any] = {
                 "unit": "rev_* 单位为千元 TWD（折算亿 TWD 须除以 1e5）；v_tw_revenue_labeled 已提供 rev_yi_twd",
                 "market": {"TWSE": "上市", "TPEX": "上柜"},
-                "registration": {"domestic": "本国", "foreign": "外国企业(KY)"},
+                "registration": {"domestic": "本国", "ky": "外国企业(KY)"},
                 "elec_industries": elec_inds,
                 "excluded_telecom_codes": telecom_codes,
                 "price_type": dict(_TWSE_PRICE_TYPE_DESC),

@@ -6,6 +6,7 @@
   - 去脚本/样式后的完整公告原文写入 text_archive(source='korea_flash')，后续由独立技能
     tp-extract（orchestrator + skill-runner 双容器协作）统一完成 Markdown 缩减、LLM 语义提取、三道硬守门与落库 korea_flash。
 """
+import html as _html
 import re
 import time
 import urllib.parse
@@ -23,15 +24,15 @@ _EMPTY_SHELL = 2000   # 令牌失效时返回 ~1.7KB 空壳页
 # 标题形态（兼容 2019 至今新旧多代：旬度、数字括号式、月度/年度混排、无年份式）
 _BASIS_TAIL = r"(?:\s*[\[(]\s*(잠정치|확정치)\s*[\])]\s*|\s+(잠정치|확정치)\s*)?\s*$"
 _T_RANGE = re.compile(
-    r"['’`′]?(\d{2}|\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*[~∼～]\s*"
+    r"['‘’`′]?(\d{2}|\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*[~∼～]\s*"
     r"(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일\s*(?:월간\s*)?수출입\s*(?:현황|동향)"
     + _BASIS_TAIL)
 _T_RANGE_NUM = re.compile(
-    r"['’`′]?(\d{2}|\d{4})\s*년\s*(\d{1,2})\s*월\s*(?:월간\s*)?수출입\s*"
+    r"['‘’`′]?(\d{2}|\d{4})\s*년\s*(\d{1,2})\s*월\s*(?:월간\s*)?수출입\s*"
     r"(?:현황|동향)\s*\(\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*[~∼～]\s*"
     r"(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*\)")
 _T_MONTH = re.compile(
-    r"[‘’`′]?(\d{2}|\d{4})\s*년\s*"
+    r"['‘’`′]?(\d{2}|\d{4})\s*년\s*"
     r"(?:(\d{1,2})\s*월(?:\s*(?:월간|및\s*연간))?|연간\s*및\s*(\d{1,2})\s*월)?\s*"
     r"수\s*출\s*입\s*(?:현황|동향)" + _BASIS_TAIL)
 _T_NUM_BARE = re.compile(
@@ -122,7 +123,7 @@ def _list_page(page):
         d_url = re.search(r'data-url="([a-f0-9]+)"', tag)
         t = re.search(r'title="([^"]+)"', tag)
         if d_id and d_url and t:
-            out.append((d_id.group(1), d_url.group(1), t.group(1)))
+            out.append((d_id.group(1), d_url.group(1), _html.unescape(t.group(1))))
     dates = re.findall(r'data-table="date">([\d.]+)<', html)
     return out, (dates[-1] if dates else None)
 
@@ -170,7 +171,7 @@ def run(conn, cfg, backfill=False):
                 print(f"[koreacustoms] 列表第 {page} 页连续 {page_fail} 次"
                       f"失败({str(e)[:60]}),放弃本轮(幂等,重跑续采)")
                 break
-            print(f"[koreacustoms] 列表第 {page} 页失败,冷却 45s 重试"
+            print(f"[koreacustoms] 列表第 {page} 页异常,冷却 45s 重试"
                   f"({page_fail}/3): {str(e)[:60]}")
             time.sleep(45)
             continue
@@ -178,6 +179,10 @@ def run(conn, cfg, backfill=False):
         if not items:
             empty_streak += 1
             if empty_streak >= 3:
+                if page == empty_streak and results["articles"] == 0:
+                    raise RuntimeError(
+                        f"koreacustoms 首页起连续 {empty_streak} 空页(板块改版守卫)"
+                    )
                 print(f"[koreacustoms] 连续 {empty_streak} 空页,停止(板块改版守卫)")
                 break
             page += 1
@@ -203,6 +208,7 @@ def run(conn, cfg, backfill=False):
                 continue
             net.polite_sleep(_SLEEP)
             if not art:
+                results["failed"].append(f"{title[:30]}: 空壳页(<{_EMPTY_SHELL}B)")
                 continue
             if partial:
                 pmo, pseg, pbasis, _pd1, pd2 = partial

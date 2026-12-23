@@ -1,6 +1,7 @@
 """§八.2/八.3 台湾·越南板块：品目适配器与整国渲染（总量表 + 环比矩阵 + 贡献第一）。"""
 import html as _html
 import json
+import re
 
 from tp import charts, krzh
 
@@ -82,6 +83,15 @@ def _tw_series(conn, flow):
     return series, tot
 
 
+def _tw_key(k):
+    """tw_item / tw_item_partner 统一匹配键（已知项用中文归组，未映射项保完整名防 18 字截断冲突）。"""
+    raw = re.sub(r"\s*～\s*", "～", _TW_CANON.get(_html.unescape(k), _html.unescape(k))).strip()
+    for lbl, cn in _TW_ITEMS:
+        if raw.startswith(lbl):
+            return cn.replace("(母项)", "")
+    return raw
+
+
 def _tw_dest(conn, lm, flow="X"):
     chn, usa = {}, {}
     for it, p_, v in conn.execute(
@@ -90,8 +100,7 @@ def _tw_dest(conn, lm, flow="X"):
             "AND value_usd IS NOT NULL", (flow, lm)):
         if it == "Total":
             continue
-        raw = _html.unescape(it)
-        k = _tw_name(_TW_CANON.get(raw, raw))
+        k = _tw_key(it)
         (chn if p_ == "CHN" else usa)[k] = v
     return chn, usa
 
@@ -134,7 +143,7 @@ def _dest_cell(chn, usa, key, imp=False):
     return f"{pre}大陆 {a / 1e8:.1f}" if a else f"{pre}美 {b / 1e8:.1f}"
 
 
-def _kr2_top(meta, chn, usa, nm, flow):
+def _kr2_top(meta, chn, usa, nm, flow, key_fn=None):
     momw = meta["momw"]
     rank = sorted((c for c in momw if momw[c][-1] is not None),
                   key=lambda c: -abs(momw[c][-1]))
@@ -145,7 +154,7 @@ def _kr2_top(meta, chn, usa, nm, flow):
     d = momw[c][-1]
     tag = f"<span class='{'tag-topn' if d < 0 else 'tag-top'}'>贡献第1</span>"
     cur = dict(meta["series"][c]).get(meta["last"])
-    dest = _dest_cell(chn, usa, nm(c), imp)
+    dest = _dest_cell(chn, usa, (key_fn or nm)(c), imp)
     row_html = (
         f"<tr><td style='text-align:left'><b>{nm(c)}</b> {tag}</td>"
         f"<td>{d / 1e8:+.1f}</td>"
@@ -193,9 +202,9 @@ def _tw_selfyoy(conn, last):
 
 
 _FAST_CFG = {
-    "TW": dict(cname="台湾", series=_tw_series, dest=_tw_dest, nm=_tw_name,
+    "TW": dict(cname="台湾", series=_tw_series, dest=_tw_dest, nm=_tw_name, dkey=_tw_key,
                empty="⏳ 品目级待采集(skills/src-taiwan/items.py,端点判例见 tp-collect/collectors.md)。"),
-    "VN": dict(cname="越南", series=_vn_series, dest=_vn_dest, nm=lambda k: k,
+    "VN": dict(cname="越南", series=_vn_series, dest=_vn_dest, nm=lambda k: k, dkey=lambda k: k,
                empty="⏳ 品目级待采集(skills/src-vietnam 的 E04-E07 表,端点判例见 tp-collect/collectors.md)。"),
 }
 
@@ -264,21 +273,21 @@ def _fast_country_section(conn, code, title, figp, anchor_id, charts_dir):
                 out.append(f"<figure><img src='charts/ea_{figp}_{_fn}_m.svg' "
                            f"alt='{cfg['cname']}{_lbl}月度' loading='lazy'></figure>")
 
-    if not tx:
+    if not tx or not sx:
         out.append(f"<p class='note'>{cfg['empty']}</p>")
         return out
     sm, tm = cfg["series"](conn, "M")
     out.append(_flow_gate())
     mx, metaX = _render_mom_matrix(sx, cfg["nm"], tx, "出口")
     out += mx
-    out += _kr2_top(metaX, *cfg["dest"](conn, metaX["last"], "X"), cfg["nm"], "出口")
+    out += _kr2_top(metaX, *cfg["dest"](conn, metaX["last"], "X"), cfg["nm"], "出口", key_fn=cfg["dkey"])
     if code == "TW":
         out += _tw_selfyoy(conn, metaX["last"])
     out.append(_flow_gate(imp=True))
-    if tm:
+    if tm and sm:
         mi, metaM = _render_mom_matrix(sm, cfg["nm"], tm, "进口")
         out += mi
-        out += _kr2_top(metaM, *cfg["dest"](conn, metaM["last"], "M"), cfg["nm"], "进口")
+        out += _kr2_top(metaM, *cfg["dest"](conn, metaM["last"], "M"), cfg["nm"], "进口", key_fn=cfg["dkey"])
     else:
         out.append("<p class='note'>⏳ 进口侧品目级待采集。</p>")
     return out

@@ -375,7 +375,11 @@ class SkillIndex:
         _, body = _parse_frontmatter(raw)
         truncated = False
         if max_chars > 0 and len(body) > max_chars:
-            body = body[: max_chars - 16] + "\n...[truncated]"
+            suffix = "\n...[truncated]"
+            if max_chars > len(suffix):
+                body = body[: max_chars - len(suffix)] + suffix
+            else:
+                body = body[:max_chars]
             truncated = True
         return {
             "ok": True,

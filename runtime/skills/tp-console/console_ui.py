@@ -165,21 +165,23 @@ def _fig(rows, title, fname, note, zoom_cutoff=None, zoom_label=None, ma_window=
     """画主图 + 可选的近窗放大图(同一数据截尾)。"""
     blocks = []
     p = CHARTS / fname
+    t_esc, n_esc = _esc(title), _esc(note)
     if charts.line_chart(rows, title, p, ma_window=ma_window):
         blocks.append(
-            f"<figure><figcaption><b>{title}</b><br>"
-            f"<span class='note'>{note}</span></figcaption>"
+            f"<figure><figcaption><b>{t_esc}</b><br>"
+            f"<span class='note'>{n_esc}</span></figcaption>"
             f"<img src='charts/{p.name}' loading='lazy'></figure>")
     else:
         blocks.append(
-            f"<figure><figcaption><b>{title}</b><br>"
-            f"<span class='note'>{note}(数据不足未绘图)</span></figcaption></figure>")
+            f"<figure><figcaption><b>{t_esc}</b><br>"
+            f"<span class='note'>{n_esc}(数据不足未绘图)</span></figcaption></figure>")
     if zoom_cutoff:
         zrows = [(d, v) for d, v in rows if d >= zoom_cutoff]
         zp = CHARTS / fname.replace(".svg", "_zoom.svg")
+        zl_esc = _esc(zoom_label)
         if charts.line_chart(zrows, f"{title} · 近{zoom_label}", zp, ma_window=ma_window):
             blocks.append(
-                f"<figure class='zoom'><figcaption><b>↑ 近{zoom_label}放大</b>"
+                f"<figure class='zoom'><figcaption><b>↑ 近{zl_esc}放大</b>"
                 f"<br><span class='note'>同图截尾;标注同上图</span>"
                 f"</figcaption><img src='charts/{zp.name}' loading='lazy'></figure>")
     return "".join(blocks)
