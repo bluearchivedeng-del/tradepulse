@@ -122,11 +122,6 @@ def run_usage_file() -> Path:
     return reports_dir() / "run-usage.json"
 
 
-def daily_brief_file() -> Path:
-    """每日 AI 跨源盘面速读结构化 JSON（供 verifier 只读渲染至控制台 §〇）。"""
-    return reports_dir() / "daily-brief.json"
-
-
 def failures_file() -> Path:
     """近期未恢复失败记忆文件路径(随 SCRATCH 动态解析,便于单测隔离)。"""
     return SCRATCH / "recent_failures.json"

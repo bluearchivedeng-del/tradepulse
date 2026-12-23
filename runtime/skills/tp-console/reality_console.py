@@ -63,46 +63,10 @@ def _load_run_usage(usage_path: Path | None = None) -> dict | None:
     return None
 
 
-def _load_daily_brief(brief_path: Path | None = None, *, today: _date | None = None) -> dict | None:
-    """只读加载当次 Action 生成的 AI 跨源盘面速读（含白名单锚点校验与过期防护）。"""
-    candidates: list[Path] = []
-    explicit = brief_path is not None
-    if explicit:
-        candidates.append(Path(brief_path))
-    else:
-        env_p = (os.environ.get("TPA_DAILY_BRIEF_FILE") or "").strip()
-        if env_p:
-            candidates.append(Path(env_p))
-        candidates.append(db.REPO_ROOT.parent / "scratch" / "reports" / "daily-brief.json")
-    for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        norm = _changelog._normalize_daily_brief(raw)
-        if norm is None:
-            continue
-        if not explicit and today is not None and norm.get("run_date"):
-            try:
-                if abs((today - _date.fromisoformat(norm["run_date"])).days) > 1:
-                    continue
-            except ValueError:
-                pass
-        return norm
-    return None
-
-
-def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None = None):
+def build(conn, cfg, *, run_usage: dict | None = None):
     _sync_output_dirs()
     today = _date.today()
     eff_usage = run_usage if run_usage is not None else _load_run_usage()
-    eff_brief = (
-        _changelog._normalize_daily_brief(daily_brief)
-        if daily_brief is not None
-        else _load_daily_brief(today=today)
-    )
     tn_max = conn.execute("SELECT MAX(date) FROM wto_monthly WHERE series_id LIKE 'TN_%'").fetchone()[0]
     tn_min = conn.execute("SELECT MIN(date) FROM wto_monthly WHERE series_id LIKE 'TN_%'").fetchone()[0] or "2019-01"
     cp_max, cp_min = conn.execute("SELECT MAX(date), MIN(date) FROM chokepoints_daily").fetchone()
@@ -183,7 +147,7 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
         idx_after_overview + 1,
         _changelog.record_and_render(
             conn, cfg, today_extremes=today_extremes, today=today,
-            run_usage=eff_usage, daily_brief=eff_brief,
+            run_usage=eff_usage,
         ),
     )
 
@@ -204,7 +168,6 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
             cp_anoms=cp_anoms,
             eastasia_ok=eastasia_ok,
             token_usage=eff_usage,
-            daily_brief=eff_brief,
             twse_revenue=twse_meta or None,
         ),
     )

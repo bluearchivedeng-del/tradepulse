@@ -985,9 +985,8 @@ class AtomicToolkit:
                         r[1] for r in conn.execute("PRAGMA table_info(console_changelog)").fetchall()
                     }
                     tok_expr = "token_usage" if "token_usage" in cl_cols else "NULL"
-                    brief_expr = "daily_brief" if "daily_brief" in cl_cols else "NULL"
                     rows = conn.execute(
-                        f"SELECT run_date, base_date, highlights, extremes, updated_at, {tok_expr}, {brief_expr} "
+                        f"SELECT run_date, base_date, highlights, extremes, updated_at, {tok_expr} "
                         "FROM console_changelog ORDER BY run_date DESC LIMIT ?",
                         (days,),
                     ).fetchall()
@@ -1000,7 +999,6 @@ class AtomicToolkit:
                                 "extremes": r[3],
                                 "updated_at": r[4],
                                 **({"token_usage": r[5]} if r[5] else {}),
-                                **({"daily_brief": r[6]} if r[6] else {}),
                             }
                             for r in rows
                         ],

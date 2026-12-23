@@ -154,7 +154,7 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
 为避免破坏现有 `§一 ~ §八` 的编号与历史 `console_changelog` 链接，采用最小变更落位：
 - **新增 `§九`**：`<h2 id='energy'>九、全球能源供需与库存时钟</h2>`，插在 `§八 东亚外贸晴雨表` 之后、`发布状态` 之前；
 - **原 `§九` 顺延为 `§十`**：`<h2 id='s10'>十、生成时钟与数据源发布状态</h2>`（顶部 `<nav class='topnav'>` 新增 `<a href='#energy'>九、能源库存</a>` 并改 `<a href='#s10'>十、发布状态</a>`）；
-- **向后兼容旧锚点**：`changelog.py` 与 `src/research/brief.py` 的 `_ALLOWED_ANCHORS` **同时保留 `"s9"` 并新增 `"energy"` 与 `"s10"`**；
+- **向后兼容旧锚点**：`changelog.py` 的 `_ALLOWED_ANCHORS` **同时保留 `"s9"` 并新增 `"energy"` 与 `"s10"`**；
 - **需同步更新的 1 个单测文件**：`tests/test_eastasia_migration.py` 中写死 `"id='s9'"` 与 `"九、生成时钟与数据源发布状态"` 的 4 行断言，同步更新为 `"id='energy'"` / `"id='s10'"` 与 `"十、生成时钟与数据源发布状态"`。
 - **空库/缺表与异常隔离**：`reality_console.py` 中用独立 `try/except` 包裹 `_render_energy(...)`；当 `eia_weekly` 与 `eia_steo` 均为空时渲染紧凑的待采集提示行，绝不拖垮其余九节，且绝不生成无引用的孤儿 SVG。
 
@@ -249,7 +249,6 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
   - `runtime/skills/tp-console/reality_console.py`（挂载 `§九` `#energy` 隔离渲染与 `summary.json` 传参，顶栏导航同步）
   - `runtime/skills/tp-console/sections/signals.py`（顺延为 `§十` `#s10` 并在发布状态表补充 EIA 两行）
   - `runtime/skills/tp-console/summary.py`、`changelog.py`、`console_ui.py`（可选 CSV 导出、`summary["energy"]`、`_ALLOWED_ANCHORS` 加 `"energy"` / `"s10"` 保留 `"s9"`、`_WATCH_SPECS` 登记）
-  - `src/research/brief.py`（`_ALLOWED_ANCHORS` 同步）
   - `tests/test_eastasia_migration.py`（更新原 `§九` 标题/锚点的 4 处断言）
 - **验收**：
   - 跑 `make verify`，确认生成 `runtime/reality_console/index.html` 与 `charts/eia_*.svg`，且 `bash runtime/skills/tp-console/scripts/accept.sh` 全部 PASS（零孤儿图、零缺失图、CSV 哈希连跑幂等、`summary.json` 无 HTML 泄漏）；

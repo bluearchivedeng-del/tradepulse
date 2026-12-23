@@ -704,7 +704,6 @@ def test_cli_research_graph_mode_and_progress_output(monkeypatch, capsys):
         list_skills=False,
         search_skills=None,
         category="",
-        daily_brief=False,
         ask="测试海运问题",
         engine="graph",
         max_rounds=2,

@@ -20,9 +20,9 @@ tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI �
 
 | 容器服务 | 角色定位 | 持有的密钥 / 敏感环境 | 挂载与写权限 | 网络边界 | 入口命令 |
 |---|---|---|---|---|---|
-| **`orchestrator`** | LangGraph 主控编排、统一 LLM 调用与自检/单测容器 | `DEEPSEEK_API_KEY`（来自 `.env`）、一次性 `TPA_RUNNER_TOKEN`；**显式清空 `FAS_API_KEY: ""`** | `./src:ro`、`./tests:ro`、`./scripts:ro`、`./runtime:ro`（**全程只读**）、`./scratch:rw`（写摘要/AI 速读/错误详情/运行留档/LLM Trace/失败记忆） | 容器私网调 `http://skill-runner:8765` + 外网调 LLM API | `python3 -m src.cli orchestrate`（及 `check` / `pytest`） |
+| **`orchestrator`** | LangGraph 主控编排、统一 LLM 调用与自检/单测容器 | `DEEPSEEK_API_KEY`（来自 `.env`）、一次性 `TPA_RUNNER_TOKEN`；**显式清空 `FAS_API_KEY: ""`** | `./src:ro`、`./tests:ro`、`./scripts:ro`、`./runtime:ro`（**全程只读**）、`./scratch:rw`（写摘要/错误详情/运行留档/LLM Trace/失败记忆） | 容器私网调 `http://skill-runner:8765` + 外网调 LLM API | `python3 -m src.cli orchestrate`（及 `check` / `pytest`） |
 | **`skill-runner`** | 隔离技能执行沙箱与 DB 唯一采集写口 | `FAS_API_KEY`（仅注入 `exportsales` 子进程）、`TPA_DAILY_PROXY`、一次性 `TPA_RUNNER_TOKEN`；**零模型密钥、零 `GH_TOKEN`** | `./runtime:ro`、`./runtime/data:rw`（写 SQLite）、`./src/llm/fencing.py:ro`（单文件只读，**不挂 `src/`**） | 仅监听容器私网 `8765`，**不暴露宿主机 `ports:`**；出网访问官方数据源 | `python3 tools/skill_runner.py --host 0.0.0.0 --port 8765` |
-| **`verifier`** | 确定性守门、静态控制台生成与库备份 | **零密钥**（无 `env_file`） | `./runtime:ro`、`./runtime/data:rw`、`./runtime/reality_console:rw`、`./scratch/reports:ro`（仅只读 `run-usage.json` 与 `daily-brief.json`） | **`network_mode: none`（物理断网）** | `verifier.py && reality_console.py && main.py backup` |
+| **`verifier`** | 确定性守门、静态控制台生成与库备份 | **零密钥**（无 `env_file`） | `./runtime:ro`、`./runtime/data:rw`、`./runtime/reality_console:rw`、`./scratch/reports:ro`（仅只读 `run-usage.json`） | **`network_mode: none`（物理断网）** | `verifier.py && reality_console.py && main.py backup` |
 
 ### 1.2 系统全景架构图
 
@@ -263,7 +263,7 @@ sequenceDiagram
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 9 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
-   - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json` 与 `daily-brief.json`，按日期持久化至 `console_changelog.token_usage` / `daily_brief`，在每日条目下展示 AI 跨源盘面速读与独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
+   - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json`，按日期持久化至 `console_changelog.token_usage`，在每日条目下展示独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、锚点白名单校验、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。
 
@@ -276,7 +276,7 @@ sequenceDiagram
 | 模块 | 核心职责 | 在哪里使用（全部调用方） |
 |---|---|---|
 | `src/llm/fencing.py` | 外部不可信文本围栏与消毒（纯标准库、占有量词线性正则、保留脚注数字如 `457¹` 防 NFKC 串改、剥除零宽/双向/标签字符、不动点防嵌套标签逃逸、中和伪造轮次） | **共 5 处生产入口共用**：<br>1. `src/llm/provider.py:render_sections()` —— 保护编排规划 `<skill_menu>` 等全部 Prompt；<br>2. `runtime/skills/tp-extract/engine.py`（单文件 `:ro` 挂载）—— `META_FENCE` / `ANNOUNCEMENT_FENCE` 围栏化韩/越官方公告原文；<br>3. `runtime/skills/tp-extract/twse_labels.py`（懒加载）—— `<twse_remarks>` 围栏化台股月营收备注原文；<br>4. `src/orchestrator/graph.py` —— `SKILL_OUTPUT_FENCE` 围栏化传给跨 Skill `PostHook` 的采集器输出；<br>5. `src/mcp/tools.py` —— `EXTERNAL_TEXT_FENCE` 围栏化只读 MCP 工具返回的新闻/公告/台股备注与数据库文本列。 |
-| `src/llm/provider.py` | 统一 OpenAI 兼容 JSON / Tool Calling 调用引擎（SSE 流式保活、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`call_openai_json`：`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`call_openai_json`：`tp-extract` 公告提取盲提与 `twse_remarks` 台股备注增量标注）；<br>3. `src/research/agent.py`（`call_openai_tools`：交互式只读贸易研究与 `brief.py` 每日跨源盘面速读）。 |
+| `src/llm/provider.py` | 统一 OpenAI 兼容 JSON / Tool Calling 调用引擎（SSE 流式保活、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`call_openai_json`：`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`call_openai_json`：`tp-extract` 公告提取盲提与 `twse_remarks` 台股备注增量标注）；<br>3. `src/research/graph.py` & `src/research/agent.py`（`call_openai_json` / `call_openai_tools`：交互式只读贸易研究）。 |
 | `src/llm/trace.py` | 线程安全追加脱敏的每次 LLM 调用完整 Prompt/Response 到 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | 由 `src/llm/provider.py:call_openai_json()` 自动调用（`TPA_LLM_TRACE=1` 时生效）；默认标签由 `src/config.py:default_trace_tag()` 设定。 |
 | `src/config.py` | 路径、模型/代理配置、统一密钥脱敏 `redact_secrets()`、Markdown 动态围栏 `md_fence()` | 全仓库 `src/` 共用（`cli.py`、`orchestrator/*`、`llm/*`、`tools/*`）。 |
 | `src/registry.py` | **15 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、主机组、节律、发布提示、提取源、FAS Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
@@ -312,7 +312,7 @@ sequenceDiagram
 | `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
 | `src/skills/loader.py` | 动态 Skill 自动发现、关键词/同义词检索（`search_skills`）与白名单按需加载（`load_skill`） | 被 `src/mcp/tools.py`、`src/research/agent.py` 及 `cli.py:cmd_research` 复用。 |
 | `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出：含表/视图列结构、可配置样例行 `sample_limit`、低基数枚举取值 `include_distinct`、业务 `code_maps` 与多关键词 OR + 围栏 `search_texts`）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/graph.py` / `src/research/agent.py` 直接复用。 |
-| `src/research/` | `graph.py` & `schema.py`（LangGraph 5 节点有状态研究循环图、0-Token 元数据预喂、全生命周期去重与混合 Critic）、`agent.py`（单循环研究会话基线与轨迹落盘）、`brief.py`（每日 AI 跨源盘面速读，落盘 `daily-brief.json`）与 `skills/*/SKILL.md`（9 个领域研究方法论 Skill，含台股月营收 `twse-revenue-signals`） | 由 `orchestrator/graph.py`（每日收口默认关闭，显式传 `--with-brief` 开启）与 `cli.py:cmd_research`（`make research`）调用。 |
+| `src/research/` | `graph.py` & `schema.py`（LangGraph 5 节点有状态研究循环图、0-Token 元数据预喂、全生命周期去重与混合 Critic）、`agent.py`（单循环研究会话基线与轨迹落盘）与 `skills/*/SKILL.md`（9 个领域研究方法论 Skill，含台股月营收 `twse-revenue-signals`） | 由 `cli.py:cmd_research`（`make research`）调用，专注按需问答式跨源研究。 |
 | `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 | `scripts/alert_issue.py` | 无人值守自动告警同步器（纯标准库 + `gh` CLI）：连续失败 ≥ 3 次、表超期或关键步骤异常时维护唯一告警 Issue，恢复后自动关闭 | 由 `.github/workflows/daily.yml` 在每日收口时调用（仅主仓 `main` 非 fork）。 |
@@ -328,7 +328,6 @@ sequenceDiagram
 | `runtime/reality_console/*` | `verifier` 容器（`tp-verify` + `tp-console`） | GitHub Pages 静态站点 & 本地预览 | 上传 Pages Artifact 并部署在线站点 |
 | `scratch/reports/orchestrate-YYYYMMDD.md` | `orchestrator` 容器 `runlog.py` | 运维快览当日选单、执行与跳过结果 | Actions `reports-*` Artifact（30 天）& Step Summary |
 | `scratch/reports/run-usage.json` | `orchestrator` 容器 `graph.py` | `verifier` 容器只读写入 `console_changelog.token_usage` 与 `summary.json` | Actions `reports-*` Artifact（30 天）& 随库持久化进 `console_changelog` |
-| `scratch/reports/daily-brief.json` | `orchestrator` 容器 `research/brief.py` | `verifier` 容器只读校验转义渲染至控制台 `§〇`、写入 `console_changelog.daily_brief` 与 `summary.json` | Actions `reports-*` Artifact（30 天）& 随库持久化进 `console_changelog` |
 | `scratch/reports/ERRORS-YYYYMMDD.md` | `orchestrator` 容器 `runlog.py`（有错/超期才生成） | 人工直接 debug 原始报错现场与超期表 | Actions `reports-*` Artifact（30 天）& Step Summary |
 | `scratch/reports/orchestrate-trace-YYYYMMDD-HHMMSS.md` | `orchestrator` 容器 `runlog.py`（固定序串行） | 完整复盘主 Agent 输入/决策/吞吐/时间线/逐篇提取/Hook | Actions `reports-*` Artifact（30 天） |
 | `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | `orchestrator` 容器 `src/llm/trace.py` | 核查每次真实 LLM 调用的完整 Prompt 与原始回复（已脱敏） | Actions `llm-traces-*` Artifact（30 天，不公开） |

@@ -1,6 +1,6 @@
 # Research Agent 开发进度与会话交接记录
 
-- **分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
+- **分支**：`main`（已合并 `feat/research-agent`）
 - **最近更新**：2026-12-23
 - **总体方案**：见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)
 - **阶段二全生命周期图谱与研读手册**：见 [RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)
@@ -101,11 +101,10 @@
 
 ---
 
-## 3. 下一步推进清单（阶段三评测与速读重构 → 阶段四 Langfuse 可观测）
+## 3. 下一步推进清单（阶段三离线量化评测 → 阶段四 Langfuse 可观测）
 
-1. **阶段三：LLM-as-a-Judge 离线评测与 `brief.py` 每日速读重构**（当前下一阶段）：
-   - 构建 15~20 题评测集 `src/research/evals/questions.json`（可直接复用 Q1~Q5 作为首批种子题，覆盖全部 8 个研究专题 Skill）与 `src/research/evals/runner.py`；
-   - 执行单循环基线 vs LangGraph 循环反思架构的量化 A/B 评测并归档；
-   - 重构 `src/research/brief.py`（确定性预取 + `max_rounds=1` 轻量生成，修复与 `verifier` 生成 `summary.json` 的执行时序错位）。
+1. **阶段三：LLM-as-a-Judge 离线量化评测与 A/B 回归体系**（当前下一阶段；原 `brief.py` 每日自动速读已按需求彻底移除，全面聚焦用户按需提问场景）：
+   - 构建 15~20 题评测集 `src/research/evals/questions.json`（复用 Q1~Q5 作为首批种子题，覆盖全部 9 个研究专题 Skill，含台股 `twse-revenue-signals`）与 `src/research/evals/runner.py`；
+   - 执行单循环基线（`--engine loop`）vs LangGraph 循环反思架构（`--engine graph`）的量化 A/B 评测并归档。
 2. **阶段四：Langfuse 开源自托管可观测与评测可视化看板（专项学习里程碑）**：
    - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL、Token 瀑布流，并挂载阶段三评测 Dataset / Scores 做可视化版本对比。

@@ -75,7 +75,6 @@ def cmd_orchestrate(args):
         dry_run=bool(args.dry_run),
         use_llm_plan=not bool(args.no_llm_plan),
         run_extract=not bool(args.no_extract),
-        run_brief=bool(getattr(args, "with_brief", False)) and not bool(getattr(args, "no_brief", False)),
         emit_progress=not bool(args.dry_run),
     )
     if not args.dry_run:
@@ -117,18 +116,6 @@ def cmd_research(args):
     if args.search_skills is not None:
         rows = toolkit.skill_index.search(args.search_skills, category=args.category or "", limit=10)
         print(json.dumps(rows, ensure_ascii=False, indent=2))
-        return 0
-
-    if args.daily_brief:
-        from .research import generate_daily_brief
-
-        config.default_trace_tag("research")
-        brief = generate_daily_brief(toolkit=toolkit, max_steps=args.max_steps, write_file=True)
-        if brief is None:
-            print("[ERROR] 未能生成每日盘面速读（请检查 DEEPSEEK_API_KEY 与本地只读库）", file=sys.stderr)
-            return 1
-        print(json.dumps(brief, ensure_ascii=False, indent=2))
-        print(f"\n[research] 每日速读已写入 {config.daily_brief_file()}", file=sys.stderr)
         return 0
 
     config.default_trace_tag("research")
@@ -242,8 +229,6 @@ def main():
     o.add_argument("--dry-run", action="store_true", help="仅规划并展示选中/跳过清单，不执行采集与写库")
     o.add_argument("--no-llm-plan", action="store_true", help="禁用模型规划，强制走确定性节律规划(0 token)")
     o.add_argument("--no-extract", action="store_true", help="跳过公告源完成后的即时 tp-extract")
-    o.add_argument("--with-brief", action="store_true", help="开启收口阶段的每日 AI 跨源盘面速读（默认关闭以节省 Token）")
-    o.add_argument("--no-brief", action="store_true", help="显式跳过收口阶段的每日 AI 跨源盘面速读（默认已关闭）")
     o.add_argument("--date", default="", help="指定参考日期 YYYY-MM-DD（默认今日，便于 --dry-run 预演）")
     o.set_defaults(fn=cmd_orchestrate)
 
@@ -256,8 +241,7 @@ def main():
     r.add_argument("--engine", choices=["graph", "loop"], default="graph", help="研究引擎：graph(LangGraph 循环图，默认) / loop(单循环基线)")
     r.add_argument("--max-rounds", type=int, default=2, help="LangGraph 研究图最大反思轮次（默认 2，上限 4，仅 --engine graph 生效）")
     r.add_argument("--save", action="store_true", help="将研究结论与工具轨迹落盘到 scratch/reports/")
-    r.add_argument("--daily-brief", action="store_true", help="立即生成每日 AI 跨源盘面速读并落盘 daily-brief.json")
-    r.add_argument("--max-steps", type=int, default=8, help="单轮最大模型步数（默认 8，仅 --engine loop / --daily-brief 生效）")
+    r.add_argument("--max-steps", type=int, default=8, help="单轮最大模型步数（默认 8，仅 --engine loop 生效）")
     r.add_argument("--max-tool-calls", type=int, default=12, help="单轮全局工具调用硬上限（默认 12，防止单步发散撑爆上下文）")
     r.add_argument("--max-tokens", type=int, default=12288, help="单次模型调用最大输出 Token 上限（默认 12288 锁死成本上界；传 0 表示不限）")
     r.add_argument("--no-stream", action="store_true", help="关闭 SSE 流式保活，退回非流式请求")

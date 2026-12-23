@@ -162,7 +162,6 @@ def build_orchestrator_graph(
     collect_fn: Callable[[str], SkillRunResult] | None = None,
     extract_fn: Callable[[str], dict] | None = None,
     planner_llm_fn: Callable[[dict, set[str]], dict] | None = None,
-    brief_fn: Callable[..., dict | None] | None = None,
     remote_runner: executor.RemoteSkillRunner | None = None,
     post_hooks: Sequence[PostHook] | None = None,
     freshness_map: dict[str, str] | None = None,
@@ -412,45 +411,12 @@ def build_orchestrator_graph(
         hook_results = list(state.get("hook_results") or ())
         can_write = write_report and not is_dry_run
 
-        # 收口前可选生成「每日 AI 跨源盘面速读」（默认关闭以节省每日 Token；需显式开启 run_brief=True / --with-brief）
-        brief_usage: dict[str, int] | None = None
-        should_brief = bool(state.get("run_brief", False)) and can_write and (
-            brief_fn is not None
-            or (backend_label.startswith("remote(") and config.mode() == "deepseek")
-        )
-        if should_brief:
-            updated_mods = [
-                str(r.get("module"))
-                for r in ordered_lanes
-                if r.get("ok") and not r.get("extract_only") and r.get("module")
-            ]
-            try:
-                _progress("生成每日 AI 跨源盘面速读 (daily-brief.json)...")
-                if brief_fn is not None:
-                    brief_res = brief_fn(today=today_s, updated_modules=updated_mods, db_path=db_path)
-                else:
-                    from ..research import generate_daily_brief
-
-                    brief_res = generate_daily_brief(
-                        today=today_s,
-                        updated_modules=updated_mods,
-                        db_path=db_path,
-                        write_file=True,
-                    )
-                if isinstance(brief_res, dict):
-                    if isinstance(brief_res.get("usage"), dict):
-                        brief_usage = brief_res["usage"]
-                    _progress(f"完成每日 AI 盘面速读 ({len(brief_res.get('bullets') or [])} 条)")
-            except Exception as e:  # noqa: BLE001 AI 简报失败绝不拖垮主流水线
-                _progress(f"每日 AI 盘面速读跳过({config.redact_secrets(str(e))[:80]})")
-
         total_usage = new_usage()
         merge_usage(total_usage, state.get("usage"))
         if sess:
             merge_usage(total_usage, sess.extract_usage)
-        merge_usage(total_usage, brief_usage)
         if sess:
-            # 合并进程级 LLM 累加器增量（自动覆盖 PostHook / daily-brief / 任意子 Agent 发出的全部真实调用）
+            # 合并进程级 LLM 累加器增量（自动覆盖 PostHook / 任意子 Agent 发出的全部真实调用）
             cur_sess = get_session_usage()
             base_sess = sess.session_usage_base
             for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
@@ -573,7 +539,6 @@ def run_orchestrator(
     dry_run: bool = False,
     use_llm_plan: bool = True,
     run_extract: bool = True,
-    run_brief: bool = False,
     **graph_kwargs: Any,
 ) -> dict[str, Any]:
     """同步便捷入口：执行 LangGraph 技能编排并返回最终状态字典。"""
@@ -582,7 +547,6 @@ def run_orchestrator(
         "dry_run": dry_run,
         "use_llm_plan": use_llm_plan,
         "run_extract": run_extract,
-        "run_brief": run_brief,
         "lane_results": [],
         "hook_results": [],
     }

@@ -298,7 +298,6 @@ _MIGRATIONS = (
     ("llm_extract_log", "evidence", "TEXT"),
     ("llm_extract_log", "spec_fp", "TEXT"),
     ("console_changelog", "token_usage", "TEXT"),
-    ("console_changelog", "daily_brief", "TEXT"),
 )
 
 

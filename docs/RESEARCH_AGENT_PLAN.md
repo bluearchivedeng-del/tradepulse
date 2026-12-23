@@ -1,7 +1,7 @@
 # tradepulse Research Agent 架构演进与开发方案
 
 - **开发分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
-- **演进目标**：基于现有实盘贸易数据库与 `Skill / MCP` 底座，将 `src/research/` 从单循环 Tool-Calling 引擎演进为基于 **LangGraph 有状态循环图（Cyclic Graph）** 的多技能跨源研究引擎，并配套 **LLM-as-a-Judge** 离线量化评测与 `brief.py` 每日速读重构。
+- **演进目标**：基于现有实盘贸易数据库与 `Skill / MCP` 底座，将 `src/research/` 从单循环 Tool-Calling 引擎演进为基于 **LangGraph 有状态循环图（Cyclic Graph）** 的多技能跨源研究引擎，专注用户按需提问的深度跨源问答，并配套 **LLM-as-a-Judge** 离线量化评测体系。
 
 ---
 
@@ -11,18 +11,18 @@
 
 | 模块 | 文件 | 核心能力 |
 |---|---|---|
-| 动态 Skill 检索 | `src/skills/loader.py` | 自动发现并索引 `src/research/skills/*/SKILL.md`（8 个研究专题）与 `runtime/skills/*/SKILL.md`，支持 `search_skills` 轻量检索与 `load_skill` 按需加载。 |
+| 动态 Skill 检索 | `src/skills/loader.py` | 自动发现并索引 `src/research/skills/*/SKILL.md`（9 个研究专题）与 `runtime/skills/*/SKILL.md`，支持 `search_skills` 轻量检索与 `load_skill` 按需加载。 |
 | 固定 6 个只读原子工具 | `src/mcp/tools.py`、`src/mcp/server.py` | `search_skills`、`load_skill`、`get_data_catalog`、`get_console_snapshot`、`query_db`、`search_texts`；工具 Schema 恒定 `O(1)`，全库 `URI mode=ro` 只读，含超时中断与围栏消毒。 |
-| 研究执行引擎 | `src/research/agent.py` | 多轮 Tool-Calling 会话（`ResearchSession`），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘；待升级为 LangGraph 有状态循环图。 |
-| 每日速读入口 | `src/research/brief.py` | 复用 `ResearchSession` 生成 `daily-brief.json`；当前在 `main` 默认关闭（可通过 `--with-brief` 或 `research --daily-brief` 手动触发）。 |
-| CLI 与回归单测 | `src/cli.py`、`Makefile`、`tests/test_mcp_and_skills.py`、`tests/test_console_integrity_and_skills_eval.py` | 支持 `make research Q="..." SAVE=1`、`make mcp`、`make test`；当前离线单测覆盖协议、检索召回与容错逻辑，待补充端到端问答评测集。 |
+| 研究执行引擎 | `src/research/graph.py`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含混合 Critic 审校与 0-Token 去重）及单循环基线（`ResearchSession`），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘。 |
+| CLI 与回归单测 | `src/cli.py`、`Makefile`、`tests/test_mcp_and_skills.py`、`tests/test_research_graph.py`、`tests/test_console_integrity_and_skills_eval.py` | 支持 `make research Q="..." SAVE=1`、`make mcp`、`make test`；当前离线单测覆盖协议、检索召回与图状态流转，待补充端到端问答评测集。 |
 
 ### 1.2 线上 Trace 暴露的关键问题
 
-1. **思考模型 `max_tokens` 截断导致空正文**：`brief.py` 原先限制 `max_tokens=1024`，思考过程耗尽输出配额后返回 `content=""`、`tool_calls=[]`、`finish_reason="length"`。
+1. **思考模型 `max_tokens` 截断导致空正文**：早期小配额（如 `max_tokens=1024`）下思考过程耗尽输出配额后返回 `content=""`、`tool_calls=[]`、`finish_reason="length"`。
 2. **截断/空响应误判为正常结束**：原 `agent.py` 仅依据 `not tool_calls` 结束循环，未检查 `finish_reason` 与空正文，也未触发补救或报错。
 3. **非流式长考超时与无全局工具预算**：多表深挖时单步并发调用过多会迅速膨胀上下文，且非流式 `timeout=90s` 在最终综合长输出阶段易触发 `ReadTimeout`。
-4. **每日速读执行时序错位**：`brief.py` 在 `make daily`（`verifier` 之前）运行，干净环境中 `runtime/reality_console/summary.json` 尚未生成，导致 `get_console_snapshot` 返回 `summary=null`。
+
+*(注：旧版每日自动盘面速读 `brief.py` 已按需求彻底移除，研究模块全面聚焦用户按需提问场景。)*
 
 ---
 
@@ -97,19 +97,17 @@ flowchart TD
 
 ---
 
-### 阶段三：LLM-as-a-Judge 离线评测 & 每日速读重构
+### 阶段三：LLM-as-a-Judge 离线量化评测与 A/B 回归体系
 
-- [ ] 构建跨源贸易评测集（`src/research/evals/questions.json`，15~20 题），覆盖全部 8 个研究专题 Skill，标注 `expected_skills`、`required_tables`、`must_check_points`。
-- [ ] 实现 `src/research/evals/runner.py` 自动化评测脚本，输出结构化 JSON 评分（1~5 分 + 理由）：
+- [ ] 构建跨源贸易评测集（`src/research/evals/questions.json`，15~20 题），覆盖全部 **9 个研究专题 Skill**（含台股 `twse-revenue-signals`），标注 `expected_skills`、`required_tables`、`must_check_points`。
+- [ ] 实现 `src/research/evals/runner.py` 自动化评测脚本，输出确定性指标（Skill 命中率、表覆盖率、`[E#]` 合规率、耗时/Token/Critic 返工）与 LLM-as-a-Judge 结构化 JSON 评分（1~5 分 + 理由）：
   1. **事实忠实度（Faithfulness）**
   2. **跨源洞察深度（Cross-Source Synthesis）**
   3. **口径与滞后严谨度（Freshness & Caveat Discipline）**
   4. **成本与效率统计**（平均 Token、平均耗时、平均 Critic 返工次数）
-- [ ] 执行单循环基线 vs LangGraph 循环反思架构的 A/B 量化对比并归档评测结果。
-- [ ] 重构 `src/research/brief.py`：
-  - 改为确定性预取当日摘要/异动/告警 + 轻量单轮结构化生成（或新引擎 `max_rounds=1` 轻量档位）；
-  - 解决 `daily-brief` 与 `verifier` 生成 `summary.json` 的执行时序错位；
-  - 确认单日成本与出稿稳定性后，评估是否在 `.github/workflows/daily.yml` 重新开启 `--with-brief`。
+- [ ] 补齐 0-Token 确定性单测（评测集 schema / 确定性指标 / Judge 校验 / 报告脱敏）并执行单循环基线（`--engine loop`）vs LangGraph 循环反思架构（`--engine graph`）的 A/B 量化对比与归档。
+
+*(原规划中的「每日速读 `brief.py` 重构」已按产品定位取消，相关代码与控制台展示位已彻底移除。)*
 
 ---
 

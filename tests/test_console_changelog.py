@@ -255,9 +255,5 @@ def test_changelog_detects_twse_monthly_update(tmp_path, runtime_root):
     assert "台股 TWSE 月营收" in html
     assert "至 2026-11（2 家）" in html
     assert "href='#ea-tw-rev'" in html
-    norm = changelog._normalize_daily_brief({
-        "headline": "台股涨价主线活跃",
-        "bullets": [{"topic": "台股侧写", "anchor": "ea-tw-rev", "text": "高频涨价标的 33 家"}],
-    })
-    assert norm and norm["bullets"][0]["anchor"] == "ea-tw-rev"
+    assert changelog._safe_anchor("ea-tw-rev") == "ea-tw-rev"
     conn.close()
