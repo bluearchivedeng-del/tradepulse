@@ -114,6 +114,7 @@ _VERIFY_DISCLOSURE_MARKERS = (
 # 业务表名 -> cross_verify.module 关联映射（兼顾 tp-verify 与 tp-extract 实际写入的 module 名）
 _TABLE_VERIFY_ALIASES: dict[str, tuple[str, ...]] = {
     "korea_flash": ("korea_flash", "koreacustoms", "korea_cross"),
+    "korea_kcs_item": ("korea_cross", "koreakcs", "korea_flash"),
     "korea_kcs_monthly": ("korea_cross", "koreakcs", "korea_flash"),
     "korea_kcs_partner": ("korea_cross", "koreakcs", "korea_flash"),
     "tw_item": ("taiwan", "taiwanitem"),
@@ -166,7 +167,7 @@ GATHER_SYSTEM_PROMPT = """你是 tradepulse 只读贸易数据查证员（gather
 
 工作原则（严格遵守）：
 1. **避免重复拉取已预取元数据**：`<table_freshness>`、`<table_freshness_status>`（已含各表官方 `age_days`/`max_age_days`/`stale`）、`<stale_alerts>`、`<console_extremes>` 以及已选 Skill 涉及表的 `<table_schemas_and_samples>`（含列结构、最新样例行与码表映射）已在规划阶段 0-Token 预取完成，且 `cross_verify` 告警会自动按所查表过滤并注入下游审校——即使 `SKILL.md` 常规步骤里写着先查 `get_data_catalog`、`get_console_snapshot` 或 `SELECT ... FROM cross_verify`，也**不要无故重调浪费配额与上下文**（仅在查清单外的新表结构、查 HS6 词典 `lookup_term`，或问题本身要求近 14 天 changelog / 平台健康体检时才调）。
-2. **查表先看结构与样例行，严格遵循口径**：写第一条 SQL 前先核对 `<table_schemas_and_samples>` 中的精确列名、文本语言（如台湾 `tw_item.item` 为英文 MOF 品名）、数值量纲（如 `ports_meta` 份额已是 0–100 百分数，切勿再 `* 100`；`tw_revenue_monthly` 金额为千元 TWD 须 `/ 1e5` 折算亿 TWD；`v_esr_weekly` 已预折算 `*_wan_t` 万吨列）与编码字典（如 `esr_weekly` 品种/国别码、中国 72 港官方区域、台股 `price_type`/`china_sentiment` 与 56 家电子细分）；**严禁把上轮 SQL 的列别名如 `tk`/`bk` 当成原始列名**。若临时决定查询 `<table_schemas_and_samples>` 之外的新表，或需核实某表更多样例行与分类列真实取值，请先调 `get_data_catalog(tables=["新表"], sample_limit=3, include_distinct=True)` 看清后再写 SQL。
+2. **查表先看结构与样例行，严格遵循口径**：写第一条 SQL 前先核对 `<table_schemas_and_samples>` 中的精确列名、文本语言（如台湾 `tw_item.item` 为英文 MOF 品名）、数值量纲（如 `ports_meta` 份额已是 0–100 百分数，切勿再 `* 100`；`tw_revenue_monthly` 金额为千元 TWD 须 `/ 1e5` 折算亿 TWD；`v_esr_weekly` 已预折算 `*_wan_t` 万吨列）与编码字典（如 `esr_weekly` 品种/国别码、中国 72 港官方区域、台股 `price_type`/`china_sentiment` 与核验电子细分、TradeNow 序列与台湾 MOF 英文品名）；**严禁把上轮 SQL 的列别名如 `tk`/`bk` 当成原始列名**。若临时决定查询 `<table_schemas_and_samples>` 之外的新表，或需核实某表更多样例行与分类列真实取值，请先调 `get_data_catalog(tables=["新表"], sample_limit=3, include_distinct=True)` 看清后再写 SQL。
 3. **高效合并查询与沙盒精确计算**：
    - 同表多对象查询请合并到单条 SQL（如用 `WHERE portname LIKE '%mand%' OR portname LIKE '%bosp%'` 一次查两海峡），常规聚合/同比/环比直接在 SQL 里算完；
    - 遇到 SQLite 不便完成的统计或跨多条 SQL 结果二次运算（如相关性 `corr`、Z-Score `zscore`、历史分位 `percentile_rank`/`quantile`、线性趋势 `ols_slope`、多行业加权贡献度拆解或跨表环比/比值验算），请调用沙盒工具 **`run_python_calc`**，直接引用内存数据集 **`datasets['E1']` / `E1`**（零手工抄数！），不要靠心算或把几十行数字手抄进脚本；
@@ -218,7 +219,6 @@ _EXTRA_KNOWN_TABLES = frozenset({
     "tw_verify",
     "circular_issue",
     "korea_kcs_item",
-    "korea_motie",
     "wto_monthly",
     "tw_revenue_monthly",
     "tw_remark_labels",
@@ -469,22 +469,6 @@ def _format_query_rows_excerpt_info(
         max_chars=max_chars,
     )
     return profile, True
-
-
-def _format_query_rows_excerpt(
-    columns: list[str],
-    rows: list[list[Any]],
-    *,
-    truncated_by_db: bool = False,
-    max_chars: int = DEFAULT_QUERY_EXCERPT_MAX_CHARS,
-) -> str:
-    """_format_query_rows_excerpt_info 的纯文本便捷入口。"""
-    return _format_query_rows_excerpt_info(
-        columns,
-        rows,
-        truncated_by_db=truncated_by_db,
-        max_chars=max_chars,
-    )[0]
 
 
 def _normalize_tool_request(tool_name: str, parsed_args: dict[str, Any]) -> str:

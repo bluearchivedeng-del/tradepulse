@@ -1,6 +1,8 @@
 ---
 name: kernel
 description: runtime 纯标准库公共内核（SQLite 数据层、HTTP 重试与 ODS/BIFF8/HTML 解析）。
+tables: [dim_china_ports, dim_esr_codes, dim_twse_segments, v_china_ports_daily, v_esr_weekly, v_tw_revenue_labeled]
+tags: [内核, SQLite, 维表, 视图, kernel]
 ---
 
 # kernel

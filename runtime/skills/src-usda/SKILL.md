@@ -1,6 +1,8 @@
 ---
 name: src-usda
 description: USDA 粮食供需平衡、出口检验与周度签约全系采集技能（供控制台 §五~§六）。
+tables: [psd_annual, psd_vintage, circular_issue, fgis_weekly, esr_weekly]
+tags: [USDA, WASDE, PSD, FGIS, ESR, 粮食, 大豆, 玉米, 小麦]
 ---
 
 # src-usda

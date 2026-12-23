@@ -1,6 +1,8 @@
 ---
 name: tp-extract
 description: 通用公告文本语义提取与台股月营收备注增量标注技能：HTML→Markdown 缩减、围栏防注入 LLM 调用、确定性硬守门与全链路审计留痕（orchestrator 主控调用统一 LLM + skill-runner 硬守门落库）。
+tables: [text_archive, llm_extract_log, korea_flash, vn_fast_monthly, tw_remark_labels]
+tags: [公告提取, 语义提取, 备注标注, tp-extract]
 ---
 
 # tp-extract

@@ -40,14 +40,6 @@ class EvidenceItem(TypedDict, total=False):
     elapsed_s: float
 
 
-class PlanOutput(TypedDict, total=False):
-    """plan_and_route 节点的结构化规划输出。"""
-
-    sub_questions: list[str]
-    selected_skills: list[str]
-    rationale: str
-
-
 class CriticResult(TypedDict, total=False):
     """critic_audit 节点的混合审校结果（确定性硬规则 + LLM Critic）。"""
 

@@ -1738,5 +1738,11 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
     assert backend_seen == [("result = 42", [])]
     assert '"remote_val": 42' in res_stub.evidences[0]["rows_excerpt"]
 
+    # 确认 korea_kcs_item 纳入 cross_verify 告警映射，且已停采 korea_motie 已从已知表清单清理
+    from src.research.graph import _EXTRA_KNOWN_TABLES, _TABLE_VERIFY_ALIASES
+
+    assert "korea_flash" in _TABLE_VERIFY_ALIASES["korea_kcs_item"]
+    assert "korea_motie" not in _EXTRA_KNOWN_TABLES
+
 
 

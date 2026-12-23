@@ -1,6 +1,8 @@
 ---
 name: src-vietnam
 description: 越南统计总局（NSO）月度终值表与越语站 M+6 快报原文采集技能（供 tp-extract 与控制台 §八.3）。
+tables: [partner_monthly, vn_item_monthly, vn_fast_monthly, text_archive]
+tags: [越南, NSO, 快报, 品目, vietnam]
 ---
 
 # src-vietnam

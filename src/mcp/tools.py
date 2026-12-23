@@ -247,6 +247,32 @@ _ESR_CN_ALIASES: dict[tuple[str, str], str] = {
 }
 
 
+_TW_MOF_ITEMS: tuple[tuple[str, str], ...] = (
+    ("Electronic Integrated Circuits", "IC·集成电路"),
+    ("Dynamic Random Access Memory", "DRAM 存储器(IC 子项)"),
+    ("Automatic Data Processing Machines and Units Thereof", "计算机整机 / AI 服务器(HS 8471)"),
+    ("Parts and Accessories of the Machines of Heading", "计算机部件(8471 零组件/板卡)"),
+    ("Discs, Solid-State", "SSD/固态存储"),
+    ("Memories", "存储器"),
+    ("Machines and Apparatus for Manufacturing, Measuring", "半导体/面板制造设备(母项)"),
+    ("Machines and Apparatus for the Manufacture of Semiconductor", "晶棒/晶圆制造设备(子项)"),
+    ("Parts of Electronic Product Except Integrated Circuits", "电子零件(非 IC)"),
+    ("Wafer (Chemical Elements)", "硅晶圆"),
+    ("Printed Circuits", "印刷电路板(PCB)"),
+    ("Electrical Capacitors and Resistors", "电容电阻(被动元件)"),
+    ("Machines for the Reception, Conversion", "通信设备"),
+    ("Telephones for Cellular", "手机"),
+    ("Parts of Articles of Heading no.8517", "手机零件(8517)"),
+    ("Solar Cell", "光伏电池"),
+    ("Passenger Cars", "小客车"),
+    ("Products of Iron or Non-Alloy Steel", "非合金钢材"),
+    ("Liquefied Natural Gas", "液化天然气(LNG)"),
+    ("Diesel Fuel", "柴油"),
+    ("Aircraft and Parts of Heading", "航空器及零件"),
+)
+_ACTIVE_ARCHIVE_SOURCES: tuple[str, ...] = ("korea_flash", "vnfast")
+
+
 def _lookup_krzh(
     tp_root: Path,
     term: str,
@@ -295,7 +321,32 @@ def _lookup_krzh(
             if len(hits) >= limit:
                 return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
 
+    for en_prefix, cn_lbl in _TW_MOF_ITEMS:
+        if q in en_prefix.lower() or q in cn_lbl.lower() or q_sc in _to_tw_sc(cn_lbl):
+            hits.append({"kind": "tw_mof_item", "key": en_prefix, "cn": cn_lbl})
+            if len(hits) >= limit:
+                return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
+
     cfg = _load_runtime_config(tp_root, project_root)
+    tradenow = cfg.get("tradenow") if isinstance(cfg, dict) else None
+    if isinstance(tradenow, list):
+        for item in tradenow:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            sid = str(item.get("id") or "")
+            label = str(item.get("label") or "")
+            iso3 = str(item.get("iso3") or "")
+            metric = str(item.get("metric") or "")
+            if (
+                q in sid.lower()
+                or q in label.lower()
+                or q in iso3.lower()
+                or q in metric.lower()
+            ):
+                hits.append({"kind": "tradenow_series", "key": sid, "name": iso3, "cn": f"{label} ({metric})"})
+                if len(hits) >= limit:
+                    return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
+
     es = cfg.get("exportsales") if isinstance(cfg, dict) else None
     if isinstance(es, dict):
         for kind, key in (("esr_commodity", "commodities"), ("esr_country", "countries")):
@@ -384,7 +435,13 @@ _DISTINCT_SCAN_LIMIT = 2000
 _DISTINCT_VALUE_CAP = 20
 _DISTINCT_COL_CAP = 12
 _DISTINCT_TABLE_SKIP_COLS: dict[str, frozenset[str]] = {
-    # 剔除高基数公司代号/名称、已弃用 segment 与视图折算数值列，防止挤占枚举列配额
+    # 剔除高基数代号/名称、数值串、已弃用 segment 与视图折算数值列，防止挤占枚举列配额
+    "cross_verify": frozenset({"db_value"}),
+    "dim_china_ports": frozenset({"portid", "portname", "label", "role"}),
+    "ports_daily": frozenset({"portid", "portname"}),
+    "ports_meta": frozenset({"portid", "portname"}),
+    "v_china_ports_daily": frozenset({"portid", "portname", "label", "role"}),
+    "dim_twse_segments": frozenset({"code", "name"}),
     "tw_revenue_monthly": frozenset({"code", "name"}),
     "tw_remark_labels": frozenset({"code", "name", "segment"}),
     "v_tw_revenue_labeled": frozenset({"code", "name", "rev_yi_twd"}),
@@ -399,6 +456,7 @@ _DISTINCT_VIEW_NUMERIC_SUFFIXES = ("_wan_t", "_yi_twd", "_usd", "_usd_m", "_pct"
 _PORT_CODE_MAP_TABLES = frozenset({"ports_daily", "ports_meta", "dim_china_ports", "v_china_ports_daily"})
 _ESR_CODE_MAP_TABLES = frozenset({"esr_weekly", "dim_esr_codes", "v_esr_weekly"})
 _PSD_CODE_MAP_TABLES = frozenset({"psd_annual", "psd_vintage"})
+_TW_ITEM_CODE_MAP_TABLES = frozenset({"tw_item", "tw_item_partner"})
 _TWSE_CODE_MAP_TABLES = frozenset({
     "tw_revenue_monthly",
     "tw_remark_labels",
@@ -527,10 +585,25 @@ def _extract_table_code_maps(
     first_esr_tbl = ""
     first_psd_tbl = ""
     first_twse_tbl = ""
+    first_tw_item_tbl = ""
 
     for raw_t in req_tables:
         t = str(raw_t).strip()
         if not t or t in out:
+            continue
+
+        if t in _TW_ITEM_CODE_MAP_TABLES:
+            if first_tw_item_tbl:
+                out[t] = {"same_as": first_tw_item_tbl}
+                continue
+            out[t] = {
+                "unit": "value_usd 单位为美元(USD)，与 partner_monthly(M USD) 对比须除以 1e6",
+                "flow": {"X": "出口", "M": "进口"},
+                "partner_note": "tw_item_partner 含 CHN / USA 伙伴分解；item 列为英文 MOF 原名（严禁用中文做 LIKE 过滤）",
+                "format": ["en_prefix", "cn_label"],
+                "core_items": [[en, cn] for en, cn in _TW_MOF_ITEMS],
+            }
+            first_tw_item_tbl = t
             continue
 
         if t in _TWSE_CODE_MAP_TABLES:
@@ -647,6 +720,26 @@ def _extract_table_code_maps(
             ub = cfg.get("ukrbonds")
             if isinstance(ub, dict) and isinstance(ub.get("isins"), dict) and ub["isins"]:
                 out[t] = {str(k): str(v) for k, v in ub["isins"].items()}
+        elif t == "wto_monthly":
+            tn_list = cfg.get("tradenow")
+            if isinstance(tn_list, list) and tn_list:
+                compact_tn = [
+                    [
+                        str(x.get("id") or ""),
+                        str(x.get("label") or ""),
+                        str(x.get("iso3") or ""),
+                        str(x.get("metric") or ""),
+                    ]
+                    for x in tn_list
+                    if isinstance(x, dict) and x.get("id")
+                ]
+                if compact_tn:
+                    out[t] = {
+                        "unit": "IMF TradeNow 国别月度物量（TN_* 系列：imp_dry/exp_dry 干散货、imp_box/exp_box 集装箱）",
+                        "format": ["id", "label", "iso3", "metric"],
+                        "count": len(compact_tn),
+                        "series": compact_tn,
+                    }
         elif t in _PSD_CODE_MAP_TABLES:
             if first_psd_tbl:
                 out[t] = {"same_as": first_psd_tbl}
@@ -768,8 +861,8 @@ class AtomicToolkit:
                     "只读查看生产库表与分析视图清单、各表最新期号/行数/超期状态及台股月营收备注标注覆盖；"
                     "传入 tables 时同步返回指定表/视图的精确列结构（PRAGMA table_info）、可配置条数的真实样例行"
                     "（sample_limit 默认 2，经脱敏与围栏消毒）、可选分类列真实取值预览（include_distinct）及相关业务码表"
-                    "（USDA ESR 码、中国 72 港官方区域、台股口径/枚举与 56 家电子细分、海峡/运价/乌债/PSD）；"
-                    "并支持跨东亚 HS6、台股电子细分、中国港口与 ESR 码表模糊词典检索。"
+                    "（USDA ESR 码、中国 72 港官方区域、台股口径/枚举与核验电子细分、台湾 MOF 英文品名、IMF TradeNow 序列、海峡/运价/乌债/PSD）；"
+                    "并支持跨东亚 HS6、台湾 MOF 品名、台股电子细分、中国港口、TradeNow 序列与 ESR 码表模糊词典检索。"
                 ),
                 input_schema={
                     "type": "object",
@@ -793,7 +886,7 @@ class AtomicToolkit:
                         },
                         "lookup_term": {
                             "type": "string",
-                            "description": "可选：在东亚品名/HS6、台股电子细分、中国 72 港与 ESR 码表中模糊检索（如 '半导体'、'8542'、'5289'、'玻纤'、'青岛' 或 '701'）",
+                            "description": "可选：在东亚品名/HS6、台湾 MOF 英文品名、台股电子细分、中国 72 港、TradeNow 与 ESR 码表中模糊检索（如 '半导体'、'计算机整机'、'8542'、'5289'、'玻纤'、'青岛'、'TN_IMP' 或 '701'）",
                         },
                     },
                     "additionalProperties": False,
@@ -1234,6 +1327,11 @@ class AtomicToolkit:
                 if source in ("korea_flash", "vnfast"):
                     clauses.append("source = ?")
                     params.append(source)
+                else:
+                    # 仅检现役公告源（korea_flash / vnfast），排除历史库遗留的已停采 motie 记录
+                    ph_arc = ",".join("?" * len(_ACTIVE_ARCHIVE_SOURCES))
+                    clauses.append(f"source IN ({ph_arc})")
+                    params.extend(_ACTIVE_ARCHIVE_SOURCES)
                 if like_pats:
                     or_sql, or_params = _build_or_clause(("title", "content", "item_key"))
                     clauses.append(or_sql)

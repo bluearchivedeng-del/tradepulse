@@ -1,6 +1,7 @@
 ---
 name: tp-collect
 description: 15 个现役采集器速查表与单源手工调试脚本（供手工排查与注册表同步校验）。
+tags: [采集器, 注册表, 调试, tp-collect]
 ---
 
 # tp-collect

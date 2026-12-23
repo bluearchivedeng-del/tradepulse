@@ -1,6 +1,8 @@
 ---
 name: src-portwatch
 description: IMF PortWatch 海峡通行、中国港口日度与 TradeNow 国别月度物量采集技能（供控制台 §一~§四）。
+tables: [chokepoints_daily, ports_daily, ports_meta, wto_monthly]
+tags: [海峡, 港口, TradeNow, PortWatch, 航运, maritime]
 ---
 
 # src-portwatch

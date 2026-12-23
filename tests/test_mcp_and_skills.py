@@ -762,3 +762,50 @@ def test_mcp_database_examples_distinct_values_twse_code_maps_and_multiterm_rema
     assert cat_old["schemas"]["v_tw_revenue_labeled"] == {"error": "表不存在"}
     assert "v_tw_revenue_labeled" not in cat_old["code_maps"]
     assert "千元 TWD" in cat_old["code_maps"]["tw_revenue_monthly"]["unit"]
+
+    # 8. wto_monthly (TradeNow 34 序列) 与 tw_item/tw_item_partner (台湾 MOF 英文品名) 码表 + 词典映射
+    cat_ext = tk.call(
+        "get_data_catalog",
+        {
+            "tables": ["wto_monthly", "tw_item", "tw_item_partner", "cross_verify", "dim_china_ports"],
+            "sample_limit": 0,
+            "include_distinct": True,
+        },
+    )
+    assert cat_ext["ok"] is True
+    tn_cm = cat_ext["code_maps"]["wto_monthly"]
+    assert tn_cm["count"] == 34
+    assert ["TN_IMP_DRY_CHN", "中国·干散货进口", "CHN", "imp_dry"] in tn_cm["series"]
+    tw_it_cm = cat_ext["code_maps"]["tw_item"]
+    assert any("Automatic Data Processing" in pair[0] for pair in tw_it_cm["core_items"])
+    assert cat_ext["code_maps"]["tw_item_partner"] == {"same_as": "tw_item"}
+    # distinct_values 剔除高基数/非枚举噪点列
+    dv_cv = cat_ext["distinct_values"].get("cross_verify", {})
+    assert "db_value" not in dv_cv
+    dv_cp = cat_ext["distinct_values"].get("dim_china_ports", {})
+    assert "region" in dv_cp and "portid" not in dv_cp and "role" not in dv_cp
+
+    mof_hit = tk.call("get_data_catalog", {"lookup_term": "计算机整机"})
+    assert any(h["kind"] == "tw_mof_item" and "Automatic Data Processing" in h["key"]
+               for h in mof_hit["dictionary_matches"])
+    tn_hit = tk.call("get_data_catalog", {"lookup_term": "TN_IMP_DRY_CHN"})
+    assert any(h["kind"] == "tradenow_series" and h["key"] == "TN_IMP_DRY_CHN"
+               for h in tn_hit["dictionary_matches"])
+
+    # 9. search_texts(source="archive") 仅检现役公告源（korea_flash/vnfast），排除已停采 motie 旧公告
+    conn_m = sqlite3.connect(db_file)
+    conn_m.execute(
+        "INSERT OR REPLACE INTO text_archive(source, item_key, content, url, fetched_at, title, raw_content) "
+        "VALUES('motie', '2026-10', 'RETIRED_MOTIE_ARCHIVE_DOC', 'https://motie.go.kr', '2026-11-01', 'MOTIE旧文', 'raw')"
+    )
+    conn_m.commit()
+    conn_m.close()
+    arc_motie = tk.call("search_texts", {"source": "archive", "query": "RETIRED_MOTIE_ARCHIVE_DOC", "limit": 5})
+    assert arc_motie["ok"] is True and arc_motie["counts"].get("archive", 0) == 0
+
+    # 10. 采集域 SKILL.md 均含 tables/tags 元数据，支持按表名检索 category='collector'
+    tk_rt = AtomicToolkit(db_path=db_file, tp_root=runtime_root, today=_dt.date(2026, 12, 13))
+    col_hit = tk_rt.call("search_skills", {"query": "wto_monthly", "category": "collector", "limit": 3})
+    assert col_hit["ok"] is True and col_hit["results"][0]["name"] == "src-portwatch"
+    tw_col = tk_rt.call("search_skills", {"query": "tw_item_partner", "category": "collector", "limit": 3})
+    assert tw_col["ok"] is True and tw_col["results"][0]["name"] == "src-taiwan"
