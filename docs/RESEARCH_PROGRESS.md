@@ -68,6 +68,7 @@
   - **维度表与只读视图归一化**：`runtime/skills/kernel/db.py`（保持纯标准库零三方依赖）新增 `dim_china_ports`（72 港官方 `region`/`label`/`role`/`grain`）、`dim_esr_codes`（`801/401/701` 与 `5700/9990`）及只读视图 `v_china_ports_daily`、`v_esr_weekly`，在 `ensure_schema` 中幂等调用 `sync_reference_dims` 与 `runtime/config.json` 同步（独立于 `ports_meta`，不受全量 `INSERT OR REPLACE` 覆盖影响）。
   - **`ports_daily` 二级索引**：幂等创建 `idx_ports_daily_port_date(portid, date)` 与 `idx_ports_daily_country_date(country, date)`，`EXPLAIN QUERY PLAN` 单测验证标量子查询与按港/按国过滤均走索引 `SEARCH`。
   - **只读工具与 SOP 模板联动**：`src/tools/query_db.py` 新增 `existing_views`，`get_data_catalog` 暴露 `views` 并支持探测视图列结构与样例行；修订 `china-ports-structure/SKILL.md`、`grain-wasde-chain/SKILL.md` 与 `maritime-chokepoints/SKILL.md`，全面改用走索引标量子查询及归一化视图。
+  - **6 项优化后 Q1–Q5 隔离副本实盘复测（2026-12-23）**：5/5 全通、0 截断、0 断流，总耗时由 **856.0s 降至 599.9s（-29.9%）**（Q2 提速 3.8×、Q4 由 R2 收敛为 R1 提速 38% 且 107 万行港口 SQL 从 4.14s 压至 0.01–0.10s）；Q1 博斯普鲁斯 11-29/30 毛刺、Q2 列名/115 行全保留、Q3 `701=SORGHUM`、Q4 官方 5 区域/72 港/`10.44%` 量纲/SQL 窗口审计、Q5 零错全量明细均一次达成（详录见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md) §5）。
   - *(注：本次未触碰生产库 `runtime/data/trade_pulse.db`，下次采集或运行 `db.ensure_schema` 时将自动幂等建索引并同步维度表与视图。)*
 
 ---
