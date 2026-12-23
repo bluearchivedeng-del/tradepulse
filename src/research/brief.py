@@ -29,7 +29,7 @@ _DAILY_BRIEF_PROMPT = """请基于当前 tradepulse 生产库，为今日（{tod
 
 执行要求：
 1. 先调用 `get_console_snapshot` 与 `get_data_catalog` 掌握最新极端信号、跨表告警与各表截止日期；
-2. 针对最有跨源联动价值的 1~2 个主题，用 `search_skills` → `load_skill` → `query_db` / `search_texts` 核实关键数字（最多控制在 4~5 次工具调用内，勿过度发散）；
+2. 针对最有跨源联动价值的 1~2 个主题，用 `search_skills` → `load_skill` → 必要时 `get_data_catalog(tables=[...])` 核实列结构与前几行样例 → `query_db` / `search_texts` 核实关键数字（最多控制在 4~5 次工具调用内，勿过度发散）；
 3. 严禁编造未经工具查证的数值；跨源对比须标明各源有效日期。
 
 最终回复严格只输出一个 JSON 对象（不要输出任何 JSON 之外的解释文字）：

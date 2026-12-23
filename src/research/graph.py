@@ -29,7 +29,7 @@ import httpx
 
 from .. import config
 from ..llm.provider import call_openai_json, call_openai_tools, merge_usage, new_usage, render_sections
-from ..mcp.tools import AtomicToolkit, EXTERNAL_TEXT_FENCE, _split_search_terms
+from ..mcp.tools import AtomicToolkit, EXTERNAL_TEXT_FENCE, _split_search_terms, text_item_dedup_key
 from ..registry import CADENCE
 from .agent import (
     DEFAULT_MAX_TOKENS,
@@ -48,6 +48,7 @@ from .schema import (
     MAX_ROUNDS_CEILING,
     NodeTraceItem,
     ResearchState,
+    merge_table_context,
     validate_critic_output,
     validate_research_plan,
 )
@@ -535,13 +536,53 @@ def _lookup_request_dedup_ref(
     return ""
 
 
+def _strip_prefetched_catalog_tables(
+    parsed_args: dict[str, Any],
+    prefetched_schemas: set[str],
+) -> tuple[dict[str, Any], list[str]]:
+    """对混合 get_data_catalog(tables=[已预喂A, 新表B]) 显式剔除已预喂表，仅查差集（异参如 sample_limit>2 或 include_distinct 绝不误删）。"""
+    raw_t = parsed_args.get("tables")
+    if not raw_t or not prefetched_schemas:
+        return parsed_args, []
+    req_list = [str(raw_t).strip()] if isinstance(raw_t, str) else [str(t).strip() for t in raw_t if str(t).strip()]
+    if not req_list:
+        return parsed_args, []
+    try:
+        slim = max(0, min(int(parsed_args.get("sample_limit", 2)), 10))
+    except (TypeError, ValueError):
+        slim = 2
+    if slim > 2 or bool(parsed_args.get("include_distinct", False)):
+        return parsed_args, []
+
+    skipped: list[str] = []
+    remaining: list[str] = []
+    for t in req_list:
+        if t in prefetched_schemas:
+            if t not in skipped:
+                skipped.append(t)
+        elif t not in remaining:
+            remaining.append(t)
+    if not skipped:
+        return parsed_args, []
+
+    updated = dict(parsed_args)
+    if remaining:
+        updated["tables"] = remaining
+    else:
+        updated.pop("tables", None)
+    return updated, skipped
+
+
 def _hash_query_result(tables: list[str], rows: list[list[Any]]) -> str:
-    """基于涉及表集合与结果行值矩阵计算确定性 SHA-256 摘要（忽略 SQL 写法与列别名差异）。"""
+    """基于涉及表集合与规范化行多重集合计算确定性 SHA-256（忽略 SQL 写法、列别名及单纯 ASC/DESC 排序差异）。"""
+    canonical_rows = sorted(
+        json.dumps(r, ensure_ascii=False, separators=(",", ":"), default=str)
+        for r in rows
+    )
     payload = json.dumps(
-        {"tables": sorted({str(t).lower() for t in tables}), "rows": rows},
+        {"tables": sorted({str(t).lower() for t in tables}), "rows_multiset": canonical_rows},
         ensure_ascii=False,
         separators=(",", ":"),
-        default=str,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -579,15 +620,7 @@ def _dedupe_search_texts_result(
             if not isinstance(it, dict):
                 kept.append(it)
                 continue
-            if section == "news":
-                key = f"news:{str(it.get('published') or '').strip()}|{str(it.get('title') or '').strip()}"
-            elif section == "archive":
-                key = f"archive:{str(it.get('source') or '').strip()}|{str(it.get('item_key') or '').strip()}"
-            else:
-                key = (
-                    f"tw_remarks:{str(it.get('year_month') or '').strip()}|"
-                    f"{str(it.get('code') or '').strip()}|{str(it.get('remark') or '').strip()[:80]}"
-                )
+            key = text_item_dedup_key(section, it)
             if key in local_seen:
                 skipped += 1
                 continue
@@ -1089,10 +1122,44 @@ def _compact_evidence_index(evidences: list[EvidenceItem]) -> list[dict[str, Any
     return out
 
 
+def _compact_catalog_excerpt_for_downstream(excerpt: str) -> str:
+    """向 synthesize / critic 传递 get_data_catalog 证据时，剥离仅用于写 SQL 的冗长 schemas/code_maps/sample_rows。"""
+    s = (excerpt or "").strip()
+    if not s or not s.startswith("{"):
+        return excerpt
+    try:
+        obj = json.loads(s)
+    except ValueError:
+        return excerpt
+    if not isinstance(obj, dict):
+        return excerpt
+    if not any(k in obj for k in ("schemas", "code_maps", "sample_rows")):
+        return excerpt
+
+    compact: dict[str, Any] = {}
+    for keep_k in (
+        "ok",
+        "as_of_today",
+        "dictionary_matches",
+        "twse_label_status",
+        "requested_table_stats",
+        "stale_alerts",
+        "distinct_values",
+    ):
+        if keep_k in obj:
+            compact[keep_k] = obj[keep_k]
+    if isinstance(obj.get("schemas"), dict):
+        compact["inspected_tables"] = list(obj["schemas"].keys())
+    return json.dumps(compact, ensure_ascii=False)
+
+
 def _structured_evidences_for_llm(evidences: list[EvidenceItem]) -> list[dict[str, Any]]:
     """供 synthesize / critic_audit 使用的结构化证据池（保留紧凑 SQL 原文以便审计口径与过滤条件）。"""
     out: list[dict[str, Any]] = []
     for ev in evidences:
+        raw_excerpt = str(ev.get("rows_excerpt") or "")
+        if ev.get("tool") == "get_data_catalog" and not ev.get("is_error"):
+            raw_excerpt = _compact_catalog_excerpt_for_downstream(raw_excerpt)
         item: dict[str, Any] = {
             "id": ev.get("id", ""),
             "round": ev.get("round", 0),
@@ -1102,7 +1169,7 @@ def _structured_evidences_for_llm(evidences: list[EvidenceItem]) -> list[dict[st
             "row_count": ev.get("row_count"),
             "is_error": bool(ev.get("is_error", False)),
             "summary": ev.get("summary", ""),
-            "rows_excerpt": ev.get("rows_excerpt", ""),
+            "rows_excerpt": raw_excerpt,
         }
         if ev.get("tool") == "query_db":
             raw_sql = re.sub(r"\s+", " ", str(ev.get("query") or "")).strip()
@@ -1400,7 +1467,7 @@ def build_research_graph(
             if on_tool_call:
                 on_tool_call("load_skill", {"name": sk_name}, sk_err)
 
-        # 0-Token 自动预喂：按新加载 Skill 声明的 tables 清单拉取列结构、最新样例行与码表映射
+        # 0-Token 自动预喂：按新加载 Skill 声明的 tables 清单全量分批拉取列结构、最新样例行与码表映射
         catalog_by_name = {
             str(item.get("name") or ""): item
             for item in skill_catalog
@@ -1408,7 +1475,8 @@ def build_research_graph(
         }
         existing_prefetched = state.get("prefetched_table_context") or {}
         already_prefetched_tables = set((existing_prefetched.get("schemas") or {}).keys())
-        tables_to_prefetch: list[str] = []
+        domain_prefetch: list[str] = []
+        audit_prefetch: list[str] = []
         seen_t: set[str] = set()
         for sk_name in newly_loaded_order:
             sk_tables = list(loaded_skill_tables.get(sk_name) or ())
@@ -1421,17 +1489,23 @@ def build_research_graph(
             for tbl in sk_tables:
                 if tbl not in seen_t and tbl not in already_prefetched_tables:
                     seen_t.add(tbl)
-                    tables_to_prefetch.append(tbl)
-                    if len(tables_to_prefetch) >= 10:
-                        break
-            if len(tables_to_prefetch) >= 10:
-                break
+                    if tbl in _AUDIT_TABLES:
+                        audit_prefetch.append(tbl)
+                    else:
+                        domain_prefetch.append(tbl)
+        tables_to_prefetch = (domain_prefetch + audit_prefetch)[:30]
 
         new_prefetched_ctx: dict[str, dict[str, Any]] = {}
         if tables_to_prefetch:
-            meta_res = tk.call("get_data_catalog", {"tables": tables_to_prefetch})
-            if meta_res.get("ok"):
-                new_prefetched_ctx = _extract_valid_table_context(meta_res)
+            merged_pf: dict[str, dict[str, Any]] = {"schemas": {}, "sample_rows": {}, "code_maps": {}}
+            for i in range(0, len(tables_to_prefetch), 15):
+                batch = tables_to_prefetch[i : i + 15]
+                meta_res = tk.call("get_data_catalog", {"tables": batch})
+                if meta_res.get("ok"):
+                    chunk_ctx = _extract_valid_table_context(meta_res)
+                    merged_pf = merge_table_context(merged_pf, chunk_ctx)
+            if merged_pf["schemas"]:
+                new_prefetched_ctx = merged_pf
 
         elapsed = round(time.monotonic() - t0, 3)
         sk_tag = f"加载 Skill: {', '.join(newly_loaded_order)}" if newly_loaded_order else (
@@ -1661,6 +1735,8 @@ def build_research_graph(
                     t_tool = time.monotonic()
                     parsed_args, arg_err = _parse_tool_args(fn.get("arguments"))
                     req_fp = ""
+                    skipped_catalog_tables: list[str] = []
+                    effective_args = parsed_args
                     if not arg_err:
                         # 调用前 0-Token 指纹拦截：命中同参重调或已预喂元数据时不重跑、不扣配额、不增重复 E#
                         dedup_ref = _lookup_request_dedup_ref(t_name, parsed_args, tool_fps, prefetched_schemas)
@@ -1682,30 +1758,66 @@ def build_research_graph(
                                 "content": dedup_reply,
                             })
                             continue
-                        req_fp = _normalize_tool_request(t_name, parsed_args)
+                        if t_name == "get_data_catalog":
+                            effective_args, skipped_catalog_tables = _strip_prefetched_catalog_tables(
+                                parsed_args, prefetched_schemas,
+                            )
+                            if skipped_catalog_tables:
+                                dedup_ref_stripped = _lookup_request_dedup_ref(
+                                    t_name, effective_args, tool_fps, prefetched_schemas,
+                                )
+                                if dedup_ref_stripped:
+                                    dedup_skipped += 1
+                                    dedup_reply = json.dumps(
+                                        {
+                                            "ok": True,
+                                            "deduplicated": True,
+                                            "ref": dedup_ref_stripped,
+                                            "skipped_prefetched_tables": skipped_catalog_tables,
+                                            "note": "请求表已全部在上下文中且其余参数已查过，请直接复用，无需重复查证",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                    messages.append({
+                                        "role": "tool",
+                                        "tool_call_id": tc_id,
+                                        "name": t_name,
+                                        "content": dedup_reply,
+                                    })
+                                    continue
+                        req_fp = _normalize_tool_request(t_name, effective_args)
 
+                    def _serialize_tool_text(res_obj: dict[str, Any]) -> str:
+                        encoded = config.redact_secrets(json.dumps(res_obj, ensure_ascii=False))
+                        return encoded[: 16_000 - 20] + "...[truncated]" if len(encoded) > 16_000 else encoded
+
+                    text_dup_skipped = 0
+                    all_text_dup = False
+                    added_text_keys: list[str] = []
+                    used_pre_fence_dedup = False
                     if arg_err:
                         raw_res: dict[str, Any] = {"ok": False, "error": arg_err}
                         tool_text = json.dumps(raw_res, ensure_ascii=False)
                         is_err = True
-                    else:
-                        raw_res = tk.call(t_name, parsed_args)
-                        is_err = not bool(raw_res.get("ok", True))
-                        raw_json = config.redact_secrets(json.dumps(raw_res, ensure_ascii=False))
-                        tool_text = (
-                            raw_json[: 16_000 - 20] + "...[truncated]"
-                            if len(raw_json) > 16_000
-                            else raw_json
+                    elif t_name == "search_texts" and hasattr(tk, "call_search_texts_deduped"):
+                        used_pre_fence_dedup = True
+                        raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
+                            effective_args, seen_keys=seen_text_set,
                         )
+                        is_err = not bool(raw_res.get("ok", True))
+                        tool_text = _serialize_tool_text(raw_res)
+                    else:
+                        raw_res = tk.call(t_name, effective_args)
+                        is_err = not bool(raw_res.get("ok", True))
+                        tool_text = _serialize_tool_text(raw_res)
                     tool_elapsed = round(time.monotonic() - t_tool, 3)
 
-                    # 返回后按内容去重：query_db 相同行值矩阵映射到原 E#，search_texts 剔除历史重复新闻/公告
-                    text_dup_skipped = 0
+                    # 返回后按内容去重：query_db 相同行多重集合映射到原 E#，search_texts 剔除历史重复新闻/公告/台股备注
                     row_hash = ""
                     if not is_err and t_name == "query_db":
                         q_rows = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
                         if q_rows:
-                            q_tables = _infer_tables_for_tool(t_name, parsed_args, known_tables)
+                            q_tables = _infer_tables_for_tool(t_name, effective_args, known_tables)
                             row_hash = _hash_query_result(q_tables, q_rows)
                             existing_ref = result_fps.get(row_hash)
                             if existing_ref:
@@ -1730,10 +1842,11 @@ def build_research_graph(
                                 })
                                 continue
                     elif not is_err and t_name == "search_texts":
-                        raw_res, added_keys, text_dup_skipped, all_dup = _dedupe_search_texts_result(
-                            raw_res, seen_text_set,
-                        )
-                        if all_dup:
+                        if not used_pre_fence_dedup:
+                            raw_res, added_text_keys, text_dup_skipped, all_text_dup = _dedupe_search_texts_result(
+                                raw_res, seen_text_set,
+                            )
+                        if all_text_dup:
                             calls_this_round += 1
                             dedup_skipped += 1
                             if req_fp:
@@ -1743,7 +1856,7 @@ def build_research_graph(
                                     "ok": True,
                                     "deduplicated": True,
                                     "skipped_duplicates": text_dup_skipped,
-                                    "note": "本次检索命中的全部新闻/公告条目均已在历史证据池中，请直接复用已有 [E#]",
+                                    "note": "本次检索命中的全部新闻/公告/备注条目均已在历史证据池中，请直接复用已有 [E#]",
                                 },
                                 ensure_ascii=False,
                             )
@@ -1754,16 +1867,11 @@ def build_research_graph(
                                 "content": dup_reply,
                             })
                             continue
-                        if added_keys:
-                            seen_text_set.update(added_keys)
-                            new_seen_text_keys.extend(added_keys)
-                        if text_dup_skipped > 0:
-                            raw_json = config.redact_secrets(json.dumps(raw_res, ensure_ascii=False))
-                            tool_text = (
-                                raw_json[: 16_000 - 20] + "...[truncated]"
-                                if len(raw_json) > 16_000
-                                else raw_json
-                            )
+                        if added_text_keys:
+                            seen_text_set.update(added_text_keys)
+                            new_seen_text_keys.extend(added_text_keys)
+                        if text_dup_skipped > 0 and not used_pre_fence_dedup:
+                            tool_text = _serialize_tool_text(raw_res)
                     elif not is_err and t_name == "get_data_catalog":
                         extra_ctx = _extract_valid_table_context(raw_res)
                         if extra_ctx:
@@ -1779,7 +1887,7 @@ def build_research_graph(
                         eid=eid,
                         round_no=round_no,
                         tool_name=t_name,
-                        parsed_args=parsed_args,
+                        parsed_args=effective_args,
                         raw_res=raw_res,
                         tool_text=tool_text,
                         is_err=is_err,
@@ -1789,11 +1897,19 @@ def build_research_graph(
                     )
                     if text_dup_skipped > 0:
                         ev["summary"] = f"{ev.get('summary', '')} (去重跳过 {text_dup_skipped} 条重复)".strip()
+                    if skipped_catalog_tables:
+                        ev["summary"] = (
+                            f"{ev.get('summary', '')} (已跳过已预喂表: {', '.join(skipped_catalog_tables)})"
+                        ).strip()
                     new_evidences.append(ev)
 
                     if not is_err:
                         if req_fp:
                             tool_fps[req_fp] = eid
+                        if skipped_catalog_tables:
+                            orig_fp = _normalize_tool_request(t_name, parsed_args)
+                            if orig_fp:
+                                tool_fps[orig_fp] = eid
                         if row_hash:
                             result_fps[row_hash] = eid
 
@@ -1803,7 +1919,7 @@ def build_research_graph(
                         "node": "gather_evidence",
                         "evidence_id": eid,
                         "tool": t_name,
-                        "arguments": parsed_args,
+                        "arguments": effective_args,
                         "is_error": is_err,
                         "elapsed_s": tool_elapsed,
                         "result_chars": len(tool_text),
@@ -1814,7 +1930,7 @@ def build_research_graph(
                     new_steps.append(step_rec)
 
                     if on_tool_call:
-                        on_tool_call(t_name, parsed_args, is_err)
+                        on_tool_call(t_name, effective_args, is_err)
 
                     # 回喂给 gather 模型的是紧凑证据文本而非 16KB 原始大包，进一步省 Prompt Token
                     reply_obj: dict[str, Any] = {
@@ -1825,6 +1941,8 @@ def build_research_graph(
                         "summary": ev.get("summary", ""),
                         "excerpt": ev.get("rows_excerpt", ""),
                     }
+                    if skipped_catalog_tables:
+                        reply_obj["skipped_prefetched_tables"] = skipped_catalog_tables
                     if ev.get("is_truncated_profile"):
                         reply_obj["truncated_profile"] = True
                     compact_tool_reply = json.dumps(reply_obj, ensure_ascii=False)

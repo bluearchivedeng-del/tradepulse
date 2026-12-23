@@ -34,9 +34,22 @@ EXTERNAL_TEXT_FENCE = fencing.Fence(
 )
 
 _MAX_TOOL_RESULT_CHARS = 16_000
+_TEXT_SECTIONS = ("news", "archive", "tw_remarks")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _TEXT_SEP_RE = re.compile(r"[|｜,，、;/]+")
 _MULTI_TERM_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "that", "this", "are", "was"})
+
+
+def text_item_dedup_key(section: str, item: dict[str, Any]) -> str:
+    """为 search_texts 的单条新闻/公告/台股备注生成稳定去重主键（供全局 State 去重共用）。"""
+    if section == "news":
+        return f"news:{str(item.get('published') or '').strip()}|{str(item.get('title') or '').strip()}"
+    if section == "archive":
+        return f"archive:{str(item.get('source') or '').strip()}|{str(item.get('item_key') or '').strip()}"
+    return (
+        f"tw_remarks:{str(item.get('year_month') or '').strip()}|"
+        f"{str(item.get('code') or '').strip()}|{str(item.get('remark') or '').strip()[:80]}"
+    )
 
 
 def _split_search_terms(query: str, *, max_terms: int = 18) -> list[str]:
@@ -164,12 +177,14 @@ def _lookup_krzh(
                     return EXTERNAL_TEXT_FENCE.sanitize_value(hits, max_chars=120)
     segs = _load_twse_segment_map(tp_root)
     for code, val in segs.items():
+        code_s = str(code)
+        if code_s.startswith("_"):
+            continue
         if isinstance(val, dict):
             name_s = str(val.get("name") or "")
             seg_s = str(val.get("segment") or "")
         else:
             name_s, seg_s = "", str(val or "")
-        code_s = str(code)
         if q in code_s.lower() or q in name_s.lower() or q in seg_s.lower():
             hits.append({"kind": "twse_segment", "key": code_s, "name": name_s, "cn": seg_s})
             if len(hits) >= limit:
@@ -1012,9 +1027,13 @@ class AtomicToolkit:
         res["row_count"] = len(res["rows"])
         return res
 
-    def _tool_search_texts(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _query_texts_payload(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, list[dict[str, Any]]] | None, list[str], dict[str, Any] | None]:
+        """执行 search_texts 只读查库并返回未截断的原始结构化载荷，供围栏封装与围栏前去重共用。"""
         if not self.db_path.exists():
-            return {"ok": False, "error": f"生产库不存在: {self.db_path}"}
+            return None, [], {"ok": False, "error": f"生产库不存在: {self.db_path}"}
 
         q = str(args.get("query") or "").strip()
         source = str(args.get("source") or "all").strip().lower()
@@ -1036,7 +1055,7 @@ class AtomicToolkit:
         conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
         try:
             existing = qdb.existing_tables(conn)
-            payload: dict[str, Any] = {}
+            payload: dict[str, list[dict[str, Any]]] = {}
 
             if source in ("all", "news") and "news_event" in existing:
                 clauses: list[str] = []
@@ -1171,10 +1190,11 @@ class AtomicToolkit:
                         }
                         for r in rows
                     ]
+            return payload, terms, None
         except sqlite3.OperationalError as e:
             if "interrupted" in str(e).lower():
-                return {"ok": False, "error": "文本检索超时(>5.0s)，请补充 since_date 或更精确关键词"}
-            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                return None, [], {"ok": False, "error": "文本检索超时(>5.0s)，请补充 since_date 或更精确关键词"}
+            return None, [], {"ok": False, "error": f"{type(e).__name__}: {e}"}
         finally:
             try:
                 conn.set_progress_handler(None, 0)
@@ -1182,6 +1202,11 @@ class AtomicToolkit:
                 pass
             conn.close()
 
+    @staticmethod
+    def _format_texts_result(
+        payload: dict[str, list[dict[str, Any]]],
+        terms: list[str],
+    ) -> dict[str, Any]:
         return {
             "ok": True,
             "notice": EXTERNAL_TEXT_FENCE.notice,
@@ -1189,3 +1214,57 @@ class AtomicToolkit:
             "counts": {k: len(v) for k, v in payload.items()},
             **({"matched_terms": terms} if len(terms) > 1 else {}),
         }
+
+    def _tool_search_texts(self, args: dict[str, Any]) -> dict[str, Any]:
+        payload, terms, err = self._query_texts_payload(args)
+        if err is not None or payload is None:
+            return err or {"ok": False, "error": "文本检索失败"}
+        return self._format_texts_result(payload, terms)
+
+    def call_search_texts_deduped(
+        self,
+        arguments: dict[str, Any] | None,
+        *,
+        seen_keys: set[str],
+    ) -> tuple[dict[str, Any], list[str], int, bool]:
+        """带围栏前条目级去重的 search_texts 入口（超 12K 截断时依然精准删除重复条目，不削弱围栏边界）。"""
+        args = arguments if isinstance(arguments, dict) else {}
+        try:
+            payload, terms, err = self._query_texts_payload(args)
+        except Exception as e:  # noqa: BLE001
+            err_res = self._finalize_result({
+                "ok": False,
+                "error": config.redact_secrets(f"{type(e).__name__}: {e}")[:300],
+            })
+            return err_res, [], 0, False
+        if err is not None or payload is None:
+            return self._finalize_result(err or {"ok": False, "error": "文本检索失败"}), [], 0, False
+
+        orig_total = 0
+        skipped = 0
+        added_keys: list[str] = []
+        local_seen = set(seen_keys)
+        filtered_payload: dict[str, list[dict[str, Any]]] = {}
+
+        for section in _TEXT_SECTIONS:
+            items = payload.get(section)
+            if not isinstance(items, list):
+                continue
+            orig_total += len(items)
+            kept: list[dict[str, Any]] = []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                key = text_item_dedup_key(section, it)
+                if key in local_seen:
+                    skipped += 1
+                    continue
+                local_seen.add(key)
+                added_keys.append(key)
+                kept.append(it)
+            filtered_payload[section] = kept
+
+        if orig_total > 0 and sum(len(v) for v in filtered_payload.values()) == 0:
+            return self._format_texts_result(filtered_payload, terms), [], skipped, True
+
+        return self._format_texts_result(filtered_payload, terms), added_keys, skipped, False

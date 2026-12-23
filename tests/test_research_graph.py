@@ -16,6 +16,7 @@ from src.research.graph import _run_deterministic_critic
 from src.research.schema import (
     EvidenceItem,
     merge_evidences,
+    merge_table_context,
     merge_usage_totals,
     validate_critic_output,
     validate_research_plan,
@@ -53,6 +54,15 @@ def test_schema_reducers_and_json_validators():
     assert validate_critic_output({"verdict": "revise", "feedback": ["补查30天同比"], "summary": "需补查"}) == ""
     assert "verdict" in validate_critic_output({"verdict": "maybe", "feedback": [], "summary": "x"})
     assert "feedback" in validate_critic_output({"verdict": "revise", "feedback": [], "summary": "缺建议"})
+
+    # 跨批次/跨轮合并 table_context 时，相同大码表自动折叠为 same_as 不重复撑胖上下文
+    big_map = {"format": ["id", "label"], "ports": [["port1069", "青岛"]]}
+    merged_ctx = merge_table_context(
+        {"schemas": {"ports_daily": []}, "sample_rows": {}, "code_maps": {"ports_daily": big_map}},
+        {"schemas": {"ports_meta": []}, "sample_rows": {}, "code_maps": {"ports_meta": dict(big_map)}},
+    )
+    assert merged_ctx["code_maps"]["ports_daily"] == big_map
+    assert merged_ctx["code_maps"]["ports_meta"] == {"same_as": "ports_daily"}
 
 
 def test_search_texts_multi_keyword_or_and_phrase_preservation(tmp_path, runtime_root):
@@ -1295,6 +1305,200 @@ def test_research_graph_twse_integration_dedup_verify_flags_and_custom_catalog_p
     assert any(f.get("module") == "twse" for f in critic_flags_seen[0])
     assert all(f.get("module") == "twse" for f in critic_flags_seen[0])
     assert "2026-11-shards" in synth_inputs[0]
+
+
+def test_research_graph_closes_all_prefetch_and_global_state_dedup_gaps(tmp_path, runtime_root):
+    """回归验证 4 项去重与预喂闭环修复：
+    1) 双 Skill 合计 >10 表时全量分批预喂不截断；
+    2) 混合 get_data_catalog(tables=[已预喂A, 新表B]) 显式剔除已预喂表仅查差集；
+    3) query_db 反转排序(ASC/DESC)返回同行多重集合自动去重；
+    4) search_texts 超 12K 围栏截断场景下仍在围栏前精准删除全部重复条目；
+    5) 下游 synthesize/critic 剥离过渡性 schemas/code_maps 仅保留可引证字段。
+    """
+    import sys
+
+    if str(runtime_root) not in sys.path:
+        sys.path.insert(0, str(runtime_root))
+    from tp import db
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    db_file = tp_dir / "data" / "trade_pulse.db"
+    conn = sqlite3.connect(db_file)
+    db.ensure_schema(conn, cfg_path=runtime_root / "config.json")
+    conn.execute("INSERT OR REPLACE INTO bond_daily VALUES('UKRBOND_2034D', '2026-12-09', 55.2, 11.4)")
+    conn.execute("INSERT OR REPLACE INTO bond_daily VALUES('UKRBOND_2034D', '2026-12-10', 56.8, 11.2)")
+    # 写入 16 条超长 text_archive（每条 ~900 字符 -> 总 JSON > 15,000 字符，触发 12K 围栏截断）
+    for i in range(1, 17):
+        body = f"BULK_ARCHIVE_{i:02d} " + ("X" * 860)
+        conn.execute(
+            "INSERT OR REPLACE INTO text_archive(source, item_key, content, url, fetched_at, title, raw_content) "
+            "VALUES('korea_flash', ?, ?, 'https://example.com/a', '2026-12-10', ?, ?)",
+            (f"2026-10-{i:02d}|M|final", body, f"韩国公告_{i:02d}", body),
+        )
+    # 额外 1 条仅在第二轮用特定词检索才命中的新公告
+    conn.execute(
+        "INSERT OR REPLACE INTO text_archive(source, item_key, content, url, fetched_at, title, raw_content) "
+        "VALUES('korea_flash', '2026-12-05|M|final', 'UNIQUE_NEW_ALERT_999 出口强劲', 'https://example.com/new', "
+        "'2026-12-11', '最新独立公告', 'raw')"
+    )
+    conn.commit()
+    conn.close()
+
+    tk = AtomicToolkit(db_path=db_file, tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    gather_inputs: list[str] = []
+    gather_tool_replies: list[list[dict]] = []
+    synth_inputs: list[str] = []
+    critic_evidences_seen: list[list[dict]] = []
+
+    def fake_plan(payload, valid_skills, usage):
+        usage["calls"] += 1
+        if payload["round"] == 1:
+            # 同时选择 2 个大表 Skill（eastasia-supply-chain 11 表 + twse-revenue-signals 7 表，去重后 15 表 > 原 10 表上限）
+            return {
+                "sub_questions": ["验证多 Skill 全量预喂、混合目录剥重、排序无关去重与超 12K 文本去重"],
+                "selected_skills": ["eastasia-supply-chain", "twse-revenue-signals"],
+                "rationale": "双 Skill 组合覆盖东亚与台股",
+            }
+        return {
+            "sub_questions": ["验证跨轮超 12K 文本去重仅留新公告"],
+            "selected_skills": [],
+            "rationale": "二轮文本去重验证",
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["calls"] += 1
+        if g_step["n"] == 1:
+            gather_inputs.append(messages[1]["content"])
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [
+                    # 1) 混合目录请求：tw_revenue_monthly(已预喂) + bond_daily(未预喂) -> 应剔除已预喂表仅查 bond_daily
+                    {
+                        "id": "cat_mixed",
+                        "type": "function",
+                        "function": {
+                            "name": "get_data_catalog",
+                            "arguments": '{"tables": ["tw_revenue_monthly", "bond_daily"]}',
+                        },
+                    },
+                    # 2) query_db DESC
+                    {
+                        "id": "sql_desc",
+                        "type": "function",
+                        "function": {
+                            "name": "query_db",
+                            "arguments": '{"sql": "SELECT date, price FROM bond_daily ORDER BY date DESC"}',
+                        },
+                    },
+                    # 3) query_db ASC（完全相同的行多重集合，仅排序相反）-> 必须去重并映射到 E2
+                    {
+                        "id": "sql_asc",
+                        "type": "function",
+                        "function": {
+                            "name": "query_db",
+                            "arguments": '{"sql": "SELECT date, price FROM bond_daily ORDER BY date ASC"}',
+                        },
+                    },
+                    # 4) 拉取 16 条超长公告（>12K 触发围栏截断）-> 仍须完整登记 16 条 seen_text_keys
+                    {
+                        "id": "txt_big1",
+                        "type": "function",
+                        "function": {
+                            "name": "search_texts",
+                            "arguments": '{"source": "korea_flash", "query": "BULK_ARCHIVE", "limit": 20}',
+                        },
+                    },
+                ],
+            }
+        if g_step["n"] == 2:
+            gather_tool_replies.append([m for m in messages if m.get("role") == "tool"])
+            return {"role": "assistant", "content": "- R1 完成。", "finish_reason": "stop"}
+        if g_step["n"] == 3:
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [
+                    # R2 宽词检索同时命中 16 条旧公告 + 1 条新公告 -> 围栏前删光 16 条重复，只保留 1 条新公告
+                    {
+                        "id": "txt_big2",
+                        "type": "function",
+                        "function": {
+                            "name": "search_texts",
+                            "arguments": '{"source": "korea_flash", "query": "BULK_ARCHIVE|UNIQUE_NEW_ALERT_999", "limit": 20}',
+                        },
+                    },
+                ],
+            }
+        gather_tool_replies.append([m for m in messages if m.get("role") == "tool"])
+        return {"role": "assistant", "content": "- R2 补齐最新独立公告 [E4]。", "finish_reason": "stop"}
+
+    def fake_synth(messages, usage):
+        synth_inputs.append(messages[1]["content"])
+        usage["calls"] += 1
+        return {
+            "role": "assistant",
+            "content": "乌债 2026-12-10 收报 56.8 [E2]，公告追踪见 [E3]（已核对 cross_verify 告警）。",
+            "finish_reason": "stop",
+        }
+
+    def fake_critic(payload, usage):
+        critic_evidences_seen.append(payload["evidences"])
+        usage["calls"] += 1
+        if payload["round"] == 1:
+            return {"verdict": "revise", "feedback": ["补查最新独立公告"], "summary": "补查"}
+        return {"verdict": "pass", "feedback": [], "summary": "通过"}
+
+    res = run_research_graph(
+        "测试全局 State 去重与多 Skill 预喂",
+        toolkit=tk,
+        max_rounds=2,
+        max_tool_calls=12,
+        planner_llm_fn=fake_plan,
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+    )
+
+    assert res.ok is True and res.rounds == 2
+
+    # 1) 双 Skill 15 张表全部被预喂（不再被 10 表上限截断）
+    for expected_tbl in ("korea_flash", "tw_revenue_monthly", "v_tw_revenue_labeled", "dim_twse_segments", "cross_verify"):
+        assert expected_tbl in gather_inputs[0], f"预喂遗漏表/视图: {expected_tbl}"
+
+    # 2) 混合 get_data_catalog 剔除了已预喂的 tw_revenue_monthly，仅查 bond_daily
+    r1_replies = {m["tool_call_id"]: json.loads(m["content"]) for m in gather_tool_replies[0]}
+    assert r1_replies["cat_mixed"]["evidence_id"] == "E1"
+    assert r1_replies["cat_mixed"]["skipped_prefetched_tables"] == ["tw_revenue_monthly"]
+    assert "bond_daily" in r1_replies["cat_mixed"]["excerpt"]
+    assert "tw_revenue_monthly" not in r1_replies["cat_mixed"]["excerpt"]
+
+    # 3) query_db ASC 与 DESC 排序相反但行多重集合一致 -> 自动去重指向 E2
+    assert r1_replies["sql_desc"]["evidence_id"] == "E2"
+    assert r1_replies["sql_asc"]["deduplicated"] is True
+    assert r1_replies["sql_asc"]["ref"] == "E2"
+
+    # 4) 超 12K 围栏截断的 search_texts 依然在围栏前精准去重：R2 跳过全部 16 条旧公告，仅留 1 条新公告
+    assert [e["id"] for e in res.evidences] == ["E1", "E2", "E3", "E4"]
+    e4 = res.evidences[3]
+    assert e4["row_count"] == 1
+    assert "UNIQUE_NEW_ALERT_999" in e4["rows_excerpt"]
+    assert "BULK_ARCHIVE_" not in e4["rows_excerpt"]
+    assert "去重跳过 16 条重复" in e4["summary"]
+
+    # 5) 下游 synthesize / critic 收到的 E1 (get_data_catalog) 已剥离 schemas / code_maps / sample_rows，仅保留 inspected_tables 等精简信息
+    e1_downstream = [e for e in critic_evidences_seen[0] if e["id"] == "E1"][0]
+    e1_obj = json.loads(e1_downstream["rows_excerpt"])
+    assert e1_obj["inspected_tables"] == ["bond_daily"]
+    assert "schemas" not in e1_obj
+    assert "code_maps" not in e1_obj
+    assert "sample_rows" not in e1_obj
 
 
 

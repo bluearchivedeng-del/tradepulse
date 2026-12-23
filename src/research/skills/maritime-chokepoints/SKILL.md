@@ -3,7 +3,7 @@ name: maritime-chokepoints
 category: research
 description: 全球关键海峡通行量、中国 72 港日度吞吐、五大航贸运价指数（BDI/BCI/BSI/BDTI/BCTI）与 IMF TradeNow 月度物量联动研究方法论。
 tags: [海运, 航运, 海峡, 红海, 霍尔木兹, 苏伊士, 巴拿马, 马六甲, 港口, 中国港口, 运价, BDI, BDTI, BCI, BSI, BCTI, TradeNow, maritime, chokepoint, freight]
-tables: [chokepoints_daily, ports_daily, ports_meta, freight_daily, wto_monthly, cross_verify, news_event]
+tables: [chokepoints_daily, v_china_ports_daily, dim_china_ports, ports_daily, ports_meta, freight_daily, wto_monthly, cross_verify, news_event]
 tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 ---
 
@@ -22,7 +22,7 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 
 ## 3. 标准分析步骤
 1. 先调用 `get_console_snapshot` 获取控制台已算好的 `chokepoints` / `tradenow` 极端异常清单与近期异动，锁定重点海峡/国家。
-2. 调用 `get_data_catalog(tables=["chokepoints_daily", "ports_daily", "freight_daily"])` 核实各表最新有效日期。
+2. 调用 `get_data_catalog(tables=["chokepoints_daily", "v_china_ports_daily", "freight_daily"])` 核实各表/视图最新有效日期、列结构与前几行真实样例。
 3. 使用 `query_db` 计算关键海峡近 14 天 vs 前 14 天（或近 30 天 vs 去年同期）分船型变化，叠加同期 `freight_daily` 与中国港口挂靠/吞吐趋势。
 4. 如发现显著骤降或运价跳变，调用 `search_texts(source="news")` 核对是否存在地缘冲突或政策冲击。
 

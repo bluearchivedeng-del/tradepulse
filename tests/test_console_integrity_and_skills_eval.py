@@ -176,13 +176,19 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
 # ==================== 1. 全部 9 个研究 Skill 的 SQL 模板实库执行测试 ====================
 
 def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, runtime_root):
+    from src.research.graph import _extract_tables_from_sql
+
     db_path = tmp_path / "full.db"
     conn = _seed_full_db(db_path, runtime_root)
+    real_objects = qdb.existing_tables(conn) | qdb.existing_views(conn)
     conn.close()
 
     skills_dir = config.PROJECT_ROOT / "src" / "research" / "skills"
     skill_files = sorted(skills_dir.glob("*/SKILL.md"))
     assert len(skill_files) >= 9, f"预期至少 9 个研究 Skill，实得 {len(skill_files)}"
+
+    idx_obj = SkillIndex([(skills_dir, "research")])
+    entries = {e.name: e for e in idx_obj.list_entries(category="research")}
 
     sql_re = re.compile(r"```sql\s*\n(.*?)\n```", re.S | re.I)
     total_executed = 0
@@ -190,10 +196,17 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         text = sf.read_text(encoding="utf-8")
         blocks = sql_re.findall(text)
         assert len(blocks) >= 2, f"{sf.parent.name} 缺少足够的 SQL 模板"
+        entry = entries[sf.parent.name]
+        # 所有读库研究 Skill 必须声明 get_data_catalog（支持查看列结构与前几行样例），且 SQL 涉及表/视图全在 tables 清单中
+        assert "get_data_catalog" in entry.tools, f"{entry.name} 的 tools 缺少 get_data_catalog"
+        declared_tables = set(entry.tables)
         for idx, sql in enumerate(blocks, 1):
             res = qdb.query(sql.strip(), db_path=db_path, limit=100)
             assert res.get("ok") is True, f"{sf.parent.name} SQL #{idx} 执行失败: {res}"
             assert len(res.get("rows") or []) >= 1, f"{sf.parent.name} SQL #{idx} 在种子库上返回 0 行"
+            queried_tables = set(_extract_tables_from_sql(sql, real_objects)) & real_objects
+            missing = sorted(queried_tables - declared_tables)
+            assert not missing, f"{entry.name} SQL #{idx} 查询了未在 tables 声明的表/视图: {missing}"
             total_executed += 1
 
     assert total_executed >= 20

@@ -3,7 +3,7 @@ name: data-quality-health-audit
 category: research
 description: 平台数据新鲜度体检、跨表守门告警（cross_verify）溯源、公告提取审计日志（llm_extract_log）复核与 Action Token 历史开销复盘方法论。
 tags: [体检, 健康, 异常排查, 数据质量, 审计, 新鲜度, 超期, 校验告警, Token, 开销, health-audit, quality, extract-log]
-tables: [cross_verify, korea_verify, tw_verify, llm_extract_log, text_archive, console_changelog]
+tables: [cross_verify, korea_verify, tw_verify, llm_extract_log, text_archive, console_changelog, tw_revenue_monthly, tw_remark_labels]
 tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 ---
 
@@ -15,7 +15,7 @@ tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 - 复盘近 14 天每日 Action 的数据变更频率与 Token 消耗趋势（`console_changelog.token_usage`）。
 
 ## 2. 标准分析步骤
-1. 调用 `get_data_catalog()` 读取全部现役表最新期号与 `stale_alerts` 超期清单（注意结合各源天然滞后判断真断采 vs 正常节律）。
+1. 调用 `get_data_catalog()` 读取全部现役表最新期号、`stale_alerts` 超期清单与 `twse_label_status` 标注覆盖；查陌生表前传 `tables=[...]` 核实列结构与前几行样例（注意结合各源天然滞后判断真断采 vs 正常节律）。
 2. 调用 `get_console_snapshot(include_changelog_days=14, include_verify_flags=True)` 获取全部 `cross_verify` 告警与近 14 天更新日志/Token 消耗。
 3. 使用 `query_db` 查 `llm_extract_log` 核对近期 `needs_review` 条目，必要时用 `search_texts` 对照 `text_archive` 原文。
 4. **表列与口径提醒**：`cross_verify` 列为 `module, item_key, metric, db_value, verdict, evidence, checked_at`（**无 `table_name` 列**）；`korea_flash` 金额/差额单位为**百万美元 (M USD)**（非千美元）。

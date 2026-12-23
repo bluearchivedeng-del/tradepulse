@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import operator
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -113,19 +114,36 @@ def merge_table_context(
     left: dict[str, Any] | None,
     right: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """按子字典合并已预取的表结构、样例行与码表映射（跨轮次增量补充而不互相覆盖）。"""
+    """按子字典合并已预取的表结构、样例行与码表映射（跨轮次/跨批次增量补充并折叠重复大码表）。"""
     out: dict[str, dict[str, Any]] = {
         "schemas": {},
         "sample_rows": {},
         "code_maps": {},
     }
+    raw_codes: dict[str, Any] = {}
     for src in (left, right):
         if not isinstance(src, dict):
             continue
-        for key in ("schemas", "sample_rows", "code_maps"):
+        for key in ("schemas", "sample_rows"):
             sub = src.get(key)
             if isinstance(sub, dict):
                 out[key].update(sub)
+        sub_codes = src.get("code_maps")
+        if isinstance(sub_codes, dict):
+            raw_codes.update(sub_codes)
+
+    seen_canon: dict[str, str] = {}
+    for tbl, val in raw_codes.items():
+        if isinstance(val, dict) and set(val.keys()) == {"same_as"}:
+            out["code_maps"][tbl] = val
+            continue
+        sig = json.dumps(val, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        first_tbl = seen_canon.get(sig)
+        if first_tbl and first_tbl != tbl:
+            out["code_maps"][tbl] = {"same_as": first_tbl}
+        else:
+            seen_canon[sig] = tbl
+            out["code_maps"][tbl] = val
     return out
 
 
