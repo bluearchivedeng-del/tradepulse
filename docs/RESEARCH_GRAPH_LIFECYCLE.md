@@ -13,7 +13,7 @@ LangGraph 状态机是核心推理引擎（下方 **③**），外面还包着 C
 ① CLI 启动与准备层  [src/cli.py → cmd_research]
    ├─ 读取配置与脱敏规则 [src/config.py]，绑定 Trace 标签 ("research")
    ├─ 初始化 AtomicToolkit：扫描全部 SKILL.md 建轻量内存索引（此时不加载正文）
-   └─ 解析命令行参数（--engine graph|loop、--max-rounds、--max-tool-calls、--save 等）
+   └─ 解析命令行参数（--max-rounds、--max-tool-calls、--save 等；旧版 --engine loop 已在阶段三 A/B 验收后退休）
 
 ② 图包装层  [src/research/graph.py → run_research_graph]
    ├─ 调用 build_research_graph() 编译 5 节点 LangGraph 状态机
@@ -37,7 +37,7 @@ LangGraph 状态机是核心推理引擎（下方 **③**），外面还包着 C
 
 ④ 输出与退出 / REPL 交互  [src/cli.py]
    ├─ stdout 打印最终研报；stderr 打印实时节点进度与汇总指标
-   └─ 单问模式直接退出（返回码 0/1）；交互 REPL 模式下，--engine graph 每问一题独立开一次新图
+   └─ 单问模式直接退出（返回码 0/1）；交互 REPL 模式下，每问一题独立开一次新图
 ```
 
 *(补充：整个仓库共有 4 套独立生命周期——每日采集编排 LangGraph [`src/orchestrator/graph.py`](../src/orchestrator/graph.py)、断网守门与控制台容器 `verifier`、只读研究图 [`src/research/graph.py`](../src/research/graph.py)、以及只读 MCP 服务端 [`src/mcp/server.py`](../src/mcp/server.py)。本文聚焦研究 Agent 的单次问答全数据流。)*
@@ -126,7 +126,7 @@ flowchart LR
 ### 第 1 步：`plan_and_route`（R1）— [`graph.py#L713-L890`](../src/research/graph.py#L713-L890)
 
 1. **0-Token 确定性预取（Python 直查只读库，不调 LLM）**：
-   - 扫出全部 8 个研究 Skill 轻量目录（仅名称/描述/标签/表名，**不含正文**）；
+   - 扫出全部 9 个研究 Skill 轻量目录（仅名称/描述/标签/表名，**不含正文**）；
    - 调 `get_data_catalog` 拿 `table_freshness`（如 `korea_flash: 2026-11-30`）；
    - 调 `get_console_snapshot` 拿 `verify_flags`（如 `korea_flash/2026-11-drift (needs_review)`）与 `console_extremes`。
 2. **节点内局部 `messages`（2 条，于 [`provider.py#L525-L528`](../src/llm/provider.py#L525-L528) 创建）**：
@@ -220,11 +220,12 @@ flowchart LR
    - 不是模型生成的，而是上游离线守门器 [`verifier.py`](../runtime/skills/tp-verify/verifier.py)（及 `tp-extract`）每日写入 SQLite `cross_verify` 表的数据体检告警（如韩国收支差额/暂确漂移 `needs_review`、台越跨表对账偏差 `mismatch`、BDI 单日跳变 `|>15%|` 或跨源点位分歧）。
    - `plan_and_route` 首轮 0-Token 预取全量告警，到 `synthesize` / `critic_audit` 时经 [`_filter_relevant_verify_flags`](../src/research/graph.py#L380-L413) 按本轮实际所查表过滤并按日期倒序，去噪且不漏报。
 2. **混合审校 `critic_audit` 分工（代码底线 vs 模型语义）**：
-   - **不用模型（6 条 Python 硬规则，一票否决）**（[`_run_deterministic_critic`](../src/research/graph.py#L435-L546)）：① 空证据/全报错、② 空草稿、③ 0 命中文本检索未换词（同一源换词重试 `>=2` 次或留空宽检后不再误报）、④ 漏引 `[E#]` 或虚构不存在编号（如 `[E99]`）、⑤ 相关 `cross_verify` 告警未披露、⑥ 多表跨源不同截止日期未标日期。
-   - **用模型（事实锚定的 LLM Critic）**：把草稿与原始 `evidences`、相关告警、硬规则检出项并排递入，按 `CRITIC_SYSTEM_PROMPT` 核查数字忠实度、历史对照腿（如 30 天 vs 去年同期/百分位）与逐日路径断点，并由 [`validate_critic_output`](../src/research/schema.py#L220-L240) 强制输出可执行 JSON。
-3. **数据压缩与预算预留**：
-   - [`_format_query_rows_excerpt`](../src/research/graph.py#L250-L298) 将 SQL 结果转为紧凑管道表（较 JSON 省约 60% 字符）；超长时采用“保头 + 中段等距采样 + 保尾”，避免长时序截断丢尾。
-   - 多轮模式下 `gather_evidence` 自动为后续返工轮预留 `min(4, max(2, budget // 3))` 次工具配额；`search_texts`（[`src/mcp/tools.py`](../src/mcp/tools.py#L40-L67)）支持中文空格多词与 `|`/`、` 分隔 `OR` 匹配，同时保留纯英文短语不误拆。
+   - **不用模型（8 条 Python 硬规则，一票否决）**（[`_run_deterministic_critic`](../src/research/graph.py)）：① 空证据/全报错、② 空草稿、③ 0 命中文本检索未换词（同一源换词重试 `>=2` 次、留空宽检或单轮 `>=4` 词宽检后不再误报）、④ 漏引 `[E#]` 或虚构不存在编号（如 `[E99]`）、⑤ 相关 `cross_verify` 告警未披露、⑥ 多表跨源不同截止日期未标日期、⑦ 官方超期阈值防误报（禁止将 `stale=false` 正常表标为 STALE）、⑧ 正文内联 `A → B (±X%)` 涨跌幅算术偏差核验。
+   - **用模型（事实锚定的 LLM Critic）**：把草稿与原始 `evidences`（含紧凑 SQL 与 `run_python_calc` 沙盒脚本）、相关告警、硬规则检出项并排递入，按 `CRITIC_SYSTEM_PROMPT` 核查数字忠实度、SQL 逻辑、历史对照腿与逐日路径断点，并由 [`validate_critic_output`](../src/research/schema.py) 强制输出可执行 JSON。
+3. **数据直通、沙盒计算与预算预留**：
+   - [`_format_query_rows_excerpt_info`](../src/research/graph.py) 将 SQL 结果转为紧凑管道表（9,000 字符内 100% 完整直通；超限时返回显式警示 + 0-Token 数据轮廓/极值定位/前 10 行预览，废除静默抽样）。
+   - `gather_evidence` 内部额外开放双层安全沙盒工具 `run_python_calc`（[`src/research/safe_calc.py`](../src/research/safe_calc.py)，纯 AST 白名单 + `env={}` 零密钥隔离子进程），可直接读取内存数据集 `datasets["E#"]` 零抄数完成统计计算（对外 MCP 仍严守固定 6 工具）。
+   - 多轮模式下 `gather_evidence` 自动为后续返工轮预留 `min(4, max(2, budget // 3))` 次工具配额；`search_texts`（[`src/mcp/tools.py`](../src/mcp/tools.py)）支持中文空格多词与 `|`/`、` 分隔 `OR` 匹配，同时保留纯英文短语不误拆。
 4. **全生命周期共享安全防线**：
    - 只读门禁（[`query_db.py`](../src/tools/query_db.py) `URI mode=ro` + 写关键字拦截 + 5s 超时）+ 三道防注入围栏（[`fencing.py`](../src/llm/fencing.py) `EXTERNAL_TEXT_FENCE` + `provider.render_sections` XML 闭合标签转义 + 硬规则一票否决）+ 全链路密钥脱敏（[`config.py`](../src/config.py) `redact_secrets`）。
 5. **0-Token 剧本桩测试（[`tests/test_research_graph.py`](../tests/test_research_graph.py)）**：

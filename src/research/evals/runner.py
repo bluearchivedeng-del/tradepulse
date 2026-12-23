@@ -434,7 +434,7 @@ def _compact_recorded_result(tool_name: str, args: dict[str, Any], raw_text: str
 
 
 class _RecordingToolkit:
-    """轻量只读观测代理：零侵入记录 loop/graph 执行期间的真实工具输入与返回摘录。"""
+    """轻量只读观测代理：零侵入记录研究图执行期间的真实工具输入与返回摘录。"""
 
     def __init__(self, inner: AtomicToolkit) -> None:
         self._inner = inner
@@ -589,7 +589,7 @@ def compute_deterministic_metrics(
     else:
         table_precision = 1.0 if not req_tables else 0.0
 
-    # 证据引用 [E#] 合规率（仅当引擎产出 E# 编号证据池时计算，不对未要求 E# 的 loop 做失真惩罚）
+    # 证据引用 [E#] 合规率（仅当引擎产出 E# 编号证据池时计算）
     valid_eids = {
         str(ev.get("id") or "").upper()
         for ev in (result.evidences or ())
@@ -818,7 +818,7 @@ def build_evidence_bundle_for_judge(
     db_context: dict[str, Any] | None = None,
     max_total_chars: int = 16000,
 ) -> tuple[list[dict[str, Any]], str]:
-    """组装供开卷裁判使用的脱敏证据包（兼容 graph.evidences 与 loop 录制工具结果）。"""
+    """组装供开卷裁判使用的脱敏证据包（兼容 graph.evidences 与 _RecordingToolkit 录制结果）。"""
     compact_items: list[dict[str, Any]] = []
     source_items = list(result.evidences or ())
     if not source_items and recorded_calls:

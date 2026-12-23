@@ -1552,7 +1552,7 @@ def test_deterministic_critic_catches_false_stale_and_inline_pct_math_without_fa
         "|---|---|---|---|---|\n"
         "| ports_daily | 2026-12-11 | 10天 | 14天 | 正常(非STALE) |\n"
         "| freight_daily | 2026-12-17 | 6天 | 4天 | STALE |\n\n"
-        "ports_daily 与 chokepoints_daily 均未超期，仅 freight_daily 触发超期告警 [E1]。"
+        "ports_daily 与 chokepoints_daily 均不存在超期告警（未超期），仅 freight_daily 触发超期告警 [E1]。"
         "电子七业 967.6 → 927.3 亿 TWD（环比 -4.2%）；"
         "另月度均值 967.6 → 927.3（同比 +12.3%）；"
         "份额由 5.0% 升至 7.0%（+2.0 个百分点）；"

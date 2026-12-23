@@ -3,7 +3,7 @@
 架构设计（两层纵深防御 + 可插拔后端接口）：
   1. 第 1 层（语言级无逃逸）：彻底禁用 Python 原生 `exec()` / `eval()` / `compile()`，
      通过显式白名单纯 AST 步进解释器执行临时数值统计脚本；
-     - 拒绝一切 `import`、文件/网络 I/O、类/函数定义与全部 `_`/`__*__` 私有/双下划线属性访问；
+     - 拒绝一切 `import`、文件/网络 I/O、类定义、含装饰器函数与全部 `_`/`__*__` 私有/双下划线属性访问；
      - 硬性封顶代码长度、AST 节点数、执行步数、递归深度、容器大小与幂运算上界（防 DoS 与内存炸弹）。
   2. 第 2 层（OS 进程级硬隔离）：默认后端 `SubprocessAstCalcBackend` 将纯 AST 解释器放入短命
      `python3 -I` 隔离子进程执行，强制 `env={}`（物理剥离全部 API Key / Token）、`cwd=/tmp`、
@@ -176,6 +176,18 @@ _CMP_OPS: dict[type[ast.cmpop], Callable[[Any, Any], bool]] = {
     ast.Is: operator.is_,
     ast.IsNot: operator.is_not,
 }
+
+
+class _SafeCallable:
+    """受白名单托管的可调用包装器（替代基于对象 id() 的集合登记，杜绝循环内集合膨胀与 id 复用风险）。"""
+
+    __slots__ = ("_fn",)
+
+    def __init__(self, fn: Callable[..., Any]) -> None:
+        self._fn = fn
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*args, **kwargs)
 
 
 class _NamespaceProxy:
@@ -536,14 +548,12 @@ class _SafeAstInterpreter:
         self.stdout_lines: list[str] = []
         self._stdout_chars = 0
         self._last_expr: Any = None
-        self._allowed_callables: set[int] = set()
         self.env: dict[str, Any] = {}
         self._initial_keys: set[str] = set()
         self._init_env(datasets)
 
-    def _register_fn(self, fn: Callable[..., Any]) -> Callable[..., Any]:
-        self._allowed_callables.add(id(fn))
-        return fn
+    def _register_fn(self, fn: Callable[..., Any]) -> _SafeCallable:
+        return _SafeCallable(fn)
 
     def _tick(self, n: int = 1) -> None:
         self.steps += n
@@ -735,7 +745,7 @@ class _SafeAstInterpreter:
         self._initial_keys = set(self.env.keys())
 
     def _is_callable_allowed(self, fn: Any) -> bool:
-        return isinstance(fn, (_SafeLambda, _SafeFunction)) or (id(fn) in self._allowed_callables)
+        return isinstance(fn, (_SafeCallable, _SafeLambda, _SafeFunction))
 
     def _resolve_attr(self, obj: Any, attr: str) -> Any:
         if attr.startswith("_"):
@@ -1098,7 +1108,12 @@ class _SafeAstInterpreter:
             raise SandboxSyntaxError(f"Python 语法错误 (第 {e.lineno or 1} 行): {e.msg}") from e
 
         _validate_ast_tree(tree)
-        self._exec_stmts(tree.body, self.env)
+        try:
+            self._exec_stmts(tree.body, self.env)
+        except _ReturnSignal as e:
+            raise SandboxSyntaxError("return 语句只能出现在 def 函数内部") from e
+        except (_BreakSignal, _ContinueSignal) as e:
+            raise SandboxSyntaxError("break/continue 语句只能出现在 for 循环内部") from e
 
         if "result" in self.env:
             raw_result = self.env["result"]
@@ -1110,7 +1125,8 @@ class _SafeAstInterpreter:
             user_vars = {
                 k: v
                 for k, v in self.env.items()
-                if k not in self._initial_keys and not isinstance(v, (_SafeLambda, _SafeFunction, _NamespaceProxy))
+                if k not in self._initial_keys
+                and not isinstance(v, (_SafeCallable, _SafeLambda, _SafeFunction, _NamespaceProxy))
             }
             raw_result = user_vars
 
@@ -1290,11 +1306,20 @@ def run_python_calc(
     from .. import config
     from ..mcp.tools import EXTERNAL_TEXT_FENCE
 
+    def _redact_recursive(val: Any) -> Any:
+        if isinstance(val, str):
+            return config.redact_secrets(val)
+        if isinstance(val, list):
+            return [_redact_recursive(v) for v in val]
+        if isinstance(val, dict):
+            return {config.redact_secrets(str(k)): _redact_recursive(v) for k, v in val.items()}
+        return val
+
     if isinstance(res.get("error"), str):
         res["error"] = config.redact_secrets(res["error"])[:400]
     if "result" in res:
-        sanitized = EXTERNAL_TEXT_FENCE.sanitize_value(res["result"], max_chars=800)
-        res["result"] = json.loads(config.redact_secrets(json.dumps(sanitized, ensure_ascii=False)))
+        sanitized = EXTERNAL_TEXT_FENCE.sanitize_value(_redact_recursive(res["result"]), max_chars=800)
+        res["result"] = _redact_recursive(sanitized)
     if isinstance(res.get("stdout"), list):
         res["stdout"] = [
             config.redact_secrets(EXTERNAL_TEXT_FENCE.sanitize_text(str(ln), max_chars=500))

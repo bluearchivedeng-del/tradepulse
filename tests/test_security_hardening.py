@@ -453,6 +453,8 @@ result = {
         "class X:\n    pass\nresult = 1",
         "try:\n    x = 1\nexcept Exception:\n    x = 2",
         "result = '%s' % 'legacy_fmt'",
+        "return 1",
+        "break",
     ]
     for payload in escape_payloads:
         bad = safe_calc.run_python_calc(payload, datasets={"E1": []})

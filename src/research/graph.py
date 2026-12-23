@@ -1053,7 +1053,10 @@ def _extract_console_extremes(snap: dict[str, Any]) -> list[str]:
 
 _POS_STALE_EN_RE = re.compile(r"(?<![A-Za-z0-9_])stale(?![A-Za-z0-9_=])", re.IGNORECASE)
 _POS_STALE_CN_RE = re.compile(r"(?:已超期|超期告警|判定超期|触发超期|滞后超期|超龄告警|\|\s*(?:🔴|⚠️|❌)?\s*超期\s*\|)")
-_NEG_STALE_PREFIX_RE = re.compile(r"(?:未|非|无|不|not\s+|no\s+|non-|is_)\s*$", re.IGNORECASE)
+_NEG_STALE_PREFIX_RE = re.compile(
+    r"(?:不存在|没有|并非|尚未|未|非|无|不|not\s+|no\s+|non-|is_)\s*$",
+    re.IGNORECASE,
+)
 _STALE_META_SUFFIX_RE = re.compile(r"^\s*(?:[:=]\s*false|_?alert)", re.IGNORECASE)
 
 _UNIT_SCALES: dict[str, tuple[str, float]] = {
@@ -1143,7 +1146,7 @@ def _has_positive_stale_assertion(clause: str) -> bool:
             continue
         return True
     for m in _POS_STALE_CN_RE.finditer(clause):
-        prefix = clause[max(0, m.start() - 4) : m.start()]
+        prefix = clause[max(0, m.start() - 10) : m.start()]
         if _NEG_STALE_PREFIX_RE.search(prefix):
             continue
         return True
