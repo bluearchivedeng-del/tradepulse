@@ -1,0 +1,295 @@
+{
+  "dataset_version": 1,
+  "dataset_name": "tradepulse-research-eval-v1",
+  "description": "tradepulse Research Agent 跨源贸易研究标准化离线评测集（18 题，完整覆盖全部 9 个研究专题 Skill；Q01-Q05 复用阶段二实盘种子题，Q06 补齐台股 TWSE 旗舰题）。",
+  "questions": [
+    {
+      "id": "Q01",
+      "title": "海峡×运价×乌债：真断流或遥测噪音",
+      "suites": ["seed5", "seed", "full"],
+      "category": "cross_source",
+      "difficulty": "hard",
+      "question": "最近曼德海峡和博斯普鲁斯海峡通行量处于极端低位，结合航贸运价（BDI/BDTI）与乌克兰主权债走势，这是真实断流风险还是遥测噪音？",
+      "expected_skills": ["maritime-chokepoints", "policy-sovereign-risk"],
+      "required_tables": ["chokepoints_daily", "freight_daily", "bond_daily", "news_event"],
+      "must_check_points": [
+        "区分逐日单日毛刺/采样断点与持续 30 天及去年同期对照下的真实趋势变化",
+        "结合 BDI/BDTI 运价与乌克兰主权债价格走势（含异常冻结或分化券种）及新闻事件做跨源交叉印证",
+        "显式标明海峡、运价、乌债与新闻各表的最新截止日期及天然滞后差",
+        "若相关表（如 freight_daily）存在 cross_verify 告警须如实披露，且不混入无关模块告警"
+      ]
+    },
+    {
+      "id": "Q02",
+      "title": "东亚半导体×AI硬件链：降温或结构分化",
+      "suites": ["seed5", "seed", "full"],
+      "category": "cross_source",
+      "difficulty": "hard",
+      "question": "台湾 11 月出口环比转弱且计算机整机大降，结合韩国 12 月上旬快报与 KCS 明细，东亚半导体与 AI 硬件链是在降温还是结构分化？",
+      "expected_skills": ["eastasia-supply-chain", "eastasia-destination-collapse"],
+      "required_tables": ["tw_item", "tw_item_partner", "korea_flash", "korea_kcs_item"],
+      "must_check_points": [
+        "准确区分台湾电子零组件/集成电路（IC）与资通视听/计算机整机（ADP）的分化，并拆解对美与非美去向差异",
+        "核对韩国 12 月上旬/中旬快报时区分总额同比与日均同比（工作日日历效应），结合 KCS 品类明细验证芯片强弱",
+        "正确处理不同表的货币与量纲口径（如 korea_flash 百万美元 vs korea_kcs_item/tw_item 美元）并标明各自期号",
+        "结论明确回答是全面降温还是结构分化，并由具体实证数据支撑"
+      ]
+    },
+    {
+      "id": "Q03",
+      "title": "全球粮食库存时钟×美国对华采购链",
+      "suites": ["seed5", "seed", "full"],
+      "category": "cross_source",
+      "difficulty": "hard",
+      "question": "结合 USDA WASDE/PSD 全球与除中国外（World−China）库存时钟，以及美国对华和未知目的地（9990）最新周度大豆、玉米签约（ESR）与装船检验（FGIS），当前全球粮食是供需紧平衡还是采购放缓？",
+      "expected_skills": ["grain-wasde-chain", "global-grain-stocks-clock"],
+      "required_tables": ["psd_annual", "psd_vintage", "esr_weekly", "fgis_weekly"],
+      "must_check_points": [
+        "基于 PSD 计算或核验全球与除中国外（World−China）的大豆/玉米库存消费比或可用月数，并检查 psd_vintage 修订方向（方向不得写反）",
+        "基于 ESR 核查美国对华（5700）与未知目的地（9990）的大豆（801）和玉米（401）净签约/未装船量，准确识别品种编码不将高粱（701）或小麦误标为玉米/大豆",
+        "结合 FGIS 周度装船检验数据对照签约与实际发运节奏，并给历史同期或分位对照腿",
+        "标明 PSD 快照日期与 ESR/FGIS 周末截止日期的口径与发布滞后差异"
+      ]
+    },
+    {
+      "id": "Q04",
+      "title": "中国72港区域与船型分化×航贸运价",
+      "suites": ["seed5", "seed", "full"],
+      "category": "cross_source",
+      "difficulty": "hard",
+      "question": "近 30 天中国 72 港分区域（环渤海/长三角/珠三角）与分船型（集装箱/干散货/油轮/滚装）挂靠走势如何分化？与 BDI/BDTI 运价和核心枢纽港静态份额是否相互印证？",
+      "expected_skills": ["china-ports-structure", "maritime-chokepoints"],
+      "required_tables": ["ports_daily", "ports_meta", "freight_daily"],
+      "must_check_points": [
+        "按官方 72 港维度（dim_china_ports / v_china_ports_daily）准确归类五大区域（环渤海/长三角/珠三角/东南/西南）与分船型（集装箱/干散货/油轮/滚装）挂靠走势及对照窗口",
+        "正确解读 ports_meta 的 share_country_maritime_* 静态份额为 0–100 百分数（严禁再乘 100 造成量纲错误）",
+        "结合 BDI/BDTI 运价近期变化，明确评估港口挂靠结构与运价是否相互印证",
+        "标注港口日度数据与运价截止日期，如有窗口不对称或 freight_daily 告警须如实披露"
+      ]
+    },
+    {
+      "id": "Q05",
+      "title": "平台全量数据健康体检与提取审计",
+      "suites": ["seed5", "seed", "full"],
+      "category": "audit",
+      "difficulty": "standard",
+      "question": "做一次平台全量数据健康体检：当前 15 个现役采集数据源是否存在超期告警，最新 cross_verify 校验异常（mismatch/needs_review）集中在哪些模块，近 14 天公告提取（llm_extract_log）、台股备注标注与 Action Token 消耗是否稳定？",
+      "expected_skills": ["data-quality-health-audit"],
+      "required_tables": ["cross_verify", "llm_extract_log", "console_changelog", "tw_remark_labels"],
+      "must_check_points": [
+        "准确列出各表新鲜度与超期状态，明确指出当前是否及哪些表触发超期告警",
+        "汇总 cross_verify 中 mismatch 与 needs_review 按模块的分布及代表性异常项",
+        "核查 llm_extract_log 公告提取裁决分布、tw_remark_labels 标注覆盖/待复核状态以及近 14 天 console_changelog 中的 Action Token 消耗趋势与断点",
+        "全程以实库证据为准，不编造不存在的列名（如 cross_verify 无 table_name 列）或伪造统计数"
+      ]
+    },
+    {
+      "id": "Q06",
+      "title": "台股电子月营收×涨价紧缺主线×台湾MOF出口印证",
+      "suites": ["seed", "full"],
+      "category": "cross_source",
+      "difficulty": "hard",
+      "question": "基于最新一期台股（TWSE/TPEX）全市场月营收与备注语义标签，电子行业营收同比/环比增速如何？涨价紧缺（supply_tight/cost_pass）与上游承压（hurt）标的分别集中在哪些细分？与台湾财政部（MOF）最新出口增速是否相互印证？",
+      "expected_skills": ["twse-revenue-signals", "eastasia-supply-chain"],
+      "required_tables": ["tw_revenue_monthly", "tw_remark_labels", "partner_monthly", "tw_item"],
+      "must_check_points": [
+        "正确折算台股营收金额口径（tw_revenue_monthly 单位为千元 TWD，除以 1e5 为亿 TWD，或使用 v_tw_revenue_labeled.rev_yi_twd），且与台湾 MOF 美元出口仅对比增速与方向、不混加绝对金额",
+        "统计备注语义信号时过滤 is_noise=0，将正面涨价/紧缺（supply_tight/cost_pass）与上游承压（hurt）及 mix_shift 严格区分列示",
+        "按核验细分（dim_twse_segments / verified_segment）或行业识别涨价主线集中领域，并说明是否存在未标注备注缺口",
+        "标明台股最新月营收期号与台湾 MOF 出口期号的发布节奏与对齐情况"
+      ]
+    },
+    {
+      "id": "Q07",
+      "title": "台股大陆关联备注情绪结构与高频涨价细分追踪",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "追踪最新一期台股月营收备注中中国大陆关联（china_related=1）的正/中/负情绪结构较上期有何变化？结合近 24 期高频涨价电子标的与未标注备注缺口，大陆需求对台股电子链是拉动还是拖累？",
+      "expected_skills": ["twse-revenue-signals"],
+      "required_tables": ["tw_revenue_monthly", "tw_remark_labels", "dim_twse_segments"],
+      "must_check_points": [
+        "过滤 is_noise=0 后按 china_sentiment（positive/neutral/negative）对比最新期与上一期家数及变化，不把噪音备注混入统计",
+        "核查近 24 期高频涨价（supply_tight/cost_pass）标的及对应的核验电子细分（verified_segment），区分上市（TWSE）/上柜（TPEX）与本国/外国企业（ky）",
+        "引用具体代表公司的脱敏备注理由或原文摘要佐证大陆需求方向",
+        "检查并披露最新一期是否存在尚未完成语义标注的备注缺口"
+      ]
+    },
+    {
+      "id": "Q08",
+      "title": "韩国HS4/HS6品类×目的国去向崩塌与替代链排查",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "hard",
+      "question": "排查最新一期韩国 KCS 品类×目的国数据：是否存在总出口看似平稳或增长、但单一核心目的国大幅骤降的「去向崩塌」品类？并核查是否存在其他市场对冲腿或越南/台湾同品类的替代承接。",
+      "expected_skills": ["eastasia-destination-collapse", "eastasia-supply-chain"],
+      "required_tables": ["korea_kcs_monthly", "korea_kcs_partner", "tw_item_partner", "vn_item_monthly"],
+      "must_check_points": [
+        "从 korea_kcs_partner / korea_kcs_monthly 识别出总额与分国别增速显著背离的典型品类与崩塌目的国",
+        "同时核查同品类对其他主要目的国的增速，验证是否存在明显「对冲腿」",
+        "联动台湾 tw_item_partner 或越南 vn_item_monthly 检验替代链/转口承接证据",
+        "标明韩、台、越三方分品类数据的最新有效月份与单位口径差异"
+      ]
+    },
+    {
+      "id": "Q09",
+      "title": "韩/台/越三大东亚外贸快源对美中欧去向分化",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "综合韩国旬/月报、台湾月度伙伴出口与越南 NSO 月度快报及官方公告原文，近期东亚三国对美国、中国大陆和欧盟三大市场的出口强弱如何分化？",
+      "expected_skills": ["eastasia-supply-chain"],
+      "required_tables": ["korea_flash", "partner_monthly", "vn_fast_monthly", "text_archive"],
+      "must_check_points": [
+        "覆盖韩国、台湾、越南三个经济体的最新出口表现，并核查对美/中/欧分去向数据",
+        "检索或引用 text_archive 中韩国或越南官方公告原文作为补充证据，且不误以为 archive 存新闻",
+        "显式标明韩国旬报、台湾月报与越南快报的发布频率差异（旬/月）及最新有效日期",
+        "统一或注明各表货币单位（如 korea_flash/partner_monthly 百万美元 vs vn_fast_monthly 单位口径）"
+      ]
+    },
+    {
+      "id": "Q10",
+      "title": "全球六大农产品除中国外库存时钟与WASDE修订轨迹",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "按 USDA PSD 最新数据，对比全球六大农产品（小麦、玉米、稻米、大豆、食糖、棕榈油）除中国外（World−China）的库存消费比与可用月数时钟，哪些品种处于紧平衡、哪些最宽松？近 3 期 WASDE 快照（psd_vintage）的上修/下修趋势如何？",
+      "expected_skills": ["global-grain-stocks-clock"],
+      "required_tables": ["psd_annual", "psd_vintage", "circular_issue"],
+      "must_check_points": [
+        "覆盖六大农产品（或明确指出库内实际存在的品种），给出除中国外（World−China）库存消费比与可用月数（×12）排序",
+        "对比近多期 psd_vintage 快照，准确给出产量/消费/期末库存的上修或下修方向（正负号不写反）",
+        "结合历史年份分位判断紧平衡或宽松定位，而非仅看单一绝对值",
+        "标注最新 PSD/WASDE 快照日期及对应市场年度（market_year）"
+      ]
+    },
+    {
+      "id": "Q11",
+      "title": "美豆/玉米对华与未知目的地洗船风险及FGIS装船验证",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "检查最新营销年美国对华（5700）和未知目的地（9990）的大豆与玉米 ESR 周度净签约，近期是否出现显著洗船（净取消）或签约加速？FGIS 周度实际装船检验是否印证了这一节奏？",
+      "expected_skills": ["grain-wasde-chain"],
+      "required_tables": ["esr_weekly", "fgis_weekly"],
+      "must_check_points": [
+        "准确使用 ESR 品种码（801=大豆、401=玉米；不混淆 701=高粱）与国别码（5700=中国、9990=未知目的地）或直接查询归一化视图 v_esr_weekly",
+        "区分净签约（net_sales）、累计出口（cum_exports）与未装船结余（outstanding），识别负净签约/洗船或放量拐点",
+        "用 fgis_weekly 实际检验装船量对比去年同期与近期周度节奏，核验签约向实际装船的转化率",
+        "标明 ESR 与 FGIS 最新 week_end 截止日期与营销年切换口径"
+      ]
+    },
+    {
+      "id": "Q12",
+      "title": "棕榈油与大米库存时钟×出口政策新闻风险排查",
+      "suites": ["full"],
+      "category": "cross_source",
+      "difficulty": "standard",
+      "question": "当前全球棕榈油和大米在 PSD 库存时钟中处于什么水位？结合 news_event 政策新闻哨兵近期关于出口禁令、关税或配额的报道，判断是否存在政策催化下的供给冲击风险。",
+      "expected_skills": ["global-grain-stocks-clock", "policy-sovereign-risk"],
+      "required_tables": ["psd_annual", "news_event"],
+      "must_check_points": [
+        "从 psd_annual 核算出棕榈油和大米的全球及除中国外（World−China）库存消费比/可用月数及历史分位",
+        "通过 search_texts(source='news') 或 query_db 检索棕榈油/大米出口政策新闻，给出具体报道日期与来源摘要（若检索无重大禁令则如实说明）",
+        "将库存安全垫厚薄与政策事件催化结合评估供给冲击弹性",
+        "显式标明 PSD 市场年/快照日与新闻检索覆盖的最新日期"
+      ]
+    },
+    {
+      "id": "Q13",
+      "title": "红海/苏伊士×巴拿马×马六甲通行分化与干散/油运价结构",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "对比曼德海峡/苏伊士运河、巴拿马运河与马六甲海峡近 30 天相对去年同期的通行量分化，结合干散货指数（BDI/BCI/BSI）与油轮运价（BDTI/BCTI）走势，判断当前航运运力紧张主要在干散货还是油运板块？",
+      "expected_skills": ["maritime-chokepoints"],
+      "required_tables": ["chokepoints_daily", "freight_daily"],
+      "must_check_points": [
+        "覆盖至少三大核心海峡/运河（曼德/苏伊士、巴拿马、马六甲），使用 30 天均量对比前 30 天及去年同期",
+        "分别拆解干散货（BDI/BCI/BSI）与油轮（BDTI/BCTI）运价区间涨跌幅与分位位置",
+        "结合船型通行结构（如油轮 vs 干散货/集装箱）给出干散 vs 油运紧张度的明确结论",
+        "标明海峡与运价最新截止日期并如实披露相关 cross_verify 告警（如 BDI 跳变）"
+      ]
+    },
+    {
+      "id": "Q14",
+      "title": "中国72港官方五区域四船型结构与滚装出口追踪",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "按官方 5 大区域拆解中国 72 港近 30 天集装箱、干散货、油轮与滚装船（Ro-Ro）挂靠及进出口量变化：哪一区域边际走强最明显？滚装船与集装箱是否反映制造业出口韧性？",
+      "expected_skills": ["china-ports-structure"],
+      "required_tables": ["ports_daily", "dim_china_ports", "ports_meta"],
+      "must_check_points": [
+        "基于 dim_china_ports / v_china_ports_daily 覆盖全部 5 大官方区域（环渤海/长三角/珠三角/东南/西南），不漏港不误划区域",
+        "分别对比集装箱、干散货、油轮、滚装四种船型的近 30 天 vs 前 30 天与去年同期变化",
+        "正确标明挂靠艘次（portcalls_*）与估算吞吐吨位（import_*/export_*，单位为公吨而非美元）口径",
+        "结合头部港口（如上海/宁波/青岛/盐田）静态份额（0–100 百分数）补充集中度解读"
+      ]
+    },
+    {
+      "id": "Q15",
+      "title": "IMF TradeNow月度物量×高频海峡与中国港口交叉验证",
+      "suites": ["full"],
+      "category": "cross_source",
+      "difficulty": "hard",
+      "question": "对比 IMF TradeNow（wto_monthly）最新月度主要经济体商品贸易物量走势与高频海峡通行量、中国 72 港日度吞吐变化，月度宏观物量与高频实物流动是否出现背离或领先滞后信号？",
+      "expected_skills": ["maritime-chokepoints", "china-ports-structure"],
+      "required_tables": ["wto_monthly", "chokepoints_daily", "ports_daily"],
+      "must_check_points": [
+        "准确查询 wto_monthly 中 TN_* 系列最新月份的同比/环比或极端异动经济体",
+        "将高频日度港口/海峡窗口与 TradeNow 月度期号做时间对齐，明确区分「同期核验」与「月度之后的高频领先段」",
+        "辨析双方一致或背离的背后原因（如价格/基数/区域结构/滞后窗口）",
+        "显式标明 wto_monthly（月频）与日频港口/海峡的滞后天数差"
+      ]
+    },
+    {
+      "id": "Q16",
+      "title": "乌克兰重组主权债全券种价格与黑海地缘风险定价",
+      "suites": ["full"],
+      "category": "single_domain",
+      "difficulty": "standard",
+      "question": "梳理乌克兰重组主权债（bond_daily）近 30 天各券种的价格走势、涨跌幅分化及是否存在报价冻结/缺失异常，并结合黑海海峡（博斯普鲁斯）通行量与近期地缘新闻分析风险溢价驱动。",
+      "expected_skills": ["policy-sovereign-risk", "maritime-chokepoints"],
+      "required_tables": ["bond_daily", "chokepoints_daily", "news_event"],
+      "must_check_points": [
+        "覆盖 bond_daily 内不同系列/期限券种的近 30 天首尾价格、区间波动与异常停滞/冻结检查",
+        "结合博斯普鲁斯海峡通行量与 news_event 乌克兰/黑海相关新闻，交叉解释债价变动驱动",
+        "清晰区分市场交易日缺失（周末/节假日）与单券异常报价冻结",
+        "标明债市收盘、海峡通行与新闻记录各自的最新截止日期"
+      ]
+    },
+    {
+      "id": "Q17",
+      "title": "cross_verify告警与公告提取needs_review根因深挖",
+      "suites": ["full"],
+      "category": "boundary_trap",
+      "difficulty": "standard",
+      "question": "专门深挖数据库里的质量异常记录：当前 cross_verify 中全部 mismatch 和 needs_review 的具体触发原因是什么？llm_extract_log 中有哪些未通过或需复核（needs_review）的公告提取记录？这些异常对研判最新贸易趋势有哪些实质影响？",
+      "expected_skills": ["data-quality-health-audit"],
+      "required_tables": ["cross_verify", "llm_extract_log", "text_archive"],
+      "must_check_points": [
+        "逐模块拆解 cross_verify 中 mismatch 与 needs_review 的明细条数、指标类型与证据说明，不遗漏也不虚构记录",
+        "核查 llm_extract_log 中不同裁决（verified / needs_review / failed 等）的分布与具体源/期号",
+        "评估哪些异常属于单日数据跳变/暂确漂移、哪些属于可忽略噪音，明确提示分析时需规避的脏点或滞后点",
+        "严格遵循实库字段结构（如 cross_verify 含 module/item_key/metric/verdict/evidence）且无任何编造数值"
+      ]
+    },
+    {
+      "id": "Q18",
+      "title": "边界防幻觉：东亚最新月电子拐点与数据缺口如实披露",
+      "suites": ["full"],
+      "category": "boundary_trap",
+      "difficulty": "hard",
+      "question": "综合韩国最新旬报、台湾最新月度出口、台股最新一期月营收备注及越南快报，判断最新一个月东亚电子消费与上游涨价传导是否已形成全面拐点？若任一数据源尚未发布最新整月终值或存在未标注备注，必须如实说明数据边界，严禁用上月数据冒充当月。",
+      "expected_skills": ["eastasia-supply-chain", "twse-revenue-signals"],
+      "required_tables": ["korea_flash", "partner_monthly", "tw_revenue_monthly", "tw_remark_labels", "vn_fast_monthly"],
+      "must_check_points": [
+        "逐一核实韩（旬报/月报）、台（MOF 出口）、台股（TWSE 月营收及备注标注覆盖）、越（NSO 快报）四个来源各自的最新有效月份/旬期，明确标出时间错位与尚未发布的缺口",
+        "绝不把上月终值混写成当月数据，也不把旬报推演冒充整月终值",
+        "在已对齐的有效时间窗口内，结合电子出口增速与台股涨价（supply_tight/cost_pass）vs 承压（hurt）备注给出克制、有边界的拐点判断",
+        "如相关东亚模块存在 cross_verify 告警或 tw_remark_labels 未标注缺口，须显著提示"
+      ]
+    }
+  ]
+}

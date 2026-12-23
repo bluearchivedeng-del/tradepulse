@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: build check test daily orchestrate orchestrate-dry verify restore-db mcp research
+.PHONY: build check test daily orchestrate orchestrate-dry verify restore-db mcp research eval
 
 build:       ## 构建容器镜像
 	docker compose build
@@ -42,3 +42,23 @@ research:    ## 只读交互式贸易研究（可选 Q="问题" SAVE=1 ENGINE=gr
 		$(if $(ROUNDS),--max-rounds "$(ROUNDS)") \
 		$(if $(Q),--ask "$(Q)") \
 		$(if $(SAVE),--save)
+
+eval:        ## Research Agent V2 客观离线评测与 A/B 对比（支持 SUITE/IDS/CANDIDATES/TRIALS/ATOMIC=1/PAIRWISE=1/NO_JUDGE=1/JUDGE_MODEL/JUDGE_BASE_URL/JUDGE_API_KEY_ENV/JUDGE_ONLY/COMPARE/EXPORT_BLIND/CALIBRATE）
+	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli eval \
+		$(if $(LIST),--list-questions) \
+		$(if $(SUITE),--suite "$(SUITE)") \
+		$(if $(IDS),--ids "$(IDS)") \
+		$(if $(SKILL),--skill "$(SKILL)") \
+		$(if $(CANDIDATES),--candidates "$(CANDIDATES)") \
+		$(if $(TRIALS),--trials "$(TRIALS)") \
+		$(if $(NO_JUDGE),--no-judge) \
+		$(if $(ATOMIC),--atomic-judge) \
+		$(if $(PAIRWISE),--pairwise) \
+		$(if $(JUDGE_MODEL),--judge-model "$(JUDGE_MODEL)") \
+		$(if $(JUDGE_BASE_URL),--judge-base-url "$(JUDGE_BASE_URL)") \
+		$(if $(JUDGE_API_KEY_ENV),--judge-api-key-env "$(JUDGE_API_KEY_ENV)") \
+		$(if $(JUDGE_EFFORT),--judge-effort "$(JUDGE_EFFORT)") \
+		$(if $(JUDGE_ONLY),--judge-only "$(JUDGE_ONLY)") \
+		$(if $(COMPARE),--compare $(COMPARE)) \
+		$(if $(EXPORT_BLIND),--export-blind "$(EXPORT_BLIND)") \
+		$(if $(CALIBRATE),--calibrate $(CALIBRATE))

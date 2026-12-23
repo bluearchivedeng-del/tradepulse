@@ -218,6 +218,13 @@ def cmd_research(args):
     return 0
 
 
+def cmd_eval(args):
+    """Research Agent 离线量化评测与 A/B 对比入口。"""
+    from .research.evals.runner import run_cli
+
+    return run_cli(args)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="tradepulse", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -250,6 +257,12 @@ def main():
     r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")
     r.add_argument("--category", default="", help="配合 --list-skills/--search-skills 过滤分类（research/collector/platform）")
     r.set_defaults(fn=cmd_research)
+
+    from .research.evals.runner import build_arg_parser as _build_eval_parser
+
+    ev = sub.add_parser("eval", help="Research Agent 离线量化评测与 A/B 对比（支持 LLM-as-a-Judge 与跨文件比对）")
+    _build_eval_parser(ev)
+    ev.set_defaults(fn=cmd_eval)
 
     args = ap.parse_args()
     sys.exit(args.fn(args))

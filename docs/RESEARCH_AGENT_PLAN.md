@@ -99,13 +99,14 @@ flowchart TD
 
 ### 阶段三：LLM-as-a-Judge 离线量化评测与 A/B 回归体系
 
-- [ ] 构建跨源贸易评测集（`src/research/evals/questions.json`，15~20 题），覆盖全部 **9 个研究专题 Skill**（含台股 `twse-revenue-signals`），标注 `expected_skills`、`required_tables`、`must_check_points`。
-- [ ] 实现 `src/research/evals/runner.py` 自动化评测脚本，输出确定性指标（Skill 命中率、表覆盖率、`[E#]` 合规率、耗时/Token/Critic 返工）与 LLM-as-a-Judge 结构化 JSON 评分（1~5 分 + 理由）：
-  1. **事实忠实度（Faithfulness）**
-  2. **跨源洞察深度（Cross-Source Synthesis）**
-  3. **口径与滞后严谨度（Freshness & Caveat Discipline）**
-  4. **成本与效率统计**（平均 Token、平均耗时、平均 Critic 返工次数）
-- [ ] 补齐 0-Token 确定性单测（评测集 schema / 确定性指标 / Judge 校验 / 报告脱敏）并执行单循环基线（`--engine loop`）vs LangGraph 循环反思架构（`--engine graph`）的 A/B 量化对比与归档。
+- [x] 构建跨源贸易评测集（`src/research/evals/questions.json`，18 题，覆盖全部 **9 个研究专题 Skill** 含台股 `twse-revenue-signals`；含 `seed5`（原 Q1–Q5）、`seed`（Q1–Q6 全 9 技能精简包）与 `full` 分组），标注 `expected_skills`、`required_tables`、`must_check_points`。
+- [x] 实现 V2 行业高标准评测脚本 `src/research/evals/runner.py` 与 `src/cli.py eval` / `make eval` 入口（彻底废除主观 1–10 / 1–5 印象分，防 7 分塌缩）：
+  1. **轨迹与效率（Trajectory Grader，阅卷 0 额外 Token）**：Skill 召回率 / 精确率 / F1 / 多选清单 `extra_skills`、核心表覆盖率（含归一化视图等价）与表查询精确率、重复工具调用、`[E#]` 引用合规率、耗时/Token/Critic 返工率；
+  2. **客观核查裁判（Objective Rubric Grader，CoT-First + 防路径偏置）**：逐条事实核查账本（`claim_audit`：`supported/unsupported/contradicted`）+ 严格二元业务采分点（`pass/fail`）+ 3 道客观硬门禁，Python 端确定性汇总 `rubric_score` / `task_pass` 并执行事实矛盾硬封顶，支持 `--atomic-judge` 3 次独立原子调用消光环效应；
+  3. **匿名双向位置交换盲评（`--pairwise` Swap-Testing）**：Pass 1 (A前B后) + Pass 2 (B前A后) 剥离标签盲评，反转自动判平并输出位置一致率；
+  4. **跨家族独立裁判 + 稳定性 + 人工校准**：支持 `--judge-base-url` / `--judge-api-key-env` / `--judge-model`、`--trials k`（`pass@k` / `pass^k`）、`--export-blind` 真匿名盲审模板与 `--calibrate`（一致率 + Cohen's Kappa）。
+- [x] 补齐 0-Token 确定性单测（`tests/test_research_evals.py`：题库 9 Skill & 真实 Schema 守门、候选规格解析、确定性指标、Judge 校验与静态围栏、A/B/重评/跨文件对比与脱敏）。
+- [ ] 执行实盘 `loop` vs `graph` A/B 量化对比并归档评测结果（按需运行 `make eval SUITE=seed5 CANDIDATES=loop,graph` 或 `SUITE=seed`）。
 
 *(原规划中的「每日速读 `brief.py` 重构」已按产品定位取消，相关代码与控制台展示位已彻底移除。)*
 

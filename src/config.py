@@ -117,6 +117,11 @@ def reports_dir() -> Path:
     return SCRATCH / "reports"
 
 
+def evals_dir() -> Path:
+    """离线量化评测报告目录(随 SCRATCH 动态解析,便于单测隔离)。"""
+    return SCRATCH / "evals"
+
+
 def run_usage_file() -> Path:
     """当次编排运行全进程 Token 汇总快照（供 verifier 只读渲染至控制台 §〇）。"""
     return reports_dir() / "run-usage.json"

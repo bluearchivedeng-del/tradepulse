@@ -101,10 +101,11 @@
 
 ---
 
-## 3. 下一步推进清单（阶段三离线量化评测 → 阶段四 Langfuse 可观测）
+## 3. 阶段三进展与下一步清单（离线量化评测 → 阶段四 Langfuse 可观测）
 
-1. **阶段三：LLM-as-a-Judge 离线量化评测与 A/B 回归体系**（当前下一阶段；原 `brief.py` 每日自动速读已按需求彻底移除，全面聚焦用户按需提问场景）：
-   - 构建 15~20 题评测集 `src/research/evals/questions.json`（复用 Q1~Q5 作为首批种子题，覆盖全部 9 个研究专题 Skill，含台股 `twse-revenue-signals`）与 `src/research/evals/runner.py`；
-   - 执行单循环基线（`--engine loop`）vs LangGraph 循环反思架构（`--engine graph`）的量化 A/B 评测并归档。
+1. **阶段三：LLM-as-a-Judge 离线量化评测与 A/B 回归体系**（代码与 0-Token 单测已就绪，待跑实盘 A/B 验收归档）：
+   - [x] 已完成 18 题标准评测集 `src/research/evals/questions.json`（`Q01`–`Q05` 复用阶段二 5 题作 `seed5`，`Q06` 补台股旗舰题合称 `seed` 覆盖全 9 技能，`Q07`–`Q18` 全量覆盖全部 9 个研究专题 Skill）；
+   - [x] 已完成 V2 行业高标准客观评测与 A/B 运行器 `src/research/evals/runner.py`（零主观打分：轨迹 Recall/Precision/F1 + CoT-First 事实账本/二元 Checklist/硬封顶 + `--atomic-judge` + `--pairwise` 双向 Swap-Testing + 跨家族独立裁判 + `pass@k`/`pass^k` + 盲审 Cohen's Kappa 校准）、`src/cli.py eval`、`make eval` 及 0-Token 回归单测 `tests/test_research_evals.py`；
+   - [ ] 下一步：在实盘库上运行 `make eval SUITE=seed5 CANDIDATES=loop,graph`（或 `SUITE=seed`）产出首份 `loop` vs `graph` 实盘 A/B 对照报告并归档，确认收益后可退休旧版 `loop`。
 2. **阶段四：Langfuse 开源自托管可观测与评测可视化看板（专项学习里程碑）**：
    - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL、Token 瀑布流，并挂载阶段三评测 Dataset / Scores 做可视化版本对比。

@@ -22,7 +22,7 @@
 │   ├── orchestrator/           # LangGraph 技能菜单自选并行调度、即时提取、PostHook 与原始错误留档
 │   ├── skills/                 # 动态 Skill 自动发现、关键词检索与按需加载引擎（渐进式披露）
 │   ├── mcp/                    # 固定 6 个只读原子工具集与纯标准库 MCP JSON-RPC 2.0 stdio 服务端
-│   ├── research/               # LangGraph 5 节点只读研究循环图（graph.py/schema.py）、单循环基线（agent.py）与 9 个专题 Skill
+│   ├── research/               # LangGraph 5 节点只读研究循环图（graph.py/schema.py）、单循环基线（agent.py）、离线评测与 A/B 对比（evals/）及 9 个专题 Skill
 │   ├── tools/                  # 确定性只读观测与轻量失败记忆（freshness / query_db / failure_store）
 │   ├── llm/                    # 统一 OpenAI 兼容调用（JSON / Tool Calling）、外部文本围栏（fencing.py）与脱敏留档
 │   ├── registry.py             # 15 个现役采集器元数据、节律与主机组单一事实源
@@ -54,6 +54,7 @@ make daily                      # 双容器 LangGraph 菜单自选采集与即�
 make verify                     # 跨模块确定性守门、控制台生成与本地库备份（无网络、无密钥）
 make mcp                        # 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具）
 make research                   # 只读交互式贸易研究（单问：make research Q="问题" SAVE=1；免 Key 检索：make research SEARCH="半导体"）
+make eval                       # Research Agent 离线量化评测与 A/B 对比（题单：make eval LIST=1；对比：make eval SUITE=seed5 CANDIDATES=loop,graph）
 make test                       # 全量单元测试与安全回归
 ```
 
