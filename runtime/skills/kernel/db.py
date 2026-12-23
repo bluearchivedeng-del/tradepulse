@@ -1,9 +1,11 @@
 """SQLite 存储层：表结构定义、幂等写入与新鲜度查询。"""
+import json
 import sqlite3
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DB_PATH = REPO_ROOT / "data" / "trade_pulse.db"
+CONFIG_PATH = REPO_ROOT / "config.json"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chokepoints_daily(
@@ -187,6 +189,48 @@ CREATE TABLE IF NOT EXISTS console_changelog(
   routines   TEXT NOT NULL,
   extremes   TEXT NOT NULL,
   updated_at TEXT NOT NULL);
+
+-- ===== 维度归一化表与只读分析视图（与 runtime/config.json 幂等同步）=====
+CREATE TABLE IF NOT EXISTS dim_china_ports(
+  portid   TEXT PRIMARY KEY,
+  portname TEXT,
+  label    TEXT,
+  region   TEXT,
+  role     TEXT,
+  grain    INTEGER DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS dim_esr_codes(
+  kind TEXT NOT NULL,
+  code INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY(kind, code));
+
+-- ports_daily 全球大表二级索引（按港口/国别 + 日期区间走索引，避免百万行全表扫）:
+CREATE INDEX IF NOT EXISTS idx_ports_daily_port_date ON ports_daily(portid, date);
+CREATE INDEX IF NOT EXISTS idx_ports_daily_country_date ON ports_daily(country, date);
+
+CREATE VIEW IF NOT EXISTS v_china_ports_daily AS
+SELECT p.date, p.portid, p.portname, d.label, d.region, d.role, d.grain,
+       p.country, p.portcalls, p.portcalls_container, p.portcalls_dry_bulk,
+       p.portcalls_tanker, p.portcalls_roro,
+       p.import_total, p.export_total,
+       p.imports_dry_bulk, p.exports_dry_bulk,
+       p.imports_roro, p.exports_roro
+FROM ports_daily p
+JOIN dim_china_ports d ON d.portid = p.portid;
+
+CREATE VIEW IF NOT EXISTS v_esr_weekly AS
+SELECT e.commodity_code,
+       COALESCE(dc.name, CAST(e.commodity_code AS TEXT)) AS commodity_name,
+       e.country_code,
+       COALESCE(dn.name, CAST(e.country_code AS TEXT)) AS country_name,
+       e.week_end, e.market_year,
+       e.gross_new, e.net_sales, e.weekly_exports,
+       e.outstanding, e.accum_exports,
+       e.nextmy_net, e.nextmy_outstanding
+FROM esr_weekly e
+LEFT JOIN dim_esr_codes dc ON dc.kind = 'commodity' AND dc.code = e.commodity_code
+LEFT JOIN dim_esr_codes dn ON dn.kind = 'country' AND dn.code = e.country_code;
 """
 
 _MIGRATIONS = (
@@ -202,13 +246,63 @@ _MIGRATIONS = (
 )
 
 
-def ensure_schema(conn):
-    """幂等建表并对历史旧库平滑补齐新增审计列（绝不破坏存量数据）。"""
+def sync_reference_dims(conn, cfg_path=None):
+    """从 runtime/config.json 幂等同步 dim_china_ports 与 dim_esr_codes（纯标准库，不触碰历史业务表）。"""
+    path = Path(cfg_path) if cfg_path is not None else CONFIG_PATH
+    if not path.is_file():
+        return {"ports": 0, "esr_codes": 0}
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"ports": 0, "esr_codes": 0}
+    if not isinstance(cfg, dict):
+        return {"ports": 0, "esr_codes": 0}
+
+    port_rows = []
+    for p in cfg.get("ports") or ():
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        port_rows.append((
+            str(p["id"]).strip(),
+            str(p.get("name") or "").strip(),
+            str(p.get("label") or "").strip(),
+            str(p.get("region") or "").strip(),
+            str(p.get("role") or "").strip(),
+            1 if p.get("grain") else 0,
+        ))
+    if port_rows:
+        conn.execute("DELETE FROM dim_china_ports")
+        conn.executemany(
+            "INSERT OR REPLACE INTO dim_china_ports(portid, portname, label, region, role, grain) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            port_rows,
+        )
+
+    esr_rows = []
+    es = cfg.get("exportsales")
+    if isinstance(es, dict):
+        for kind, key in (("commodity", "commodities"), ("country", "countries")):
+            for item in es.get(key) or ():
+                if not isinstance(item, dict) or item.get("code") is None or not item.get("id"):
+                    continue
+                esr_rows.append((kind, int(item["code"]), str(item["id"]).strip()))
+    if esr_rows:
+        conn.execute("DELETE FROM dim_esr_codes")
+        conn.executemany(
+            "INSERT OR REPLACE INTO dim_esr_codes(kind, code, name) VALUES(?, ?, ?)",
+            esr_rows,
+        )
+    return {"ports": len(port_rows), "esr_codes": len(esr_rows)}
+
+
+def ensure_schema(conn, cfg_path=None):
+    """幂等建表、建二级索引、平滑补齐新增审计列并同步维度参考表（绝不破坏存量数据）。"""
     conn.executescript(SCHEMA)
     for tbl, col, typ in _MIGRATIONS:
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
         if col not in cols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {typ}")
+    sync_reference_dims(conn, cfg_path=cfg_path)
     conn.commit()
 
 

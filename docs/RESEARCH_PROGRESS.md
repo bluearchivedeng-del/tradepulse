@@ -1,10 +1,11 @@
 # Research Agent 开发进度与会话交接记录
 
 - **分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
-- **最近更新**：2026-12-22
+- **最近更新**：2026-12-23
 - **总体方案**：见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)
 - **阶段二全生命周期图谱与研读手册**：见 [RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)
 - **阶段二 5 题实盘验证与三层问题归因复盘**：见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md)
+- **Q1–Q5 深度复盘沉淀的 6 项架构优化备忘**：见 [RESEARCH_OPTIMIZATION_BACKLOG.md](RESEARCH_OPTIMIZATION_BACKLOG.md)
 
 ---
 
@@ -54,6 +55,20 @@
   - `eastasia-supply-chain` & `eastasia-destination-collapse`：补明 `tw_item`/`tw_item_partner` 的 `item` 列存英文 MOF 原名、`korea_flash` 无 `semis_yoy`、`korea_kcs_item` 金额列为 `usd`。
   - `china-ports-structure`：补明 `ports_meta` 的 `share_country_maritime_*` 已是 `0–100` 百分数，严禁再乘 100。
   - `data-quality-health-audit`：补明 `cross_verify` 无 `table_name` 列与 `korea_flash` 百万美元口径。
+
+### 1.6 Q1–Q5 深度复盘 6 项架构优化（2026-12-23 完成 Phase A + Phase B）
+按 [RESEARCH_OPTIMIZATION_BACKLOG.md](RESEARCH_OPTIMIZATION_BACKLOG.md) 与 [RESEARCH_HANDOFF_OPT6.md](RESEARCH_HANDOFF_OPT6.md) 分两阶段落地全部 6 项优化，全量 0-Token 回归 **`181 passed, 2 skipped`**：
+- **Phase A（纯 `src/` 层，优化 #2–#6）**：
+  - **#2 表元数据增强与 0-Token 预喂**：`src/mcp/tools.py` 的 `get_data_catalog(tables=...)` 同步返回最新 2 条围栏消毒/先脱敏再截断的 `sample_rows` 与实时读取 `runtime/config.json` 的 `code_maps`（ESR 品种/国别码、中国 72 港官方区域、海峡/运价/乌债/PSD），保持 MCP 6 工具总数不变；`plan_and_route` 0-Token 按新加载 Skill 声明的 `tables` 自动预喂 `<table_schemas_and_samples>` 至 `gather_evidence`，并将 `focused` 截断上限同步放宽至 `9000` 字符。
+  - **#3 废除 2000 字静默等距抽样**：`_format_query_rows_excerpt_info` 直通上限提升至 `DEFAULT_QUERY_EXCERPT_MAX_CHARS = 9000`；超出上限时不再静默丢行，改返显式警示 + 0-Token 数据轮廓（总行数、日期范围、数值 `min/max` 附异常行定位标签、前 10 行预览）并透传 `truncated_profile=true`。
+  - **#4 下游透传紧凑 SQL 原文**：`_structured_evidences_for_llm` 对 `query_db` 保留脱敏/消毒后的单行 `sql`（上限 600 字），并同步更新 `SYNTHESIZE_SYSTEM_PROMPT` 与 `CRITIC_SYSTEM_PROMPT` 核查 SQL 时间偏移、单位换算与 `WHERE` 过滤范围。
+  - **#5 `ResearchState` 全生命周期 0-Token 去重合并**：新增 `tool_fingerprints`、`result_fingerprints`、`seen_text_keys` 纯函数 Reducer；调用前拦截已预取元数据与同参重调（不扣预算、不增 `E#`、异参 100% 放行），返回后对 `query_db` 按 `(tables, rows)` SHA-256 去重映射原 `E#`，对 `search_texts` 按新闻/公告主键剔重合并。
+  - **#6 `gather → synthesize` 交接便签**：`GATHER_SYSTEM_PROMPT` 规范停机输出 4~6 条交接便签，经脱敏与围栏消毒后写入 `gather_notes` 并以 `<gather_handoff_notes>` 传给 `synthesize`，明确“数值以 `<evidences>` 为准、告警以 `<relevant_verify_flags>` 为准”信任红线。
+- **Phase B（`runtime/` 数据层 + SOP 模板，优化 #1）**：
+  - **维度表与只读视图归一化**：`runtime/skills/kernel/db.py`（保持纯标准库零三方依赖）新增 `dim_china_ports`（72 港官方 `region`/`label`/`role`/`grain`）、`dim_esr_codes`（`801/401/701` 与 `5700/9990`）及只读视图 `v_china_ports_daily`、`v_esr_weekly`，在 `ensure_schema` 中幂等调用 `sync_reference_dims` 与 `runtime/config.json` 同步（独立于 `ports_meta`，不受全量 `INSERT OR REPLACE` 覆盖影响）。
+  - **`ports_daily` 二级索引**：幂等创建 `idx_ports_daily_port_date(portid, date)` 与 `idx_ports_daily_country_date(country, date)`，`EXPLAIN QUERY PLAN` 单测验证标量子查询与按港/按国过滤均走索引 `SEARCH`。
+  - **只读工具与 SOP 模板联动**：`src/tools/query_db.py` 新增 `existing_views`，`get_data_catalog` 暴露 `views` 并支持探测视图列结构与样例行；修订 `china-ports-structure/SKILL.md`、`grain-wasde-chain/SKILL.md` 与 `maritime-chokepoints/SKILL.md`，全面改用走索引标量子查询及归一化视图。
+  - *(注：本次未触碰生产库 `runtime/data/trade_pulse.db`，下次采集或运行 `db.ensure_schema` 时将自动幂等建索引并同步维度表与视图。)*
 
 ---
 

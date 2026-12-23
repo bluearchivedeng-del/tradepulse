@@ -34,6 +34,7 @@ class EvidenceItem(TypedDict, total=False):
     columns: list[str]
     summary: str
     rows_excerpt: str
+    is_truncated_profile: bool
     is_error: bool
     elapsed_s: float
 
@@ -94,6 +95,37 @@ def merge_skill_cache(
     out: dict[str, str] = dict(left or {})
     if right:
         out.update(right)
+    return out
+
+
+def merge_dict(
+    left: dict[str, Any] | None,
+    right: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """合并轻量键值索引（供 tool_fingerprints / result_fingerprints 使用，满足纯函数 Reducer）。"""
+    out: dict[str, Any] = dict(left or {})
+    if right:
+        out.update(right)
+    return out
+
+
+def merge_table_context(
+    left: dict[str, Any] | None,
+    right: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """按子字典合并已预取的表结构、样例行与码表映射（跨轮次增量补充而不互相覆盖）。"""
+    out: dict[str, dict[str, Any]] = {
+        "schemas": {},
+        "sample_rows": {},
+        "code_maps": {},
+    }
+    for src in (left, right):
+        if not isinstance(src, dict):
+            continue
+        for key in ("schemas", "sample_rows", "code_maps"):
+            sub = src.get(key)
+            if isinstance(sub, dict):
+                out[key].update(sub)
     return out
 
 
@@ -161,6 +193,13 @@ class ResearchState(TypedDict, total=False):
     stale_alerts: list[dict[str, Any]]
     verify_flags: list[dict[str, Any]]
     console_extremes: list[str]
+    prefetched_table_context: Annotated[dict[str, Any], merge_table_context]
+
+    # 全生命周期 0-Token 去重索引与查证交接便签
+    tool_fingerprints: Annotated[dict[str, str], merge_dict]
+    result_fingerprints: Annotated[dict[str, str], merge_dict]
+    seen_text_keys: Annotated[list[str], merge_unique_str_list]
+    gather_notes: str
 
     # 结构化证据池与全流程可观测轨迹
     evidences: Annotated[list[EvidenceItem], merge_evidences]

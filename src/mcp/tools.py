@@ -3,7 +3,7 @@
 工具总数固定为 6 个，无论后续新增多少 SKILL.md，初始化工具 Schema 体积保持常数 O(1)：
   1. search_skills         动态检索可用 Skill 轻量摘要（渐进式披露入口）
   2. load_skill            按需加载指定 Skill 的完整方法论与数据口径
-  3. get_data_catalog      只读查库表清单/列结构/新鲜度滞后/东亚 HS6 词典映射
+  3. get_data_catalog      只读查库表清单/列结构/样例行/编码字典/新鲜度滞后/东亚 HS6 词典映射
   4. get_console_snapshot  读取控制台同口径 summary.json、校验告警与近期异动
   5. query_db              执行单条只读 SELECT/WITH SQL（带超时、截断与围栏消毒）
   6. search_texts          只读检索新闻哨兵与官方公告原文（强制外部文本围栏消毒）
@@ -140,7 +140,152 @@ _EXTRA_DATE_COLS: dict[str, str] = {
     "cross_verify": "checked_at",
     "console_changelog": "run_date",
     "llm_extract_log": "checked_at",
+    "v_china_ports_daily": "date",
+    "v_esr_weekly": "week_end",
 }
+
+_SAMPLE_ROW_LIMIT = 2
+_SAMPLE_CELL_MAX_CHARS = 80
+_PORT_CODE_MAP_TABLES = frozenset({"ports_daily", "ports_meta", "dim_china_ports", "v_china_ports_daily"})
+_ESR_CODE_MAP_TABLES = frozenset({"esr_weekly", "dim_esr_codes", "v_esr_weekly"})
+_PSD_CODE_MAP_TABLES = frozenset({"psd_annual", "psd_vintage"})
+
+
+def _load_runtime_config(tp_root: Path, project_root: Path | None = None) -> dict[str, Any]:
+    """从 runtime/config.json 读取静态业务配置（单一事实源，不含任何密钥）。"""
+    candidates: list[Path] = [tp_root / "config.json"]
+    for extra in (
+        config.TP_ROOT / "config.json",
+        (project_root / "runtime" / "config.json") if project_root is not None else None,
+    ):
+        if extra is not None and extra not in candidates:
+            candidates.append(extra)
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def _sanitize_sample_cell(val: Any, *, max_chars: int = _SAMPLE_CELL_MAX_CHARS) -> Any:
+    """对数据库样例单元格先脱敏再围栏消毒并截断，防止半截密钥残留与提示词注入。"""
+    if isinstance(val, str):
+        redacted = config.redact_secrets(val)
+        return EXTERNAL_TEXT_FENCE.sanitize_text(redacted, max_chars=max_chars)
+    return val
+
+
+def _extract_table_code_maps(
+    cfg: dict[str, Any],
+    req_tables: list[str],
+) -> dict[str, Any]:
+    """按请求表从 runtime/config.json 提炼直接相关的紧凑码表映射（仅附加命中表）。"""
+    if not cfg or not req_tables:
+        return {}
+
+    out: dict[str, Any] = {}
+    first_port_tbl = ""
+    first_esr_tbl = ""
+    first_psd_tbl = ""
+
+    for raw_t in req_tables:
+        t = str(raw_t).strip()
+        if not t or t in out:
+            continue
+
+        if t in _ESR_CODE_MAP_TABLES:
+            if first_esr_tbl:
+                out[t] = {"same_as": first_esr_tbl}
+                continue
+            es = cfg.get("exportsales")
+            if isinstance(es, dict):
+                commodities = {
+                    str(c["code"]): str(c.get("id") or "")
+                    for c in (es.get("commodities") or ())
+                    if isinstance(c, dict) and c.get("code") is not None
+                }
+                countries = {
+                    str(c["code"]): str(c.get("id") or "")
+                    for c in (es.get("countries") or ())
+                    if isinstance(c, dict) and c.get("code") is not None
+                }
+                if commodities or countries:
+                    out[t] = {"commodities": commodities, "countries": countries}
+                    first_esr_tbl = t
+        elif t in _PORT_CODE_MAP_TABLES:
+            if first_port_tbl:
+                out[t] = {"same_as": first_port_tbl}
+                continue
+            ports = cfg.get("ports")
+            if isinstance(ports, list) and ports:
+                compact_ports = [
+                    [
+                        str(p.get("id") or ""),
+                        str(p.get("name") or ""),
+                        str(p.get("label") or ""),
+                        str(p.get("region") or ""),
+                    ]
+                    for p in ports
+                    if isinstance(p, dict) and p.get("id")
+                ]
+                if compact_ports:
+                    out[t] = {
+                        "format": ["id", "name", "label", "region"],
+                        "count": len(compact_ports),
+                        "ports": compact_ports,
+                    }
+                    first_port_tbl = t
+        elif t == "chokepoints_daily":
+            cps = cfg.get("chokepoints")
+            if isinstance(cps, list) and cps:
+                out[t] = [
+                    {"name": str(c.get("name") or ""), "label": str(c.get("label") or "")}
+                    for c in cps
+                    if isinstance(c, dict) and c.get("name")
+                ]
+        elif t == "freight_daily":
+            fr = cfg.get("freight")
+            if isinstance(fr, dict) and isinstance(fr.get("indices"), list):
+                out[t] = [
+                    {"index_id": str(x.get("index_id") or ""), "col": str(x.get("col") or "")}
+                    for x in fr["indices"]
+                    if isinstance(x, dict) and x.get("index_id")
+                ]
+        elif t == "bond_daily":
+            ub = cfg.get("ukrbonds")
+            if isinstance(ub, dict) and isinstance(ub.get("isins"), dict) and ub["isins"]:
+                out[t] = {str(k): str(v) for k, v in ub["isins"].items()}
+        elif t in _PSD_CODE_MAP_TABLES:
+            if first_psd_tbl:
+                out[t] = {"same_as": first_psd_tbl}
+                continue
+            psd_list = cfg.get("psd")
+            psd_countries = cfg.get("psd_countries")
+            if isinstance(psd_list, list) and psd_list:
+                out[t] = {
+                    "commodities": [
+                        {
+                            "id": str(p.get("id") or ""),
+                            "name": str(p.get("name") or ""),
+                            "code": str(p.get("code") or ""),
+                        }
+                        for p in psd_list
+                        if isinstance(p, dict) and p.get("id")
+                    ],
+                    **(
+                        {"countries": [str(c) for c in psd_countries]}
+                        if isinstance(psd_countries, list) and psd_countries
+                        else {}
+                    ),
+                }
+                first_psd_tbl = t
+
+    return EXTERNAL_TEXT_FENCE.sanitize_value(out, max_chars=120) if out else {}
 
 
 def _read_sanitized_json(path: Path) -> Any:
@@ -233,7 +378,9 @@ class AtomicToolkit:
             ToolSpec(
                 name="get_data_catalog",
                 description=(
-                    "只读查看生产库表清单、各表最新期号/行数/超期状态、指定表的列结构，"
+                    "只读查看生产库表清单、各表最新期号/行数/超期状态；传入 tables 时同步返回指定表的"
+                    "精确列结构（PRAGMA table_info）、最新 2 条真实样例行（经围栏消毒）及相关业务码表"
+                    "（如 USDA ESR 品种/国别码、中国 72 港官方区域与简称、海峡/运价/乌债映射）；"
                     "并支持检索韩/越 HS6 品名中文词典映射。"
                 ),
                 input_schema={
@@ -242,7 +389,7 @@ class AtomicToolkit:
                         "tables": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "可选：返回这些指定表的精确列结构（PRAGMA table_info）",
+                            "description": "可选：返回这些指定表的精确列结构、最新 2 条样例行及相关编码字典",
                         },
                         "lookup_term": {
                             "type": "string",
@@ -421,12 +568,15 @@ class AtomicToolkit:
         conn = qdb.ro_connect(self.db_path)
         try:
             existing = qdb.existing_tables(conn)
+            views = qdb.existing_views(conn)
             fresh_info = fw.collect_table_stats(
                 conn, extra_date_cols=_EXTRA_DATE_COLS, existing=existing,
             )
             fresh_map = {t: info["latest"] for t, info in fresh_info.items()}
             stale = fw.evaluate(fresh_map, today=self._ref_day())
             out["stale_alerts"] = stale
+            if views:
+                out["views"] = sorted(views)
 
             for tbl, info in fresh_info.items():
                 meta: dict[str, Any] = dict(info)
@@ -441,18 +591,42 @@ class AtomicToolkit:
                 out["tables"][tbl] = meta
 
             if req_tables:
+                cleaned_req = [str(raw_t).strip() for raw_t in req_tables[:15] if str(raw_t).strip()]
+                date_cols = fw.table_date_columns(_EXTRA_DATE_COLS)
+                inspectable = existing | views
                 schemas: dict[str, Any] = {}
-                for raw_t in req_tables[:15]:
-                    t = str(raw_t).strip()
-                    if t in existing:
+                sample_rows: dict[str, Any] = {}
+                for t in cleaned_req:
+                    if t in inspectable:
                         cols = [
                             {"name": r[1], "type": r[2], "pk": bool(r[5])}
                             for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall()
                         ]
                         schemas[t] = cols
+                        col_names = [str(c["name"]) for c in cols]
+                        dcol = date_cols.get(t)
+                        order_sql = f' ORDER BY "{dcol}" DESC' if (dcol and dcol in col_names) else ""
+                        try:
+                            raw_samples = conn.execute(
+                                f'SELECT * FROM "{t}"{order_sql} LIMIT {_SAMPLE_ROW_LIMIT}'
+                            ).fetchall()
+                            sample_rows[t] = [
+                                {
+                                    col_names[i]: _sanitize_sample_cell(row[i])
+                                    for i in range(min(len(col_names), len(row)))
+                                }
+                                for row in raw_samples
+                            ]
+                        except Exception:  # noqa: BLE001 样例行读取失败不阻断列结构返回
+                            sample_rows[t] = []
                     else:
                         schemas[t] = {"error": "表不存在"}
                 out["schemas"] = schemas
+                out["sample_rows"] = sample_rows
+                cfg_data = _load_runtime_config(self.tp_root, self.project_root)
+                code_maps = _extract_table_code_maps(cfg_data, cleaned_req)
+                if code_maps:
+                    out["code_maps"] = code_maps
         finally:
             conn.close()
         return out

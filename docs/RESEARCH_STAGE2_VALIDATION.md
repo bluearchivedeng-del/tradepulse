@@ -2,7 +2,7 @@
 
 - **分支**：`feat/research-agent`
 - **实盘验证日期**：2026-12-22（实盘库 `runtime/data/trade_pulse.db` 更新至 `2026-12-21`，模型 `glm-5.3-flash` / Z.ai OpenAI 兼容网关）
-- **关联文档**：[总体演进方案](RESEARCH_AGENT_PLAN.md) ｜ [开发进度记录](RESEARCH_PROGRESS.md) ｜ [LangGraph 全生命周期图谱](RESEARCH_GRAPH_LIFECYCLE.md)
+- **关联文档**：[总体演进方案](RESEARCH_AGENT_PLAN.md) ｜ [开发进度记录](RESEARCH_PROGRESS.md) ｜ [LangGraph 全生命周期图谱](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [架构优化方向备忘](RESEARCH_OPTIMIZATION_BACKLOG.md)
 
 > 本文完整记录阶段二 LangGraph 5 节点研究循环图在 5 道跨源实盘基准题（覆盖全部 8 个研究专题 Skill）上的实测过程、逐题巡检修复，以及面向未来换模型的 **「程序设计底座 vs 模型特性/网关协议 vs 领域 SOP 知识库」** 三层问题归因复盘。
 
