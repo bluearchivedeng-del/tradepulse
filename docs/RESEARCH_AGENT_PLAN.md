@@ -13,7 +13,7 @@
 |---|---|---|
 | 动态 Skill 检索 | `src/skills/loader.py` | 自动发现并索引 `src/research/skills/*/SKILL.md`（9 个研究专题）与 `runtime/skills/*/SKILL.md`，支持 `search_skills` 轻量检索与 `load_skill` 按需加载。 |
 | 固定 6 个只读原子工具 | `src/mcp/tools.py`、`src/mcp/server.py` | `search_skills`、`load_skill`、`get_data_catalog`、`get_console_snapshot`、`query_db`、`search_texts`；工具 Schema 恒定 `O(1)`，全库 `URI mode=ro` 只读，含超时中断与围栏消毒。 |
-| 研究执行引擎 | `src/research/graph.py`、`src/research/code_tasks.py`、`src/codeagent/`、`src/research/safe_calc.py`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含 0-Token 确定性+LLM 混合 Critic 审校、0-Token 去重与多节点共享隔离 CodeAgent 工具 `run_calc_task`，默认路线 A AST 沙盒、可选路线 B 断网 `code-sandbox` 容器），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘（旧版单循环 `loop` 已在阶段三 5–0–1 A/B 验收后退休）。 |
+| 研究执行引擎 | `src/research/graph.py`、`src/research/code_tasks.py`、`src/codeagent/`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含 0-Token 确定性+LLM 混合 Critic 审校、0-Token 去重与多节点共享隔离 CodeAgent 工具 `run_calc_task`，统一运行于断网 `code-sandbox` 科学计算容器），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘（旧版单循环 `loop` 与早期 AST 沙盒 `safe_calc.py` 均已正式退休）。 |
 | CLI 与回归单测 | `src/cli.py`、`Makefile`、`tests/test_mcp_and_skills.py`、`tests/test_research_graph.py`、`tests/test_console_integrity_and_skills_eval.py` | 支持 `make research Q="..." SAVE=1`、`make mcp`、`make test`；当前离线单测覆盖协议、检索召回与图状态流转，待补充端到端问答评测集。 |
 
 ### 1.2 线上 Trace 暴露的关键问题
@@ -118,13 +118,12 @@ flowchart TD
 
 ### 阶段四（原阶段五，提前执行）：专职独立 CodeAgent 计算演进
 
-基于阶段三已落地的 `src/research/safe_calc.py`（路线 A：纯 AST 白名单 + 零密钥隔离子进程），建设独立可复用的私有子图模块 `src/codeagent/`（详见 [CODEAGENT_DESIGN.md](CODEAGENT_DESIGN.md)），面向跨表统计、滚动窗口、相关性、回归、分位检验与贡献度拆解等中间计算任务做专职演进：
+建设独立可复用的私有子图模块 `src/codeagent/`（详见 [CODEAGENT_DESIGN.md](CODEAGENT_DESIGN.md)），面向跨表统计、滚动窗口、相关性、计量回归、聚类/分类与贡献度拆解等计算任务，并已正式退役早期 AST 沙盒与双开关，统一收口到物理隔离断网容器 `code-sandbox`：
 
-- [x] **5.1a 独立 CodeAgent 私有子图骨架（`src/codeagent/`）**：5 节点私有 `StateGraph(checkpointer=False)`（`prepare → generate → execute → validate → finalize`），前置 `SandboxBackend` / `ExecOutcome` 协议、`safe_calc` 严格 `result` 通道与运行期行号、`abort_task` 0-Token 反作弊、细粒度错误指纹、全链路 `deadline` 墙钟联动、`seed_code` 快速通道、私有脱敏 trace 与通用挂载助手（`calc_tool_schema` / `handle_calc_tool_call`）。
-- [x] **5.1b 研究图薄适配层与多节点共享（`src/research/code_tasks.py`）**：以 `run_calc_task` 替换 `run_python_calc` 并统一开放给 `gather_evidence`、`synthesize`（最多 2 次补算生成 `E#`）与 `critic_audit`（最多 1 次独立复算不污染 `evidences`）；`ResearchState` 零新增字段（失败签名、同数据集跨节点失败冷却防接力死磕、委托上限与失败披露全部复用 `tool_fingerprints`），失败不生成 `E#`、不泄露失败脚本，支持 `transform` 输出链式写入 `evidence_datasets`。
-- [ ] **5.2 路线 A 表格算子库**：在纯 AST 白名单内补齐带资源上限防护的 `group_by` / `join_on` / `rolling_mean` / `diff` / `cumsum` / `rank` / `yoy_align` / 多元 `ols`。
-- [ ] **5.3 计算专项评测与安全对抗回归**：在评测集中增补 6~8 道确定性标准答案跨表统计/计量基准题，度量准确率、Token 与耗时，并在 `tests/test_security_hardening.py` 持续覆盖沙盒/容器逃逸与资源炸弹回归。
-- [x] **5.4 物理容器级计算沙盒（路线 B 可选后端 `code-sandbox`）**：落地 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含服务端 `src/codeagent/sandbox_server.py` 与客户端 `src/codeagent/docker_backend.py`；在 `compose.yaml` 中新增 `profiles: [sandbox]` 服务与 `internal: true` 的 `sandbox-net`（零外网、零卷、零密钥、`read_only: true`、`cap_drop: ALL`、`pids_limit/mem_limit/cpus`、无 `docker.sock`、与 `skill-runner` 网络隔离），`Makefile` 增补 `sandbox-build` / `research-sandbox`；**`src/codeagent/graph.py` 零改动**，默认仍为路线 A（`TPA_CALC_BACKEND=ast`），`docker` 模式不可用时严格 fail-closed 绝不静默降级。
+- [x] **5.1a 独立 CodeAgent 私有子图骨架（`src/codeagent/`）**：5 节点私有 `StateGraph(checkpointer=False)`（`prepare → generate → execute → validate → finalize`），`SandboxBackend` / `ExecOutcome` 协议、严格 `result` 通道与运行期行号、`abort_task` 0-Token 反作弊、细粒度错误指纹、全链路 `deadline` 墙钟联动、`seed_code` 快速通道、私有脱敏 trace 与通用挂载助手（`calc_tool_schema` / `handle_calc_tool_call`）。
+- [x] **5.1b 研究图薄适配层与多节点共享（`src/research/code_tasks.py`）**：以 `run_calc_task` 统一开放给 `gather_evidence`、`synthesize`（最多 2 次补算生成 `E#`）与 `critic_audit`（最多 1 次独立复算不污染 `evidences`）；`ResearchState` 零新增字段（失败签名、同数据集跨节点失败冷却防接力死磕、委托上限与失败披露全部复用 `tool_fingerprints`），失败不生成 `E#`、不泄露失败脚本，支持 `transform` 输出链式写入 `evidence_datasets`。
+- [x] **5.4 物理容器级计算沙盒（唯一后端 `code-sandbox`，AST 正式退役）**：落地 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含服务端 `src/codeagent/sandbox_server.py` 与客户端 `src/codeagent/docker_backend.py`；在 `compose.yaml` 中配置 `internal: true` 的 `sandbox-net`（零外网、零卷、零密钥、`read_only: true`、`cap_drop: ALL`、`pids_limit/mem_limit/cpus`、无 `docker.sock`、与 `skill-runner` 网络隔离）；删除 `src/research/safe_calc.py`、`AstSubprocessBackend` 与 `TPA_CALC_BACKEND` / `--calc-backend` 双开关，并取消原 5.2 AST 表格算子计划；`Makefile` 的 `make research` / `make eval` 自动拉起并回收 `code-sandbox`，不可用时严格 fail-closed 绝不降级。
+- [ ] **5.3 计算专项评测与安全对抗回归**：在评测集中增补 6~8 道确定性标准答案跨表统计/计量/ML 基准题，度量准确率、Token 与耗时，并在 `tests/test_security_hardening.py` 持续覆盖容器隔离、DoS 与鉴权回归。
 
 ---
 

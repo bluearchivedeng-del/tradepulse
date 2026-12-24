@@ -23,30 +23,60 @@ _DATE_COL_HINT_RE = re.compile(r"(?:date|month|period|week|year|ym|day|time)", r
 _ISO_PREFIX_RE = re.compile(r"^\d{4}-\d{2}")
 
 
-def sanitize_untrusted_text(text: Any, *, max_chars: int | None = None) -> str:
+def sanitize_untrusted_text(
+    text: Any,
+    *,
+    max_chars: int | None = None,
+    extra_secrets: tuple[str, ...] = (),
+) -> str:
     """对不可信文本同时执行密钥脱敏与双围栏清洗（CODEAGENT_DATA_FENCE + EXTERNAL_TEXT_FENCE）。"""
     s = "" if text is None else str(text)
     if not s:
         return ""
-    s = config.redact_secrets(s)
+    s = config.redact_secrets(s, extra=extra_secrets)
     s = EXTERNAL_TEXT_FENCE.sanitize_text(s)
     s = CODEAGENT_DATA_FENCE.sanitize_text(s, max_chars=max_chars)
-    return config.redact_secrets(s)
+    return config.redact_secrets(s, extra=extra_secrets)
 
 
-def sanitize_untrusted_value(value: Any, *, max_chars: int = 80) -> Any:
-    """递归消毒任意嵌套 JSON 值中的字符串叶子与键名。"""
+def sanitize_untrusted_value(
+    value: Any,
+    *,
+    max_chars: int | None = 80,
+    key_max_chars: int = 120,
+    extra_secrets: tuple[str, ...] = (),
+    stringify_unknown: bool = False,
+) -> Any:
+    """递归脱敏并围栏消毒嵌套 JSON 值中的字符串叶子与字典键（保留数值/布尔/None 原类型）。"""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
     if isinstance(value, str):
-        return sanitize_untrusted_text(value, max_chars=max_chars)
+        return sanitize_untrusted_text(value, max_chars=max_chars, extra_secrets=extra_secrets)
     if isinstance(value, dict):
         return {
-            sanitize_untrusted_text(str(k), max_chars=120): sanitize_untrusted_value(
-                v, max_chars=max_chars,
+            sanitize_untrusted_text(str(k), max_chars=key_max_chars, extra_secrets=extra_secrets): sanitize_untrusted_value(
+                v,
+                max_chars=max_chars,
+                key_max_chars=key_max_chars,
+                extra_secrets=extra_secrets,
+                stringify_unknown=stringify_unknown,
             )
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [sanitize_untrusted_value(v, max_chars=max_chars) for v in value]
+        return [
+            sanitize_untrusted_value(
+                v,
+                max_chars=max_chars,
+                key_max_chars=key_max_chars,
+                extra_secrets=extra_secrets,
+                stringify_unknown=stringify_unknown,
+            )
+            for v in value
+        ]
+    if stringify_unknown:
+        unk_max = 2000 if max_chars is None else min(max_chars, 2000)
+        return sanitize_untrusted_text(str(value), max_chars=unk_max, extra_secrets=extra_secrets)
     return value
 
 

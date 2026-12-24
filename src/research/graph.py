@@ -47,7 +47,7 @@ from .agent import (
     _summarize_tool_result,
     save_research_report,
 )
-from . import code_tasks, safe_calc
+from . import code_tasks
 from .schema import (
     CriticResult,
     DEFAULT_MAX_GATHER_STEPS,
@@ -1517,7 +1517,7 @@ def build_research_graph(
     extra_body: dict[str, Any] | None = None,
     reasoning_effort: str = "",
     audit_on_final_round: bool | None = None,
-    calc_backend: SandboxBackend | safe_calc.CalcBackend | None = None,
+    calc_backend: SandboxBackend | None = None,
     max_calc_tasks: int = code_tasks.DEFAULT_MAX_CALC_TASKS,
     calc_budget: CodeBudget | None = None,
     on_node_event: Callable[[str, int, str, float], None] | None = None,
@@ -3266,7 +3266,7 @@ def run_research_graph(
     extra_body: dict[str, Any] | None = None,
     reasoning_effort: str = "",
     audit_on_final_round: bool | None = None,
-    calc_backend: SandboxBackend | safe_calc.CalcBackend | None = None,
+    calc_backend: SandboxBackend | None = None,
     max_calc_tasks: int = code_tasks.DEFAULT_MAX_CALC_TASKS,
     calc_budget: CodeBudget | None = None,
     save_report: bool = False,

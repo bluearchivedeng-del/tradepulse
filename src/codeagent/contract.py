@@ -197,10 +197,10 @@ class CodeBudget:
 
     max_attempts: int = 5
     max_same_error_streak: int = 3
-    exec_timeout_s: float = 3.0
+    exec_timeout_s: float = 25.0
     llm_timeout_s: float = 60.0
     max_total_tokens: int = 20_000
-    wall_timeout_s: float = 120.0
+    wall_timeout_s: float = 150.0
     min_llm_remaining_s: float = 10.0
     min_exec_remaining_s: float = 1.0
     recursion_limit: int = 40

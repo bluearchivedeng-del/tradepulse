@@ -1569,7 +1569,7 @@ def test_deterministic_critic_catches_false_stale_and_inline_pct_math_without_fa
 
 
 def test_graph_run_calc_task_with_zero_copy_datasets_and_pluggable_backend(
-    tmp_path, runtime_root, isolated_store,
+    tmp_path, runtime_root, isolated_store, code_sandbox_backend,
 ):
     """端到端回归：研究图内部 run_calc_task（CodeAgent 适配）零抄数直读 datasets['E1']、跨轮复用、MCP 仍锁 6 工具与可插拔后端。"""
     tp_dir = _make_sample_db(tmp_path, runtime_root)
@@ -1678,6 +1678,7 @@ def test_graph_run_calc_task_with_zero_copy_datasets_and_pluggable_backend(
         "精确计算台股 2026-11 营收环比",
         toolkit=tk,
         max_rounds=2,
+        calc_backend=code_sandbox_backend,
         save_report=True,
         planner_llm_fn=fake_plan,
         gather_llm_fn=fake_gather,
@@ -1703,15 +1704,20 @@ def test_graph_run_calc_task_with_zero_copy_datasets_and_pluggable_backend(
     assert "`run_calc_task`" in report_md
     assert "```python" in report_md
 
-    # 验证可插拔 CalcBackend（旧协议自动适配为 SandboxBackend，未来切独立 Docker code-sandbox 零改动）
+    # 验证可插拔 SandboxBackend Protocol（自定义沙盒后端无缝接入）
+    from src.codeagent import BackendCapabilities, ExecOutcome
+
     backend_seen: list[tuple[str, list[str]]] = []
 
     class _StubRemoteBackend:
         name = "stub_remote_sandbox"
 
-        def execute(self, code, datasets, *, timeout_s=3.0):
-            backend_seen.append((code, sorted(datasets.keys())))
-            return {"ok": True, "result": {"remote_val": 42}, "steps": 1, "backend": self.name}
+        def capabilities(self) -> BackendCapabilities:
+            return BackendCapabilities(name=self.name, allows_import=True, functions=("numpy",))
+
+        def execute(self, code, inputs, *, timeout_s=15.0) -> ExecOutcome:
+            backend_seen.append((code, sorted(inputs.keys())))
+            return ExecOutcome(ok=True, result={"remote_val": 42}, backend=self.name)
 
     g2 = {"n": 0}
 
@@ -1770,7 +1776,7 @@ def test_graph_run_calc_task_with_zero_copy_datasets_and_pluggable_backend(
 
 
 def test_graph_codeagent_isolation_failure_dedup_chained_transform_and_disclosure(
-    tmp_path, runtime_root, isolated_store,
+    tmp_path, runtime_root, isolated_store, code_sandbox_backend,
 ):
     """5.1b 完整集成守门：
     1. ResearchState 字段集合增量为 0；
@@ -2003,6 +2009,7 @@ def test_graph_codeagent_isolation_failure_dedup_chained_transform_and_disclosur
         max_rounds=1,
         max_gather_steps=6,
         max_calc_tasks=3,
+        calc_backend=code_sandbox_backend,
         audit_on_final_round=True,
         planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股并做变换汇总"], "selected_skills": [], "rationale": "测"},
         gather_llm_fn=fake_gather,
@@ -2065,7 +2072,7 @@ def test_false_stale_guard_ignores_conditional_monitoring_warnings():
 
 
 def test_graph_multinode_codeagent_in_synthesize_and_critic(
-    tmp_path, runtime_root, isolated_store,
+    tmp_path, runtime_root, isolated_store, code_sandbox_backend,
 ):
     """验证多节点共享 CodeAgent：synthesize 写稿按需补算生成新 E#；critic_audit 独立复算不污染 evidences。"""
     tp_dir = _make_sample_db(tmp_path, runtime_root)
@@ -2211,6 +2218,7 @@ def test_graph_multinode_codeagent_in_synthesize_and_critic(
         "核查台股营收并验证多节点共享 CodeAgent",
         toolkit=tk,
         max_rounds=1,
+        calc_backend=code_sandbox_backend,
         audit_on_final_round=True,
         planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股月营收"], "selected_skills": [], "rationale": "测"},
         gather_llm_fn=fake_gather,
@@ -2296,7 +2304,7 @@ def test_critic_always_gets_final_no_tool_turn_after_tool_errors(
 
 
 def test_multinode_calc_anti_pile_on_cooldown_blocks_cross_node_retries(
-    tmp_path, runtime_root, isolated_store,
+    tmp_path, runtime_root, isolated_store, code_sandbox_backend,
 ):
     """验证多节点防接力死磕护栏：
     1. Critic 单轮复算上限已收紧为 1；
@@ -2347,7 +2355,7 @@ def test_multinode_calc_anti_pile_on_cooldown_blocks_cross_node_retries(
                 "function": {
                     "name": "exec_python",
                     "arguments": json.dumps({
-                        "code": "import numpy as np\nresult = {'k': 1}",
+                        "code": "raise RuntimeError('model did not converge')\nresult = {'k': 1}",
                         "method_note": "尝试复杂 ML",
                     }),
                 },
@@ -2473,6 +2481,7 @@ def test_multinode_calc_anti_pile_on_cooldown_blocks_cross_node_retries(
         max_rounds=1,
         max_gather_steps=4,
         max_calc_tasks=6,
+        calc_backend=code_sandbox_backend,
         calc_budget=CodeBudget(max_attempts=1),
         audit_on_final_round=True,
         planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股与运价"], "selected_skills": [], "rationale": "测"},

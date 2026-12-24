@@ -174,19 +174,13 @@ def sandboxed() -> bool:
     return _clean_env("TPA_SANDBOX", "") == "1"
 
 
-def calc_backend_mode() -> str:
-    """CodeAgent 计算沙盒后端模式：ast（默认，双层纯 AST 隔离子进程）| docker（独立断网科学计算容器）。"""
-    raw = _clean_env("TPA_CALC_BACKEND", "ast").lower()
-    return "docker" if raw == "docker" else "ast"
-
-
 def code_sandbox_url() -> str:
-    """独立科学计算沙箱容器内网 RPC 地址（仅 TPA_CALC_BACKEND=docker 时使用）。"""
+    """独立科学计算沙箱容器（code-sandbox）内网 RPC 地址。"""
     return _raw_env("TPA_CODE_SANDBOX_URL", "").rstrip("/")
 
 
 def code_sandbox_token() -> str:
-    """独立科学计算沙箱容器内网 Bearer Token（仅 TPA_CALC_BACKEND=docker 时使用）。"""
+    """独立科学计算沙箱容器（code-sandbox）内网 Bearer Token。"""
     return _raw_env("TPA_SANDBOX_TOKEN", "")
 
 

@@ -1,13 +1,14 @@
 SHELL := /bin/bash
-.PHONY: build sandbox-build check test daily orchestrate orchestrate-dry verify restore-db mcp research research-sandbox eval langfuse-init langfuse-up langfuse-down langfuse-status
+.PHONY: build sandbox-build check test daily orchestrate orchestrate-dry verify restore-db mcp research eval langfuse-init langfuse-up langfuse-down langfuse-status
 
-build:       ## 构建基础容器镜像（orchestrator / skill-runner / verifier）
+build:       ## 构建全部容器镜像（orchestrator / skill-runner / verifier + code-sandbox）
 	docker compose build
-
-sandbox-build: ## 构建独立断网科学计算沙箱镜像（code-sandbox：numpy/pandas/scipy/scikit-learn/statsmodels）
 	docker compose --profile sandbox build code-sandbox
 
-check:       ## 环境自检（挂载/数据库/权限/代理/模型）
+sandbox-build: ## 仅构建独立断网科学计算沙箱镜像（code-sandbox：numpy/pandas/scipy/scikit-learn/statsmodels）
+	docker compose --profile sandbox build code-sandbox
+
+check:       ## 环境自检（挂载/数据库/权限/代理/模型/计算沙箱）
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli check
 
 test:        ## 全量验证（单元测试与安全回归）
@@ -37,32 +38,51 @@ restore-db:  ## 从 Release 拉取最新（或指定 DATE=YYYYMMDD）数据库�
 mcp:         ## 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具；不启动 skill-runner）
 	docker compose run --rm --no-deps -T -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli mcp
 
-research:    ## 只读交互式贸易研究（可选 Q="问题" SAVE=1 ROUNDS=2 SEARCH="关键词" LIST=1）
-	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli research \
-		$(if $(LIST),--list-skills) \
-		$(if $(SEARCH),--search-skills "$(SEARCH)") \
-		$(if $(ROUNDS),--max-rounds "$(ROUNDS)") \
-		$(if $(Q),--ask "$(Q)") \
-		$(if $(SAVE),--save)
-
-research-sandbox: ## 启用独立断网科学计算容器（code-sandbox）运行只读贸易研究（支持 numpy/pandas/scipy/sklearn/statsmodels）
+research:    ## 只读交互式贸易研究（自动拉起断网 code-sandbox 科学计算容器；可选 Q="问题" SAVE=1 ROUNDS=2 SEARCH="关键词" LIST=1）
+ifeq ($(strip $(LIST)$(SEARCH)),)
 	set -o pipefail; \
 	export TPA_SANDBOX_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_hex(32))')"; \
 	trap 'docker compose --profile sandbox stop code-sandbox >/dev/null 2>&1 || true; docker compose --profile sandbox rm -f code-sandbox >/dev/null 2>&1 || true' EXIT; \
 	docker compose --profile sandbox up -d --wait code-sandbox && \
 	docker compose run --rm --no-deps \
 		-e TPA_SKILL_RUNNER_URL= \
-		-e TPA_CALC_BACKEND=docker \
 		-e TPA_CODE_SANDBOX_URL=http://code-sandbox:8766 \
 		-e TPA_SANDBOX_TOKEN="$$TPA_SANDBOX_TOKEN" \
 		orchestrator python3 -m src.cli research \
-		$(if $(LIST),--list-skills) \
-		$(if $(SEARCH),--search-skills "$(SEARCH)") \
 		$(if $(ROUNDS),--max-rounds "$(ROUNDS)") \
 		$(if $(Q),--ask "$(Q)") \
 		$(if $(SAVE),--save)
+else
+	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli research \
+		$(if $(LIST),--list-skills) \
+		$(if $(SEARCH),--search-skills "$(SEARCH)")
+endif
 
-eval:        ## Research Agent V2 客观离线评测与 A/B 对比（支持 SUITE/IDS/CANDIDATES/TRIALS/ATOMIC=1/PAIRWISE=1/NO_JUDGE=1/JUDGE_MODEL/JUDGE_BASE_URL/JUDGE_API_KEY_ENV/JUDGE_ONLY/COMPARE/EXPORT_BLIND/CALIBRATE）
+eval:        ## Research Agent V2 客观离线评测与 A/B 对比（运行问答时自动拉起 code-sandbox；支持 SUITE/IDS/CANDIDATES/TRIALS/ATOMIC=1/PAIRWISE=1/NO_JUDGE=1/JUDGE_MODEL/JUDGE_BASE_URL/JUDGE_API_KEY_ENV/JUDGE_ONLY/COMPARE/EXPORT_BLIND/CALIBRATE）
+ifeq ($(strip $(LIST)$(JUDGE_ONLY)$(COMPARE)$(EXPORT_BLIND)$(CALIBRATE)),)
+	set -o pipefail; \
+	export TPA_SANDBOX_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_hex(32))')"; \
+	trap 'docker compose --profile sandbox stop code-sandbox >/dev/null 2>&1 || true; docker compose --profile sandbox rm -f code-sandbox >/dev/null 2>&1 || true' EXIT; \
+	docker compose --profile sandbox up -d --wait code-sandbox && \
+	docker compose run --rm --no-deps \
+		-e TPA_SKILL_RUNNER_URL= \
+		-e TPA_CODE_SANDBOX_URL=http://code-sandbox:8766 \
+		-e TPA_SANDBOX_TOKEN="$$TPA_SANDBOX_TOKEN" \
+		orchestrator python3 -m src.cli eval \
+		$(if $(DB),--db "$(DB)") \
+		$(if $(SUITE),--suite "$(SUITE)") \
+		$(if $(IDS),--ids "$(IDS)") \
+		$(if $(SKILL),--skill "$(SKILL)") \
+		$(if $(CANDIDATES),--candidates "$(CANDIDATES)") \
+		$(if $(TRIALS),--trials "$(TRIALS)") \
+		$(if $(NO_JUDGE),--no-judge) \
+		$(if $(ATOMIC),--atomic-judge) \
+		$(if $(PAIRWISE),--pairwise) \
+		$(if $(JUDGE_MODEL),--judge-model "$(JUDGE_MODEL)") \
+		$(if $(JUDGE_BASE_URL),--judge-base-url "$(JUDGE_BASE_URL)") \
+		$(if $(JUDGE_API_KEY_ENV),--judge-api-key-env "$(JUDGE_API_KEY_ENV)") \
+		$(if $(JUDGE_EFFORT),--judge-effort "$(JUDGE_EFFORT)")
+else
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli eval \
 		$(if $(LIST),--list-questions) \
 		$(if $(DB),--db "$(DB)") \
@@ -82,6 +102,7 @@ eval:        ## Research Agent V2 客观离线评测与 A/B 对比（支持 SUIT
 		$(if $(COMPARE),--compare $(COMPARE)) \
 		$(if $(EXPORT_BLIND),--export-blind "$(EXPORT_BLIND)") \
 		$(if $(CALIBRATE),--calibrate $(CALIBRATE))
+endif
 
 langfuse-init: ## 首次生成本地 Langfuse v3 强随机密钥文件 .env.langfuse（不覆盖已有文件、不回显明文）
 	python3 scripts/init_langfuse_env.py

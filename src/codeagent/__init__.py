@@ -14,8 +14,8 @@ from .contract import (
     OutputSpec,
 )
 from .backend import (
-    DEFAULT_BACKEND,
-    AstSubprocessBackend,
+    SANDBOX_FUNCTION_SIGNATURES,
+    SANDBOX_NAMESPACES,
     BackendCapabilities,
     ExecOutcome,
     SandboxBackend,
@@ -27,7 +27,6 @@ from .llm import make_default_llm_fn
 from .tool import ToolCallOutcome, calc_tool_schema, handle_calc_tool_call
 
 __all__ = [
-    "AstSubprocessBackend",
     "BackendCapabilities",
     "CodeAgentDeps",
     "CodeBudget",
@@ -35,7 +34,6 @@ __all__ = [
     "CodeResult",
     "CodeStatus",
     "CodeTask",
-    "DEFAULT_BACKEND",
     "DatasetRef",
     "DockerSandboxBackend",
     "ExecOutcome",
@@ -43,6 +41,8 @@ __all__ = [
     "FieldType",
     "MAX_TRANSFORM_ROWS",
     "OutputSpec",
+    "SANDBOX_FUNCTION_SIGNATURES",
+    "SANDBOX_NAMESPACES",
     "SUPPORTED_MODES",
     "SandboxBackend",
     "ToolCallOutcome",

@@ -17,7 +17,6 @@ from typing import Any
 
 from .. import config
 from ..codeagent import (
-    AstSubprocessBackend,
     CodeAgentDeps,
     CodeBudget,
     CodeResult,
@@ -30,7 +29,6 @@ from ..codeagent import (
 )
 from ..codeagent.fingerprint import code_hash
 from ..llm.provider import new_usage
-from . import safe_calc
 from .schema import EvidenceItem
 
 CALC_TOOL_NAME = "run_calc_task"
@@ -77,14 +75,14 @@ class ResearchCalcOutcome:
 
 
 def adapt_calc_backend(
-    calc_backend: SandboxBackend | safe_calc.CalcBackend | None,
+    calc_backend: SandboxBackend | None,
 ) -> SandboxBackend:
-    """兼容新版 SandboxBackend 与旧版 safe_calc.CalcBackend；未传入时按 TPA_CALC_BACKEND 解析默认后端。"""
+    """校验或解析计算沙盒后端；未传入时统一返回 DockerSandboxBackend（fail-closed）。"""
     if calc_backend is None:
         return resolve_default_backend()
     if isinstance(calc_backend, SandboxBackend):
         return calc_backend
-    return AstSubprocessBackend(inner_backend=calc_backend)
+    raise TypeError(f"calc_backend 必须实现 SandboxBackend 协议，实得 {type(calc_backend).__name__}")
 
 
 def research_calc_tool_schema(backend: SandboxBackend) -> dict[str, Any]:

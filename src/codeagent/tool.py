@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .backend import DEFAULT_BACKEND, BackendCapabilities
+from .backend import BackendCapabilities, resolve_default_backend
 from .contract import (
     CodeAgentDeps,
     CodeBudget,
@@ -50,7 +50,7 @@ def calc_tool_schema(
     tool_name: str = "run_calc_task",
 ) -> dict[str, Any]:
     """生成 OpenAI 兼容的通用计算工具 Schema（任意图可直接挂入工具列表）。"""
-    cap = capabilities or DEFAULT_BACKEND.capabilities()
+    cap = capabilities or resolve_default_backend().capabilities()
     if cap.allows_import:
         pkgs = ", ".join(cap.namespaces.get("installed_packages", ())) or "numpy, pandas, scipy, sklearn, statsmodels"
         op_hint = f"完整 Python 与科学计算栈（{pkgs}）及预置贸易统计算子"
@@ -60,15 +60,10 @@ def calc_tool_schema(
             "最终结果 dict 必须赋给 `result`。复杂建模/统计建议留空交给 CodeAgent 编写。"
         )
     else:
-        op_hint = ", ".join(
-            f for f in cap.functions
-            if f in ("pct_change", "ratio", "cagr", "percentile_rank", "quantile", "zscore", "corr", "ols_slope", "mean", "median", "stdev")
-        ) or "基础 Python 数值统计"
+        op_hint = ", ".join(cap.functions[:12]) or "沙盒预置数值统计函数"
         seed_desc = (
             "可选：简单计算的 Python 初稿（一次校验通过即零额外 LLM 往返，失败再自动进入 CodeAgent 修复循环）。"
-            "若填写须严格遵守：禁止 import，通过 `datasets['E1']`（切勿写 `inputs['E1']`）读取输入，"
-            "集合交集用 `.intersection()` 不用 `&`，`zscore(...)` 返回单个 float、`ols_slope(...)` 返回 `{'slope','intercept'}`，"
-            "最终结果 dict 必须赋给 `result`。复杂统计建议留空交给 CodeAgent 编写。"
+            "通过 `datasets['E1']`（切勿写 `inputs['E1']`）读取输入，最终结果 dict 必须赋给 `result`。"
         )
     return {
         "type": "function",

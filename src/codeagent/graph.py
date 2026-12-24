@@ -20,10 +20,10 @@ from .. import config as app_config
 from ..llm.provider import merge_usage, new_usage
 from .abort_guard import check_abort_request
 from .backend import (
-    DEFAULT_BACKEND,
     BackendCapabilities,
     ExecOutcome,
     SandboxBackend,
+    resolve_default_backend,
 )
 from .contract import (
     SUPPORTED_MODES,
@@ -49,6 +49,7 @@ from .profile import (
     collect_input_columns,
     profile_datasets,
     sanitize_untrusted_text,
+    sanitize_untrusted_value,
 )
 from .prompts import (
     build_system_prompt,
@@ -97,16 +98,6 @@ class _CodeAgentState(TypedDict, total=False):
     code_result: CodeResult
 
 
-def _redact_recursive(val: Any) -> Any:
-    if isinstance(val, str):
-        return app_config.redact_secrets(val)
-    if isinstance(val, list):
-        return [_redact_recursive(v) for v in val]
-    if isinstance(val, dict):
-        return {app_config.redact_secrets(str(k)): _redact_recursive(v) for k, v in val.items()}
-    return val
-
-
 def _emit_event(
     deps: CodeAgentDeps,
     node: str,
@@ -130,7 +121,7 @@ def _emit_event(
 
 
 def _get_backend(deps: CodeAgentDeps) -> SandboxBackend:
-    return deps.backend if deps.backend is not None else DEFAULT_BACKEND
+    return deps.backend if deps.backend is not None else resolve_default_backend()
 
 
 def _get_clock(deps: CodeAgentDeps) -> Callable[[], float]:
@@ -1133,8 +1124,12 @@ def _node_finalize(state: _CodeAgentState) -> dict[str, Any]:
         trace_path_str = None
 
     if status == "ok":
-        safe_result = _redact_recursive(state.get("result"))
-        safe_rows = _redact_recursive(state.get("output_rows")) if state.get("output_rows") is not None else None
+        safe_result = sanitize_untrusted_value(state.get("result"), max_chars=20_000, key_max_chars=200)
+        safe_rows = (
+            sanitize_untrusted_value(state.get("output_rows"), max_chars=20_000, key_max_chars=200)
+            if state.get("output_rows") is not None
+            else None
+        )
         safe_code = app_config.redact_secrets(str(state.get("final_code") or ""))
         safe_note = sanitize_untrusted_text(state.get("method_note") or "", max_chars=500)
         code_result = CodeResult(

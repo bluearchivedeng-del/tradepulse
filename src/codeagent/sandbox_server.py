@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""独立科学计算隔离沙箱 RPC 服务端（路线 B：运行于断网/零卷/零密钥 code-sandbox 容器）。
+"""独立科学计算隔离沙箱 RPC 服务端（运行于断网/零卷/零密钥 code-sandbox 容器）。
 
 安全边界：
   1. 完全自包含（仅使用 Python 标准库实现 HTTP 服务与隔离 worker，容器内不拷贝 src/ 与 runtime/）。
@@ -30,8 +30,8 @@ MAX_CODE_CHARS = 32_000
 MAX_RESULT_JSON_CHARS = 64_000
 MAX_STDOUT_LINES = 20
 MAX_STDOUT_LINE_CHARS = 300
-DEFAULT_TIMEOUT_S = 15.0
-MAX_TIMEOUT_S = 30.0
+DEFAULT_TIMEOUT_S = 25.0
+MAX_TIMEOUT_S = 45.0
 DEFAULT_MAX_CONCURRENCY = 4
 
 _SCIENTIFIC_MODULES: tuple[str, ...] = ("numpy", "pandas", "scipy", "sklearn", "statsmodels")
@@ -272,7 +272,7 @@ def _run():
     code = str(payload.get("code") or "")
     datasets = payload.get("datasets") or {}
     strict_result = bool(payload.get("strict_result", True))
-    cpu_limit = max(1, min(int(payload.get("cpu_limit_s", 16)), 35))
+    cpu_limit = max(1, min(int(payload.get("cpu_limit_s", 26)), 50))
 
     try:
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit + 1))
@@ -429,6 +429,7 @@ def build_worker_env() -> dict[str, str]:
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
         "NUMEXPR_NUM_THREADS": "1",
+        "LOKY_MAX_CPU_COUNT": "1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),

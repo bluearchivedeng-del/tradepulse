@@ -78,7 +78,6 @@ services:
       TPA_SANDBOX: "1"
       TPA_SKILL_RUNNER_URL: "http://skill-runner:8765"
       TPA_RUNNER_TOKEN: "${TPA_RUNNER_TOKEN:-}"
-      TPA_CALC_BACKEND: "${TPA_CALC_BACKEND:-ast}"
       TPA_CODE_SANDBOX_URL: "${TPA_CODE_SANDBOX_URL:-http://code-sandbox:8766}"
       TPA_SANDBOX_TOKEN: "${TPA_SANDBOX_TOKEN:-}"
     volumes:
@@ -104,7 +103,7 @@ services:
       TPA_RUN_USAGE_FILE: /work/reports/run-usage.json
     command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py && python3 main.py backup"
 
-  # 独立断网科学计算沙箱容器（路线 B：零外网 internal sandbox-net、零卷挂载、零业务/模型密钥、只读根文件系统、严格资源配额）
+  # 独立断网科学计算沙箱容器（CodeAgent 唯一计算后端：零外网 internal sandbox-net、零卷挂载、零业务/模型密钥、只读根文件系统、严格资源配额）
   code-sandbox:
     profiles:
       - sandbox
@@ -125,7 +124,7 @@ services:
     pids_limit: 64
     mem_limit: 768m
     memswap_limit: 768m
-    cpus: 1.0
+    cpus: 2.0
     environment:
       HOME: /tmp
       TZ: UTC
