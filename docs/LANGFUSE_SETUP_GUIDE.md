@@ -64,7 +64,7 @@ curl -fsS http://127.0.0.1:3000/api/public/health
 - `/api/public/health` 返回 `{"status":"OK",...}`；
 - 浏览器打开 `http://127.0.0.1:3000`，使用 `.env.langfuse` 中的 `LANGFUSE_INIT_USER_EMAIL`（默认 `admin@tradepulse.local`）和 `LANGFUSE_INIT_USER_PASSWORD` 登录，即可看到自动创建的 `TradePulse Research Agent` 项目。
 
-### 第 5 步：将客户端连接写入主 `.env`（供后续阶段四上报代码使用）
+### 第 5 步：将客户端连接写入主 `.env`（供后续阶段五上报代码使用）
 在本地仓库根目录 `.env` 中补充以下 3 项（把 `.env.langfuse` 中对应的 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` 和 `LANGFUSE_INIT_PROJECT_SECRET_KEY` 填入，严禁输出或提交）：
 
 ```dotenv

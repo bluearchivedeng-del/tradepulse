@@ -1,4 +1,4 @@
-# tradepulse 可选本地 Langfuse v3 自托管可观测编排（阶段四准备）
+# tradepulse 可选本地 Langfuse v3 自托管可观测编排（阶段五准备）
 # 与主 compose.yaml 完全独立：默认不随 make daily / make research / make test 启动。
 # 推荐在 4 vCPU / 16 GiB RAM 以上的本地电脑按需启停：
 #   1. make langfuse-init      （首次生成随机强密钥 .env.langfuse，已 gitignore）
