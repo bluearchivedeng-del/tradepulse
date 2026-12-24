@@ -391,7 +391,7 @@ def parse_candidate_spec(raw: str) -> CandidateSpec:
 
 
 def _split_candidate_specs(raw: str) -> list[str]:
-    """按分号或顶层逗号拆分候选列表（兼容 `graph:rounds=1,effort=low;graph:rounds=2`、`loop,graph` 与含冒号模型名）。"""
+    """按分号或顶层逗号拆分候选列表（兼容 `graph:rounds=1,effort=low;graph:rounds=2` 与含冒号模型名）。"""
     text = (raw or "").strip()
     if not text:
         return []

@@ -1,9 +1,10 @@
-"""tradepulse CLI（4 个核心入口；速查 `python3 -m src.cli --help`）。
+"""tradepulse CLI（5 个核心入口；速查 `python3 -m src.cli --help`）。
 
-  check        环境自检（挂载/数据库/写权限/代理/模型）
+  check        环境自检（挂载/数据库/写权限/代理/模型/计算沙箱）
   orchestrate  LangGraph 技能菜单自选并行调度（--dry-run 预演 / 即时公告提取 / 原始错误记录）
   mcp          启动只读 MCP (Model Context Protocol) stdio 服务端（动态 Skill + 6 个固定原子工具）
-  research     交互式只读贸易研究（动态检索 Skill + 固定原子工具，支持单问/多轮 REPL）
+  research     交互式只读贸易研究（LangGraph 5 节点研究循环图 + 断网 CodeAgent 计算沙箱）
+  eval         Research Agent V2 客观离线评测与 A/B 对比（支持 Swap-Testing 与盲审校准）
 """
 import argparse
 import json

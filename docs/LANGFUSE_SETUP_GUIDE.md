@@ -1,4 +1,4 @@
-# 阶段四准备：本地 Langfuse v3 自托管环境配置与安装指引
+# 阶段五准备：本地 Langfuse v3 自托管环境配置与安装指引
 
 本指南面向**本地高配电脑（及本地 AI Agent 自动部署）**，用于独立拉起最新 **Langfuse v3** 开源自托管可观测看板，与主业务编排 [compose.yaml](../compose.yaml) 物理分离，不影响 GitHub Actions 与 Codespace 日常开发。
 

@@ -4,7 +4,7 @@ AI 编程助手与自动化 Agent 的仓库边界、安全红线与验证入口�
 
 ## 模块边界
 
-- **`src/`（LangGraph 技能编排、动态 Skill/MCP 底座与统一 LLM 层）**：含 `orchestrator/`（技能菜单自选并行调度、双容器 RPC 客户端、跨 Skill `PostHook`、原始错误留档与超期提醒）、`skills/`（动态 Skill 检索与按需加载）、`mcp/`（固定 6 个只读原子工具与标准 MCP `stdio` 服务端）、`codeagent/`（独立私有 `StateGraph` 隔离计算子图：`checkpointer=False`、严格结果通道、`abort_task` 反作弊、细粒度错误指纹、墙钟联动、通用挂载助手，以及唯一计算后端 `code-sandbox` 断网科学计算容器服务端 `sandbox_server.py` 与 `DockerSandboxBackend`）、`research/`（LangGraph 5 节点只读研究循环图、`code_tasks.py` 多节点共享计算适配与防接力死磕护栏、V2 客观离线评测 `evals/` 与 9 个跨源方法论 Skill）、`tools/`（确定性只读观测与轻量失败记忆：`query_db.py`、`freshness.py`、`failure_store.py`）、`llm/`（统一 OpenAI 调用、全进程 Token 累加、`fencing.py` 外部文本围栏与脱敏留档）、`registry.py`（15 个采集器单一事实源）、`config.py`、`cli.py`。
+- **`src/`（LangGraph 技能编排、动态 Skill/MCP 底座与统一 LLM 层）**：含 `orchestrator/`（技能菜单自选并行调度、双容器 RPC 客户端、跨 Skill `PostHook`、原始错误留档与超期提醒）、`skills/`（动态 Skill 检索与按需加载）、`mcp/`（固定 6 个只读原子工具与标准 MCP `stdio` 服务端）、`codeagent/`（独立私有 `StateGraph` 隔离计算子图：`checkpointer=False`、严格结果通道、`abort_task` 反作弊、细粒度错误指纹、墙钟联动、通用挂载助手，以及唯一计算后端 `code-sandbox` 断网科学计算容器服务端 `sandbox_server.py` 与 `DockerSandboxBackend`）、`research/`（LangGraph 5 节点只读研究循环图、Critic 全局能力地图真/假缺数鉴别与 SQL 逻辑审计、`code_tasks.py` 多节点共享计算适配与防接力死磕护栏、V2 客观离线评测 `evals/` 与 9 个跨源方法论 Skill）、`tools/`（确定性只读观测与轻量失败记忆：`query_db.py`、`freshness.py`、`failure_store.py`）、`llm/`（统一 OpenAI JSON/Tool Calling 调用、自适应交错思考 `reasoning_content` 同周期透传与 400 自动剥离缓存、全进程 Token 累加、`fencing.py` 外部文本围栏与脱敏留档）、`registry.py`（15 个采集器单一事实源）、`config.py`、`cli.py`。
 - **`runtime/`（贸易观测与隔离执行面）**：`skills/` 含 9 个数据源域目录（15 个采集器）+ `kernel/`、`tp-extract/`、`tp-verify/`、`tp-collect/`、`tp-console/`（目录索引见 `runtime/skills/README.md`）；`tp/__init__.py` 懒加载桥接；`config.json` 配置；`tools/skill_runner.py` 隔离执行沙箱内网 RPC。
 - **`tests/`**：单元测试、编排端到端回归与安全加固回归。
 

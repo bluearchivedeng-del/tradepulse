@@ -1,6 +1,6 @@
 # tradepulse Research Agent 架构演进与开发方案
 
-- **开发分支**：`feat/research-agent`（基于 `main` `fe5ee45`）
+- **开发分支**：`main`（原开发分支 `feat/research-agent` 已合并至 `main` 并删除）
 - **演进目标**：基于现有实盘贸易数据库与 `Skill / MCP` 底座，将 `src/research/` 从单循环 Tool-Calling 引擎演进为基于 **LangGraph 有状态循环图（Cyclic Graph）** 的多技能跨源研究引擎，专注用户按需提问的深度跨源问答，并配套 **LLM-as-a-Judge** 离线量化评测体系。
 
 ---
@@ -110,7 +110,7 @@ flowchart TD
 - [x] 基于实盘评测暴露的 3 类计算/阈值硬伤，落地零 Prompt 补丁的确定性代码防线与 CodeAgent 风格双层沙盒计算：
   - `get_data_catalog` 与图预取直出全表官方 `age_days`/`max_age_days`/`stale`；`v_esr_weekly` 补充预折算 `*_wan_t` 万吨列并支持存量库幂等升级；
   - `_run_deterministic_critic` 新增 0-Token 官方超期防误报与内联涨跌幅算术核验；
-  - 新建 `src/research/safe_calc.py`（纯 AST 白名单步进解释器 + `python3 -I` `env={}` 零密钥隔离子进程 + `resource.setrlimit` + 可插拔 `CalcBackend` 接口），仅作为研究图内部工具 `run_python_calc` 开放（对外 MCP 严守固定 6 工具），支持 `datasets["E#"]` 零抄数直传，全量对抗逃逸单测纳入 `tests/test_security_hardening.py`。
+  - 早期过渡双层 AST 沙盒（原 `src/research/safe_calc.py`）：阶段三落地用于零抄数验证，已于阶段四全面替换为物理隔离断网容器 `code-sandbox` 并彻底删除。
 
 *(原规划中的「每日速读 `brief.py` 重构」已按产品定位取消，相关代码与控制台展示位已彻底移除。)*
 
@@ -123,6 +123,7 @@ flowchart TD
 - [x] **5.1a 独立 CodeAgent 私有子图骨架（`src/codeagent/`）**：5 节点私有 `StateGraph(checkpointer=False)`（`prepare → generate → execute → validate → finalize`），`SandboxBackend` / `ExecOutcome` 协议、严格 `result` 通道与运行期行号、`abort_task` 0-Token 反作弊、细粒度错误指纹、全链路 `deadline` 墙钟联动、`seed_code` 快速通道、私有脱敏 trace 与通用挂载助手（`calc_tool_schema` / `handle_calc_tool_call`）。
 - [x] **5.1b 研究图薄适配层与多节点共享（`src/research/code_tasks.py`）**：以 `run_calc_task` 统一开放给 `gather_evidence`、`synthesize`（最多 2 次补算生成 `E#`）与 `critic_audit`（最多 1 次独立复算不污染 `evidences`）；`ResearchState` 零新增字段（失败签名、同数据集跨节点失败冷却防接力死磕、委托上限与失败披露全部复用 `tool_fingerprints`），失败不生成 `E#`、不泄露失败脚本，支持 `transform` 输出链式写入 `evidence_datasets`。
 - [x] **5.4 物理容器级计算沙盒（唯一后端 `code-sandbox`，AST 正式退役）**：落地 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含服务端 `src/codeagent/sandbox_server.py` 与客户端 `src/codeagent/docker_backend.py`；在 `compose.yaml` 中配置 `internal: true` 的 `sandbox-net`（零外网、零卷、零密钥、`read_only: true`、`cap_drop: ALL`、`pids_limit/mem_limit/cpus`、无 `docker.sock`、与 `skill-runner` 网络隔离）；删除 `src/research/safe_calc.py`、`AstSubprocessBackend` 与 `TPA_CALC_BACKEND` / `--calc-backend` 双开关，并取消原 5.2 AST 表格算子计划；`Makefile` 的 `make research` / `make eval` 自动拉起并回收 `code-sandbox`，不可用时严格 fail-closed 绝不降级。
+- [x] **研究图审校与推理协议精进（阶段四配套）**：向 `critic_audit` 注入轻量全局能力地图（`loaded_skills` / `unloaded_skills` / `available_tables`，零 `ResearchState` 膨胀）以精准鉴别「假缺数（选错 Skill → 打回 R2）」与「真·库外缺数（1 轮放行）」，同步强化 SQLite 漏 `GROUP BY`/Top-N 范围审计与同回合并发批查；在统一 LLM 层（`src/llm/provider.py`）落地自适应交错思考（`build_assistant_tool_message` 同周期保留 `reasoning_content`、出节点销毁、遇网关 HTTP 400/422 自动剥离重试并进程级缓存）。
 - [ ] **5.3 计算专项评测与安全对抗回归**：在评测集中增补 6~8 道确定性标准答案跨表统计/计量/ML 基准题，度量准确率、Token 与耗时，并在 `tests/test_security_hardening.py` 持续覆盖容器隔离、DoS 与鉴权回归。
 
 ---

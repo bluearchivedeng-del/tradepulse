@@ -3,7 +3,7 @@
 - **状态**：5.1a（`src/codeagent/` 独立子图骨架）+ 5.1b（`src/research/code_tasks.py` 多节点共享适配与防接力死磕护栏）+ 5.4（断网科学计算容器 `code-sandbox` 与 `DockerSandboxBackend`）均已落地；**原 AST 沙盒（`safe_calc.py` / `AstSubprocessBackend` / `TPA_CALC_BACKEND` 双开关）与 5.2 AST 算子计划已正式退役删除**，当前统一以 `code-sandbox` 为唯一计算后端；5.3 计算专项评测待推进
 - **日期**：2026-12-24
 - **v2 变更**：吸收外部评审的 5 条落地建议，补充「通用唤醒方式」与「状态生命周期隔离」两节
-- **关联**：[RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)（阶段五）｜[RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)｜[AGENTS.md](../AGENTS.md)
+- **关联**：[RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)（阶段四）｜[RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)｜[AGENTS.md](../AGENTS.md)
 
 ---
 
@@ -12,7 +12,7 @@
 | # | 评审建议 | 处理 | 说明 |
 |---|---|---|---|
 | 1 | 缺数据时优雅退出 | **采纳并加防滥用** | 新增声明式工具 `abort_task`；增加 0-Token 反作弊校验，防模型把它当偷懒出口 |
-| 2 | 唯一结果出口，禁止解析混合 stdout | **采纳，实现方式调整** | 现状沙盒有宽松回退链，须堵死；AST 后端禁止文件 I/O，故不用 `result.json`，改为"严格 `result` 通道"，由后端抽象层屏蔽差异 |
+| 2 | 唯一结果出口，禁止解析混合 stdout | **采纳** | 强制唯一 `result` 变量出口（`strict_result=True`），`print` 仅进调试 `stdout`，永不参与确定性校验 |
 | 3 | 错误指纹要细 | **采纳并加强** | 指纹含归一化关键名；另加"同一份代码重复提交"检测 |
 | 4 | 失败反馈与防死磕 | **采纳，规格调整** | 失败指纹以 `(mode, inputs, expected)` 为键而非自由文本 `goal`；**复用现有 `tool_fingerprints`，不新增任何 `ResearchState` 字段** |
 | 5 | 墙钟联动、后端 Protocol 前置 | **采纳** | 全链路 `deadline` 传播；5.1a 即定义 `SandboxBackend` 与 `ExecOutcome` |
@@ -29,7 +29,6 @@
 
 **非目标（v1）**
 - 不让 CodeAgent 查库、搜文本、联网、读 `SKILL.md`。
-- 不做容器后端（5.4），但接口前置。
 - 不做 `verify` 模式，契约里预留枚举值。
 - 不改变 MCP 对外 6 个固定工具。
 
@@ -38,13 +37,12 @@
 | 事实 | 位置 | 对设计的影响 |
 |---|---|---|
 | 研究图用 `StateGraph(ResearchState)`，各节点 LLM 调用可注入 | `src/research/graph.py` | CodeAgent 同样用 `StateGraph`，私有 State，依赖注入 LLM |
-| `call_openai_tools(..., usage=..., timeout=, max_stream_seconds=)` 同时累加调用方 `usage` 与全进程用量 | `src/llm/provider.py` | 子模块继续走它，Token 自动记账；超时参数可由 `deadline` 推算 |
-| `CalcBackend.execute` 返回松散 `dict`；默认实现 `SubprocessAstCalcBackend` | `src/research/safe_calc.py` | 在 codeagent 内新增强类型 `SandboxBackend`，用适配器包装现有后端 |
-| **沙盒取结果有宽松回退链**：`result` 变量 → 最后一个表达式 → `stdout` 行 → 所有用户变量（`run()` 约 1118–1130 行） | `safe_calc.py` | 对 CodeAgent 必须**关闭回退**，否则调试输出会被误当结果 |
-| 语法错误带行号；**运行期错误无行号** | `safe_calc.py` | 需要小改动让运行期错误带行号 |
-| 沙盒禁止文件 I/O（`RLIMIT_FSIZE=0`），结果经 stdout JSON 回传，上限 `12,000` 字符；父进程对 `result` 做 `sanitize_value(max_chars=800)` | `safe_calc.py` | 不能用 `result.json`；`transform` 体量受限（见 §15） |
-| 现状每次 `run_python_calc` 尝试（含失败）都生成 `EvidenceItem`；只有 `query_db` 行进入 `evidence_datasets` | `graph.py` gather 分发 | 新方案：成功才生成 1 条证据；输出数据集可链式复用 |
-| gather 已有 `tool_fingerprints`（跨轮去重指纹字典，带 reducer） | `schema.py` / `graph.py` | 失败签名与预算计数复用它，不加新字段 |
+| `call_openai_tools(..., usage=..., timeout=, max_stream_seconds=)` 同时累加调用方 `usage` 与全进程用量，并支持同周期自适应交错思考（`reasoning_content` + HTTP 400 自动剥离缓存） | `src/llm/provider.py` | 子模块继续走它，Token 自动记账、思考模型排错周期连贯且出子图零泄漏；超时参数可由 `deadline` 推算 |
+| 唯一计算后端 `DockerSandboxBackend` 调用独立断网科学计算容器 `code-sandbox`（`sandbox_server.py`），返回强类型 `ExecOutcome`（早期 AST 后端 `safe_calc.py` 已退役删除） | `src/codeagent/docker_backend.py`、`sandbox_server.py` | 完整 CPython 语法 + 预装 `numpy`/`pandas`/`scipy`/`sklearn`/`statsmodels` + 预置贸易统计算子；不可达时严格 fail-closed 绝不降级 |
+| `strict_result=True` 唯一结果通道：脚本未给 `result` 赋值直接报错，不回退到表达式或 `stdout`；语法与运行期错误均携带 `<calc>` 精确行号 | `sandbox_server.py` | `validate` 只读 `ExecOutcome.result`；`print` 仅作调试日志；报错附带源码行与近似名建议加速自愈 |
+| 容器零卷挂载、`read_only: true`、`RLIMIT_FSIZE=8MB`（仅 `/tmp` 临时缓冲）、结果经 JSON 回传上限 `64,000` 字符；父进程经 `profile.py:sanitize_untrusted_value` 统一脱敏与双围栏消毒 | `sandbox_server.py`、`docker_backend.py`、`profile.py` | 完整屏蔽容器/宿主机文件系统访问；`transform` 行数封顶 `MAX_TRANSFORM_ROWS=200` 防输出膨胀 |
+| 仅在校验通过时生成 1 条 `EvidenceItem`，失败绝不入证据池；`transform` 输出写入 `evidence_datasets` | `src/research/code_tasks.py`、`graph.py` | 失败试错完全隔离在私有 trace，输出数据集可跨任务链式复用 |
+| `ResearchState` 已有 `tool_fingerprints`（跨轮去重指纹字典，带 reducer） | `schema.py` / `code_tasks.py` | 失败签名、同数据集跨节点失败冷却与委托计数全部复用它，状态增量为 0 |
 
 ## 3. 总体架构
 
@@ -135,8 +133,8 @@ def run_code_task(task: CodeTask, deps: CodeAgentDeps) -> CodeResult: ...
 
 @dataclass
 class CodeAgentDeps:
-    llm_fn: Callable[..., dict]          # (messages, tools, usage, *, timeout_s) -> dict
-    backend: SandboxBackend | None = None  # 默认: 路线 A 适配器
+    llm_fn: Callable[..., dict]            # (messages, tools, usage, *, timeout_s) -> dict
+    backend: SandboxBackend | None = None  # 默认: DockerSandboxBackend (code-sandbox, fail-closed)
     on_event: Callable[[dict], None] | None = None
     trace_dir: Path | None = None
 ```
@@ -170,14 +168,11 @@ class SandboxBackend(Protocol):
 
 ## 6. 严格结果通道（回应评审第 2 条）
 
-**问题（已核实）：** 现有沙盒在没有 `result` 时会依次回退到"最后一个表达式 → stdout → 全部用户变量"。模型漏写 `result` 时，调试输出会被静默当成结果。
-
 **方案：**
 1. 约定唯一出口：脚本必须给变量 `result` 赋值。`print` 只进 `stdout`，归调试日志，永不参与校验。
-2. `safe_calc` 增加 `strict_result` 开关：开启后，未赋值 `result` 直接报错 `"脚本未给 result 赋值"`，**不做任何回退**。开关经 worker 负载传入，默认值保持旧行为，现有测试不受影响。
-3. `ExecOutcome.result` 只承载这一通道的值；`validate` 只读它。
-4. **为什么不用 `result.json`：** AST 后端按设计禁止任何文件 I/O（`RLIMIT_FSIZE=0`），也不应为此放宽。`ExecOutcome` 抽象已把差异屏蔽掉：将来容器后端内部可以用 `result.json`，对图完全透明。
-5. **为什么不新增 `emit_result()`：** 解释器每增加一个全局名都是新增攻击面；`result` 赋值已是既有约定，严格模式足以达到同等效果。
+2. `sandbox_server.py` 的短命 `python3 -I` worker 默认强制 `strict_result=True`：未给 `result` 赋值（或赋值为 `None`）直接报错，**不做任何表达式/`stdout`/全局变量回退**。
+3. `ExecOutcome.result` 只承载这一通道的值（自动兼容转换 `numpy`/`pandas`/`Decimal`/`date` 并拒绝 `NaN`/`Inf`）；`validate` 只读它。
+4. **为什么不新增 `emit_result()` 或落盘 `result.json`**：`result` 赋值是 Python 科学脚本最自然的单一出口，不额外扩大全局命名空间与文件通道攻击面，且 `ExecOutcome` 抽象已完全隔离传输协议。
 
 ## 7. 私有 State 与节点
 
@@ -204,7 +199,9 @@ class SandboxBackend(Protocol):
 - `execute` 之后：成功 → `validate`；报错 → 计算指纹，未触顶则把"结构化错误"作为 tool 消息回流 `generate`，触顶则 `finalize`。
 - `validate` 之后：通过 → `finalize(ok)`；未通过 → 计算指纹，未触顶回流 `generate`，触顶 `finalize(validation_failed)`。
 
-**生成上下文控制：** 私有 `messages` 只保留最近 2 次失败尝试的完整代码与错误，更早的压成一行指纹摘要。
+**生成上下文控制与自适应交错思考：**
+- 私有 `messages` 只保留最近 2 次失败尝试的完整代码与错误，更早的压成一行指纹摘要；
+- 在单次 `run_code_task` 的排错循环内部，`_node_generate` 通过 `src/llm/provider.py:build_assistant_tool_message` **自适应保留**思考模型返回的 `reasoning_content`（非思考模型不写该字段，网关若拒收输入 `reasoning_content` 返回 HTTP 400/422 则自动剥离重试并做进程级缓存）；退出子图进入 `finalize` 时私有 `messages` 与思考链立即销毁，绝不进入 `CodeResult` 或调用方 `State`。
 
 ## 8. 确定性校验（`validate`）
 
@@ -329,14 +326,14 @@ class SandboxBackend(Protocol):
 5. 涉及 `render_sections` 的改动须完整通过 `tests/test_security_hardening.py` 与 `tests/test_prompt_render.py`。
 6. 不新增对 `.env`、数据库、`docker.sock` 的访问。
 
-**已知风险与待验证点**
+**已知风险与应对机制**
 
 | 风险 | 处理 |
 |---|---|
-| `transform` 输出受限：沙盒返回 JSON 上限 `12,000` 字符，且父进程对 `result` 做 `sanitize_value(max_chars=800)` | 5.1a 先读 `sanitize_value` 实际语义；v1 先限制 `transform` 约 100 到 200 行；不够再给后端增设独立 `result_rows` 通道（须单独过安全评审） |
+| `transform` 输出体量膨胀 | `sandbox_server.py` 结果 JSON 上限 `64,000` 字符，父进程经 `profile.py:sanitize_untrusted_value` 统一脱敏与双围栏消毒，`OutputSpec.max_rows` 封顶 `200` 行 |
+| 科学库冷启动导入开销 | `compose.yaml` 为 `code-sandbox` 分配 `cpus: 2.0`、`mem_limit: 768m`、单线程 BLAS + `LOKY_MAX_CPU_COUNT=1`，默认单次执行超时 `25s`（上限 `45s`），总墙钟 `150s` |
 | 反作弊规则误伤合法的 `abort_task` | 列名比较做大小写与下划线归一化；驳回时附明确理由，模型可据此改调 `exec_python` |
-| 给 `safe_calc` 增加 `strict_result` 与运行期行号触碰安全模块 | 只增加错误信息与收紧结果通道，不改白名单与资源限制；原对抗用例保持不变，新增用例只增不减 |
-| `checkpointer=False` 的子图语义随版本变化 | 实施时在容器内以锁定版本验证，并加单测 |
+| `checkpointer=False` 的子图语义随版本变化 | 已在容器内锁定 LangGraph 版本并由 `tests/test_codeagent.py` 单测持续守门 |
 | 本机未装 LangGraph | 所有测试按 `make test` 在容器内验证 |
 
 ## 16. 目录与文件
@@ -348,7 +345,7 @@ src/codeagent/
   backend.py      # SandboxBackend, ExecOutcome, BackendCapabilities, SANDBOX_NAMESPACES, SANDBOX_FUNCTION_SIGNATURES, resolve_default_backend
   docker_backend.py # 唯一默认后端：DockerSandboxBackend（HTTP RPC 客户端，fail-closed 不降级）
   sandbox_server.py # 自包含断网科学计算容器 RPC 服务端（Bearer 鉴权 + 短命零密钥 worker）
-  graph.py        # 私有 StateGraph（checkpointer=False，路线 A/B 切换零改动）
+  graph.py        # 私有 StateGraph（checkpointer=False，仅依赖 SandboxBackend 协议）
   prompts.py      # 系统提示词与能力清单渲染
   profile.py      # 数据集 0-Token 画像（含围栏消毒）
   validate.py     # 输出契约校验
@@ -393,7 +390,7 @@ tests/test_codeagent.py           # 0-Token 单测
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| **5.1a** | `src/codeagent/` 骨架：契约、`SandboxBackend` 与适配器、画像、校验、指纹、反作弊、提示词、私有图、trace、默认 LLM 包装、通用挂载助手；`safe_calc` 增加 `strict_result` 与运行期行号 | `tests/test_codeagent.py` 全绿；`test_security_hardening.py` 原用例全绿；`checkpointer=False` 语义验证通过 |
+| **5.1a** | `src/codeagent/` 骨架：契约、`SandboxBackend` 协议、画像、校验、指纹、反作弊、提示词、私有图、trace、默认 LLM 包装、通用挂载助手 | `tests/test_codeagent.py` 全绿；`test_security_hardening.py` 全绿；`checkpointer=False` 语义验证通过 |
 | **5.1b** | 研究图适配：`code_tasks.py`、`run_calc_task` 替换 `run_python_calc`、失败回复与签名、预算、链式数据集、失败披露 | `make test` 全绿（含 `test_prompt_render.py`）；状态增量为 0 的守门单测通过 |
 | **5.2** | ~~AST 表格算子库~~（**已随 AST 后端退役取消**，统一使用 `code-sandbox` 预装 `pandas`/`numpy`/`scipy`/`scikit-learn`/`statsmodels`） | — |
 | **5.3** | 计算类评测题与 A/B 对比 | 评测报告归档 |

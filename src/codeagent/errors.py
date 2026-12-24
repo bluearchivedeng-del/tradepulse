@@ -7,9 +7,11 @@ from typing import Any
 
 from .backend import BackendCapabilities, ExecOutcome
 
-_UNDEF_VAR_RE = re.compile(r"(?:未定义变量:\s*|NameError:\s*name\s+')([A-Za-z_][A-Za-z0-9_]*)")
+_UNDEF_VAR_RE = re.compile(r"NameError:\s*name\s+['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]")
 _KEY_ERR_RE = re.compile(r"KeyError:\s*['\"]([^'\"]+)['\"]")
-_NS_ATTR_RE = re.compile(r"禁止访问\s+([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)")
+_NS_ATTR_RE = re.compile(
+    r"AttributeError:\s*module\s+['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\s+has\s+no\s+attribute\s+['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"
+)
 
 
 def _source_line(code: str, lineno: int | None) -> str:

@@ -379,5 +379,109 @@ def test_call_openai_json_recovers_from_empty_content_and_lifts_max_tokens(monke
     assert usage["calls"] == 2 and usage["total_tokens"] == 4796
 
 
+def test_call_openai_tools_adaptive_reasoning_content_passthrough_and_400_fallback(monkeypatch, fake_httpx_client):
+    """验证交错思考自适应两层机制：
+    1. 非思考模型不写入 reasoning_content；思考模型原样透传；
+    2. 网关对输入 reasoning_content 报 HTTP 400 时自动剥离重试并按 (base_url, model) 进程内记忆；
+    3. 后续对同目标直接跳过 reasoning_content（不再撞 400），而另一支持模型不受影响。
+    """
+    provider.reset_reasoning_input_cache()
+    try:
+        # 1. build_assistant_tool_message 按是否有思考内容自适应写入
+        tc = [{"id": "c1", "type": "function", "function": {"name": "query_db", "arguments": "{}"}}]
+        m_plain = provider.build_assistant_tool_message({"content": "", "reasoning": ""}, tc)
+        assert "reasoning_content" not in m_plain
+
+        m_think = provider.build_assistant_tool_message({"content": "", "reasoning": "先查 freight_daily 枚举"}, tc)
+        assert m_think["reasoning_content"] == "先查 freight_daily 枚举"
+
+        msgs_with_reasoning = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q"},
+            m_think,
+            {"role": "tool", "tool_call_id": "c1", "name": "query_db", "content": '{"ok": true}'},
+        ]
+
+        # 2. 支持交错思考的网关 -> 原样透传 reasoning_content
+        sent_ok: list[dict] = []
+        fake_ok = fake_httpx_client(
+            [_ok_body("done", reasoning="继续推理", pt=120, ct=30)],
+            sent_payloads=sent_ok,
+        )
+        monkeypatch.setattr(provider.httpx, "Client", fake_ok)
+        res1 = provider.call_openai_tools(
+            base_url="https://api.deepseek.com",
+            api_key="sk-test",
+            model="deepseek-reasoner",
+            messages=msgs_with_reasoning,
+            tools=[],
+            usage=provider.new_usage(),
+            label="interleaved_ok",
+        )
+        assert res1["content"] == "done"
+        assert sent_ok[0]["messages"][2]["reasoning_content"] == "先查 freight_daily 枚举"
+
+        # 3. 拒收输入 reasoning_content 的旧网关 -> 首次 400 自动剥离重试成功并记住该 (base_url, model)
+        sent_fb: list[dict] = []
+        fake_fb = fake_httpx_client(
+            [
+                ({"error": "unknown field reasoning_content"}, 400, "unknown field reasoning_content"),
+                _ok_body("fallback_ok", pt=100, ct=20),
+                _ok_body("cached_ok", pt=100, ct=20),
+            ],
+            sent_payloads=sent_fb,
+        )
+        monkeypatch.setattr(provider.httpx, "Client", fake_fb)
+        res2 = provider.call_openai_tools(
+            base_url="https://legacy.proxy.invalid/v1",
+            api_key="sk-test",
+            model="legacy-thinker",
+            messages=msgs_with_reasoning,
+            tools=[],
+            usage=provider.new_usage(),
+            label="interleaved_400_fallback",
+        )
+        assert res2["content"] == "fallback_ok"
+        assert "reasoning_content" in sent_fb[0]["messages"][2]
+        assert "reasoning_content" not in sent_fb[1]["messages"][2]
+        # 原始调用方 messages 未被原地破坏
+        assert "reasoning_content" in msgs_with_reasoning[2]
+
+        # 4. 对同一拒收目标的第二次调用：直接命中进程内记忆，1 次请求直接剥离发送（不再撞 400）
+        res3 = provider.call_openai_tools(
+            base_url="https://legacy.proxy.invalid/v1",
+            api_key="sk-test",
+            model="legacy-thinker",
+            messages=msgs_with_reasoning,
+            tools=[],
+            usage=provider.new_usage(),
+            label="interleaved_cached_skip",
+        )
+        assert res3["content"] == "cached_ok"
+        assert len(sent_fb) == 3
+        assert "reasoning_content" not in sent_fb[2]["messages"][2]
+
+        # 5. 其他模型不受缓存影响，仍正常透传 reasoning_content
+        sent_other: list[dict] = []
+        monkeypatch.setattr(
+            provider.httpx,
+            "Client",
+            fake_httpx_client([_ok_body("still_ok")], sent_payloads=sent_other),
+        )
+        provider.call_openai_tools(
+            base_url="https://api.deepseek.com",
+            api_key="sk-test",
+            model="deepseek-reasoner",
+            messages=msgs_with_reasoning,
+            tools=[],
+            usage=provider.new_usage(),
+            label="interleaved_other_model",
+        )
+        assert sent_other[0]["messages"][2]["reasoning_content"] == "先查 freight_daily 枚举"
+    finally:
+        provider.reset_reasoning_input_cache()
+
+
+
 
 

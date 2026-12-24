@@ -2698,6 +2698,59 @@ def test_critic_capability_map_passes_true_out_of_scope_in_single_round(
     assert "无法计算聚类" in res.answer
 
 
+def test_gather_preserves_interleaved_reasoning_in_cycle_and_drops_across_nodes(
+    tmp_path, runtime_root, isolated_store,
+):
+    """验证研究图 gather_evidence 节点内同周期保留 reasoning_content，跨节点至 synthesize/critic 自动剥离不泄漏。"""
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    gather_sentinel = "GATHER_STEP1_PRIVATE_REASONING_8899"
+    gather_seen_msgs: list[list[dict]] = []
+    synth_seen_msgs: list[list[dict]] = []
+
+    def fake_gather(messages, tools, usage):
+        gather_seen_msgs.append([dict(m) for m in messages])
+        usage["calls"] += 1
+        if len(gather_seen_msgs) == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "reasoning": f"{gather_sentinel}: 先查 tw_revenue_monthly",
+                "finish_reason": "tool_calls",
+                "tool_calls": [{
+                    "id": "g1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                }],
+            }
+        return {"role": "assistant", "content": "- [E1] 已查台股营收。", "finish_reason": "stop"}
+
+    def fake_synth(messages, usage):
+        synth_seen_msgs.append([dict(m) for m in messages])
+        usage["calls"] += 1
+        return {"role": "assistant", "content": "台股 2026-11 样例营收 10.50 亿 TWD [E1]。", "finish_reason": "stop"}
+
+    res = run_research_graph(
+        "查询台股 2026-11 营收",
+        toolkit=tk,
+        max_rounds=1,
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股"], "selected_skills": [], "rationale": "测"},
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+    )
+
+    assert res.ok is True
+    # gather 第 2 步收到了第 1 步同周期内的 reasoning_content
+    g2_assistants = [m for m in gather_seen_msgs[1] if m.get("role") == "assistant"]
+    assert len(g2_assistants) == 1
+    assert gather_sentinel in str(g2_assistants[0].get("reasoning_content") or "")
+    # 跨节点后 synthesize 与终稿绝不携带 gather 私有思考链
+    assert gather_sentinel not in json.dumps(synth_seen_msgs, ensure_ascii=False)
+    assert gather_sentinel not in res.answer
+
+
+
 
 
 

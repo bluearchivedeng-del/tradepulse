@@ -46,7 +46,7 @@ LangGraph 状态机是核心推理引擎（下方 **③**），外面还包着 C
 
 ## 1. LangGraph 4 个核心零件速查（全文件真正的框架 API 仅 14 行）
 
-真正属于 LangGraph 框架编排的骨架位于 [`src/research/graph.py#L1539-L1552`](../src/research/graph.py#L1539-L1552)：
+真正属于 LangGraph 框架编排的骨架位于 [`src/research/graph.py#L3253-L3266`](../src/research/graph.py#L3253-L3266)：
 
 ```python
 g = StateGraph(ResearchState)                                              # 1. 声明共享状态白板
@@ -67,13 +67,13 @@ return g.compile()
 
 ### 关键设计：`State`（长生命周期白板）与 `messages`（短生命周期局部窗口）彻底分离
 
-| 维度 | 节点外：全局 `State`（[`ResearchState`](../src/research/schema.py#L141-L185)） | 节点内：局部 `messages` |
+| 维度 | 节点外：全局 `State`（[`ResearchState`](../src/research/schema.py#L188-L241)） | 节点内：局部 `messages` |
 |---|---|---|
 | **存在时间** | 从 `START` 活到 `END`，跨所有节点、所有轮次持久存在 | **只在单个节点函数运行期间存在**，函数 `return` 即刻销毁 |
-| **存什么** | 结构化业务字段（`question`、`loaded_skills`、`evidences`、`verify_flags`、`draft_answer`、`critic_feedback`、`usage`），**不存 `messages`** | 当次发给大模型 `/chat/completions` 的 `[system, user, ...]` 列表 |
-| **怎么更新** | 节点只 `return` 局部补丁字典；普通字段默认**覆盖**，`Annotated[..., reducer]` 字段按 Reducer **合并** | 每次进节点现从 `State` 挑 2~4 个必需 key 现拼（`gather_evidence` 内部仅在当轮小循环中临时 `append` `assistant`/`tool`，出节点即扔） |
+| **存什么** | 结构化业务字段（`question`、`loaded_skills`、`evidences`、`verify_flags`、`draft_answer`、`critic_feedback`、`usage`），**不存 `messages` 也不存思考链** | 当次发给大模型 `/chat/completions` 的 `[system, user, ...]` 列表；带工具循环的节点内通过 [`build_assistant_tool_message`](../src/llm/provider.py#L52-L74) **同周期自适应保留** `reasoning_content`（非思考模型省略、网关 400/422 自动剥离缓存），出节点即丢弃 |
+| **怎么更新** | 节点只 `return` 局部补丁字典；普通字段默认**覆盖**，`Annotated[..., reducer]` 字段按 Reducer **合并** | 每次进节点现从 `State` 挑 2~4 个必需 key 现拼（含工具调用的节点仅在当轮小循环中临时 `append` `assistant`/`tool`，出节点即扔） |
 
-### 本项目 4 个核心 Reducer（[`src/research/schema.py#L71-L138`](../src/research/schema.py#L71-L138)）
+### 本项目 4 个核心 Reducer（[`src/research/schema.py#L65-L185`](../src/research/schema.py#L65-L185)）
 
 | 字段定义 | 合并函数 | 跨轮效果 |
 |---|---|---|
@@ -123,15 +123,15 @@ flowchart LR
 
 ## 3. 逐节点显微镜：每个节点内部的 `messages` 生死与 `return` 补丁
 
-### 第 1 步：`plan_and_route`（R1）— [`graph.py#L713-L890`](../src/research/graph.py#L713-L890)
+### 第 1 步：`plan_and_route`（R1）— [`graph.py#L1748-L1994`](../src/research/graph.py#L1748-L1994)
 
 1. **0-Token 确定性预取（Python 直查只读库，不调 LLM）**：
    - 扫出全部 9 个研究 Skill 轻量目录（仅名称/描述/标签/表名，**不含正文**）；
-   - 调 `get_data_catalog` 拿 `table_freshness`（如 `korea_flash: 2026-11-30`）；
+   - 调 `get_data_catalog` 拿 `table_freshness`（如 `korea_flash: 2026-11-30`）及各表官方 `age_days`/`max_age_days`/`stale`；
    - 调 `get_console_snapshot` 拿 `verify_flags`（如 `korea_flash/2026-11-drift (needs_review)`）与 `console_extremes`。
-2. **节点内局部 `messages`（2 条，于 [`provider.py#L525-L528`](../src/llm/provider.py#L525-L528) 创建）**：
+2. **节点内局部 `messages`（2 条，于 [`provider.py#L614-L617`](../src/llm/provider.py#L614-L617) 创建）**：
    - `[0] system`：`PLAN_SYSTEM_PROMPT`
-   - `[1] user`：XML 分节 `<question>` + `<round>1` + `<max_rounds>2` + `<remaining_tool_budget>10` + `<skill_catalog>`（8 条简介）+ `<loaded_skills>[]` + `<table_freshness>` + `<console_extremes>`
+   - `[1] user`：XML 分节 `<question>` + `<round>1` + `<max_rounds>2` + `<remaining_tool_budget>10` + `<skill_catalog>`（9 条简介）+ `<loaded_skills>[]` + `<table_freshness>` + `<console_extremes>`
 3. **LLM 输出 JSON（经 `validate_research_plan` 校验）**：
    ```json
    {
@@ -145,11 +145,11 @@ flowchart LR
 
 ---
 
-### 第 2 步：`gather_evidence`（R1）— [`graph.py#L893-L1170`](../src/research/graph.py#L893-L1170)
+### 第 2 步：`gather_evidence`（R1）— [`graph.py#L1998-L2507`](../src/research/graph.py#L1998-L2507)
 
-> 多轮预算预留（[`graph.py#L913-L918`](../src/research/graph.py#L913-L918)）：因 `round(1) < max_rounds(2)`，自动为 R2 预留 3 个配额，本轮 `<round_tool_budget>7`。
+> 多轮预算预留（[`graph.py#L2020-L2025`](../src/research/graph.py#L2020-L2025)）：因 `round(1) < max_rounds(2)`，自动为 R2 预留 3 个配额，本轮 `<round_tool_budget>7`。
 
-1. **节点内 `step#1` 局部 `messages`（2 条，于 [`graph.py#L947-L950`](../src/research/graph.py#L947-L950) 创建）**：
+1. **节点内 `step#1` 局部 `messages`（2 条，于 [`graph.py#L2064-L2067`](../src/research/graph.py#L2064-L2067) 创建）**：
    - `[0] system`：`GATHER_SYSTEM_PROMPT`（806 字）
    - `[1] user`（3,500 字，**`has_skill_md = True`**）：`<question>` + `<round>1` + `<round_tool_budget>7` + `<sub_questions>` + `<table_freshness>` + `<console_extremes>` + **`<loaded_skills_manual>`（2,895 字 `eastasia-supply-chain` 正文）**
    - **LLM 输出**：并发 2 条 `tool_calls` → `query_db("SELECT period, exp_usd, semis_usd FROM korea_flash WHERE seg='M'")` + `search_texts(query="毫无命中的词", source="news")`
@@ -167,29 +167,29 @@ flowchart LR
 
 ---
 
-### 第 3 步：`synthesize`（R1）— [`graph.py#L1174-L1327`](../src/research/graph.py#L1174-L1327)
+### 第 3 步：`synthesize`（R1）— [`graph.py#L2511-L2835`](../src/research/graph.py#L2511-L2835)
 
-1. **节点内全新局部 `messages`（仅 2 条，`has_skill_md = False`！于 [`graph.py#L1212-L1215`](../src/research/graph.py#L1212-L1215) 创建）**：
+1. **节点内全新局部 `messages`（初始 2 条，`has_skill_md = False`！于 [`graph.py#L2565-L2568`](../src/research/graph.py#L2565-L2568) 创建）**：
    - `[0] system`：`SYNTHESIZE_SYSTEM_PROMPT`
-   - `[1] user`（2,251 字）：仅含 8 个干净 XML 块：`<question>`、`<round>`、`<sub_questions>`、`<evidences>`（`E1, E2`）、`<relevant_table_freshness>`、`<relevant_verify_flags>`（已按本轮所查表过滤，仅保留 `korea_flash` 相关告警）、`<console_extremes_context>`、`<stale_alerts>`
-   - **无工具权限（`tools=[]`）且不含 `SKILL.md` 正文**。
+   - `[1] user`（2,251 字）：仅含干净 XML 块：`<question>`、`<round>`、`<sub_questions>`、`<evidences>`（`E1, E2`）、`<relevant_table_freshness>`、`<table_freshness_status>`、`<relevant_verify_flags>`（已按本轮所查表过滤，仅保留 `korea_flash` 相关告警）、`<console_extremes_context>`、`<stale_alerts>`、`<gather_handoff_notes>`
+   - **不含 `SKILL.md` 正文，也不持有数据库/文本检索工具**；但当 `evidence_datasets` 非空时可按需调用 **`run_calc_task`（上限 2 次）** 对已有数据集精确补算派生指标（算出的结果自动注册为新 `E#` 并入 `evidences`），无需补算时单步直接产出草稿。
 2. **LLM 输出**（本示例故意模拟遗漏告警的首轮草稿）：
    > `首轮草稿：韩国 2026-11 出口 58,000 M USD，半导体 12,500 M USD [E1]（截止 2026-11-30）。`
 3. **局部 `messages` 销毁** → **`return` 补丁**：`draft_answer`（覆盖）、`usage={total: 840, calls: 1}`（累计 `3715`）。
 
 ---
 
-### 第 4 步：`critic_audit`（R1）+ 条件边路由 — [`graph.py#L1330-L1470`](../src/research/graph.py#L1330-L1470)
+### 第 4 步：`critic_audit`（R1）+ 条件边路由 — [`graph.py#L2839-L3165`](../src/research/graph.py#L2839-L3165)
 
 1. **第一关：0-Token Python 确定性硬规则（无 `messages`）**：当场检出 2 条缺陷：
    - `文本检索 E2 (source=news, query='毫无命中的词') 返回 0 命中...`
    - `相关数据源存在未披露的 cross_verify 校验告警（korea_flash/2026-11-drift(needs_review)）...`
-2. **第二关：LLM Critic 全新局部 `messages`（仅 2 条，`user` 仅 1,424 字）**：
+2. **第二关：LLM Critic 全新局部 `messages`（初始 2 条，按需可调 1 次 `run_calc_task` 独立复算而不新增 `E#`）**：
    - `[0] system`：`CRITIC_SYSTEM_PROMPT`
-   - `[1] user`：`<question>` + `<round>1` + `<remaining_tool_budget>8` + `<draft_answer>` + `<evidences>` + `<relevant_verify_flags>` + `<deterministic_issues>`（第一关检出项一并递入）
+   - `[1] user`：`<question>` + `<round>1` + `<remaining_tool_budget>8` + `<draft_answer>` + `<evidences>` + `<relevant_verify_flags>` + `<deterministic_issues>` + 轻量全局能力地图（`<loaded_skills>` / `<unloaded_skills>` / `<available_tables>`）
    - **LLM 输出（经 `validate_critic_output` 校验）**：`verdict="revise"`, `feedback=["补充台湾与越南同月出口对照腿以判断东亚整体趋势"]`
 3. **一票否决融合 & 局部 `messages` 销毁** → **`return` 补丁**：`critic_verdict="revise"`、`critic_feedback`（合并去重 3 条）、`critic_history=[R1]`、`usage={total: 645, calls: 1}`（累计 `4360`）。
-4. **条件边 [`route_after_critic`](../src/research/graph.py#L1460-L1470) 判定**：
+4. **条件边 [`route_after_critic`](../src/research/graph.py#L3155-L3165) 判定**：
    - `ok=True` 且 `verdict=="revise"` 且 `round(1) < max_rounds(2)` 且 `used(2) < budget(10)` → **跳回 `plan_and_route` 进入 R2！**
 
 ---
@@ -205,7 +205,7 @@ flowchart LR
 
 ---
 
-### 第 9 步：`finalize`（0 Token）— [`graph.py#L1474-L1537`](../src/research/graph.py#L1474-L1537)
+### 第 9 步：`finalize`（0 Token）— [`graph.py#L3169-L3251`](../src/research/graph.py#L3169-L3251)
 
 - **完全不构造 `messages`，不调 LLM（+0 Token）**。
 - 读取 `state["draft_answer"]` + `state["evidences"]`（`E1..E4`）：
@@ -218,7 +218,7 @@ flowchart LR
 
 1. **`verify_flags`（`cross_verify` 告警）从哪来？**
    - 不是模型生成的，而是上游离线守门器 [`verifier.py`](../runtime/skills/tp-verify/verifier.py)（及 `tp-extract`）每日写入 SQLite `cross_verify` 表的数据体检告警（如韩国收支差额/暂确漂移 `needs_review`、台越跨表对账偏差 `mismatch`、BDI 单日跳变 `|>15%|` 或跨源点位分歧）。
-   - `plan_and_route` 首轮 0-Token 预取全量告警，到 `synthesize` / `critic_audit` 时经 [`_filter_relevant_verify_flags`](../src/research/graph.py#L380-L413) 按本轮实际所查表过滤并按日期倒序，去噪且不漏报。
+   - `plan_and_route` 首轮 0-Token 预取全量告警，到 `synthesize` / `critic_audit` 时经 [`_filter_relevant_verify_flags`](../src/research/graph.py#L910-L944) 按本轮实际所查表过滤并按日期倒序，去噪且不漏报。
 2. **混合审校 `critic_audit` 分工（代码底线 vs 模型语义）**：
    - **不用模型（8 条 Python 硬规则，一票否决）**（[`_run_deterministic_critic`](../src/research/graph.py)）：① 空证据/全报错、② 空草稿、③ 0 命中文本检索未换词（同一源换词重试 `>=2` 次、留空宽检或单轮 `>=4` 词宽检后不再误报）、④ 漏引 `[E#]` 或虚构不存在编号（如 `[E99]`）、⑤ 相关 `cross_verify` 告警未披露、⑥ 多表跨源不同截止日期未标日期、⑦ 官方超期阈值防误报（禁止将 `stale=false` 正常表标为 STALE）、⑧ 正文内联 `A → B (±X%)` 涨跌幅算术偏差核验。
    - **用模型（事实锚定的 LLM Critic）**：把草稿与原始 `evidences`（含紧凑 SQL 与 `run_calc_task` 最终校验脚本）、未完成计算摘要 `calc_failures`、相关告警、硬规则检出项，以及轻量**全局能力地图**（`loaded_skills`、`unloaded_skills` 简介与表名、全库 `available_tables` 表名清单，不含 `SKILL.md` 正文）并排递入，按 `CRITIC_SYSTEM_PROMPT` 核查数字忠实度、SQL 逻辑（含漏 `GROUP BY` 与 Top-N 范围对齐）、历史对照腿、逐日断点，并精准鉴别「假缺数（R1 选错 Skill/漏查库内表 → 打回 R2 补载）」与「真·库外缺数（1 轮直接放行）」，最后由 [`validate_critic_output`](../src/research/schema.py) 强制输出可执行 JSON。

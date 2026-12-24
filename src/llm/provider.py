@@ -1,6 +1,7 @@
-"""OpenAI 兼容 JSON 调用统一引擎（SSE 流式保活、外部文本围栏渲染、自愈校验重试与脱敏留档）。
+"""OpenAI 兼容 JSON / Tool Calling 调用统一引擎（SSE 流式保活、外部文本围栏渲染、自适应交错思考、自愈重试与脱敏留档）。
 
-由 LangGraph 技能菜单规划（orchestrator/planner.py）与公告两阶段语义提取（orchestrator/executor.py）共用。
+由编排层（orchestrator/planner.py、orchestrator/executor.py）、研究图（research/graph.py）、
+隔离计算子图（codeagent/llm.py）及评测裁判（research/evals/runner.py）统一调用。
 """
 import json
 from pathlib import Path
@@ -21,6 +22,56 @@ _SESSION_USAGE: dict[str, int] = {
     "total_tokens": 0,
     "calls": 0,
 }
+
+# 进程级自适应记忆：记录拒收输入消息中 reasoning_content 的 (base_url, model)，避免重复触发 HTTP 400
+_REASONING_INPUT_LOCK = threading.Lock()
+_NO_REASONING_INPUT_TARGETS: set[tuple[str, str]] = set()
+
+
+def reset_reasoning_input_cache() -> None:
+    """清空进程内 reasoning_content 输入兼容性缓存（供单元测试隔离使用）。"""
+    with _REASONING_INPUT_LOCK:
+        _NO_REASONING_INPUT_TARGETS.clear()
+
+
+def _messages_have_reasoning(messages: object) -> bool:
+    if not isinstance(messages, list):
+        return False
+    return any(isinstance(m, dict) and "reasoning_content" in m for m in messages)
+
+
+def _strip_reasoning_from_messages(messages: list[dict]) -> list[dict]:
+    return [
+        {k: v for k, v in m.items() if k != "reasoning_content"}
+        if isinstance(m, dict) and "reasoning_content" in m
+        else m
+        for m in messages
+    ]
+
+
+def build_assistant_tool_message(
+    assistant_msg: dict,
+    tool_calls: list[dict],
+    *,
+    content: str | None = None,
+) -> dict:
+    """构造同周期内自适应保留交错思考（reasoning_content）的 assistant(tool_calls) 消息。
+
+    - 思考模型（返回非空 reasoning / reasoning_content）：自动保留 `reasoning_content` 供同周期下轮连贯排错；
+    - 非思考模型（返回空串）：不写入该字段，请求体与标准 OpenAI 协议完全一致。
+    """
+    text = str(assistant_msg.get("content") or "") if content is None else content
+    msg: dict = {
+        "role": "assistant",
+        "content": text,
+        "tool_calls": tool_calls,
+    }
+    raw_r = assistant_msg.get("reasoning")
+    if not isinstance(raw_r, str) or not raw_r.strip():
+        raw_r = assistant_msg.get("reasoning_content")
+    if isinstance(raw_r, str) and raw_r.strip():
+        msg["reasoning_content"] = raw_r
+    return msg
 
 
 def new_usage() -> dict[str, int]:
@@ -391,6 +442,10 @@ def _run_chat_loop(
     turns: list[dict] = []
     final_ok = False
     active_extra = dict(extra_body) if extra_body else {}
+    target_key = (base_url.rstrip("/").lower(), model.strip().lower())
+    with _REASONING_INPUT_LOCK:
+        strip_reasoning = target_key in _NO_REASONING_INPUT_TARGETS
+    did_strip_reasoning_on_400 = False
 
     def _log_turn(attempt: int, t_turn: float, status: str, **extra) -> None:
         entry = {"attempt": attempt + 1, "elapsed_s": time.monotonic() - t_turn, "status": status}
@@ -402,6 +457,10 @@ def _run_chat_loop(
             for attempt in range(max_retries):
                 t_turn = time.monotonic()
                 req_json = build_req()
+                if strip_reasoning and _messages_have_reasoning(req_json.get("messages")):
+                    req_json = dict(req_json)
+                    req_json["messages"] = _strip_reasoning_from_messages(req_json["messages"])
+                sent_reasoning_in_msgs = _messages_have_reasoning(req_json.get("messages"))
                 for ek, ev in active_extra.items():
                     if ek not in reserved_keys:
                         req_json[ek] = ev
@@ -416,6 +475,21 @@ def _run_chat_loop(
                         resp_body = (e.response.text or "")[:2000]
                     except Exception:  # noqa: BLE001
                         resp_body = ""
+                    resp_low = resp_body.lower()
+                    extra_explicitly_rejected = bool(
+                        active_extra and any(str(ek).lower() in resp_low for ek in active_extra)
+                    )
+                    if e.response.status_code == 400 and extra_explicitly_rejected:
+                        active_extra = {}
+                        _log_turn(attempt, t_turn, "HTTP 400(自动剥离扩展参数重试)",
+                                  error=last_err, response_body=resp_body)
+                        continue
+                    if e.response.status_code in (400, 422) and sent_reasoning_in_msgs and not strip_reasoning:
+                        strip_reasoning = True
+                        did_strip_reasoning_on_400 = True
+                        _log_turn(attempt, t_turn, f"HTTP {e.response.status_code}(自动剥离 reasoning_content 重试)",
+                                  error=last_err, response_body=resp_body)
+                        continue
                     if e.response.status_code == 400 and active_extra:
                         active_extra = {}
                         _log_turn(attempt, t_turn, "HTTP 400(自动剥离扩展参数重试)",
@@ -465,6 +539,9 @@ def _run_chat_loop(
                 _add_usage(usage, u, add_call=True, track_session=True)
                 _add_usage(call_usage, u, add_call=True)
                 if done:
+                    if did_strip_reasoning_on_400:
+                        with _REASONING_INPUT_LOCK:
+                            _NO_REASONING_INPUT_TARGETS.add(target_key)
                     _log_turn(attempt, t_turn, "成功", usage=u,
                               raw_content=raw_content, reasoning=reasoning)
                     final_ok = True
@@ -502,6 +579,17 @@ def _run_chat_loop(
             pass
 
 
+def _make_client_timeout(timeout: float, stream: bool) -> float | httpx.Timeout:
+    if not stream:
+        return timeout
+    return httpx.Timeout(
+        connect=min(30.0, timeout),
+        read=timeout,
+        write=min(60.0, timeout),
+        pool=min(30.0, timeout),
+    )
+
+
 def call_openai_json(
     *,
     base_url: str,
@@ -529,16 +617,7 @@ def call_openai_json(
     stream_wall_limit = (
         max_stream_seconds if max_stream_seconds is not None else max(timeout * 2.0, 600.0)
     )
-    client_timeout: float | httpx.Timeout = (
-        httpx.Timeout(
-            connect=min(30.0, timeout),
-            read=timeout,
-            write=min(60.0, timeout),
-            pool=min(30.0, timeout),
-        )
-        if stream
-        else timeout
-    )
+    client_timeout = _make_client_timeout(timeout, stream)
 
     cur_max_tokens = [max_tokens]
 
@@ -632,6 +711,8 @@ def _format_tool_messages_for_trace(
             if len(content) > per_msg_limit:
                 content = content[:per_msg_limit] + f"\n...[trace truncated, total {len(content)} chars]"
             body_pieces.append(content)
+        if isinstance(rc := m.get("reasoning_content"), str) and rc:
+            body_pieces.append(f"reasoning_content: (preserved, {len(rc)} chars)")
         if tcs := m.get("tool_calls"):
             body_pieces.append("tool_calls: " + json.dumps(tcs, ensure_ascii=False))
         parts.append(f"{header}\n" + ("\n".join(body_pieces) if body_pieces else "(empty)"))
@@ -660,16 +741,7 @@ def call_openai_tools(
     stream_wall_limit = (
         max_stream_seconds if max_stream_seconds is not None else max(timeout * 4.0, 600.0)
     )
-    client_timeout: float | httpx.Timeout = (
-        httpx.Timeout(
-            connect=min(30.0, timeout),
-            read=timeout,
-            write=min(60.0, timeout),
-            pool=min(30.0, timeout),
-        )
-        if stream
-        else timeout
-    )
+    client_timeout = _make_client_timeout(timeout, stream)
 
     def _build_req() -> dict:
         req: dict = {"model": model, "messages": messages}

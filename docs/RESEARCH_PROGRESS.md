@@ -57,7 +57,7 @@
   - `data-quality-health-audit`：补明 `cross_verify` 无 `table_name` 列与 `korea_flash` 百万美元口径。
 
 ### 1.6 Q1–Q5 深度复盘 6 项架构优化（2026-12-23 完成 Phase A + Phase B）
-按 [RESEARCH_OPTIMIZATION_BACKLOG.md](RESEARCH_OPTIMIZATION_BACKLOG.md) 与 [RESEARCH_HANDOFF_OPT6.md](RESEARCH_HANDOFF_OPT6.md) 分两阶段落地全部 6 项优化，全量 0-Token 回归 **`181 passed, 2 skipped`**：
+按 [RESEARCH_OPTIMIZATION_BACKLOG.md](RESEARCH_OPTIMIZATION_BACKLOG.md) 分两阶段落地全部 6 项优化，全量 0-Token 回归 **`181 passed, 2 skipped`**：
 - **Phase A（纯 `src/` 层，优化 #2–#6）**：
   - **#2 表元数据增强与 0-Token 预喂**：`src/mcp/tools.py` 的 `get_data_catalog(tables=...)` 同步返回最新 2 条围栏消毒/先脱敏再截断的 `sample_rows` 与实时读取 `runtime/config.json` 的 `code_maps`（ESR 品种/国别码、中国 72 港官方区域、海峡/运价/乌债/PSD），保持 MCP 6 工具总数不变；`plan_and_route` 0-Token 按新加载 Skill 声明的 `tables` 自动预喂 `<table_schemas_and_samples>` 至 `gather_evidence`，并将 `focused` 截断上限同步放宽至 `9000` 字符。
   - **#3 废除 2000 字静默等距抽样**：`_format_query_rows_excerpt_info` 直通上限提升至 `DEFAULT_QUERY_EXCERPT_MAX_CHARS = 9000`；超出上限时不再静默丢行，改返显式警示 + 0-Token 数据轮廓（总行数、日期范围、数值 `min/max` 附异常行定位标签、前 10 行预览）并透传 `truncated_profile=true`。
@@ -70,6 +70,12 @@
   - **只读工具与 SOP 模板联动**：`src/tools/query_db.py` 新增 `existing_views`，`get_data_catalog` 暴露 `views` 并支持探测视图列结构与样例行；修订 `china-ports-structure/SKILL.md`、`grain-wasde-chain/SKILL.md` 与 `maritime-chokepoints/SKILL.md`，全面改用走索引标量子查询及归一化视图。
   - **6 项优化后 Q1–Q5 隔离副本实盘复测（2026-12-23）**：5/5 全通、0 截断、0 断流，总耗时由 **856.0s 降至 599.9s（-29.9%）**（Q2 提速 3.8×、Q4 由 R2 收敛为 R1 提速 38% 且 107 万行港口 SQL 从 4.14s 压至 0.01–0.10s）；Q1 博斯普鲁斯 11-29/30 毛刺、Q2 列名/115 行全保留、Q3 `701=SORGHUM`、Q4 官方 5 区域/72 港/`10.44%` 量纲/SQL 窗口审计、Q5 零错全量明细均一次达成（详录见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md) §5）。
   - *(注：本次未触碰生产库 `runtime/data/trade_pulse.db`，下次采集或运行 `db.ensure_schema` 时将自动幂等建索引并同步维度表与视图。)*
+
+### 1.7 阶段四收口：唯一容器沙盒实测、Critic 能力地图与自适应交错思考（2026-12-24）
+- **AST 全面退役与 `code-sandbox` 唯一后端收口（`d909efb`）**：删除 `src/research/safe_calc.py`、`AstSubprocessBackend` 与 `TPA_CALC_BACKEND` 双开关；统一 3 处重复递归脱敏消毒函数至 `src/codeagent/profile.py`；将 `code-sandbox` 调优至 `cpus: 2.0`、`DEFAULT_TIMEOUT_S=25s`（上限 `45s`）、`LOKY_MAX_CPU_COUNT=1`、`CodeBudget(exec_timeout_s=25s, wall_timeout_s=150s)`。实盘复杂 ML 题（台股前 100 营收公司 K-Means K=3 + Silhouette + 5 折分层 CV 逻辑回归）**1/1 一次通过、总耗时 101.66s、96,767 Token**（对比旧 AST 0/7 失败、924.05s、423,221 Token）。
+- **Critic 全局能力地图 + SQL 陷阱审计 + 并行批查（`8bea836`）**：向 `critic_audit` 注入轻量 `loaded_skills`、`unloaded_skills`（仅名称/简介/表名）与 `available_tables`（零 `ResearchState` 膨胀），使 Critic 精准区分「选错 Skill 导致的假缺数（打回 R2 补载）」与「真·库外缺数（R1 直接放行）」；`CRITIC_SYSTEM_PROMPT` 新增 SQLite 漏 `GROUP BY` 静默汇总与 Top-N 辅查范围对齐检查；`GATHER_SYSTEM_PROMPT` 新增同回合并发只读批查指引。
+- **自适应交错思考（`reasoning_content` 同周期透传 + HTTP 400 降级缓存）**：`src/llm/provider.py` 新增 `build_assistant_tool_message` 与线程安全进程级兼容性缓存 `_NO_REASONING_INPUT_TARGETS`——思考模型在 `gather_evidence` / `synthesize` / `critic_audit` 及 `codeagent._node_generate` 工具循环内自动保留 `reasoning_content` 保持排错连贯，出节点/子图立即销毁防上下文污染；非思考模型零改动；对拒收输入 `reasoning_content` 的网关遇 HTTP 400/422 自动剥离重试并在成功后缓存跳过。
+- **代码去重与全仓文档对齐**：删除已完成的一次性交接稿 `docs/RESEARCH_HANDOFF_OPT6.md`；在 `src/research/graph.py` 抽出 `_has_twse_table` 与跨 3 节点复用的 `_run_and_record_calc_call`；在 `src/codeagent/graph.py` 合并 `_node_generate` 5 处工具拒收分支（同时修复 `bad_args`/`unknown_tool`/`empty_code` 未重置 `no_tool_streak` 的边界问题）；`src/codeagent/errors.py` 清除旧 AST 报错正则并升级 CPython `AttributeError` 模块属性近似名推荐；全面对齐 `AGENTS.md`、`README.md`、`.env.example` 与 `docs/*.md`（含修正 `RESEARCH_GRAPH_LIFECYCLE.md` 全部行号锚点）。全量回归 `make test` → **`282 passed, 3 skipped`**。
 
 ---
 

@@ -35,7 +35,14 @@ from ..codeagent import (
     SandboxBackend,
     make_default_llm_fn,
 )
-from ..llm.provider import call_openai_json, call_openai_tools, merge_usage, new_usage, render_sections
+from ..llm.provider import (
+    build_assistant_tool_message,
+    call_openai_json,
+    call_openai_tools,
+    merge_usage,
+    new_usage,
+    render_sections,
+)
 from ..mcp.tools import AtomicToolkit, EXTERNAL_TEXT_FENCE, _split_search_terms, text_item_dedup_key
 from ..registry import CADENCE
 from .agent import (
@@ -208,6 +215,13 @@ _EXTRA_KNOWN_TABLES = frozenset({
     "v_esr_weekly",
     "v_tw_revenue_labeled",
 })
+
+_TWSE_TABLE_PREFIXES = ("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")
+
+
+def _has_twse_table(tables: Any) -> bool:
+    return any(str(t).startswith(_TWSE_TABLE_PREFIXES) for t in (tables or ()))
+
 
 _VIEW_BASE_TABLE: dict[str, str] = {
     "v_china_ports_daily": "ports_daily",
@@ -681,9 +695,7 @@ def _extract_valid_table_context(cat_res: dict[str, Any]) -> dict[str, Any]:
         "code_maps": valid_codes,
     }
     tw_status = cat_res.get("twse_label_status")
-    if isinstance(tw_status, dict) and tw_status and any(
-        t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in valid_schemas
-    ):
+    if isinstance(tw_status, dict) and tw_status and _has_twse_table(valid_schemas):
         out["twse_label_status"] = dict(tw_status)
     return out
 
@@ -710,7 +722,7 @@ def _format_prefetched_table_context(ctx: dict[str, Any]) -> dict[str, Any]:
     if (
         isinstance(ctx.get("twse_label_status"), dict)
         and ctx["twse_label_status"]
-        and any(t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in compact_schemas)
+        and _has_twse_table(compact_schemas)
     ):
         out["twse_label_status"] = ctx["twse_label_status"]
     return out
@@ -819,10 +831,7 @@ def _build_evidence_item(
                 if raw_res.get("dictionary_matches") is not None:
                     focused["dictionary_matches"] = raw_res["dictionary_matches"]
                 if raw_res.get("twse_label_status") is not None:
-                    has_tw_req = any(
-                        t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue"))
-                        for t in req_set
-                    )
+                    has_tw_req = _has_twse_table(req_set)
                     has_tw_hit = any(
                         isinstance(h, dict) and h.get("kind") == "twse_segment"
                         for h in (raw_res.get("dictionary_matches") or ())
@@ -1671,6 +1680,69 @@ def build_research_graph(
             extra_body=_extra_for(node_key),
         )
 
+    def _run_and_record_calc_call(
+        *,
+        parsed_args: dict[str, Any],
+        round_no: int,
+        node_name: str,
+        step_label: str,
+        task_id: str,
+        next_eid: str,
+        evidence_datasets: dict[str, list[dict[str, Any]]],
+        existing_evidences: list[EvidenceItem],
+        tool_fps: dict[str, str],
+        node_usage: dict[str, int],
+        steps_out: list[dict[str, Any]],
+        max_calc_tasks_limit: int = eff_max_calc_tasks,
+        max_inputs_failures: int = code_tasks.DEFAULT_INPUTS_FAILURE_COOLDOWN,
+        create_evidence: bool = True,
+        fp_prefix: str = code_tasks._FP_PREFIX,
+        evidences_out: list[EvidenceItem] | None = None,
+        new_datasets_out: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> tuple[code_tasks.ResearchCalcOutcome, str]:
+        """跨 gather / synthesize / critic 复用的单次 run_calc_task 执行、并账、指纹更新与留痕收口。"""
+        calc_out = code_tasks.execute_research_calc_task(
+            parsed_args=parsed_args,
+            round_no=round_no,
+            next_eid=next_eid,
+            evidence_datasets=evidence_datasets,
+            existing_evidences=existing_evidences,
+            tool_fps=tool_fps,
+            deps=codeagent_deps,
+            max_calc_tasks=max_calc_tasks_limit,
+            max_inputs_failures=max_inputs_failures,
+            calc_budget=calc_budget,
+            task_id=task_id,
+            create_evidence=create_evidence,
+            fp_prefix=fp_prefix,
+        )
+        merge_usage(node_usage, calc_out.usage)
+        if calc_out.fp_key and calc_out.fp_value:
+            tool_fps[calc_out.fp_key] = calc_out.fp_value
+        if calc_out.extra_fps:
+            tool_fps.update(calc_out.extra_fps)
+
+        reply_json = config.redact_secrets(json.dumps(calc_out.tool_reply, ensure_ascii=False))
+        step_rec, safe_step_args = code_tasks.build_calc_step_record(
+            step_label=step_label,
+            round_no=round_no,
+            node_name=node_name,
+            calc_out=calc_out,
+            parsed_args=parsed_args,
+            reply_chars=len(reply_json),
+        )
+        steps_out.append(step_rec)
+        if create_evidence and calc_out.ok and calc_out.evidence is not None:
+            if evidences_out is not None:
+                evidences_out.append(calc_out.evidence)
+            if calc_out.new_dataset_rows is not None:
+                evidence_datasets[next_eid] = calc_out.new_dataset_rows
+                if new_datasets_out is not None:
+                    new_datasets_out[next_eid] = calc_out.new_dataset_rows
+        if on_tool_call:
+            on_tool_call(code_tasks.CALC_TOOL_NAME, safe_step_args, not (calc_out.ok and (not create_evidence or calc_out.evidence is not None)))
+        return calc_out, reply_json
+
     # ==================== Node 1: plan_and_route ====================
 
     def node_plan_and_route(state: ResearchState) -> dict[str, Any]:
@@ -2070,11 +2142,7 @@ def build_research_graph(
                         stop_note = content
                     break
 
-                messages.append({
-                    "role": "assistant",
-                    "content": content,
-                    "tool_calls": tool_calls,
-                })
+                messages.append(build_assistant_tool_message(msg, tool_calls, content=content))
                 for tc in tool_calls:
                     tc_id = str(tc.get("id") or f"r{round_no}_c{calls_this_round}")
                     fn = tc.get("function") or {}
@@ -2180,51 +2248,26 @@ def build_research_graph(
                     if not arg_err and t_name == code_tasks.CALC_TOOL_NAME:
                         # 独立 CodeAgent 子图适配：内部试错严格私有隔离；成功才新增 1 条 E#，失败不污染证据池
                         cand_eid = f"E{next_eid_num}"
-                        calc_out = code_tasks.execute_research_calc_task(
+                        calc_out, calc_reply_json = _run_and_record_calc_call(
                             parsed_args=effective_args,
                             round_no=round_no,
+                            node_name="gather_evidence",
+                            step_label=f"R{round_no}:gather#{step_no}",
+                            task_id=f"r{round_no}_{cand_eid}",
                             next_eid=cand_eid,
                             evidence_datasets=evidence_datasets,
                             existing_evidences=existing_evidences + new_evidences,
                             tool_fps=tool_fps,
-                            deps=codeagent_deps,
-                            max_calc_tasks=eff_max_calc_tasks,
-                            calc_budget=calc_budget,
-                            task_id=f"r{round_no}_{cand_eid}",
+                            node_usage=node_usage,
+                            steps_out=new_steps,
+                            evidences_out=new_evidences,
+                            new_datasets_out=new_evidence_datasets,
                         )
-                        merge_usage(node_usage, calc_out.usage)
-                        if calc_out.fp_key and calc_out.fp_value:
-                            tool_fps[calc_out.fp_key] = calc_out.fp_value
-                        if calc_out.extra_fps:
-                            tool_fps.update(calc_out.extra_fps)
-
-                        calc_reply_json = config.redact_secrets(
-                            json.dumps(calc_out.tool_reply, ensure_ascii=False)
-                        )
-                        step_rec_c, safe_step_args = code_tasks.build_calc_step_record(
-                            step_label=f"R{round_no}:gather#{step_no}",
-                            round_no=round_no,
-                            node_name="gather_evidence",
-                            calc_out=calc_out,
-                            parsed_args=effective_args,
-                            reply_chars=len(calc_reply_json),
-                        )
-                        new_steps.append(step_rec_c)
                         if calc_out.ok and calc_out.evidence is not None:
                             next_eid_num += 1
                             calls_this_round += 1
-                            new_evidences.append(calc_out.evidence)
-                            if calc_out.new_dataset_rows is not None:
-                                evidence_datasets[cand_eid] = calc_out.new_dataset_rows
-                                new_evidence_datasets[cand_eid] = calc_out.new_dataset_rows
-                            if on_tool_call:
-                                on_tool_call(t_name, safe_step_args, False)
-                        else:
-                            if calc_out.invoked_codeagent:
-                                calls_this_round += 1
-                            if on_tool_call:
-                                on_tool_call(t_name, safe_step_args, True)
-
+                        elif calc_out.invoked_codeagent:
+                            calls_this_round += 1
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc_id,
@@ -2503,8 +2546,7 @@ def build_research_graph(
             synth_payload["table_freshness_status"] = rel_freshness_status
         twse_lbl_status = (state.get("prefetched_table_context") or {}).get("twse_label_status")
         if isinstance(twse_lbl_status, dict) and twse_lbl_status and (
-            explicit_audit
-            or any(t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in tables_used)
+            explicit_audit or _has_twse_table(tables_used)
         ):
             synth_payload["twse_label_status"] = twse_lbl_status
         if state.get("console_extremes"):
@@ -2599,11 +2641,7 @@ def build_research_graph(
                 finish_reason = str(msg.get("finish_reason") or "").strip().lower()
 
                 if tool_calls and s_turn <= synth_max_calcs:
-                    messages.append({
-                        "role": "assistant",
-                        "content": content,
-                        "tool_calls": tool_calls,
-                    })
+                    messages.append(build_assistant_tool_message(msg, tool_calls, content=content))
                     for tc_idx, tc in enumerate(tool_calls, 1):
                         tc_id = str(tc.get("id") or f"synth_r{round_no}_c{s_turn}_{tc_idx}")
                         fn = tc.get("function") or {}
@@ -2661,52 +2699,28 @@ def build_research_graph(
                             continue
 
                         cand_eid = f"E{next_eid_num}"
-                        calc_out = code_tasks.execute_research_calc_task(
+                        calc_out, reply_json = _run_and_record_calc_call(
                             parsed_args=parsed_args,
                             round_no=round_no,
+                            node_name="synthesize",
+                            step_label=f"R{round_no}:synth#{s_turn}",
+                            task_id=f"synth_r{round_no}_{cand_eid}",
                             next_eid=cand_eid,
                             evidence_datasets=evidence_datasets,
                             existing_evidences=evidences + new_evidences,
                             tool_fps=tool_fps,
-                            deps=codeagent_deps,
-                            max_calc_tasks=eff_max_calc_tasks,
-                            calc_budget=calc_budget,
-                            task_id=f"synth_r{round_no}_{cand_eid}",
-                            create_evidence=True,
+                            node_usage=node_usage,
+                            steps_out=new_steps,
+                            evidences_out=new_evidences,
+                            new_datasets_out=new_evidence_datasets,
                         )
-                        merge_usage(node_usage, calc_out.usage)
-                        if calc_out.fp_key and calc_out.fp_value:
-                            tool_fps[calc_out.fp_key] = calc_out.fp_value
-                        if calc_out.extra_fps:
-                            tool_fps.update(calc_out.extra_fps)
-                        reply_json = config.redact_secrets(
-                            json.dumps(calc_out.tool_reply, ensure_ascii=False)
-                        )
-                        step_rec_s, safe_s_args = code_tasks.build_calc_step_record(
-                            step_label=f"R{round_no}:synth#{s_turn}",
-                            round_no=round_no,
-                            node_name="synthesize",
-                            calc_out=calc_out,
-                            parsed_args=parsed_args,
-                            reply_chars=len(reply_json),
-                        )
-                        new_steps.append(step_rec_s)
                         if calc_out.ok and calc_out.evidence is not None:
                             next_eid_num += 1
                             synth_calc_calls += 1
                             synth_tool_calls_used += 1
-                            new_evidences.append(calc_out.evidence)
-                            if calc_out.new_dataset_rows is not None:
-                                evidence_datasets[cand_eid] = calc_out.new_dataset_rows
-                                new_evidence_datasets[cand_eid] = calc_out.new_dataset_rows
-                            if on_tool_call:
-                                on_tool_call(t_name, safe_s_args, False)
-                        else:
-                            if calc_out.invoked_codeagent:
-                                synth_calc_calls += 1
-                                synth_tool_calls_used += 1
-                            if on_tool_call:
-                                on_tool_call(t_name, safe_s_args, True)
+                        elif calc_out.invoked_codeagent:
+                            synth_calc_calls += 1
+                            synth_tool_calls_used += 1
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc_id,
@@ -2907,8 +2921,7 @@ def build_research_graph(
                 critic_payload["calc_failures"] = calc_failures
             twse_lbl_status = (state.get("prefetched_table_context") or {}).get("twse_label_status")
             if isinstance(twse_lbl_status, dict) and twse_lbl_status and (
-                explicit_audit
-                or any(t.startswith(("tw_revenue", "tw_remark", "dim_twse", "v_tw_revenue")) for t in tables_used)
+                explicit_audit or _has_twse_table(tables_used)
             ):
                 critic_payload["twse_label_status"] = twse_lbl_status
             try:
@@ -2973,11 +2986,7 @@ def build_research_graph(
                         c_text = str(c_msg.get("content") or "").strip()
                         if c_tcs and allow_c_calc:
                             critic_tool_turns += 1
-                            critic_msgs.append({
-                                "role": "assistant",
-                                "content": c_text,
-                                "tool_calls": c_tcs,
-                            })
+                            critic_msgs.append(build_assistant_tool_message(c_msg, c_tcs, content=c_text))
                             for tc_i, tc in enumerate(c_tcs, 1):
                                 tc_id = str(tc.get("id") or f"critic_r{round_no}_c{c_turn}_{tc_i}")
                                 fn = tc.get("function") or {}
@@ -3027,42 +3036,25 @@ def build_research_graph(
                                         ),
                                     })
                                     continue
-                                calc_out = code_tasks.execute_research_calc_task(
+                                calc_out, c_reply_json = _run_and_record_calc_call(
                                     parsed_args=parsed_args,
                                     round_no=round_no,
+                                    node_name="critic_audit",
+                                    step_label=f"R{round_no}:critic#{c_turn}",
+                                    task_id=f"critic_r{round_no}_{critic_calc_calls + 1}",
                                     next_eid="",
                                     evidence_datasets=critic_evidence_datasets,
                                     existing_evidences=evidences,
                                     tool_fps=critic_tool_fps,
-                                    deps=codeagent_deps,
-                                    max_calc_tasks=critic_max_calcs * max_r,
+                                    node_usage=node_usage,
+                                    steps_out=critic_steps,
+                                    max_calc_tasks_limit=critic_max_calcs * max_r,
                                     max_inputs_failures=1,
-                                    calc_budget=calc_budget,
-                                    task_id=f"critic_r{round_no}_{critic_calc_calls + 1}",
                                     create_evidence=False,
                                     fp_prefix=code_tasks.CRITIC_FP_PREFIX,
                                 )
-                                merge_usage(node_usage, calc_out.usage)
-                                if calc_out.fp_key and calc_out.fp_value:
-                                    critic_tool_fps[calc_out.fp_key] = calc_out.fp_value
-                                if calc_out.extra_fps:
-                                    critic_tool_fps.update(calc_out.extra_fps)
                                 if calc_out.invoked_codeagent:
                                     critic_calc_calls += 1
-                                c_reply_json = config.redact_secrets(
-                                    json.dumps(calc_out.tool_reply, ensure_ascii=False)
-                                )
-                                c_step_rec, c_safe_args = code_tasks.build_calc_step_record(
-                                    step_label=f"R{round_no}:critic#{c_turn}",
-                                    round_no=round_no,
-                                    node_name="critic_audit",
-                                    calc_out=calc_out,
-                                    parsed_args=parsed_args,
-                                    reply_chars=len(c_reply_json),
-                                )
-                                critic_steps.append(c_step_rec)
-                                if on_tool_call:
-                                    on_tool_call(t_name, c_safe_args, not calc_out.ok)
                                 critic_msgs.append({
                                     "role": "tool",
                                     "tool_call_id": tc_id,

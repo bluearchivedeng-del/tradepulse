@@ -17,7 +17,7 @@ import time
 from typing import Any, Callable, TypedDict
 
 from .. import config as app_config
-from ..llm.provider import merge_usage, new_usage
+from ..llm.provider import build_assistant_tool_message, merge_usage, new_usage
 from .abort_guard import check_abort_request
 from .backend import (
     BackendCapabilities,
@@ -521,12 +521,8 @@ def _node_generate(state: _CodeAgentState) -> dict[str, Any]:
             "next_step": "generate",
         }
 
-    # 保留标准 assistant(tool_calls) 消息，确保与后续 role=tool 严格配对
-    clean_assistant: dict[str, Any] = {
-        "role": "assistant",
-        "content": str(assistant_msg.get("content") or ""),
-        "tool_calls": tool_calls,
-    }
+    # 保留标准 assistant(tool_calls) 消息（若模型返回非空思考内容则同周期自适应保留 reasoning_content），确保与后续 role=tool 严格配对
+    clean_assistant = build_assistant_tool_message(assistant_msg, tool_calls)
     messages.append(clean_assistant)
 
     primary_tc = tool_calls[0]
@@ -541,6 +537,55 @@ def _node_generate(state: _CodeAgentState) -> dict[str, Any]:
         )
         for idx, tc in enumerate(tool_calls[1:], 1)
     ]
+
+    def _reject_tool_turn(
+        *,
+        stage: str,
+        fp: str,
+        err_msg: str,
+        tool_name: str,
+        reply_payload: dict[str, Any],
+        event_retry_status: str,
+        event_retry_detail: str = "",
+        log_extra: dict[str, Any] | None = None,
+        streak_reason: str = "",
+        budget_reason: str = "",
+    ) -> dict[str, Any]:
+        nonlocal attempts, last_fp, fp_streak
+        attempts += 1
+        last_fp, fp_streak = update_streak(last_fp, fp_streak, fp)
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": tc_id,
+                "name": tool_name,
+                "content": json.dumps(reply_payload, ensure_ascii=False),
+            }
+        )
+        _append_paired_extras(messages, extras)
+        entry: dict[str, Any] = {"stage": stage, "ok": False, "fingerprint": fp, "error": err_msg}
+        if log_extra:
+            entry.update(log_extra)
+        attempt_log.append(entry)
+        base_patch: dict[str, Any] = {
+            "messages": messages,
+            "attempts": attempts,
+            "no_tool_streak": 0,
+            "last_fp": last_fp,
+            "fp_streak": fp_streak,
+            "attempt_log": attempt_log,
+            "usage": usage,
+        }
+        if fp_streak >= budget.max_same_error_streak:
+            reason_f = streak_reason or err_msg
+            _emit_event(deps, "generate", "execution_failed", clock() - t0, reason_f)
+            return {**base_patch, "status": "execution_failed", "failure_reason": reason_f, "next_step": "finalize"}
+        if attempts >= budget.max_attempts:
+            reason_b = budget_reason or err_msg
+            _emit_event(deps, "generate", "budget_exceeded", clock() - t0, reason_b)
+            return {**base_patch, "status": "budget_exceeded", "failure_reason": reason_b, "next_step": "finalize"}
+        _emit_event(deps, "generate", event_retry_status, clock() - t0, event_retry_detail or err_msg)
+        return {**base_patch, "next_step": "generate"}
 
     parsed_args: dict[str, Any] = {}
     parse_err = ""
@@ -559,43 +604,14 @@ def _node_generate(state: _CodeAgentState) -> dict[str, Any]:
         parse_err = "工具参数格式非法"
 
     if parse_err:
-        attempts += 1
-        fp = f"protocol:bad_args:{t_name or 'unknown'}"
-        last_fp, fp_streak = update_streak(last_fp, fp_streak, fp)
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tc_id,
-                "name": t_name or "unknown",
-                "content": json.dumps({"ok": False, "error": parse_err}, ensure_ascii=False),
-            }
+        return _reject_tool_turn(
+            stage="generate",
+            fp=f"protocol:bad_args:{t_name or 'unknown'}",
+            err_msg=parse_err,
+            tool_name=t_name or "unknown",
+            reply_payload={"ok": False, "error": parse_err},
+            event_retry_status="bad_args",
         )
-        _append_paired_extras(messages, extras)
-        attempt_log.append({"stage": "generate", "ok": False, "fingerprint": fp, "error": parse_err})
-        if fp_streak >= budget.max_same_error_streak or attempts >= budget.max_attempts:
-            st: CodeStatus = "execution_failed" if fp_streak >= budget.max_same_error_streak else "budget_exceeded"
-            _emit_event(deps, "generate", st, clock() - t0, parse_err)
-            return {
-                "messages": messages,
-                "attempts": attempts,
-                "last_fp": last_fp,
-                "fp_streak": fp_streak,
-                "attempt_log": attempt_log,
-                "usage": usage,
-                "status": st,
-                "failure_reason": parse_err,
-                "next_step": "finalize",
-            }
-        _emit_event(deps, "generate", "bad_args", clock() - t0, parse_err)
-        return {
-            "messages": messages,
-            "attempts": attempts,
-            "last_fp": last_fp,
-            "fp_streak": fp_streak,
-            "attempt_log": attempt_log,
-            "usage": usage,
-            "next_step": "generate",
-        }
 
     # 2. abort_task：先过 0-Token 反作弊校验
     if t_name == "abort_task":
@@ -636,209 +652,62 @@ def _node_generate(state: _CodeAgentState) -> dict[str, Any]:
             }
 
         # 反作弊驳回
-        attempts += 1
-        last_fp, fp_streak = update_streak(last_fp, fp_streak, ABORT_REJECTED_FINGERPRINT)
-        reject_payload = {
-            "ok": False,
-            "rejected": True,
-            "error": check.reason,
-            "conflicting_columns": check.conflicting_columns,
-            "available_columns": {ds: cols[:30] for ds, cols in input_columns.items()},
-        }
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tc_id,
-                "name": "abort_task",
-                "content": json.dumps(reject_payload, ensure_ascii=False),
-            }
-        )
-        _append_paired_extras(messages, extras)
-        attempt_log.append(
-            {
-                "stage": "abort_guard",
+        return _reject_tool_turn(
+            stage="abort_guard",
+            fp=ABORT_REJECTED_FINGERPRINT,
+            err_msg=check.reason,
+            tool_name="abort_task",
+            reply_payload={
                 "ok": False,
-                "fingerprint": ABORT_REJECTED_FINGERPRINT,
+                "rejected": True,
                 "error": check.reason,
-            }
+                "conflicting_columns": check.conflicting_columns,
+                "available_columns": {ds: cols[:30] for ds, cols in input_columns.items()},
+            },
+            event_retry_status="abort_rejected",
         )
-        if fp_streak >= budget.max_same_error_streak or attempts >= budget.max_attempts:
-            st_ab: CodeStatus = "execution_failed" if fp_streak >= budget.max_same_error_streak else "budget_exceeded"
-            _emit_event(deps, "generate", st_ab, clock() - t0, check.reason)
-            return {
-                "messages": messages,
-                "attempts": attempts,
-                "no_tool_streak": 0,
-                "last_fp": last_fp,
-                "fp_streak": fp_streak,
-                "attempt_log": attempt_log,
-                "usage": usage,
-                "status": st_ab,
-                "failure_reason": check.reason,
-                "next_step": "finalize",
-            }
-        _emit_event(deps, "generate", "abort_rejected", clock() - t0, check.reason)
-        return {
-            "messages": messages,
-            "attempts": attempts,
-            "no_tool_streak": 0,
-            "last_fp": last_fp,
-            "fp_streak": fp_streak,
-            "attempt_log": attempt_log,
-            "usage": usage,
-            "next_step": "generate",
-        }
 
     # 3. 未知工具名拦截
     if t_name != "exec_python":
-        attempts += 1
-        fp_u = f"protocol:unknown_tool:{t_name}"
-        last_fp, fp_streak = update_streak(last_fp, fp_streak, fp_u)
         err_u = f"不支持的工具 `{t_name}`，仅允许调用 `exec_python` 或 `abort_task`"
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tc_id,
-                "name": t_name or "unknown",
-                "content": json.dumps({"ok": False, "error": err_u}, ensure_ascii=False),
-            }
+        return _reject_tool_turn(
+            stage="generate",
+            fp=f"protocol:unknown_tool:{t_name}",
+            err_msg=err_u,
+            tool_name=t_name or "unknown",
+            reply_payload={"ok": False, "error": err_u},
+            event_retry_status="unknown_tool",
         )
-        _append_paired_extras(messages, extras)
-        attempt_log.append({"stage": "generate", "ok": False, "fingerprint": fp_u, "error": err_u})
-        if fp_streak >= budget.max_same_error_streak or attempts >= budget.max_attempts:
-            st_u: CodeStatus = "execution_failed" if fp_streak >= budget.max_same_error_streak else "budget_exceeded"
-            _emit_event(deps, "generate", st_u, clock() - t0, err_u)
-            return {
-                "messages": messages,
-                "attempts": attempts,
-                "last_fp": last_fp,
-                "fp_streak": fp_streak,
-                "attempt_log": attempt_log,
-                "usage": usage,
-                "status": st_u,
-                "failure_reason": err_u,
-                "next_step": "finalize",
-            }
-        _emit_event(deps, "generate", "unknown_tool", clock() - t0, err_u)
-        return {
-            "messages": messages,
-            "attempts": attempts,
-            "last_fp": last_fp,
-            "fp_streak": fp_streak,
-            "attempt_log": attempt_log,
-            "usage": usage,
-            "next_step": "generate",
-        }
 
     # 4. exec_python：检查非空与重复提交拦截
     code = str(parsed_args.get("code") or "").strip()
     method_note = str(parsed_args.get("method_note") or "").strip()
     if not code:
-        attempts += 1
-        fp_e = "code:empty"
-        last_fp, fp_streak = update_streak(last_fp, fp_streak, fp_e)
         err_e = "exec_python 的 code 参数不能为空"
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tc_id,
-                "name": "exec_python",
-                "content": json.dumps({"ok": False, "error": err_e}, ensure_ascii=False),
-            }
+        return _reject_tool_turn(
+            stage="code",
+            fp="code:empty",
+            err_msg=err_e,
+            tool_name="exec_python",
+            reply_payload={"ok": False, "error": err_e},
+            event_retry_status="empty_code",
         )
-        _append_paired_extras(messages, extras)
-        attempt_log.append({"stage": "code", "ok": False, "fingerprint": fp_e, "error": err_e})
-        if fp_streak >= budget.max_same_error_streak or attempts >= budget.max_attempts:
-            st_e: CodeStatus = "execution_failed" if fp_streak >= budget.max_same_error_streak else "budget_exceeded"
-            return {
-                "messages": messages,
-                "attempts": attempts,
-                "last_fp": last_fp,
-                "fp_streak": fp_streak,
-                "attempt_log": attempt_log,
-                "usage": usage,
-                "status": st_e,
-                "failure_reason": err_e,
-                "next_step": "finalize",
-            }
-        return {
-            "messages": messages,
-            "attempts": attempts,
-            "last_fp": last_fp,
-            "fp_streak": fp_streak,
-            "attempt_log": attempt_log,
-            "usage": usage,
-            "next_step": "generate",
-        }
 
     h = code_hash(code)
     if last_code_hash and h == last_code_hash:
-        attempts += 1
-        last_fp, fp_streak = update_streak(last_fp, fp_streak, REPEAT_CODE_FINGERPRINT)
         rep_err = "提交的代码与上一次完全相同，未重复执行；请根据错误做实质性修改，若缺数据请调用 abort_task"
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tc_id,
-                "name": "exec_python",
-                "content": json.dumps(
-                    {"ok": False, "stage": "code", "error": rep_err},
-                    ensure_ascii=False,
-                ),
-            }
+        return _reject_tool_turn(
+            stage="code",
+            fp=REPEAT_CODE_FINGERPRINT,
+            err_msg=rep_err,
+            tool_name="exec_python",
+            reply_payload={"ok": False, "stage": "code", "error": rep_err},
+            event_retry_status="repeat_code",
+            event_retry_detail="拦截重复代码，回流修改",
+            log_extra={"code": code, "method_note": method_note},
+            streak_reason=f"连续 {fp_streak + 1 if last_fp == REPEAT_CODE_FINGERPRINT else 1} 次重复提交相同代码，已熔断",
+            budget_reason=f"达到最大尝试上限 ({attempts + 1}/{budget.max_attempts})，末次重复提交相同代码",
         )
-        _append_paired_extras(messages, extras)
-        attempt_log.append(
-            {
-                "stage": "code",
-                "ok": False,
-                "code": code,
-                "method_note": method_note,
-                "fingerprint": REPEAT_CODE_FINGERPRINT,
-                "error": rep_err,
-            }
-        )
-        if fp_streak >= budget.max_same_error_streak:
-            reason_r = f"连续 {fp_streak} 次重复提交相同代码，已熔断"
-            _emit_event(deps, "generate", "execution_failed", clock() - t0, reason_r)
-            return {
-                "messages": messages,
-                "attempts": attempts,
-                "no_tool_streak": 0,
-                "last_fp": last_fp,
-                "fp_streak": fp_streak,
-                "attempt_log": attempt_log,
-                "usage": usage,
-                "status": "execution_failed",
-                "failure_reason": reason_r,
-                "next_step": "finalize",
-            }
-        if attempts >= budget.max_attempts:
-            reason_r = f"达到最大尝试上限 ({attempts}/{budget.max_attempts})，末次重复提交相同代码"
-            _emit_event(deps, "generate", "budget_exceeded", clock() - t0, reason_r)
-            return {
-                "messages": messages,
-                "attempts": attempts,
-                "no_tool_streak": 0,
-                "last_fp": last_fp,
-                "fp_streak": fp_streak,
-                "attempt_log": attempt_log,
-                "usage": usage,
-                "status": "budget_exceeded",
-                "failure_reason": reason_r,
-                "next_step": "finalize",
-            }
-        _emit_event(deps, "generate", "repeat_code", clock() - t0, "拦截重复代码，回流修改")
-        return {
-            "messages": messages,
-            "attempts": attempts,
-            "no_tool_streak": 0,
-            "last_fp": last_fp,
-            "fp_streak": fp_streak,
-            "attempt_log": attempt_log,
-            "usage": usage,
-            "next_step": "generate",
-        }
 
     _emit_event(deps, "generate", "ok", clock() - t0, f"生成脚本 ({len(code)} 字)")
     return {

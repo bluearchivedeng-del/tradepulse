@@ -969,3 +969,98 @@ def test_docker_sandbox_backend_fail_closed_no_silent_fallback(monkeypatch):
     assert r2.error_type == "backend"
     assert r2.backend == "docker_code_sandbox"
     assert "tok-dead-1234567890" not in r2.error_message
+
+
+def test_codeagent_interleaved_reasoning_preserved_in_cycle_and_isolated_on_exit(
+    tmp_path, code_sandbox_backend,
+):
+    """验证 CodeAgent 排错周期内自适应保留思考链（仅限本周期私有 messages），出子图绝不泄露。"""
+    thinking_sentinel = "CODEAGENT_INTERNAL_THINKING_STEP1_XYZ"
+    calls: list[dict[str, Any]] = []
+
+    msg1 = _tool_call_msg(
+        "exec_python",
+        {"code": "result = {'val': E1[0]['wrong_col']}", "method_note": "初试"},
+        call_id="r_1",
+    )
+    msg1["reasoning"] = f"{thinking_sentinel}: 先读 wrong_col 验证列名"
+    msg2 = _tool_call_msg(
+        "exec_python",
+        {"code": "result = {'val': E1[0]['v'] * 3}", "method_note": "改用正确列 v"},
+        call_id="r_2",
+    )
+    # 模拟第 2 轮无思考内容（非思考模型场景）
+
+    llm = _make_scripted_llm([msg1, msg2], recorded_calls=calls)
+    task = CodeTask(
+        goal="将 v 乘以 3",
+        inputs={"E1": DatasetRef(rows=[{"v": 9}])},
+        expected=OutputSpec(fields=(FieldSpec(name="val", type="integer"),)),
+        task_id="interleaved_ca",
+    )
+    res = run_code_task(task, CodeAgentDeps(llm_fn=llm, backend=code_sandbox_backend, trace_dir=tmp_path))
+
+    assert res.ok is True
+    assert res.result == {"val": 27}
+    # 第 2 次 LLM 调用收到了第 1 次 assistant 消息里原样保留的 reasoning_content
+    prior_assistants = [m for m in calls[1]["messages"] if m.get("role") == "assistant"]
+    assert len(prior_assistants) == 1
+    assert prior_assistants[0].get("reasoning_content") == msg1["reasoning"]
+    # 出子图后 CodeResult 绝不泄露私有思考链
+    assert thinking_sentinel not in json.dumps(res.__dict__, ensure_ascii=False, default=str)
+
+
+def test_error_enrichment_module_attr_and_no_tool_streak_reset(tmp_path, code_sandbox_backend):
+    """验证 CPython 模块属性报错近似名建议，以及中间有效 tool_call 会重置 no_tool_streak。"""
+    from src.codeagent.backend import ExecOutcome
+    from src.codeagent.errors import enrich_exec_error
+
+    cap = code_sandbox_backend.capabilities()
+    enriched = enrich_exec_error(
+        ExecOutcome(
+            ok=False,
+            error_type="runtime",
+            error_message="AttributeError: module 'math' has no attribute 'sqr'",
+            error_lineno=1,
+            backend=cap.name,
+        ),
+        code="result = {'v': math.sqr(9)}",
+        capabilities=cap,
+        input_columns={"E1": ["v"]},
+    )
+    assert "math.sqrt" in (enriched.get("suggestions") or [])
+
+    # 顺序：第 1 轮无工具 -> 第 2 轮非法参数工具调用（应重置 no_tool_streak）-> 第 3 轮无工具（仅计第 1 次）-> 第 4 轮正常执行成功
+    llm = _make_scripted_llm(
+        [
+            {"role": "assistant", "content": "先说一句话不调工具"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "bad_1",
+                        "type": "function",
+                        "function": {"name": "exec_python", "arguments": "{not-json"},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "再次口头回复"},
+            _tool_call_msg(
+                "exec_python",
+                {"code": "result = {'val': E1[0]['v'] + 1}", "method_note": "加 1"},
+                call_id="ok_1",
+            ),
+        ]
+    )
+    task = CodeTask(
+        goal="v 加 1",
+        inputs={"E1": DatasetRef(rows=[{"v": 41}])},
+        expected=OutputSpec(fields=(FieldSpec(name="val", type="integer"),)),
+        task_id="streak_reset",
+    )
+    res = run_code_task(task, CodeAgentDeps(llm_fn=llm, backend=code_sandbox_backend, trace_dir=tmp_path))
+    assert res.ok is True
+    assert res.result == {"val": 42}
+
+
