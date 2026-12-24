@@ -2501,6 +2501,204 @@ def test_multinode_calc_anti_pile_on_cooldown_blocks_cross_node_retries(
     assert ca_calls["n"] == 3
 
 
+def test_critic_capability_map_catches_wrong_skill_false_missing_and_recovers_r2(
+    tmp_path, runtime_root, isolated_store,
+):
+    """验证 Critic 全局能力地图：R1 选错 Skill 导致草稿误报缺数时，Critic 借助 unloaded_skills/available_tables 抓包打回 R2 补载救回。"""
+    from src.research.graph import CRITIC_SYSTEM_PROMPT, GATHER_SYSTEM_PROMPT
+    from src.research.schema import ResearchState
+
+    # 提示词含并行批查引导、SQL 陷阱审计与真/假缺数鉴别规则；ResearchState 零新增字段
+    assert "单次回复中并行发出多个只读工具调用" in GATHER_SYSTEM_PROMPT
+    assert "GROUP BY" in CRITIC_SYSTEM_PROMPT
+    assert "Top-N" in CRITIC_SYSTEM_PROMPT
+    assert "<unloaded_skills>" in CRITIC_SYSTEM_PROMPT
+    assert "<available_tables>" in CRITIC_SYSTEM_PROMPT
+    assert "unloaded_skills" not in ResearchState.__annotations__
+    assert "available_tables" not in ResearchState.__annotations__
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    critic_payloads: list[dict] = []
+    plan_calls: list[dict] = []
+
+    def fake_plan(payload, valid_skills, usage):
+        plan_calls.append(payload)
+        usage["calls"] += 1
+        if payload["round"] == 1:
+            # 模拟 R1 错选粮食 Skill，漏选台股 Skill
+            return {
+                "sub_questions": ["核查台股 2026-11 月营收与涨价备注"],
+                "selected_skills": ["grain-wasde-chain"],
+                "rationale": "模拟 R1 误选 Skill",
+            }
+        # R2 收到 Critic 点名反馈后补载正确 Skill
+        assert any("twse-revenue-signals" in fb for fb in (payload.get("critic_feedback") or ()))
+        return {
+            "sub_questions": ["补查 tw_revenue_monthly 与 tw_remark_labels"],
+            "selected_skills": ["twse-revenue-signals"],
+            "rationale": "按审校反馈补载台股营收 Skill",
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["calls"] += 1
+        if g_step["n"] == 1:
+            # R1 只查了不相关的表，未查 tw_revenue_monthly
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "g_r1_1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT country, date, exp_total FROM partner_monthly"}'},
+                }],
+            }
+        if g_step["n"] == 2:
+            return {"role": "assistant", "content": "- [E1] 仅查到 partner_monthly，未找到台股月营收数据。", "finish_reason": "stop"}
+        if g_step["n"] == 3:
+            # R2 补载 twse-revenue-signals 后精准查询 tw_revenue_monthly
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "g_r2_1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current, rev_prev_month FROM tw_revenue_monthly"}'},
+                }],
+            }
+        return {"role": "assistant", "content": "- [E2] 已补查 2026-11 台股样例营收 10.50 亿 TWD。", "finish_reason": "stop"}
+
+    s_round = {"n": 0}
+
+    def fake_synth(messages, usage):
+        s_round["n"] += 1
+        usage["calls"] += 1
+        if s_round["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "目前仅查到 partner_monthly [E1]，未找到台股月营收表，无法回答。",
+                "finish_reason": "stop",
+            }
+        return {
+            "role": "assistant",
+            "content": "台股 2026-11 样例月营收为 10.50 亿 TWD（上月 9.80 亿 TWD）[E2]，已对照 [E1]。",
+            "finish_reason": "stop",
+        }
+
+    def fake_critic(payload, usage):
+        critic_payloads.append(payload)
+        usage["calls"] += 1
+        if payload["round"] == 1:
+            assert payload["loaded_skills"] == ["grain-wasde-chain"]
+            unloaded_names = {s["name"] for s in payload.get("unloaded_skills", [])}
+            assert "twse-revenue-signals" in unloaded_names
+            assert "grain-wasde-chain" not in unloaded_names
+            # 只递极简目录，不携带 SKILL.md 正文
+            assert all("content" not in s for s in payload.get("unloaded_skills", []))
+            assert "tw_revenue_monthly" in payload.get("available_tables", [])
+            return {
+                "verdict": "revise",
+                "feedback": ["属于假缺数（R1 选错 Skill）：请补载 Skill `twse-revenue-signals` 并查询表 `tw_revenue_monthly`"],
+                "summary": "R1 错选 grain-wasde-chain 漏查库内已有表 tw_revenue_monthly",
+            }
+        # R2 审校时，twse-revenue-signals 已迁入 loaded_skills 并从未加载列表移除
+        assert "twse-revenue-signals" in payload["loaded_skills"]
+        assert "twse-revenue-signals" not in {s["name"] for s in payload.get("unloaded_skills", [])}
+        return {"verdict": "pass", "feedback": [], "summary": "R2 补载正确 Skill 并查齐台股营收数据"}
+
+    res = run_research_graph(
+        "查询 2026-11 台股电子月营收表现",
+        toolkit=tk,
+        max_rounds=2,
+        planner_llm_fn=fake_plan,
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+    )
+
+    assert res.ok is True
+    assert res.rounds == 2
+    assert res.loaded_skills == ["grain-wasde-chain", "twse-revenue-signals"]
+    assert [c["verdict"] for c in res.critic_history] == ["revise", "pass"]
+    assert "10.50 亿 TWD" in res.answer
+
+
+def test_critic_capability_map_passes_true_out_of_scope_in_single_round(
+    tmp_path, runtime_root, isolated_store,
+):
+    """验证真·库外缺数：面对全库表名与全部 Skill 均未覆盖的数据源，Critic 对照全局地图 1 轮直接 pass 且零唤醒 CodeAgent。"""
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    critic_payloads: list[dict] = []
+
+    def fake_plan(payload, valid_skills, usage):
+        usage["calls"] += 1
+        return {
+            "sub_questions": ["核查库内是否存在布伦特原油与 CBOT 糙米期货行情表"],
+            "selected_skills": ["grain-wasde-chain"],
+            "rationale": "核查全表清单确认是否收录期货报价",
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["calls"] += 1
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "g_meta",
+                    "type": "function",
+                    "function": {
+                        "name": "query_db",
+                        "arguments": '{"sql": "SELECT name FROM sqlite_master WHERE type IN (\'table\',\'view\') ORDER BY name"}',
+                    },
+                }],
+            }
+        return {"role": "assistant", "content": "- [E1] 全库表清单不含布伦特原油或 CBOT 糙米期货表。", "finish_reason": "stop"}
+
+    def fake_critic(payload, usage):
+        critic_payloads.append(payload)
+        usage["calls"] += 1
+        avail = set(payload.get("available_tables", []))
+        assert "brent_daily" not in avail and "cbot_rice" not in avail
+        assert payload.get("unloaded_skills")
+        return {
+            "verdict": "pass",
+            "feedback": [],
+            "summary": "对照全库表名与全部 Skill 确认属真·库外缺数，1 轮如实拒答通过",
+        }
+
+    res = run_research_graph(
+        "计算布伦特原油与 CBOT 糙米期货近 90 天 K-Means 聚类",
+        toolkit=tk,
+        max_rounds=2,
+        planner_llm_fn=fake_plan,
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=lambda m, u: {
+            "role": "assistant",
+            "content": "经核查全库表清单 [E1]，当前数据库未收录布伦特原油或 CBOT 糙米期货报价表，无法计算聚类。",
+            "finish_reason": "stop",
+        },
+        critic_llm_fn=fake_critic,
+        codeagent_llm_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("真·库外缺数不应唤醒 CodeAgent")),
+    )
+
+    assert res.ok is True
+    assert res.rounds == 1
+    assert [c["verdict"] for c in res.critic_history] == ["pass"]
+    assert len(critic_payloads) == 1
+    assert "无法计算聚类" in res.answer
+
+
+
 
 
 
