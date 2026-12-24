@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import inspect
 import json
 import math
 import operator
@@ -29,8 +30,8 @@ import sys
 from typing import Any, Callable, Protocol
 
 MAX_CODE_CHARS = 8_000
-MAX_AST_NODES = 1_500
-MAX_STEPS = 50_000
+MAX_AST_NODES = 3_000
+MAX_STEPS = 250_000
 MAX_DEPTH = 32
 MAX_COLLECTION_LEN = 10_000
 MAX_STR_LEN = 10_000
@@ -52,6 +53,7 @@ class SandboxError(Exception):
     """沙盒执行基础异常。"""
 
     error_type = "runtime"
+    lineno: int | None = None
 
 
 class SandboxSecurityError(SandboxError):
@@ -302,10 +304,13 @@ class _SafeFunction:
                     if idx < n_req:
                         raise SandboxError(f"{self._name}() 缺少必选参数: {pname}")
                     local_env[pname] = self._defaults[idx - n_req]
+            saved_line = self._interp._cur_line
             try:
                 self._interp._exec_stmts(self._body, local_env)
             except _ReturnSignal as ret:
+                self._interp._cur_line = saved_line
                 return ret.value
+            self._interp._cur_line = saved_line
             return None
         finally:
             self._interp._depth -= 1
@@ -483,36 +488,51 @@ def _safe_binop(op: ast.operator, left: Any, right: Any) -> Any:
 
 
 def _validate_ast_tree(tree: ast.AST) -> None:
+    def _sec(msg: str, node: ast.AST) -> SandboxSecurityError:
+        err = SandboxSecurityError(msg)
+        err.lineno = getattr(node, "lineno", None)
+        return err
+
+    def _lim(msg: str, node: ast.AST) -> SandboxLimitError:
+        err = SandboxLimitError(msg)
+        err.lineno = getattr(node, "lineno", None)
+        return err
+
     count = 0
     for node in ast.walk(tree):
         count += 1
         if count > MAX_AST_NODES:
-            raise SandboxLimitError(f"脚本 AST 节点数超过上限 ({MAX_AST_NODES})")
+            raise _lim(f"脚本 AST 节点数超过上限 ({MAX_AST_NODES})", node)
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            raise SandboxSecurityError(
+            raise _sec(
                 "沙盒禁止 import（math/statistics 及 mean/median/stdev/quantile/percentile_rank/"
-                "pct_change/corr/zscore/ols_slope 已预置全局，无需 import，请删除 import 语句直接调用）"
+                "pct_change/corr/zscore/ols_slope 已预置全局，无需 import，请删除 import 语句直接调用）",
+                node,
             )
         if not isinstance(node, _ALLOWED_AST_NODES):
-            raise SandboxSecurityError(f"沙盒禁止使用语法节点: {type(node).__name__}")
+            raise _sec(f"沙盒禁止使用语法节点: {type(node).__name__}", node)
         if isinstance(node, ast.FunctionDef):
             if node.name.startswith("_"):
-                raise SandboxSecurityError(f"沙盒禁止定义下划线函数名: {node.name}")
+                raise _sec(f"沙盒禁止定义下划线函数名: {node.name}", node)
             if node.decorator_list:
-                raise SandboxSecurityError("沙盒函数定义禁止使用装饰器")
+                raise _sec("沙盒函数定义禁止使用装饰器", node)
             if node.args.vararg or node.args.kwarg or node.args.kwonlyargs or node.args.posonlyargs:
-                raise SandboxSecurityError("沙盒函数定义仅支持常规位置/默认参数")
+                raise _sec("沙盒函数定义仅支持常规位置/默认参数", node)
         if isinstance(node, ast.Name) and node.id.startswith("_"):
-            raise SandboxSecurityError(f"沙盒禁止访问下划线标识符: {node.id}")
+            # 允许常规单字符丢弃占位符 `_` 仅用于赋值目标（如 `for _ in range(n)`、`_, x = pair`），
+            # 严禁读取 `_` 或访问任何 `_private`/`__dunder__` 标识符。
+            if not (node.id == "_" and isinstance(node.ctx, ast.Store)):
+                raise _sec(f"沙盒禁止访问下划线标识符: {node.id}", node)
         if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
-            raise SandboxSecurityError(f"沙盒禁止访问下划线/双下划线属性: .{node.attr}")
+            raise _sec(f"沙盒禁止访问下划线/双下划线属性: .{node.attr}", node)
         if isinstance(node, ast.arg) and node.arg.startswith("_"):
-            raise SandboxSecurityError(f"沙盒禁止使用下划线参数名: {node.arg}")
+            if node.arg != "_":
+                raise _sec(f"沙盒禁止使用下划线参数名: {node.arg}", node)
         if isinstance(node, ast.Constant):
             if isinstance(node.value, (bytes, bytearray)) or node.value is Ellipsis:
-                raise SandboxSecurityError(f"沙盒不支持常量类型: {type(node.value).__name__}")
+                raise _sec(f"沙盒不支持常量类型: {type(node.value).__name__}", node)
             if isinstance(node.value, str) and len(node.value) > MAX_STR_LEN:
-                raise SandboxLimitError(f"字符串字面量超过上限 ({MAX_STR_LEN})")
+                raise _lim(f"字符串字面量超过上限 ({MAX_STR_LEN})", node)
 
 
 def _normalize_json_value(val: Any, *, depth: int = 0) -> Any:
@@ -542,7 +562,14 @@ def _normalize_json_value(val: Any, *, depth: int = 0) -> Any:
 class _SafeAstInterpreter:
     """纯白名单 AST 步进求值器（无 exec/eval，无任意属性反射）。"""
 
-    def __init__(self, datasets: dict[str, list[dict[str, Any]]]) -> None:
+    def __init__(
+        self,
+        datasets: dict[str, list[dict[str, Any]]],
+        *,
+        strict_result: bool = False,
+    ) -> None:
+        self.strict_result = bool(strict_result)
+        self._cur_line: int | None = None
         self.steps = 0
         self._depth = 0
         self.stdout_lines: list[str] = []
@@ -823,6 +850,8 @@ class _SafeAstInterpreter:
 
     def _assign_target(self, target: ast.expr, value: Any, env: dict[str, Any]) -> None:
         if isinstance(target, ast.Name):
+            if target.id == "_":
+                return
             if target.id.startswith("_"):
                 raise SandboxSecurityError(f"禁止赋值给下划线变量: {target.id}")
             env[target.id] = value
@@ -1046,6 +1075,9 @@ class _SafeAstInterpreter:
     def _exec_stmts(self, stmts: list[ast.stmt], env: dict[str, Any]) -> None:
         for stmt in stmts:
             self._tick()
+            stmt_line = getattr(stmt, "lineno", None)
+            if stmt_line:
+                self._cur_line = stmt_line
             if isinstance(stmt, ast.Pass):
                 continue
             if isinstance(stmt, ast.Break):
@@ -1105,7 +1137,9 @@ class _SafeAstInterpreter:
         try:
             tree = ast.parse(src, mode="exec")
         except SyntaxError as e:
-            raise SandboxSyntaxError(f"Python 语法错误 (第 {e.lineno or 1} 行): {e.msg}") from e
+            syn_err = SandboxSyntaxError(f"Python 语法错误 (第 {e.lineno or 1} 行): {e.msg}")
+            syn_err.lineno = e.lineno or 1
+            raise syn_err from e
 
         _validate_ast_tree(tree)
         try:
@@ -1114,6 +1148,16 @@ class _SafeAstInterpreter:
             raise SandboxSyntaxError("return 语句只能出现在 def 函数内部") from e
         except (_BreakSignal, _ContinueSignal) as e:
             raise SandboxSyntaxError("break/continue 语句只能出现在 for 循环内部") from e
+        except SandboxError as e:
+            if e.lineno is None:
+                e.lineno = self._cur_line
+            raise
+
+        if self.strict_result and "result" not in self.env:
+            raise SandboxError(
+                "脚本未给 result 赋值：请把最终结构化结果赋给变量 result"
+                "（print 输出仅用于调试，不会被当作结果）"
+            )
 
         if "result" in self.env:
             raw_result = self.env["result"]
@@ -1148,17 +1192,39 @@ class _SafeAstInterpreter:
 def execute_ast_sandbox(
     code: str,
     datasets: dict[str, list[dict[str, Any]]] | None = None,
+    *,
+    strict_result: bool = False,
 ) -> dict[str, Any]:
-    """第 1 层核心入口：直接执行纯 AST 白名单计算，所有异常收口为结构化错误。"""
-    interp = _SafeAstInterpreter(datasets or {})
+    """第 1 层核心入口：直接执行纯 AST 白名单计算，所有异常收口为结构化错误。
+
+    strict_result=True 时关闭「最后表达式 / stdout / 全部用户变量」的宽松结果回退，
+    必须显式给变量 `result` 赋值，否则报错（供 CodeAgent 等需要唯一结果出口的调用方使用）。
+    运行期错误额外携带 `error_lineno`（出错语句所在行号）。
+    """
+    interp = _SafeAstInterpreter(datasets or {}, strict_result=strict_result)
     try:
         return interp.run(code)
     except SandboxError as e:
-        return {"ok": False, "error": str(e), "error_type": e.error_type}
+        return {
+            "ok": False,
+            "error": str(e),
+            "error_type": e.error_type,
+            "error_lineno": e.lineno,
+        }
     except (ZeroDivisionError, ValueError, TypeError, KeyError, IndexError, OverflowError, statistics.StatisticsError) as e:
-        return {"ok": False, "error": f"{type(e).__name__}: {e}", "error_type": "runtime"}
+        return {
+            "ok": False,
+            "error": f"{type(e).__name__}: {e}",
+            "error_type": "runtime",
+            "error_lineno": interp._cur_line,
+        }
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {e}", "error_type": "runtime"}
+        return {
+            "ok": False,
+            "error": f"{type(e).__name__}: {e}",
+            "error_type": "runtime",
+            "error_lineno": interp._cur_line,
+        }
 
 
 def _apply_worker_resource_limits(
@@ -1173,7 +1239,7 @@ def _apply_worker_resource_limits(
         (resource.RLIMIT_AS, (mem_limit_mb * 1024 * 1024, mem_limit_mb * 1024 * 1024)),
     ):
         try:
-            soft, hard = resource.getrlimit(lim)
+            _soft, hard = resource.getrlimit(lim)
             new_hard = pair[1] if hard == resource.RLIM_INFINITY else min(hard, pair[1])
             new_soft = min(pair[0], new_hard)
             resource.setrlimit(lim, (new_soft, new_hard))
@@ -1195,7 +1261,11 @@ def _worker_main() -> int:
             payload = json.loads(raw) if raw.strip() else {}
             code = str(payload.get("code") or "")
             datasets = payload.get("datasets") if isinstance(payload.get("datasets"), dict) else {}
-            res = execute_ast_sandbox(code, datasets)
+            res = execute_ast_sandbox(
+                code,
+                datasets,
+                strict_result=bool(payload.get("strict_result")),
+            )
     except Exception as e:  # noqa: BLE001
         res = {"ok": False, "error": f"沙盒工作进程解析失败: {type(e).__name__}: {e}", "error_type": "runtime"}
     sys.stdout.write(json.dumps(res, ensure_ascii=False, allow_nan=False))
@@ -1217,9 +1287,10 @@ class SubprocessAstCalcBackend:
         datasets: dict[str, list[dict[str, Any]]],
         *,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        strict_result: bool = False,
     ) -> dict[str, Any]:
         payload_str = json.dumps(
-            {"code": code, "datasets": datasets},
+            {"code": code, "datasets": datasets, "strict_result": bool(strict_result)},
             ensure_ascii=False,
             allow_nan=False,
             default=str,
@@ -1297,10 +1368,23 @@ def run_python_calc(
     *,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     backend: CalcBackend | None = None,
+    strict_result: bool = False,
 ) -> dict[str, Any]:
     """统一对外沙盒临时 Python 计算入口（自动脱敏与外部文本围栏消毒）。"""
     eff_backend = backend or _DEFAULT_BACKEND
-    res = eff_backend.execute(str(code or ""), datasets or {}, timeout_s=timeout_s)
+    extra_kwargs: dict[str, Any] = {}
+    if strict_result:
+        try:
+            sig = inspect.signature(eff_backend.execute)
+            if "strict_result" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                extra_kwargs["strict_result"] = True
+        except (TypeError, ValueError):
+            pass
+    res = eff_backend.execute(
+        str(code or ""), datasets or {}, timeout_s=timeout_s, **extra_kwargs,
+    )
 
     # 仅在父进程侧执行密钥脱敏与围栏消毒（子进程零外部依赖）
     from .. import config
@@ -1328,18 +1412,10 @@ def run_python_calc(
     return res
 
 
-def extract_referenced_eids(code: str) -> list[str]:
-    """从临时脚本中提取引用的证据数据集编号（datasets['E1'] 或直接 E1），供溯源与表关联使用。"""
-    if not code:
-        return []
-    found: list[str] = []
-    seen: set[str] = set()
-    for m in re.finditer(r"\b(E[1-9]\d*)\b", code):
-        eid = m.group(1)
-        if eid not in seen:
-            seen.add(eid)
-            found.append(eid)
-    return found
+def sandbox_global_names() -> list[str]:
+    """返回 AST 沙盒预置的全部全局名（不含 datasets），供能力清单一致性校验使用。"""
+    probe = _SafeAstInterpreter({})
+    return sorted(k for k in probe._initial_keys if k != "datasets")
 
 
 if __name__ == "__main__":

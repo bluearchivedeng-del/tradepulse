@@ -1,8 +1,11 @@
 SHELL := /bin/bash
-.PHONY: build check test daily orchestrate orchestrate-dry verify restore-db mcp research eval langfuse-init langfuse-up langfuse-down langfuse-status
+.PHONY: build sandbox-build check test daily orchestrate orchestrate-dry verify restore-db mcp research research-sandbox eval langfuse-init langfuse-up langfuse-down langfuse-status
 
-build:       ## 构建容器镜像
+build:       ## 构建基础容器镜像（orchestrator / skill-runner / verifier）
 	docker compose build
+
+sandbox-build: ## 构建独立断网科学计算沙箱镜像（code-sandbox：numpy/pandas/scipy/scikit-learn/statsmodels）
+	docker compose --profile sandbox build code-sandbox
 
 check:       ## 环境自检（挂载/数据库/权限/代理/模型）
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli check
@@ -36,6 +39,23 @@ mcp:         ## 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原
 
 research:    ## 只读交互式贸易研究（可选 Q="问题" SAVE=1 ROUNDS=2 SEARCH="关键词" LIST=1）
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli research \
+		$(if $(LIST),--list-skills) \
+		$(if $(SEARCH),--search-skills "$(SEARCH)") \
+		$(if $(ROUNDS),--max-rounds "$(ROUNDS)") \
+		$(if $(Q),--ask "$(Q)") \
+		$(if $(SAVE),--save)
+
+research-sandbox: ## 启用独立断网科学计算容器（code-sandbox）运行只读贸易研究（支持 numpy/pandas/scipy/sklearn/statsmodels）
+	set -o pipefail; \
+	export TPA_SANDBOX_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_hex(32))')"; \
+	trap 'docker compose --profile sandbox stop code-sandbox >/dev/null 2>&1 || true; docker compose --profile sandbox rm -f code-sandbox >/dev/null 2>&1 || true' EXIT; \
+	docker compose --profile sandbox up -d --wait code-sandbox && \
+	docker compose run --rm --no-deps \
+		-e TPA_SKILL_RUNNER_URL= \
+		-e TPA_CALC_BACKEND=docker \
+		-e TPA_CODE_SANDBOX_URL=http://code-sandbox:8766 \
+		-e TPA_SANDBOX_TOKEN="$$TPA_SANDBOX_TOKEN" \
+		orchestrator python3 -m src.cli research \
 		$(if $(LIST),--list-skills) \
 		$(if $(SEARCH),--search-skills "$(SEARCH)") \
 		$(if $(ROUNDS),--max-rounds "$(ROUNDS)") \

@@ -1,8 +1,14 @@
-# tradepulse 三容器物理隔离编排：
+# tradepulse 四容器物理隔离编排：
 #   - orchestrator：LangGraph 技能菜单规划、统一 LLM 调用与自检/单测容器（./runtime 全程只读、剥离 FAS_API_KEY）
-#   - skill-runner：隔离技能执行沙箱与 DB 唯一采集写口（零模型密钥、仅容器私网可达）
+#   - skill-runner：隔离技能执行沙箱与 DB 唯一采集写口（零模型密钥、仅 default 私网可达）
 #   - verifier：断网无密钥确定性守门、静态控制台生成与库备份
+#   - code-sandbox（按需 profile=sandbox）：断网/零卷/零密钥/只读根文件系统科学计算容器（仅 internal sandbox-net 可达）
 name: tradepulse
+
+networks:
+  default: {}
+  sandbox-net:
+    internal: true
 
 x-base: &base
   image: tradepulse:latest
@@ -23,9 +29,11 @@ x-runtime: &runtime
     - ./runtime/reality_console:/srv/trade-pulse/reality_console
 
 services:
-  # 隔离技能执行沙箱（仅持 FAS_API_KEY、代理与 runtime/data 写权；零模型密钥、零 src/、不暴露宿主机端口）
+  # 隔离技能执行沙箱（仅持 FAS_API_KEY、代理与 runtime/data 写权；零模型密钥、零 src/、不暴露宿主机端口、不接入 sandbox-net）
   skill-runner:
     <<: *runtime
+    networks:
+      - default
     volumes:
       - ./runtime:/srv/trade-pulse:ro
       - ./runtime/data:/srv/trade-pulse/data
@@ -44,12 +52,15 @@ services:
     command: python3 tools/skill_runner.py --host 0.0.0.0 --port 8765
 
   # LangGraph 主控编排 Agent（持模型密钥；剥离 FAS_API_KEY；./runtime 全程只读 :ro；
-  # 经私有内网 RPC 并发派发任务给隔离容器 skill-runner，不挂载 docker.sock）
+  # 经私有内网 RPC 并发派发任务给隔离容器 skill-runner，按需经 internal sandbox-net 调用 code-sandbox，不挂载 docker.sock）
   orchestrator:
     <<: *base
     build:
       context: .
       dockerfile: docker/Dockerfile
+    networks:
+      - default
+      - sandbox-net
     env_file:
       - path: .env
         required: false
@@ -67,6 +78,9 @@ services:
       TPA_SANDBOX: "1"
       TPA_SKILL_RUNNER_URL: "http://skill-runner:8765"
       TPA_RUNNER_TOKEN: "${TPA_RUNNER_TOKEN:-}"
+      TPA_CALC_BACKEND: "${TPA_CALC_BACKEND:-ast}"
+      TPA_CODE_SANDBOX_URL: "${TPA_CODE_SANDBOX_URL:-http://code-sandbox:8766}"
+      TPA_SANDBOX_TOKEN: "${TPA_SANDBOX_TOKEN:-}"
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
@@ -89,3 +103,36 @@ services:
       TZ: UTC
       TPA_RUN_USAGE_FILE: /work/reports/run-usage.json
     command: bash -c "python3 skills/tp-verify/verifier.py && python3 skills/tp-console/reality_console.py && python3 main.py backup"
+
+  # 独立断网科学计算沙箱容器（路线 B：零外网 internal sandbox-net、零卷挂载、零业务/模型密钥、只读根文件系统、严格资源配额）
+  code-sandbox:
+    profiles:
+      - sandbox
+    image: tradepulse-sandbox:latest
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sandbox
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - sandbox-net
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    pids_limit: 64
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
+    environment:
+      HOME: /tmp
+      TZ: UTC
+      TPA_SANDBOX_TOKEN: "${TPA_SANDBOX_TOKEN:-}"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    command: python3 /app/sandbox_server.py --host 0.0.0.0 --port 8766

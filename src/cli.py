@@ -61,7 +61,14 @@ def cmd_check(_args):
             pass
         print(f"  [4/5] 代理转发连通性      : {'✓ 可达' if proxy_ok else '⚠ 不可达'} ({config.redact_url(config.PROXY)})")
 
-    print(f"  [5/5] 运行模式与沙箱      : LLM={config.mode()} | Docker沙箱={'是' if config.sandboxed() else '否'}")
+    calc_mode = config.calc_backend_mode()
+    if calc_mode == "docker":
+        sb_url = config.redact_url(config.code_sandbox_url()) or "(未配置URL)"
+        sb_tok = "已配Token" if config.code_sandbox_token() else "⚠缺Token"
+        calc_desc = f"docker({sb_url}, {sb_tok})"
+    else:
+        calc_desc = "ast(本地子进程)"
+    print(f"  [5/5] 运行模式与沙箱      : LLM={config.mode()} | Docker沙箱={'是' if config.sandboxed() else '否'} | 计算后端={calc_desc}")
     return 0 if ok_all else 1
 
 
@@ -141,6 +148,17 @@ def cmd_research(args):
         sys.stderr.flush()
 
     eff_max_tokens = None if (args.max_tokens is not None and args.max_tokens <= 0) else args.max_tokens
+    explicit_calc_backend = None
+    if getattr(args, "calc_backend", ""):
+        from .codeagent import AstSubprocessBackend, DockerSandboxBackend
+
+        if args.calc_backend == "docker":
+            explicit_calc_backend = DockerSandboxBackend(
+                base_url=config.code_sandbox_url(),
+                token=config.code_sandbox_token(),
+            )
+        else:
+            explicit_calc_backend = AstSubprocessBackend()
 
     def _ask_and_print(question: str, *, leading_blank: bool = False) -> bool:
         res = run_research_graph(
@@ -151,6 +169,7 @@ def cmd_research(args):
             max_tokens=eff_max_tokens,
             stream=not bool(args.no_stream),
             reasoning_effort=args.reasoning_effort,
+            calc_backend=explicit_calc_backend,
             save_report=bool(args.save),
             on_node_event=_on_node,
             on_tool_call=_on_tool,
@@ -233,6 +252,7 @@ def main():
     r.add_argument("--max-tokens", type=int, default=12288, help="单次模型调用最大输出 Token 上限（默认 12288 锁死成本上界；传 0 表示不限）")
     r.add_argument("--no-stream", action="store_true", help="关闭 SSE 流式保活，退回非流式请求")
     r.add_argument("--reasoning-effort", default="", help="可选思考深度参数（图节点默认 low；按所用网关支持传 low/high 等）")
+    r.add_argument("--calc-backend", choices=["", "ast", "docker"], default="", help="可选覆写 CodeAgent 计算后端（默认跟随 TPA_CALC_BACKEND=ast）")
     r.add_argument("--list-skills", action="store_true", help="免 Key 列出当前自动发现的全部 Skill 轻量索引")
     r.add_argument("--search-skills", default=None, help="免 Key 测试按关键词动态检索 Skill")
     r.add_argument("--category", default="", help="配合 --list-skills/--search-skills 过滤分类（research/collector/platform）")

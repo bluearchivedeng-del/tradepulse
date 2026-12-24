@@ -103,6 +103,7 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
         os.environ.get("GH_TOKEN", "").strip(),
         os.environ.get("GITHUB_TOKEN", "").strip(),
         os.environ.get("TPA_RUNNER_TOKEN", "").strip(),
+        os.environ.get("TPA_SANDBOX_TOKEN", "").strip(),
         os.environ.get("LANGFUSE_SECRET_KEY", "").strip(),
         *extra,
     ]
@@ -171,6 +172,22 @@ def collectors_md() -> Path:
 def sandboxed() -> bool:
     """是否运行在 Docker 沙箱内(compose 注入 TPA_SANDBOX=1，供 cli check 识别)。"""
     return _clean_env("TPA_SANDBOX", "") == "1"
+
+
+def calc_backend_mode() -> str:
+    """CodeAgent 计算沙盒后端模式：ast（默认，双层纯 AST 隔离子进程）| docker（独立断网科学计算容器）。"""
+    raw = _clean_env("TPA_CALC_BACKEND", "ast").lower()
+    return "docker" if raw == "docker" else "ast"
+
+
+def code_sandbox_url() -> str:
+    """独立科学计算沙箱容器内网 RPC 地址（仅 TPA_CALC_BACKEND=docker 时使用）。"""
+    return _raw_env("TPA_CODE_SANDBOX_URL", "").rstrip("/")
+
+
+def code_sandbox_token() -> str:
+    """独立科学计算沙箱容器内网 Bearer Token（仅 TPA_CALC_BACKEND=docker 时使用）。"""
+    return _raw_env("TPA_SANDBOX_TOKEN", "")
 
 
 def mode() -> str:

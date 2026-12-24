@@ -221,10 +221,10 @@ flowchart LR
    - `plan_and_route` 首轮 0-Token 预取全量告警，到 `synthesize` / `critic_audit` 时经 [`_filter_relevant_verify_flags`](../src/research/graph.py#L380-L413) 按本轮实际所查表过滤并按日期倒序，去噪且不漏报。
 2. **混合审校 `critic_audit` 分工（代码底线 vs 模型语义）**：
    - **不用模型（8 条 Python 硬规则，一票否决）**（[`_run_deterministic_critic`](../src/research/graph.py)）：① 空证据/全报错、② 空草稿、③ 0 命中文本检索未换词（同一源换词重试 `>=2` 次、留空宽检或单轮 `>=4` 词宽检后不再误报）、④ 漏引 `[E#]` 或虚构不存在编号（如 `[E99]`）、⑤ 相关 `cross_verify` 告警未披露、⑥ 多表跨源不同截止日期未标日期、⑦ 官方超期阈值防误报（禁止将 `stale=false` 正常表标为 STALE）、⑧ 正文内联 `A → B (±X%)` 涨跌幅算术偏差核验。
-   - **用模型（事实锚定的 LLM Critic）**：把草稿与原始 `evidences`（含紧凑 SQL 与 `run_python_calc` 沙盒脚本）、相关告警、硬规则检出项并排递入，按 `CRITIC_SYSTEM_PROMPT` 核查数字忠实度、SQL 逻辑、历史对照腿与逐日路径断点，并由 [`validate_critic_output`](../src/research/schema.py) 强制输出可执行 JSON。
-3. **数据直通、沙盒计算与预算预留**：
+   - **用模型（事实锚定的 LLM Critic）**：把草稿与原始 `evidences`（含紧凑 SQL 与 `run_calc_task` 最终校验脚本）、未完成计算摘要 `calc_failures`、相关告警、硬规则检出项并排递入，按 `CRITIC_SYSTEM_PROMPT` 核查数字忠实度、SQL 逻辑、历史对照腿与逐日路径断点，并由 [`validate_critic_output`](../src/research/schema.py) 强制输出可执行 JSON。
+3. **数据直通、隔离 CodeAgent 子图与预算预留**：
    - [`_format_query_rows_excerpt_info`](../src/research/graph.py) 将 SQL 结果转为紧凑管道表（9,000 字符内 100% 完整直通；超限时返回显式警示 + 0-Token 数据轮廓/极值定位/前 10 行预览，废除静默抽样）。
-   - `gather_evidence` 内部额外开放双层安全沙盒工具 `run_python_calc`（[`src/research/safe_calc.py`](../src/research/safe_calc.py)，纯 AST 白名单 + `env={}` 零密钥隔离子进程），可直接读取内存数据集 `datasets["E#"]` 零抄数完成统计计算（对外 MCP 仍严守固定 6 工具）。
+   - `gather_evidence` 内部通过薄适配层 [`src/research/code_tasks.py`](../src/research/code_tasks.py) 开放 **`run_calc_task`**，调用独立私有子图 [`src/codeagent/`](../src/codeagent/)（`checkpointer=False`，基于 [`src/research/safe_calc.py`](../src/research/safe_calc.py) 严格 `result` 通道 + `env={}` 零密钥隔离子进程）。内部试错脚本与报错仅写入私有 trace，绝不污染 `ResearchState`；校验通过时仅新增 1 条 `E#`（`transform` 模式结果自动注册入 `evidence_datasets` 供链式复用），失败不生成 `E#` 并记住防死磕签名（对外 MCP 仍严守固定 6 工具）。
    - 多轮模式下 `gather_evidence` 自动为后续返工轮预留 `min(4, max(2, budget // 3))` 次工具配额；`search_texts`（[`src/mcp/tools.py`](../src/mcp/tools.py)）支持中文空格多词与 `|`/`、` 分隔 `OR` 匹配，同时保留纯英文短语不误拆。
 4. **全生命周期共享安全防线**：
    - 只读门禁（[`query_db.py`](../src/tools/query_db.py) `URI mode=ro` + 写关键字拦截 + 5s 超时）+ 三道防注入围栏（[`fencing.py`](../src/llm/fencing.py) `EXTERNAL_TEXT_FENCE` + `provider.render_sections` XML 闭合标签转义 + 硬规则一票否决）+ 全链路密钥脱敏（[`config.py`](../src/config.py) `redact_secrets`）。

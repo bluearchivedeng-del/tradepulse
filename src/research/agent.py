@@ -126,10 +126,10 @@ def _summarize_tool_result(
         n_cl = len(data.get("recent_changelog") or [])
         return f"summary={has_sum}, 校验告警 {n_flags} 条, changelog {n_cl} 天", None
 
-    if tool_name == "run_python_calc":
+    if tool_name == "run_calc_task":
         res_val = data.get("result")
-        steps_n = data.get("steps")
-        steps_tag = f" ({steps_n} 步)" if isinstance(steps_n, int) else ""
+        steps_n = data.get("attempts")
+        steps_tag = f" ({steps_n} 次尝试)" if isinstance(steps_n, int) else ""
         if isinstance(res_val, dict):
             return f"沙盒计算完成{steps_tag}: {len(res_val)} 项指标", len(res_val)
         if isinstance(res_val, list):
@@ -262,16 +262,23 @@ def save_research_report(
                     f"- 参数：`{q_str}`",
                     "",
                 ]
-            elif tool_name == "run_python_calc":
-                code = str(args_dict.get("code") or "").strip()
-                purpose = config.redact_secrets(str(args_dict.get("purpose") or "").strip())
-                purpose_line = [f"- 目的：{purpose}", ""] if purpose else []
+            elif tool_name == "run_calc_task":
+                code = str(st.get("final_code") or "").strip()
+                purpose = config.redact_secrets(str(args_dict.get("goal") or "").strip())
+                note = config.redact_secrets(str(args_dict.get("method_note") or "").strip())
+                meta_lines: list[str] = []
+                if purpose:
+                    meta_lines.append(f"- 目标：{purpose}")
+                if note:
+                    meta_lines.append(f"- 口径：{note}")
+                if meta_lines:
+                    meta_lines.append("")
+                block_lines = [config.md_code_block(code, "python", redact=True), ""] if code else []
                 detail_lines += [
-                    f"#### #{i} {eid_tag}`run_python_calc`（耗时 {elapsed_tag} ｜ {res_sum} ｜ {status}）",
+                    f"#### #{i} {eid_tag}`{tool_name}`（耗时 {elapsed_tag} ｜ {res_sum} ｜ {status}）",
                     "",
-                    *purpose_line,
-                    config.md_code_block(code or "# (空脚本)", "python", redact=True),
-                    "",
+                    *meta_lines,
+                    *block_lines,
                 ]
         if detail_lines:
             lines += ["", "### SQL、文本检索与沙盒计算明细", ""] + detail_lines

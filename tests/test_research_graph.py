@@ -145,9 +145,9 @@ def test_graph_cyclic_revision_loop_and_context_isolation(tmp_path, runtime_root
 
     def fake_gather(messages, tools, usage):
         gather_calls["n"] += 1
-        # gather 暴露 4 个只读数据工具 + 图内部沙盒计算工具 run_python_calc（不含 search_skills / load_skill）
+        # gather 暴露 4 个只读数据工具 + 图内部隔离 CodeAgent 工具 run_calc_task（不含 search_skills / load_skill）
         tool_names = {t["function"]["name"] for t in tools}
-        assert tool_names == {"query_db", "search_texts", "get_data_catalog", "get_console_snapshot", "run_python_calc"}
+        assert tool_names == {"query_db", "search_texts", "get_data_catalog", "get_console_snapshot", "run_calc_task"}
         usage["prompt_tokens"] += 300
         usage["completion_tokens"] += 60
         usage["total_tokens"] += 360
@@ -1568,10 +1568,10 @@ def test_deterministic_critic_catches_false_stale_and_inline_pct_math_without_fa
     assert issues_good == []
 
 
-def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
+def test_graph_run_calc_task_with_zero_copy_datasets_and_pluggable_backend(
     tmp_path, runtime_root, isolated_store,
 ):
-    """端到端回归：研究图内部 run_python_calc 零抄数直读 datasets['E1']、跨轮复用、MCP 仍锁 6 工具与可插拔后端。"""
+    """端到端回归：研究图内部 run_calc_task（CodeAgent 适配）零抄数直读 datasets['E1']、跨轮复用、MCP 仍锁 6 工具与可插拔后端。"""
     tp_dir = _make_sample_db(tmp_path, runtime_root)
     db_file = tp_dir / "data" / "trade_pulse.db"
     tk = AtomicToolkit(db_path=db_file, tp_root=tp_dir, today=_dt.date(2026, 12, 13))
@@ -1584,9 +1584,9 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
     def fake_plan(payload, valid_skills, usage):
         usage["calls"] += 1
         return {
-            "sub_questions": ["核查台股营收并用沙盒 Python 精确计算环比"],
+            "sub_questions": ["核查台股营收并用 CodeAgent 精确计算环比"],
             "selected_skills": [],
-            "rationale": "测试沙盒计算与跨轮数据集复用",
+            "rationale": "测试 CodeAgent 计算与跨轮数据集复用",
         }
 
     g_step = {"n": 0}
@@ -1594,7 +1594,7 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
     def fake_gather(messages, tools, usage):
         g_step["n"] += 1
         usage["calls"] += 1
-        assert any(t["function"]["name"] == "run_python_calc" for t in tools)
+        assert any(t["function"]["name"] == "run_calc_task" for t in tools)
         if g_step["n"] == 1:
             return {
                 "role": "assistant",
@@ -1610,7 +1610,7 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
                 }],
             }
         if g_step["n"] == 2:
-            # 零抄数直接读取 E1 原始行算精确环比与亿 TWD
+            # 零抄数通过 seed_code 快速通道直接读取 E1 原始行算精确环比与亿 TWD（0 次 CodeAgent 额外 LLM 调用）
             return {
                 "role": "assistant",
                 "content": "",
@@ -1619,10 +1619,12 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
                     "id": "calc1",
                     "type": "function",
                     "function": {
-                        "name": "run_python_calc",
+                        "name": "run_calc_task",
                         "arguments": json.dumps({
-                            "purpose": "精确计算台股样例月营收亿 TWD 与环比",
-                            "code": (
+                            "goal": "精确计算台股样例月营收亿 TWD 与环比",
+                            "inputs": ["E1"],
+                            "expected": {"cur_yi": "number", "prev_yi": "number", "mom_pct": "number"},
+                            "seed_code": (
                                 "cur = sum(r['rev_current'] for r in datasets['E1'])\n"
                                 "prev = sum(r['rev_prev_month'] for r in datasets['E1'])\n"
                                 "result = {'cur_yi': round(cur / 1e5, 2), 'prev_yi': round(prev / 1e5, 2), "
@@ -1633,7 +1635,7 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
                 }],
             }
         if g_step["n"] == 3:
-            return {"role": "assistant", "content": "- [E2] 已用沙盒精确算得环比 +7.14%。", "finish_reason": "stop"}
+            return {"role": "assistant", "content": "- [E2] 已用 CodeAgent 精确算得环比 +7.14%。", "finish_reason": "stop"}
         if g_step["n"] == 4:
             # R2 跨轮仍可直接引用 R1 的 datasets['E1']
             return {
@@ -1644,10 +1646,12 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
                     "id": "calc2",
                     "type": "function",
                     "function": {
-                        "name": "run_python_calc",
+                        "name": "run_calc_task",
                         "arguments": json.dumps({
-                            "purpose": "R2 跨轮验证 E1 差额",
-                            "code": "result = {'diff_k': E1[0]['rev_current'] - E1[0]['rev_prev_month']}",
+                            "goal": "R2 跨轮验证 E1 差额",
+                            "inputs": ["E1"],
+                            "expected": {"diff_k": "number"},
+                            "seed_code": "result = {'diff_k': E1[0]['rev_current'] - E1[0]['rev_prev_month']}",
                         }),
                     },
                 }],
@@ -1679,9 +1683,10 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
         gather_llm_fn=fake_gather,
         synthesize_llm_fn=fake_synth,
         critic_llm_fn=fake_critic,
+        codeagent_llm_fn=lambda m, t, u, **kw: (_ for _ in ()).throw(AssertionError("seed_code 快速通道不应调用 LLM")),
     )
     assert res.ok is True and res.rounds == 2
-    assert [e["tool"] for e in res.evidences] == ["query_db", "run_python_calc", "run_python_calc"]
+    assert [e["tool"] for e in res.evidences] == ["query_db", "run_calc_task", "run_calc_task"]
     # E2 继承 E1 的 tables 与 as_of_date，并产出精确结果 +7.14%
     e2 = res.evidences[1]
     assert e2["tables"] == ["tw_revenue_monthly"]
@@ -1692,13 +1697,13 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
     # synthesize / critic 均收到 table_freshness_status、twse_label_status 与 calc 源码
     assert "<table_freshness_status>" in synth_inputs[0]
     assert "<twse_label_status>" in synth_inputs[0]
-    assert any(ev.get("tool") == "run_python_calc" and "pct_change" in str(ev.get("code") or "") for ev in critic_evs[0])
+    assert any(ev.get("tool") == "run_calc_task" and "pct_change" in str(ev.get("code") or "") for ev in critic_evs[0])
     # 落盘报告包含沙盒计算 Python 代码块
     report_md = Path(res.report_path).read_text(encoding="utf-8")
-    assert "`run_python_calc`" in report_md
+    assert "`run_calc_task`" in report_md
     assert "```python" in report_md
 
-    # 验证可插拔 CalcBackend 接口（未来切独立 Docker code-sandbox 零改动）
+    # 验证可插拔 CalcBackend（旧协议自动适配为 SandboxBackend，未来切独立 Docker code-sandbox 零改动）
     backend_seen: list[tuple[str, list[str]]] = []
 
     class _StubRemoteBackend:
@@ -1718,9 +1723,28 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
                 "content": "",
                 "finish_reason": "tool_calls",
                 "tool_calls": [{
+                    "id": "q_stub",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                }],
+            }
+        if g2["n"] == 2:
+            return {
+                "role": "assistant",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "tool_calls": [{
                     "id": "rc1",
                     "type": "function",
-                    "function": {"name": "run_python_calc", "arguments": '{"code": "result = 42"}'},
+                    "function": {
+                        "name": "run_calc_task",
+                        "arguments": json.dumps({
+                            "goal": "测试远端沙盒后端",
+                            "inputs": ["E1"],
+                            "expected": {"remote_val": "integer"},
+                            "seed_code": "result = {'remote_val': 42}",
+                        }),
+                    },
                 }],
             }
         return {"role": "assistant", "content": "done", "finish_reason": "stop"}
@@ -1732,17 +1756,742 @@ def test_graph_run_python_calc_with_zero_copy_datasets_and_pluggable_backend(
         calc_backend=_StubRemoteBackend(),
         planner_llm_fn=fake_plan,
         gather_llm_fn=fake_gather_stub,
-        synthesize_llm_fn=lambda m, u: {"role": "assistant", "content": "远端沙盒结果 42 [E1]。", "finish_reason": "stop"},
+        synthesize_llm_fn=lambda m, u: {"role": "assistant", "content": "远端沙盒结果 42 [E1][E2]。", "finish_reason": "stop"},
     )
     assert res_stub.ok is True
-    assert backend_seen == [("result = 42", [])]
-    assert '"remote_val": 42' in res_stub.evidences[0]["rows_excerpt"]
+    assert backend_seen == [("result = {'remote_val': 42}", ["E1"])]
+    assert '"remote_val": 42' in res_stub.evidences[1]["rows_excerpt"]
 
     # 确认 korea_kcs_item 纳入 cross_verify 告警映射，且已停采 korea_motie 已从已知表清单清理
     from src.research.graph import _EXTRA_KNOWN_TABLES, _TABLE_VERIFY_ALIASES
 
     assert "korea_flash" in _TABLE_VERIFY_ALIASES["korea_kcs_item"]
     assert "korea_motie" not in _EXTRA_KNOWN_TABLES
+
+
+def test_graph_codeagent_isolation_failure_dedup_chained_transform_and_disclosure(
+    tmp_path, runtime_root, isolated_store,
+):
+    """5.1b 完整集成守门：
+    1. ResearchState 字段集合增量为 0；
+    2. CodeAgent 内部失败脚本哨兵绝不泄露至 ResearchState、evidences、steps 或 gather messages；
+    3. transform 输出注册入 evidence_datasets 供链式计算复用；
+    4. 失败任务不生成 E#、回传结构化 status+hint、同签名防死磕不扣预算不唤醒、换 inputs 放行；
+    5. 用量并账、max_calc_tasks 拦截、失败披露进 Critic 与终稿局限性（不进证据附录）。
+    """
+    from src.research.schema import ResearchState
+
+    # 1. 守门断言：ResearchState 字段集合零增量
+    expected_state_fields = {
+        "question", "round", "max_rounds", "max_tool_calls", "tool_calls_used",
+        "sub_questions", "all_sub_questions", "plan_rationale", "skill_catalog",
+        "loaded_skills", "loaded_skill_order", "table_freshness", "table_freshness_meta",
+        "stale_alerts", "verify_flags", "console_extremes", "prefetched_table_context",
+        "tool_fingerprints", "result_fingerprints", "seen_text_keys", "evidence_datasets",
+        "gather_notes", "evidences", "steps", "node_traces", "draft_answer",
+        "critic_verdict", "critic_feedback", "critic_result", "critic_history",
+        "circuit_breaker", "final_answer", "ok", "error", "finish_reason",
+        "recovered_from_truncation", "recovered_from_disconnect", "usage",
+    }
+    assert set(ResearchState.__annotations__.keys()) == expected_state_fields
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    fail_sentinel = "CODEAGENT_PRIVATE_FAIL_SCRIPT_SENTINEL_7744"
+    ca_calls = {"n": 0}
+    gather_tool_replies: list[dict] = []
+    critic_payloads: list[dict] = []
+
+    def fake_codeagent_llm(messages, tools, usage, *, timeout_s=60.0):
+        ca_calls["n"] += 1
+        usage["prompt_tokens"] += 100
+        usage["completion_tokens"] += 40
+        usage["total_tokens"] += 140
+        usage["calls"] += 1
+
+        # 第 1 次计算任务（transform）：第 1 步写错列名含哨兵 -> 第 2 步修复输出新表
+        if ca_calls["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "ca_1",
+                    "type": "function",
+                    "function": {
+                        "name": "exec_python",
+                        "arguments": json.dumps({
+                            "code": f"# {fail_sentinel}\nresult = {{'rows': [{{'x': E1[0]['no_col']}}]}}",
+                            "method_note": "失败尝试",
+                        }),
+                    },
+                }],
+            }
+        if ca_calls["n"] == 2:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "ca_2",
+                    "type": "function",
+                    "function": {
+                        "name": "exec_python",
+                        "arguments": json.dumps({
+                            "code": (
+                                "rows = [{'code': r['code'], 'rev_yi': round(r['rev_current'] / 1e5, 2)} for r in datasets['E1']]\n"
+                                "result = {'rows': rows, 'row_count': len(rows)}"
+                            ),
+                            "method_note": "千元 TWD 折算为亿 TWD 变换表",
+                        }),
+                    },
+                }],
+            }
+        # 第 2 次计算任务（链式引用 transform 产出的 E2）：一次成功
+        if ca_calls["n"] == 3:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "ca_3",
+                    "type": "function",
+                    "function": {
+                        "name": "exec_python",
+                        "arguments": json.dumps({
+                            "code": "result = {'total_yi': round(sum(r['rev_yi'] for r in datasets['E2']), 2)}",
+                            "method_note": "对 E2 变换结果求和",
+                        }),
+                    },
+                }],
+            }
+        # 第 3 次计算任务：诚实缺数据退出 missing_data
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "ca_4",
+                "type": "function",
+                "function": {
+                    "name": "abort_task",
+                    "arguments": json.dumps({
+                        "reason": "输入不含 2024 年基期数据",
+                        "missing_fields": ["rev_2024_baseline"],
+                    }),
+                },
+            }],
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["prompt_tokens"] += 50
+        usage["completion_tokens"] += 20
+        usage["total_tokens"] += 70
+        usage["calls"] += 1
+        # 记录所有传回 gather 的 tool 消息
+        for m in messages:
+            if m.get("role") == "tool" and m.get("name") == "run_calc_task":
+                try:
+                    obj = json.loads(m["content"])
+                except ValueError:
+                    obj = {}
+                if obj not in gather_tool_replies:
+                    gather_tool_replies.append(obj)
+        # 哨兵绝不能出现在 gather 的任何消息中
+        assert fail_sentinel not in json.dumps(messages, ensure_ascii=False)
+
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "q1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                }],
+            }
+        if g_step["n"] == 2:
+            # 1) transform 任务（内部试错 2 步后成功 -> E2 并注册数据集）
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "t1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_calc_task",
+                        "arguments": json.dumps({
+                            "goal": "将 E1 营收折算为亿 TWD 表",
+                            "mode": "transform",
+                            "inputs": ["E1"],
+                            "expected": {"row_count": "integer"},
+                        }),
+                    },
+                }],
+            }
+        if g_step["n"] == 3:
+            # 2) 链式计算：直接读取刚注册的 datasets['E2'] -> E3
+            # 3) 失败任务（missing_data）：不生成 E#，记住失败签名
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "t2",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "汇总 E2 亿 TWD 营收",
+                                "inputs": ["E2"],
+                                "expected": {"total_yi": "number"},
+                            }),
+                        },
+                    },
+                    {
+                        "id": "t3",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "计算对 2024 年两年 CAGR",
+                                "inputs": ["E1"],
+                                "expected": {"cagr_2y": "number"},
+                            }),
+                        },
+                    },
+                ],
+            }
+        if g_step["n"] == 4:
+            # 4) 换措辞重提相同 (mode, inputs, expected) -> 必须被失败指纹拦截，不唤醒 CodeAgent！
+            # 5) 超过 max_calc_tasks=3 的第 4 个新计算任务 -> 必须被上限拦截，不唤醒 CodeAgent！
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "t3_retry",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "请换种说法再算一次对 2024 年的复合增速",
+                                "inputs": ["E1"],
+                                "expected": {"cagr_2y": "number"},
+                            }),
+                        },
+                    },
+                    {
+                        "id": "t4_overcap",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "额外计算中位数",
+                                "inputs": ["E2"],
+                                "expected": {"median_yi": "number"},
+                            }),
+                        },
+                    },
+                ],
+            }
+        return {"role": "assistant", "content": "- [E2][E3] 已完成变换与汇总；2024 基期缺失未算 CAGR。", "finish_reason": "stop"}
+
+    res = run_research_graph(
+        "测试 CodeAgent 集成隔离与失败防死磕",
+        toolkit=tk,
+        max_rounds=1,
+        max_gather_steps=6,
+        max_calc_tasks=3,
+        audit_on_final_round=True,
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股并做变换汇总"], "selected_skills": [], "rationale": "测"},
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=lambda m, u: {"role": "assistant", "content": "台股 2026-11 样例营收合计 10.50 亿 TWD [E1][E2][E3]。", "finish_reason": "stop"},
+        critic_llm_fn=lambda p, u: (critic_payloads.append(p) or {"verdict": "pass", "feedback": [], "summary": "通过"}),
+        codeagent_llm_fn=fake_codeagent_llm,
+    )
+
+    assert res.ok is True
+    # 证据池仅有 E1(query_db), E2(transform), E3(compute)；失败任务绝不生成 E4！
+    assert [e["id"] for e in res.evidences] == ["E1", "E2", "E3"]
+    assert [e["tool"] for e in res.evidences] == ["query_db", "run_calc_task", "run_calc_task"]
+    assert '"total_yi": 10.5' in res.evidences[2]["rows_excerpt"]
+
+    # CodeAgent 实际只被调用了 4 次 LLM（t1 两次 + t2 一次 + t3 一次）；t3_retry 与 t4_overcap 均未唤醒 CodeAgent
+    assert ca_calls["n"] == 4
+
+    # 哨兵零泄露断言：evidences、steps、answer 全部不含失败脚本
+    assert fail_sentinel not in json.dumps(res.evidences, ensure_ascii=False)
+    assert fail_sentinel not in json.dumps(res.steps, ensure_ascii=False)
+    assert fail_sentinel not in res.answer
+
+    # 失败任务给 gather 回传结构化 status+hint；同签名重试被去重拦截；超限被 budget_exceeded 拦截
+    assert any(r.get("status") == "missing_data" and r.get("missing_fields") == ["rev_2024_baseline"] and r.get("hint") for r in gather_tool_replies)
+    assert any(r.get("deduplicated") is True and r.get("previous_status") == "missing_data" for r in gather_tool_replies)
+    assert any(r.get("status") == "budget_exceeded" and "上限" in str(r.get("failure_reason")) for r in gather_tool_replies)
+
+    # CodeAgent 用量（4 * 140 = 560）完整并入 gather 节点用量与总用量
+    gather_trace = next(nt for nt in res.node_traces if nt["node"] == "gather_evidence")
+    assert gather_trace["usage"]["total_tokens"] >= 560
+    assert res.usage["total_tokens"] >= 560
+
+    # 失败计算披露：传入 Critic 且出现在终稿局限性章节，但绝不出现在证据溯源附录表格里
+    assert critic_payloads and any("missing_data" in x for x in critic_payloads[0].get("calc_failures", []))
+    assert "### ⚠️ 计算任务局限性说明" in res.answer
+    assert "missing_data" in res.answer
+    appendix_part = res.answer.split("### 证据溯源附录", 1)[1]
+    assert "missing_data" not in appendix_part
+    assert "cagr_2y" not in appendix_part
+
+
+def test_false_stale_guard_ignores_conditional_monitoring_warnings():
+    """验证超期守门不把『贴线源任一延迟即转 STALE』这类预警误判为错误，但仍拦截真实误报。"""
+    from src.research.graph import _check_false_stale_claims
+
+    meta = {
+        "ports_daily": {"latest": "2026-12-11", "age_days": 13, "max_age_days": 14, "stale": False},
+        "chokepoints_daily": {"latest": "2026-12-13", "age_days": 11, "max_age_days": 14, "stale": False},
+        "freight_daily": {"latest": "2026-12-17", "age_days": 7, "max_age_days": 4, "stale": True},
+    }
+    ok_warning = (
+        "3. **贴线源盯防**：fgis_weekly(14d=上限)、ports_daily、chokepoints_daily 任一延迟即转 STALE。\n"
+        "若 ports_daily 再延迟 2 天将变为 STALE。"
+    )
+    assert _check_false_stale_claims(ok_warning, meta) == []
+
+    bad_claim = "经核查，ports_daily 目前已处于 STALE 状态。"
+    issues = _check_false_stale_claims(bad_claim, meta)
+    assert len(issues) == 1 and "ports_daily" in issues[0]
+
+
+def test_graph_multinode_codeagent_in_synthesize_and_critic(
+    tmp_path, runtime_root, isolated_store,
+):
+    """验证多节点共享 CodeAgent：synthesize 写稿按需补算生成新 E#；critic_audit 独立复算不污染 evidences。"""
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    synth_tools_seen: list[list[str]] = []
+    critic_tools_seen: list[list[str]] = []
+    critic_recalc_replies: list[dict] = []
+    ca_calls = {"n": 0}
+
+    def fake_ca_llm(messages, tools, usage, *, timeout_s=60.0):
+        ca_calls["n"] += 1
+        usage["prompt_tokens"] += 60
+        usage["completion_tokens"] += 20
+        usage["total_tokens"] += 80
+        usage["calls"] += 1
+        if ca_calls["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "ca_s1",
+                    "type": "function",
+                    "function": {
+                        "name": "exec_python",
+                        "arguments": json.dumps({
+                            "code": (
+                                "cur = sum(r['rev_current'] for r in datasets['E1'])\n"
+                                "prev = sum(r['rev_prev_month'] for r in datasets['E1'])\n"
+                                "result = {'mom_pct': round(pct_change(cur, prev), 2)}"
+                            ),
+                            "method_note": "synthesize 补算台股月营收环比",
+                        }),
+                    },
+                }],
+            }
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "ca_c1",
+                "type": "function",
+                "function": {
+                    "name": "exec_python",
+                    "arguments": json.dumps({
+                        "code": "result = {'check_diff': E1[0]['rev_current'] - E1[0]['rev_prev_month']}",
+                        "method_note": "critic 独立复算差额",
+                    }),
+                },
+            }],
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "g1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current, rev_prev_month FROM tw_revenue_monthly"}'},
+                }],
+            }
+        return {"role": "assistant", "content": "- [E1] 已拉取台股月营收原表。", "finish_reason": "stop"}
+
+    s_step = {"n": 0}
+
+    def fake_synth(messages, tools, usage):
+        s_step["n"] += 1
+        synth_tools_seen.append([t["function"]["name"] for t in tools])
+        usage["calls"] += 1
+        if s_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "s_bad",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT 1"}'},
+                    },
+                    {
+                        "id": "s_calc",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "补算 E1 台股月营收精确环比",
+                                "inputs": ["E1"],
+                                "expected": {"mom_pct": "number"},
+                            }),
+                        },
+                    },
+                ],
+            }
+        # 第 2 步拿到新分配的 E2 并写入正文
+        tool_replies = [json.loads(m["content"]) for m in messages if m.get("role") == "tool"]
+        assert any(r.get("ok") is False and "禁止调用 query_db" in str(r.get("error")) for r in tool_replies)
+        calc_rep = next(r for r in tool_replies if r.get("evidence_id") == "E2")
+        assert calc_rep["result"] == {"mom_pct": 7.14}
+        return {
+            "role": "assistant",
+            "content": "台股 2026-11 样例月营收精确环比为 +7.14% [E1][E2]。",
+            "finish_reason": "stop",
+        }
+
+    c_step = {"n": 0}
+
+    def fake_critic(messages, tools, usage):
+        c_step["n"] += 1
+        critic_tools_seen.append([t["function"]["name"] for t in tools])
+        usage["calls"] += 1
+        if c_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "c_calc",
+                    "type": "function",
+                    "function": {
+                        "name": "run_calc_task",
+                        "arguments": json.dumps({
+                            "goal": "独立复算首条营收绝对差额",
+                            "inputs": ["E1"],
+                            "expected": {"check_diff": "number"},
+                        }),
+                    },
+                }],
+            }
+        for m in messages:
+            if m.get("role") == "tool":
+                critic_recalc_replies.append(json.loads(m["content"]))
+        return {
+            "role": "assistant",
+            "content": json.dumps({"verdict": "pass", "feedback": [], "summary": "经独立复算核验数值一致"}),
+            "finish_reason": "stop",
+        }
+
+    res = run_research_graph(
+        "核查台股营收并验证多节点共享 CodeAgent",
+        toolkit=tk,
+        max_rounds=1,
+        audit_on_final_round=True,
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股月营收"], "selected_skills": [], "rationale": "测"},
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+        codeagent_llm_fn=fake_ca_llm,
+    )
+
+    assert res.ok is True
+    # synthesize 与 critic_audit 都只被暴露了 run_calc_task（零越权工具）
+    assert synth_tools_seen[0] == ["run_calc_task"]
+    assert critic_tools_seen[0] == ["run_calc_task"]
+    # synthesize 补算生成了 E2；critic_audit 独立复算不新增 E3（证据池保持 E1/E2）
+    assert [e["id"] for e in res.evidences] == ["E1", "E2"]
+    assert [e["tool"] for e in res.evidences] == ["query_db", "run_calc_task"]
+    assert "E2" in res.answer
+    # critic 收到独立复算结果 70000，并计入 critic 节点用量与轨迹
+    assert critic_recalc_replies and critic_recalc_replies[0]["result"] == {"check_diff": 70000}
+    assert any(st.get("node") == "synthesize" and st.get("tool") == "run_calc_task" and st.get("evidence_id") == "E2" for st in res.steps)
+    assert any(st.get("node") == "critic_audit" and st.get("tool") == "run_calc_task" and st.get("evidence_id") == "" for st in res.steps)
+    critic_trace = next(nt for nt in res.node_traces if nt["node"] == "critic_audit")
+    assert critic_trace["usage"]["total_tokens"] >= 80
+    assert ca_calls["n"] == 2
+
+
+def test_critic_always_gets_final_no_tool_turn_after_tool_errors(
+    tmp_path, runtime_root, isolated_store,
+):
+    """验证 Critic 工具轮即便连续遇到参数错，也能在配额耗尽后进入 tools=[] 尾轮产出合法审校 JSON。"""
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    critic_turns_tools: list[list[str]] = []
+
+    def fake_critic_noisy(messages, tools, usage):
+        t_names = [t["function"]["name"] for t in tools]
+        critic_turns_tools.append(t_names)
+        usage["calls"] += 1
+        if t_names:
+            # 模拟前几轮一直传缺 inputs 的非法工具参数
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": f"bad_{len(critic_turns_tools)}",
+                    "type": "function",
+                    "function": {"name": "run_calc_task", "arguments": '{"goal": "bad"}'},
+                }],
+            }
+        return {
+            "role": "assistant",
+            "content": json.dumps({"verdict": "pass", "feedback": [], "summary": "尾轮正常输出审校 JSON"}),
+            "finish_reason": "stop",
+        }
+
+    res = run_research_graph(
+        "测试 Critic 尾轮保底输出 JSON",
+        toolkit=tk,
+        max_rounds=1,
+        audit_on_final_round=True,
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股"], "selected_skills": [], "rationale": "测"},
+        gather_llm_fn=lambda m, t, u: (
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "q1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                }],
+            }
+            if len(m) == 2
+            else {"role": "assistant", "content": "done", "finish_reason": "stop"}
+        ),
+        synthesize_llm_fn=lambda m, u: {"role": "assistant", "content": "台股 2026-11 样例营收 10.50 亿 TWD [E1]。", "finish_reason": "stop"},
+        critic_llm_fn=fake_critic_noisy,
+    )
+
+    assert res.ok is True
+    assert critic_turns_tools[-1] == []  # 尾轮强制 tools=[]
+    assert res.critic_history[0]["verdict"] == "pass"
+    assert res.critic_history[0]["summary"] == "尾轮正常输出审校 JSON"
+
+
+def test_multinode_calc_anti_pile_on_cooldown_blocks_cross_node_retries(
+    tmp_path, runtime_root, isolated_store,
+):
+    """验证多节点防接力死磕护栏：
+    1. Critic 单轮复算上限已收紧为 1；
+    2. 同一数据集 E1 连续 2 次结构性失败（budget_exceeded/execution_failed）后，
+       synthesize 与 critic_audit 再用不同 expected 尝试 E1 均被 0-Token 冷却拦截（不唤醒 CodeAgent）；
+    3. Critic 对已出现结构性失败的数据集（失败 >= 1 次）立即拦截，但仍可独立复算其他干净数据集 E2。
+    """
+    from src.research import code_tasks
+    from src.research.schema import ResearchState
+
+    assert code_tasks.DEFAULT_CRITIC_MAX_CALC_CALLS == 1
+    assert "calc_inputs_fail" not in ResearchState.__annotations__
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    ca_calls = {"n": 0}
+    synth_replies: list[dict] = []
+    critic_replies: list[dict] = []
+
+    def fake_ca_llm(messages, tools, usage, *, timeout_s=60.0):
+        ca_calls["n"] += 1
+        usage["calls"] += 1
+        # 前两次（均针对 E1）用不同错误脚本触发 budget_exceeded（max_attempts=1）；第 3 次针对干净数据集 E2 成功
+        user_txt = str(messages[1]["content"])
+        if "E2" in user_txt and "E1" not in user_txt:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": f"ok_{ca_calls['n']}",
+                    "type": "function",
+                    "function": {
+                        "name": "exec_python",
+                        "arguments": json.dumps({
+                            "code": "result = {'e2_cnt': len(datasets['E2'])}",
+                            "method_note": "复算 E2 行数",
+                        }),
+                    },
+                }],
+            }
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": f"fail_{ca_calls['n']}",
+                "type": "function",
+                "function": {
+                    "name": "exec_python",
+                    "arguments": json.dumps({
+                        "code": "import numpy as np\nresult = {'k': 1}",
+                        "method_note": "尝试复杂 ML",
+                    }),
+                },
+            }],
+        }
+
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "q1",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                    },
+                    {
+                        "id": "q2",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT country, date, exp_total FROM partner_monthly"}'},
+                    },
+                ],
+            }
+        if g_step["n"] == 2:
+            # 对 E1 连续两次不同 expected 均失败 -> 触发 E1 同数据集失败冷却 (cnt=2)
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "g_c1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({"goal": "跑 KMeans", "inputs": ["E1"], "expected": {"k": "integer"}}),
+                        },
+                    },
+                    {
+                        "id": "g_c2",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({"goal": "换指标跑回归", "inputs": ["E1"], "expected": {"auc": "number"}}),
+                        },
+                    },
+                ],
+            }
+        return {"role": "assistant", "content": "- [E1][E2] 已查数；E1 复杂 ML 计算未完成。", "finish_reason": "stop"}
+
+    s_step = {"n": 0}
+
+    def fake_synth(messages, tools, usage):
+        s_step["n"] += 1
+        if s_step["n"] == 1:
+            # synthesize 企图再换一个 expected 接力重试 E1 -> 必须被冷却拦截！
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "s_retry_e1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_calc_task",
+                        "arguments": json.dumps({"goal": "写稿再试一次 E1", "inputs": ["E1"], "expected": {"r2": "number"}}),
+                    },
+                }],
+            }
+        for m in messages:
+            if m.get("role") == "tool":
+                synth_replies.append(json.loads(m["content"]))
+        return {
+            "role": "assistant",
+            "content": "台股 2026-11 样例见 [E1]，运价见 [E2]（复杂建模因沙盒限制未完成）。",
+            "finish_reason": "stop",
+        }
+
+    c_step = {"n": 0}
+
+    def fake_critic(messages, tools, usage):
+        c_step["n"] += 1
+        if c_step["n"] == 1:
+            # Critic 先试 E1（应被冷却拦截，0 次 CodeAgent 调用），同批再试干净的 E2（应放行并成功）
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c_retry_e1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({"goal": "Critic 重试 E1", "inputs": ["E1"], "expected": {"score": "number"}}),
+                        },
+                    },
+                    {
+                        "id": "c_check_e2",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({"goal": "Critic 独立核验 E2 行数", "inputs": ["E2"], "expected": {"e2_cnt": "integer"}}),
+                        },
+                    },
+                ],
+            }
+        for m in messages:
+            if m.get("role") == "tool":
+                critic_replies.append(json.loads(m["content"]))
+        return {
+            "role": "assistant",
+            "content": json.dumps({"verdict": "pass", "feedback": [], "summary": "已拦截 E1 接力重试并核验 E2"}),
+            "finish_reason": "stop",
+        }
+
+    from src.codeagent import CodeBudget
+
+    res = run_research_graph(
+        "测试多节点防接力死磕冷却护栏",
+        toolkit=tk,
+        max_rounds=1,
+        max_gather_steps=4,
+        max_calc_tasks=6,
+        calc_budget=CodeBudget(max_attempts=1),
+        audit_on_final_round=True,
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["查台股与运价"], "selected_skills": [], "rationale": "测"},
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+        codeagent_llm_fn=fake_ca_llm,
+    )
+
+    assert res.ok is True
+    # synthesize 对 E1 的第 3 次尝试被冷却拦截
+    assert synth_replies and synth_replies[0].get("cooldown_blocked") is True
+    # critic 对 E1 被冷却拦截，但对干净数据集 E2 正常放行并复算成功
+    assert any(r.get("cooldown_blocked") is True for r in critic_replies)
+    assert any(r.get("ok") is True and (r.get("result") or {}).get("e2_cnt", 0) >= 1 for r in critic_replies)
+    # CodeAgent 总计仅被唤醒 3 次（gather 2 次失败 E1 + critic 1 次成功 E2），synthesize 与 critic 对 E1 均为 0 次唤醒！
+    assert ca_calls["n"] == 3
+
+
 
 
 

@@ -1,12 +1,12 @@
 # tradepulse 系统架构与运行全过程详解
 
-本文档面向开发者与维护者，完整说明 **tradepulse** 的三容器物理隔离架构、每日自动化流水线、LangGraph 技能菜单编排与双容器执行细节、公告两阶段语义提取、原始错误记录与表龄期提醒、下游断网确定性守门，以及**每个核心模块在什么地方被使用、由谁调用**。
+本文档面向开发者与维护者，完整说明 **tradepulse** 的四容器物理隔离架构（三核心主流程容器 + 按需断网科学计算容器 `code-sandbox`）、每日自动化流水线、LangGraph 技能菜单编排与双容器执行细节、公告两阶段语义提取、原始错误记录与表龄期提醒、下游断网确定性守门，以及**每个核心模块在什么地方被使用、由谁调用**。
 
 ---
 
 ## 1. 架构全景与核心设计原则
 
-tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI 编排控制面 `src/`）组成，通过 **3 个最小权限 Docker 容器**实现代码执行、密钥权限、数据库写权与网络访问的物理隔离：
+tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI 编排控制面 `src/`）组成，通过 **4 个最小权限 Docker 容器**（3 个主流程核心容器 + 1 个按需断网科学计算容器）实现代码执行、密钥权限、数据库写权与网络访问的物理隔离：
 
 1. **控制面与执行面物理隔离（零 `docker.sock`）**：持模型密钥（`DEEPSEEK_API_KEY`）的容器绝不直接执行采集脚本、绝不写生产库；执行采集脚本和写库的容器绝不接触模型密钥与 GitHub Token，也不暴露宿主机端口。
 2. **菜单驱动的智能节律调度 + 确定性护栏兜底**：不再每天盲跑全部 15 个采集器，而是由 LangGraph 先读取实时表新鲜度与发布节律构造菜单，让模型跳过刚更新完的月频/周频政府源；同时叠加不可绕过的确定性护栏与无 Key 自动降级。
@@ -14,15 +14,16 @@ tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI �
 4. **局部完成早触发 + 内存缓冲固定序串行落盘 + 如实错误记录**：跨 Skill 联动（`PostHook`）不等 `vietnam` / `koreakcs` 等慢源，所需子集一齐即并发启动；所有并行日志先写入线程安全内存缓存，收口按固定顺序一次性串行落盘完整留档；失败时直接落盘脱敏原始输出至 `ERRORS-YYYYMMDD.md` 供直接排查。
 5. **`runtime/` 零第三方依赖 + 下游断网守门**：`runtime/` 严格仅用 Python 标准库；跨模块对账守门与静态控制台生成在完全断网无密钥容器中完成。
 
-### 1.1 三容器物理隔离边界（`compose.yaml`）
+### 1.1 四容器物理隔离边界（`compose.yaml`）
 
-三个容器共享同一镜像 `tradepulse:latest`，均强制以非 root 用户 `1000:1000`、`cap_drop: ALL`、`no-new-privileges:true`、`tmpfs: /tmp` 运行，且**全部不挂载 `docker.sock`**。
+主流程三容器共享 `tradepulse:latest`，按需启用的科学计算沙箱 `code-sandbox` 使用独立精简镜像 `tradepulse-sandbox:latest`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）。所有容器均强制以非 root 用户 `1000:1000`、`cap_drop: ALL`、`no-new-privileges:true`、`tmpfs: /tmp` 运行，且**全部不挂载 `docker.sock`**。
 
 | 容器服务 | 角色定位 | 持有的密钥 / 敏感环境 | 挂载与写权限 | 网络边界 | 入口命令 |
 |---|---|---|---|---|---|
-| **`orchestrator`** | LangGraph 主控编排、统一 LLM 调用与自检/单测容器 | `DEEPSEEK_API_KEY`（来自 `.env`）、一次性 `TPA_RUNNER_TOKEN`；**显式清空 `FAS_API_KEY: ""`** | `./src:ro`、`./tests:ro`、`./scripts:ro`、`./runtime:ro`（**全程只读**）、`./scratch:rw`（写摘要/错误详情/运行留档/LLM Trace/失败记忆） | 容器私网调 `http://skill-runner:8765` + 外网调 LLM API | `python3 -m src.cli orchestrate`（及 `check` / `pytest`） |
-| **`skill-runner`** | 隔离技能执行沙箱与 DB 唯一采集写口 | `FAS_API_KEY`（仅注入 `exportsales` 子进程）、`TPA_DAILY_PROXY`、一次性 `TPA_RUNNER_TOKEN`；**零模型密钥、零 `GH_TOKEN`** | `./runtime:ro`、`./runtime/data:rw`（写 SQLite）、`./src/llm/fencing.py:ro`（单文件只读，**不挂 `src/`**） | 仅监听容器私网 `8765`，**不暴露宿主机 `ports:`**；出网访问官方数据源 | `python3 tools/skill_runner.py --host 0.0.0.0 --port 8765` |
+| **`orchestrator`** | LangGraph 主控编排、统一 LLM 调用与自检/单测容器 | `DEEPSEEK_API_KEY`（来自 `.env`）、一次性 `TPA_RUNNER_TOKEN` / `TPA_SANDBOX_TOKEN`；**显式清空 `FAS_API_KEY: ""`** | `./src:ro`、`./tests:ro`、`./scripts:ro`、`./runtime:ro`（**全程只读**）、`./scratch:rw`（写摘要/错误详情/运行留档/LLM Trace/失败记忆） | `default` 私网调 `skill-runner:8765` + `sandbox-net` 调 `code-sandbox:8766` + 外网调 LLM API | `python3 -m src.cli orchestrate`（及 `check` / `research` / `pytest`） |
+| **`skill-runner`** | 隔离技能执行沙箱与 DB 唯一采集写口 | `FAS_API_KEY`（仅注入 `exportsales` 子进程）、`TPA_DAILY_PROXY`、一次性 `TPA_RUNNER_TOKEN`；**零模型密钥、零 `GH_TOKEN`、零 `TPA_SANDBOX_TOKEN`** | `./runtime:ro`、`./runtime/data:rw`（写 SQLite）、`./src/llm/fencing.py:ro`（单文件只读，**不挂 `src/`**） | 仅接 `default` 私网 `8765`（**不接入 `sandbox-net`**、不暴露宿主机 `ports:`）；出网访问官方数据源 | `python3 tools/skill_runner.py --host 0.0.0.0 --port 8765` |
 | **`verifier`** | 确定性守门、静态控制台生成与库备份 | **零密钥**（无 `env_file`） | `./runtime:ro`、`./runtime/data:rw`、`./runtime/reality_console:rw`、`./scratch/reports:ro`（仅只读 `run-usage.json`） | **`network_mode: none`（物理断网）** | `verifier.py && reality_console.py && main.py backup` |
+| **`code-sandbox`** *(可选 `profile=sandbox`)* | 独立断网科学计算容器（路线 B CodeAgent 沙箱） | 仅一次性 `TPA_SANDBOX_TOKEN`（每请求 worker 子进程剥离为全空环境）；**零业务/模型密钥** | **零卷挂载**、`read_only: true`、`tmpfs: /tmp:rw,noexec,nosuid,size=64m`、`pids_limit: 64`、`mem_limit: 768m`、`cpus: 1.0` | **仅接 `sandbox-net`（`internal: true`，物理断外网、与 `skill-runner` 隔离、不暴露宿主机端口）** | `python3 /app/sandbox_server.py --host 0.0.0.0 --port 8766` |
 
 ### 1.2 系统全景架构图
 
@@ -312,11 +313,12 @@ sequenceDiagram
 | `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research` / `eval`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
 | `src/skills/loader.py` | 动态 Skill 自动发现、关键词/同义词检索（`search_skills`）与白名单按需加载（`load_skill`） | 被 `src/mcp/tools.py` 及 `cli.py:cmd_research` 复用。 |
 | `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出：含表/视图列结构、全表官方龄期/超期状态、可配置样例行 `sample_limit`、低基数枚举取值 `include_distinct`、业务 `code_maps` 与多关键词 OR + 围栏 `search_texts`）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/graph.py` 直接复用。 |
-| `src/research/` | `graph.py` & `schema.py`（LangGraph 5 节点有状态研究循环图、0-Token 元数据与官方新鲜度预喂、全生命周期去重与 0-Token+LLM 混合 Critic）、`safe_calc.py`（CodeAgent 风格纯 AST 白名单 + 零密钥独立子进程双层沙盒临时 Python 计算引擎，仅作为研究图内部工具开放，零抄数直读 `datasets["E#"]`）、`agent.py`（共享结果结构与报告落盘辅助）、`evals/`（18 题标准评测集 `questions.json` + V2 零主观打分客观核查、双向 Swap-Testing 盲评与人工校准运行器 `runner.py`）与 `skills/*/SKILL.md`（9 个领域研究方法论 Skill，含台股月营收 `twse-revenue-signals`） | 由 `cli.py:cmd_research`（`make research`）与 `cli.py:cmd_eval`（`make eval`）调用，专注按需问答式跨源研究与离线回归评测。 |
+| `src/codeagent/` | 独立隔离 CodeAgent 私有 5 节点 `StateGraph(checkpointer=False)`（零状态泄漏、严格 `result` 通道、`abort_task` 反作弊、细粒度指纹、全链路墙钟联动、通用挂载助手），内置路线 A `AstSubprocessBackend`（默认）与路线 B `DockerSandboxBackend` / `sandbox_server.py`（独立断网科学计算容器） | 由 `src/research/code_tasks.py` 适配为 `run_calc_task` 工具共享暴露给研究图 `gather_evidence` / `synthesize` / `critic_audit`，亦可直接挂载至任意 LangGraph 应用。 |
+| `src/research/` | `graph.py` & `schema.py`（LangGraph 5 节点有状态研究循环图、0-Token 元数据与官方新鲜度预喂、全生命周期去重与 0-Token+LLM 混合 Critic）、`code_tasks.py`（研究图 ↔ CodeAgent 薄适配与跨节点防死磕冷却护栏）、`safe_calc.py`（纯 AST 白名单 + 零密钥独立子进程双层沙盒计算引擎）、`agent.py`（共享结果结构与报告落盘辅助）、`evals/`（18 题标准评测集 `questions.json` + V2 零主观打分客观核查、双向 Swap-Testing 盲评与人工校准运行器 `runner.py`）与 `skills/*/SKILL.md`（9 个领域研究方法论 Skill，含台股月营收 `twse-revenue-signals`） | 由 `cli.py:cmd_research`（`make research` / `make research-sandbox`）与 `cli.py:cmd_eval`（`make eval`）调用，专注按需问答式跨源研究与离线回归评测。 |
 | `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 | `scripts/alert_issue.py` | 无人值守自动告警同步器（纯标准库 + `gh` CLI）：连续失败 ≥ 3 次、表超期或关键步骤异常时维护唯一告警 Issue，恢复后自动关闭 | 由 `.github/workflows/daily.yml` 在每日收口时调用（仅主仓 `main` 非 fork）。 |
-| `compose.langfuse.yaml` & `scripts/init_langfuse_env.py` | 可选本地自托管 Langfuse v3 6 容器可观测编排（仅绑 `127.0.0.1`、带 Headless Init）与强随机密钥初始化脚本（详见 `docs/LANGFUSE_SETUP_GUIDE.md`） | 仅在本地高配机通过 `make langfuse-init` / `make langfuse-up` 按需启停，与主三容器编排及 GitHub Actions 物理隔离。 |
+| `compose.langfuse.yaml` & `scripts/init_langfuse_env.py` | 可选本地自托管 Langfuse v3 6 容器可观测编排（仅绑 `127.0.0.1`、带 Headless Init）与强随机密钥初始化脚本（详见 `docs/LANGFUSE_SETUP_GUIDE.md`） | 仅在本地高配机通过 `make langfuse-init` / `make langfuse-up` 按需启停，与主业务四容器编排及 GitHub Actions 物理隔离。 |
 
 ---
 
@@ -342,13 +344,15 @@ sequenceDiagram
 
 ```bash
 make build                      # 构建 tradepulse:latest 镜像
-make check                      # 检查挂载、只读库、写权限、代理与 LLM 模式
+make sandbox-build              # 构建独立断网科学计算沙箱镜像 tradepulse-sandbox:latest（含 numpy/pandas/scipy/sklearn/statsmodels）
+make check                      # 检查挂载、只读库、写权限、代理、LLM 模式与计算后端
 make orchestrate-dry            # 预演当日 LangGraph 菜单决策（不启沙箱、不触网、不写库）
 make orchestrate-dry DATE=2026-12-08  # 指定日期预演菜单决策
 make daily                      # 启动双容器执行智能采集 + 即时公告提取（别名 make orchestrate）
 make verify                     # 断网无密钥守门 + 静态控制台生成 + 本地库备份
 make mcp                        # 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具）
-make research                   # 只读交互式贸易研究（可选 Q="问题" SAVE=1 LIST=1 SEARCH="关键词"）
+make research                   # 只读交互式贸易研究（默认 AST 沙盒；可选 Q="问题" SAVE=1 LIST=1 SEARCH="关键词"）
+make research-sandbox           # 启动独立断网 code-sandbox 容器运行只读贸易研究（路线 B 完整科学计算栈）
 make test                       # 容器内运行全部单元测试与安全回归
 make restore-db                 # 从 Release 恢复最新库（指定日期：FORCE=1 DATE=YYYYMMDD）
 ```

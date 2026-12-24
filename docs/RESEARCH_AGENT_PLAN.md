@@ -13,7 +13,7 @@
 |---|---|---|
 | 动态 Skill 检索 | `src/skills/loader.py` | 自动发现并索引 `src/research/skills/*/SKILL.md`（9 个研究专题）与 `runtime/skills/*/SKILL.md`，支持 `search_skills` 轻量检索与 `load_skill` 按需加载。 |
 | 固定 6 个只读原子工具 | `src/mcp/tools.py`、`src/mcp/server.py` | `search_skills`、`load_skill`、`get_data_catalog`、`get_console_snapshot`、`query_db`、`search_texts`；工具 Schema 恒定 `O(1)`，全库 `URI mode=ro` 只读，含超时中断与围栏消毒。 |
-| 研究执行引擎 | `src/research/graph.py`、`src/research/safe_calc.py`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含 0-Token 确定性+LLM 混合 Critic 审校、0-Token 去重与图内部双层沙盒临时 Python 计算 `run_python_calc`），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘（旧版单循环 `loop` 已在阶段三 5–0–1 A/B 验收后退休）。 |
+| 研究执行引擎 | `src/research/graph.py`、`src/research/code_tasks.py`、`src/codeagent/`、`src/research/safe_calc.py`、`src/research/agent.py` | LangGraph 5 节点研究循环图（含 0-Token 确定性+LLM 混合 Critic 审校、0-Token 去重与多节点共享隔离 CodeAgent 工具 `run_calc_task`，默认路线 A AST 沙盒、可选路线 B 断网 `code-sandbox` 容器），支持 SSE 流式保活、截断/断流自愈、全局工具预算与可观测轨迹落盘（旧版单循环 `loop` 已在阶段三 5–0–1 A/B 验收后退休）。 |
 | CLI 与回归单测 | `src/cli.py`、`Makefile`、`tests/test_mcp_and_skills.py`、`tests/test_research_graph.py`、`tests/test_console_integrity_and_skills_eval.py` | 支持 `make research Q="..." SAVE=1`、`make mcp`、`make test`；当前离线单测覆盖协议、检索召回与图状态流转，待补充端到端问答评测集。 |
 
 ### 1.2 线上 Trace 暴露的关键问题
@@ -116,21 +116,23 @@ flowchart TD
 
 ---
 
-### 阶段四：Langfuse 开源自托管可观测与评测可视化看板（专项学习里程碑）
+### 阶段四（原阶段五，提前执行）：专职独立 CodeAgent 计算演进
 
-- [ ] 本地开发态部署开源自托管 **Langfuse**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
-- [ ] 接入 LangGraph 回调 / Span 上报：全链路可视化追踪节点流转、`State` 摘要、工具 SQL、沙盒计算脚本、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，便于直观理解数据流动与定位瓶颈。
-- [ ] 将阶段三的 18 题基准评测集与多版本 A/B 跑分写入 Langfuse Dataset / Scores，并将日常真实提问暴露的难例持续沉淀为后续训练/盲测题库。
+基于阶段三已落地的 `src/research/safe_calc.py`（路线 A：纯 AST 白名单 + 零密钥隔离子进程），建设独立可复用的私有子图模块 `src/codeagent/`（详见 [CODEAGENT_DESIGN.md](CODEAGENT_DESIGN.md)），面向跨表统计、滚动窗口、相关性、回归、分位检验与贡献度拆解等中间计算任务做专职演进：
+
+- [x] **5.1a 独立 CodeAgent 私有子图骨架（`src/codeagent/`）**：5 节点私有 `StateGraph(checkpointer=False)`（`prepare → generate → execute → validate → finalize`），前置 `SandboxBackend` / `ExecOutcome` 协议、`safe_calc` 严格 `result` 通道与运行期行号、`abort_task` 0-Token 反作弊、细粒度错误指纹、全链路 `deadline` 墙钟联动、`seed_code` 快速通道、私有脱敏 trace 与通用挂载助手（`calc_tool_schema` / `handle_calc_tool_call`）。
+- [x] **5.1b 研究图薄适配层与多节点共享（`src/research/code_tasks.py`）**：以 `run_calc_task` 替换 `run_python_calc` 并统一开放给 `gather_evidence`、`synthesize`（最多 2 次补算生成 `E#`）与 `critic_audit`（最多 1 次独立复算不污染 `evidences`）；`ResearchState` 零新增字段（失败签名、同数据集跨节点失败冷却防接力死磕、委托上限与失败披露全部复用 `tool_fingerprints`），失败不生成 `E#`、不泄露失败脚本，支持 `transform` 输出链式写入 `evidence_datasets`。
+- [ ] **5.2 路线 A 表格算子库**：在纯 AST 白名单内补齐带资源上限防护的 `group_by` / `join_on` / `rolling_mean` / `diff` / `cumsum` / `rank` / `yoy_align` / 多元 `ols`。
+- [ ] **5.3 计算专项评测与安全对抗回归**：在评测集中增补 6~8 道确定性标准答案跨表统计/计量基准题，度量准确率、Token 与耗时，并在 `tests/test_security_hardening.py` 持续覆盖沙盒/容器逃逸与资源炸弹回归。
+- [x] **5.4 物理容器级计算沙盒（路线 B 可选后端 `code-sandbox`）**：落地 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含服务端 `src/codeagent/sandbox_server.py` 与客户端 `src/codeagent/docker_backend.py`；在 `compose.yaml` 中新增 `profiles: [sandbox]` 服务与 `internal: true` 的 `sandbox-net`（零外网、零卷、零密钥、`read_only: true`、`cap_drop: ALL`、`pids_limit/mem_limit/cpus`、无 `docker.sock`、与 `skill-runner` 网络隔离），`Makefile` 增补 `sandbox-build` / `research-sandbox`；**`src/codeagent/graph.py` 零改动**，默认仍为路线 A（`TPA_CALC_BACKEND=ast`），`docker` 模式不可用时严格 fail-closed 绝不静默降级。
 
 ---
 
-### 阶段五：专职 CodeAgent 计算演进（专门处理中间复杂数值与统计计算）
+### 阶段五（原阶段四，置于 RSI 前）：Langfuse 开源自托管可观测与评测可视化看板
 
-基于阶段三已落地的 `src/research/safe_calc.py`（路线 A：纯 AST 白名单 + 零密钥隔离子进程）与可插拔 `CalcBackend` 协议，面向跨表统计、滚动窗口、相关性、回归、分位检验与贡献度拆解等中间计算任务做专职演进：
-
-- [ ] **物理容器级计算沙盒（路线 B 可选后端 `code-sandbox`）**：在 `compose.yaml` 中规划独立断网无密钥容器（`network_mode: none`、零密钥、`read_only: true`、`cap_drop: ALL`、CPU/内存/PIDs 硬限额），通过 `CalcBackend` 协议无缝对接，按需支持更完整的科学计算生态（同时保留轻量路线 A 供无重依赖快速运行）。
-- [ ] **专职计算子闭环（CodeAgent Compute Sub-loop）**：在研究图中强化“读取 `datasets["E#"]` 零抄数 → 生成临时 Python 计算脚本 → 沙盒执行与报错自动修复（如自愈语法/字段名）→ 结构化结果入 `[E#]` 证据池”的专职计算流程，进一步压低大模型手抄数字与心算风险。
-- [ ] **计算专项评测与安全对抗回归**：在评测集中增补高复杂度跨表统计/计量基准题，并在 `tests/test_security_hardening.py` 持续覆盖容器/沙盒逃逸与资源炸弹回归。
+- [ ] 本地开发态部署开源自托管 **Langfuse**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
+- [ ] 接入 LangGraph 回调 / Span 上报：全链路可视化追踪主图节点、`run_code_task` 嵌套子图 Span、`State` 摘要、工具 SQL、沙盒计算脚本、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流。
+- [ ] 将阶段三/四的基准评测集与多版本 A/B 跑分写入 Langfuse Dataset / Scores，并将日常真实提问暴露的难例持续沉淀为阶段六 `Train / Holdout` 题库。
 
 ---
 
@@ -140,7 +142,7 @@ flowchart TD
 
 - [ ] **严格防过拟合的数据划分与门禁**：拆分 `Train`（诊断演化集）与 `Holdout`（优化器不可见的盲测验收集），强约束候选变更须同时通过 `make test` 全绿（含安全加固回归）+ `Train` 客观提分 + `Holdout` 及跨模型回归不退化 + 文本长度预算上限（鼓励精炼、防止 Prompt 膨胀）。
 - [ ] **第 1 层（优先落地）：Skill 检索与路由命中率 RSI** — 离线演化 9 份 `SKILL.md` 的 YAML `description`/`tags`、`src/skills/loader.py` 同义词词典与 `PLAN_SYSTEM_PROMPT`，冲刺 `Skill F1` 与 Top-2 召回率（近 0 成本、跨模型通用）。
-- [ ] **第 2 层：MCP 工具描述与参数命中率 RSI** — 演化 6 个固定原子工具及 `run_python_calc` 的 Schema 描述与 `GATHER_SYSTEM_PROMPT`，压低 SQL/参数报错率，同时惠及外部 MCP 客户端。
+- [ ] **第 2 层：MCP 工具描述与参数命中率 RSI** — 演化 6 个固定原子工具及 `run_calc_task` 的 Schema 描述与 `GATHER_SYSTEM_PROMPT`，压低 SQL/参数报错率，同时惠及外部 MCP 客户端。
 - [ ] **第 3 层（审慎受控）：`SKILL.md` 正文精炼** — 仅允许沉淀跨多题复现的通用数据口径与陷阱，坚持“能用确定性代码/视图/Critic 根治的绝不靠 Prompt 补丁”的工程原则。
 
 ---

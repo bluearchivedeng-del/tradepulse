@@ -1,7 +1,7 @@
 # Research Agent 开发进度与会话交接记录
 
 - **分支**：`main`（已合并 `feat/research-agent`）
-- **最近更新**：2026-12-23
+- **最近更新**：2026-12-24
 - **总体方案**：见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)
 - **阶段二全生命周期图谱与研读手册**：见 [RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)
 - **阶段二 5 题实盘验证与三层问题归因复盘**：见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md)
@@ -114,9 +114,12 @@
      - **视图免换算列**：`runtime/skills/kernel/db.py` 的 `v_esr_weekly` 增补 `net_sales_wan_t`/`weekly_exports_wan_t`/`outstanding_wan_t`/`accum_exports_wan_t`（万吨）并支持存量库 `ensure_schema` 幂等升级（零三方依赖）；
      - **0-Token 确定性 Critic 守门**：`_run_deterministic_critic` 新增 `freshness_false_stale_guard`（拦截误报非超期表为 STALE）与 `inline_pct_change_arithmetic_guard`（拦截正文内联 `A → B (±X%)` 明显心算误差）；
      - **双层安全计算沙盒（`src/research/safe_calc.py`）**：纯 AST 白名单步进解释器（无 `exec`/`eval`、禁 `import` 与 `__*__` 属性、防 DoS 步数/幂/内存上限）+ `python3 -I` `env={}` 零环境变量隔离子进程（`RLIMIT_CPU/AS/FSIZE`）+ 可插拔 `CalcBackend` 协议；仅作为 `gather_evidence` 内部工具 `run_python_calc` 开放（对外 MCP 严守固定 6 工具），支持 `datasets["E#"]` / `E#` 零抄数直传，全量对抗逃逸测试纳入 `tests/test_security_hardening.py`。
-2. **阶段四（下一里程碑）：Langfuse 开源自托管可观测与评测可视化看板**：
-   - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示 LangGraph 节点流转、局部 `messages`、工具 SQL/沙盒脚本、Token 瀑布流，并挂载阶段三评测 Dataset / Scores 与日常真实难例沉淀。
-3. **阶段五（里程碑 5）：专职 CodeAgent 计算演进**：
-   - 沿阶段三预留的可插拔 `CalcBackend` 接口，演进专职处理中间复杂统计/跨表对齐/回归分位计算的 CodeAgent 能力（支持可选断网无密钥 Docker `code-sandbox` 容器后端与多步代码报错自愈闭环，继续强制 `datasets["E#"]` 零抄数直传与安全对抗回归）。
+2. **阶段四（原里程碑 5，提前执行）：独立 CodeAgent 计算演进（5.1a + 5.1b 多节点共享 + 5.4 路线 B 容器沙盒已于 2026-12-24 落地，设计见 [CODEAGENT_DESIGN.md](CODEAGENT_DESIGN.md)）**：
+   - [x] **5.1a 独立包 `src/codeagent/`**：5 节点私有 `StateGraph(checkpointer=False)`（`prepare → generate → execute → validate → finalize`），前置 `SandboxBackend`/`ExecOutcome` 协议、`safe_calc` 严格 `result` 通道与运行期行号、`abort_task` 0-Token 反作弊、细粒度错误指纹、全链路墙钟 `deadline` 联动、`seed_code` 快速通道、私有脱敏 trace 与通用挂载助手（`calc_tool_schema` / `handle_calc_tool_call`）；新增 0-Token 单元测试（`tests/test_codeagent.py`）与安全对抗回归（`tests/test_security_hardening.py`）。
+   - [x] **5.1b 研究图薄适配层、多节点共享与防接力死磕护栏（`src/research/code_tasks.py`）**：以 `run_calc_task` 替换 `run_python_calc` 并统一开放给 `gather_evidence`、`synthesize`（最多 2 次补算新增 `E#`）与 `critic_audit`（最多 1 次独立复算不污染 `evidences`，且强制保留末尾 `tools=[]` 轮次防 JSON 失败）；`ResearchState` 零新增字段（失败签名防死磕、同数据集跨节点失败冷却护栏、委托上限与失败披露全部复用 `tool_fingerprints`），失败不生成 `E#` 且不泄露失败脚本，支持 `transform` 输出注册入 `evidence_datasets` 链式复用。
+   - [x] **5.4 路线 B 独立断网科学计算容器（`code-sandbox` + `DockerSandboxBackend`）**：新增 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含纯标准库 RPC 服务端 `src/codeagent/sandbox_server.py`（Bearer Token fail-closed + 每请求短命 `python3 -I` 零密钥 worker + `RLIMIT_CPU/FSIZE` + 墙钟强杀 + `strict_result`）与客户端 `src/codeagent/docker_backend.py`；`compose.yaml` 演进为四容器物理隔离（`code-sandbox` 挂 `profiles: [sandbox]`、仅接 `internal: true` 的 `sandbox-net`、与 `skill-runner` 隔离、零卷/零密钥/`read_only: true`/`cap_drop: ALL`/`pids_limit`/`mem_limit`），`Makefile` 新增 `sandbox-build` / `research-sandbox`；**`src/codeagent/graph.py` 零改动**，默认保持路线 A（`TPA_CALC_BACKEND=ast`），`docker` 模式不可用时严格 fail-closed 绝不静默降级。
+   - [ ] **5.2–5.3（后续）**：路线 A 表格算子库（`group_by`/`join_on`/`rolling_mean`/`yoy_align`/多元 `ols`）与计算专项评测集 A/B 对比。
+3. **阶段五（原里程碑 4，置于 RSI 之前）：Langfuse 开源自托管可观测与评测可视化看板**：
+   - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示主图节点、`run_code_task` 嵌套子图、局部 `messages`、工具 SQL/沙盒脚本、Token 瀑布流，并挂载评测 Dataset / Scores 与日常难例沉淀。
 4. **阶段六（里程碑 6）：受控离线 RSI（递归自我改进）演化闭环**：
-   - 复用阶段三 V2 客观评测与阶段四沉淀的 `Train / Holdout` 题库，按「Skill 检索与路由（第 1 层）→ MCP 工具描述（第 2 层）→ 受控 `SKILL.md` 精炼（第 3 层）」离线演化候选补丁，严格经 `make test` + 盲测 `Holdout` + 跨模型回归 + 人工 PR 审阅合入，严禁在线自改。
+   - 复用阶段三/四 V2 客观评测与阶段五沉淀的 `Train / Holdout` 题库，按「Skill 检索与路由（第 1 层）→ MCP 工具描述（第 2 层）→ 受控 `SKILL.md` 精炼（第 3 层）」离线演化候选补丁，严格经 `make test` + 盲测 `Holdout` + 跨模型回归 + 人工 PR 审阅合入，严禁在线自改。
