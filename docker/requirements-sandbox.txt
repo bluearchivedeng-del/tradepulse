@@ -1,6 +1,6 @@
 # 独立断网计算沙箱容器（code-sandbox）科学计算栈（Python 3.12 manylinux 预编译轮子，零编译器依赖）
 numpy>=2.0,<2.3
-pandas>=2.2,<2.4
+pandas>=3.1.2,<3.2
 scipy>=1.14,<1.16
 scikit-learn>=1.5,<1.7
 statsmodels>=0.14.4,<0.15
