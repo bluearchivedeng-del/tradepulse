@@ -33,59 +33,45 @@
 
 ---
 
-## 2. 动手前先确认的一个技术选型
+## 2. 技术选型（已定案：方案 A —— 纯 `httpx` 零新增依赖 + 增量异步上报）
 
-当前 [docker/requirements.txt](../docker/requirements.txt) 仅含 4 个轻量依赖（`langgraph`、`httpx`、`python-dotenv`、`pytest`，零 LangChain）：
-
-- **方案 A（推荐）：基于现有 `httpx` 实现轻量零新增依赖 Langfuse v3 客户端（`src/observability/langfuse.py`）**
-  - 直接对接 Langfuse v3 公开 REST API（`POST /api/public/ingestion` 批量上报 `trace-create` / `span-create` / `generation-create`，`POST /api/public/scores`、`POST /api/public/v2/datasets` / `dataset-items` / `dataset-run-items`）。
-  - 优势：零新增依赖（不引入 OpenTelemetry / protobuf 整套重栈、无需重装大体积依赖）、对脱敏/超长截断/fail-open 超时/单测 `httpx.MockTransport` 拥有 100% 掌控力，且自托管 v3 与 Langfuse Cloud 完全通用。
-- **方案 B：引入官方 `langfuse` Python SDK v3**
-  - 需往 `docker/requirements.txt` 添加 `langfuse` 并 `make build` 重建 `tradepulse:latest` 镜像。
-
-> 新窗口启动时先向用户简短确认采用 **方案 A（推荐，纯 `httpx` 零新增依赖）** 还是 **方案 B（官方 SDK）**，再开始编码。
+已落地 **方案 A（`src/observability/langfuse.py`）**：
+- 直连 Langfuse v3 公开 REST API（`POST /api/public/ingestion` 批量增量上报 `trace-create` / `span-create` / `span-update` / `generation-create`、`POST /api/public/scores`、`POST /api/public/v2/datasets`、`POST /api/public/dataset-items`、`POST /api/public/dataset-run-items`）；
+- 零新增第三方依赖（无需重建 `tradepulse:latest` 镜像），按需懒启动单条轻量后台 daemon 线程边运行边增量推送（未配置时零线程、零 HTTP），根 Trace 退出同步排空，全量前置 `redact_secrets()` 脱敏、`trust_env=False` 与严格 `fail-open`。
 
 ---
 
 ## 3. 分步实施 TODO 清单
 
 ### Step 1：配置入口与可观测内核（`src/config.py` + `src/observability/`）
-- [ ] 在 `src/config.py` 补充动态配置读取函数：`langfuse_host()`、`langfuse_public_key()`、`langfuse_secret_key()`、`langfuse_enabled()`（三项皆非空返回 `True`）。
-- [ ] 在 `src/cli.py:cmd_check` 补充 Langfuse 状态显示（仅显示「未配置(关闭)」或脱敏后的 URL，严禁打印 Key）。
-- [ ] 新建 `src/observability/__init__.py` 与 `src/observability/langfuse.py`：
+- [x] 在 `src/config.py` 补充动态配置读取函数：`langfuse_host()`、`langfuse_public_key()`、`langfuse_secret_key()`、`langfuse_enabled()`（三项皆非空返回 `True`）。
+- [x] 在 `src/cli.py:cmd_check` 补充 Langfuse 状态显示（`[6/6]`，仅显示「未配置(关闭，零开销跳过)」或脱敏后的 URL，严禁打印 Key）。
+- [x] 新建 `src/observability/__init__.py` 与 `src/observability/langfuse.py`：
   - 基于 `contextvars.ContextVar` 维护当前活跃 `trace_id` 与观察栈 `parent_observation_id`（天然支持嵌套且无需污染现有函数签名）；
-  - 提供上下文管理器与便捷 API：`trace_scope(...)`、`span_scope(...)`、`record_generation(...)`、`record_score(...)`、`flush()`；
-  - 对所有待上报对象递归执行 `config.redact_secrets()` + 单字段字符上限截断（防单次大结果把 ingestion body 撑爆）；
-  - 批量缓冲并在 root trace 退出时以短超时（如 `timeout=3.0s`，`trust_env=False` 避免本地 `host.docker.internal` 误走代理）执行一次 fail-open flush。
+  - 提供上下文管理器与便捷 API：`trace_scope(...)`、`span_scope(...)`、`record_generation(...)`、`record_score(...)`、`upsert_dataset(...)`、`upsert_dataset_item(...)`、`create_dataset_run_item(...)`、`suppress_tracing()`、`flush()`；
+  - 对所有待上报对象递归执行 `config.redact_secrets()` 前置脱敏 + 单字段字符上限截断 + 批量分片；
+  - 边运行边轻量后台线程增量推送 + root trace 退出短超时同步 `flush()`（`trust_env=False` 避免本地 `host.docker.internal` 误走代理，严格 fail-open 与短时退避）。
 
 ### Step 2：主图、CodeAgent 嵌套子图与统一 LLM 层接入
-- [ ] **`src/llm/provider.py`**：在 `_run_chat_loop` 收口 `finally` 中（紧邻 `_write_llm_trace`），若当前存在活跃 Langfuse trace，自动上报一条 `generation`（包含 `name=label`、`model`、脱敏后 `input`/`output`/`reasoning_content`、`usage`（prompt/completion/total）、耗时、`level="ERROR"`（若失败）、重试次数与 400 剥离标记）。
-- [ ] **`src/research/graph.py`**：
-  - `run_research_graph` 外层包一层 root `trace_scope(name="research_graph", input={"question": ...}, tags=["research", f"rounds:{max_rounds}"])`，退出时写入 `output`（终稿摘要/状态/熔断标志/loaded_skills）与汇总 metadata；
-  - 5 个节点（`plan_and_route` / `gather_evidence` / `synthesize` / `critic_audit` / `finalize`）分别包一层 `span_scope`，记录轮次、耗时、摘要与关键状态变化；
-  - 工具调用（`query_db`、`search_texts`、`get_data_catalog`、`get_console_snapshot`、`load_skill`、`run_calc_task`）上报轻量 tool `span`（含 SQL/参数、行数、是否去重、是否报错）。
-- [ ] **`src/codeagent/graph.py`**：
-  - `run_code_task` 自动挂在当前活跃 `parent_observation_id`（即 `run_calc_task` tool span）之下创建嵌套 `span_scope(name="codeagent.run_code_task")`；
-  - 5 个私有节点（`prepare` / `generate` / `execute` / `validate` / `finalize`）作为子 Span 上报（含每次尝试的脱敏代码、错误指纹、校验 issues），使 Langfuse 瀑布流完整呈现隔离排错过程，同时保持 `CodeResult` 零泄露。
-- [ ] **（可选顺手）`src/orchestrator/graph.py`**：给每日编排 `run_orchestrator` 挂 root trace + 节点 span（在 Actions 未配 Key 时 0 开销跳过，本地排障打开即可看双容器时间线）。
+- [x] **`src/llm/provider.py`**：在 `_run_chat_loop` 收口 `finally` 中（紧邻 `_write_llm_trace`），若当前存在活跃 Langfuse trace，自动上报一条 `generation`（包含 `name=label`、`model`、结构化 chat messages `input`、脱敏后 `output`/`reasoning_content`/`tool_calls`、`usage`（prompt/completion/total）、耗时、`level="ERROR"`（若失败）、重试次数与 400 剥离标记）。
+- [x] **`src/research/graph.py`**：
+  - `run_research_graph` 独立运行时外层包 root `trace_scope(name="research_graph", ...)`（在 `eval` 内运行时自动降为嵌套 `span_scope`），退出时写入终稿摘要/状态/熔断标志/loaded_skills/usage；
+  - 5 个节点（`plan_and_route` / `gather_evidence` / `synthesize` / `critic_audit` / `finalize`）零侵入包装 `span_scope`，记录**入场 State 切片 + 本节点 State Delta 变动 + 退场水位与 `state_delta_keys`**（`ResearchState` 零新增字段）；
+  - 工具调用（`query_db`、`search_texts`、`get_data_catalog`、`get_console_snapshot`、`load_skill`、`run_calc_task` 及去重命中）上报子 `span`。
+- [x] **`src/codeagent/graph.py`**：
+  - `run_code_task` 自动挂在当前活跃 `parent_observation_id`（即 `tool:run_calc_task` span）之下创建嵌套 `span_scope(name="codeagent.run_code_task")`（独立调用时自动升为 root trace）；
+  - 5 个私有节点（`prepare` / `generate` / `execute` / `validate` / `finalize`）作为子 Span 上报（含每次尝试的脱敏代码、错误指纹、校验 issues），使 Langfuse 瀑布流完整呈现隔离排错过程，同时保持 `CodeResult` 与父图 `ResearchState` 零泄露。
+- [x] **`src/orchestrator/graph.py`**：给每日编排 `run_orchestrator` 挂上 `orchestrator_daily` root trace + 5 节点 span（在 Actions 未配 Key 时 0 开销跳过，本地排障打开即可看双容器时间线）。
 
-### Step 3：V2 离线评测 Dataset / Scores 联动（`src/research/evals/runner.py`）
-- [ ] 保持离线默认零侵入：仅当 Langfuse 已启用（且可通过 `--no-langfuse` 显式关闭，或用 `--langfuse-dataset <name>` 指定数据集名）时触发上报。
-- [ ] 同步 `src/research/evals/questions.json` 题目到 Langfuse Dataset（幂等 upsert 题号、标题、分组、`expected_skills`、`required_tables`、`must_check_points`）。
-- [ ] 每道评测题的候选运行自动绑定到对应 Dataset Item Run，并把 V2 确定性 + 客观裁判指标写入 Langfuse Scores：
-  - `skill_f1`、`table_recall`、`tool_error_rate`、`citation_ok`、`rubric_score`、`task_pass`、`claim_supported_rate`、`elapsed_s`、`total_tokens`；
-  - 若开启 `--pairwise`，将双向 Swap-Testing 胜负与一致率一并上报。
-- [ ] 预留难例沉淀出口（或文档约定）：在 Langfuse UI 对失败/低分 Trace 打标签（如 `hard_case`），供下一阶段（阶段六 RSI）导出为 `Train / Holdout` 题集。
+### Step 3：V2 离线评测 Dataset / Scores 联动（`src/research/evals/runner.py` + `Makefile`）
+- [x] 保持离线默认零侵入：仅当 Langfuse 已启用且未传 `--no-langfuse`（Makefile `NO_LANGFUSE=1`）时激活，支持 `--langfuse-dataset`（Makefile `LANGFUSE_DATASET=...`）指定数据集名。
+- [x] 同步 `src/research/evals/questions.json` 题目到 Langfuse Dataset（幂等 upsert 题号、标题、分组、`expected_skills`、`required_tables`、`must_check_points`）。
+- [x] 每道评测题的候选运行自动绑定到对应 Dataset Item Run，并把 V2 确定性 + 客观裁判指标写入 Langfuse Scores（含 `skill_f1`、`table_coverage`、`tool_error_rate`、`valid_citation_rate`、`rubric_score`、`task_pass`、`claim_support_rate`、`elapsed_s`、`total_tokens`；开启 `--pairwise` 时同步上报 `pairwise_win` 与 `pairwise_position_consistent`）。
 
 ### Step 4：0-Token 确定性单测与安全回归（Codespace 无需拉起 6 容器即可全绿）
-- [ ] 新建 `tests/test_langfuse.py`：
-  1. **默认关闭零开销测试**：未设 3 个环境变量时，不触发任何 HTTP 调用；
-  2. **嵌套瀑布流结构测试**：用 `httpx.MockTransport` 捕获发往 `/api/public/ingestion` 的批量事件，断言 `research_graph` root trace → `gather_evidence` span → `run_calc_task` span → `codeagent.run_code_task` span → `_node_generate` generation 的 `traceId` 一致且 `parentObservationId` 层级链 100% 正确；
-  3. **Fail-Open 容错测试**：模拟 Langfuse 端口拒连、HTTP 500、超时，断言 `run_research_graph` 与 `run_code_task` 仍正常返回 `ok=True`；
-  4. **密钥纵深脱敏测试**：在问题、数据集、报错与环境变量中注入 `DEEPSEEK_API_KEY`、`TPA_SANDBOX_TOKEN`、`LANGFUSE_SECRET_KEY`、`Authorization: Basic ...`，断言捕获到的所有上报 JSON 中均被替换为 `[REDACTED]`，绝无明文泄露；
-  5. **评测 Dataset / Scores 上报契约测试**：验证 V2 评测运行器在 mock transport 下正确写入 dataset item run 与核心分数。
-- [ ] 在 `tests/test_security_hardening.py` 增补守门断言（如验证 `compose.langfuse.yaml` 仅绑 `127.0.0.1`、Langfuse 未配置时默认不激活、脱敏不可绕过）。
-- [ ] 运行全量 `make test`（须 100% 通过）与 `make check`。
+- [x] 新建 `tests/test_langfuse.py`（10 项测试）：覆盖默认关闭零开销、全链路嵌套瀑布流 + State Delta + CodeAgent 失败脚本隔离零泄露、`provider.py` Generation/思考链/400 剥离、边运行边增量异步上报、3 类 Fail-Open 容错、纵深密钥脱敏、V2 评测 Dataset/Run Items/Scores/Pairwise & 抑制、每日编排追踪与 `cli check` 脱敏展示。
+- [x] 在 `tests/test_security_hardening.py` 增补守门断言（验证 `compose.langfuse.yaml` 仅绑 `127.0.0.1`、无硬编码密钥、默认关闭、截断边界前置脱敏不可绕过）。
+- [x] 运行全量 `make test` 与 `make check` 全绿。
 
 ### Step 5：真机实盘验收与文档收口
 - [ ] 在本地高配机按 [docs/LANGFUSE_SETUP_GUIDE.md](LANGFUSE_SETUP_GUIDE.md) 执行 `make langfuse-init` → `make langfuse-up` 并写入 `.env`（或 Codespace 配 Langfuse Cloud 免费档）。

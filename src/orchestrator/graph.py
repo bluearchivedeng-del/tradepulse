@@ -22,6 +22,7 @@ import uuid
 from .. import config
 from ..llm import fencing
 from ..llm.provider import get_session_usage, merge_usage, new_usage
+from ..observability import langfuse as _lf
 from ..registry import EXTRACT_SOURCES, HOST_GROUPS
 from ..tools import failure_store, freshness as fw
 from . import executor, menu as menu_mod, planner, runlog
@@ -521,9 +522,104 @@ def build_orchestrator_graph(
             "trace_path": trace_path,
         }
 
+    def _wrap_sync_node(node_name: str, fn: Callable[[Any], dict[str, Any]]):
+        def _traced(state: Any) -> dict[str, Any]:
+            if not _lf.is_tracing_active():
+                return fn(state)
+            in_slice: dict[str, Any] = {
+                "today": state.get("today") or "",
+                "dry_run": bool(state.get("dry_run", False)),
+            }
+            if node_name == "select_skills":
+                in_slice["menu_count"] = len(state.get("menu") or ())
+                in_slice["use_llm_plan"] = bool(state.get("use_llm_plan", True))
+            elif node_name == "step_summarize":
+                in_slice["lane_results_count"] = len(state.get("lane_results") or ())
+                in_slice["hook_results_count"] = len(state.get("hook_results") or ())
+            with _lf.span_scope(f"orchestrator.{node_name}", input=in_slice) as sp:
+                delta = fn(state)
+                if node_name == "observe_context":
+                    out_s: dict[str, Any] = {
+                        "run_id": delta.get("run_id"),
+                        "today": delta.get("today"),
+                        "menu_count": len(delta.get("menu") or ()),
+                    }
+                elif node_name == "select_skills":
+                    plan = delta.get("plan") or {}
+                    out_s = {
+                        "planner_mode": plan.get("planner_mode"),
+                        "selected": plan.get("selected"),
+                        "skipped_count": len(plan.get("skipped") or ()),
+                        "guardrail_added": plan.get("guardrail_added"),
+                        "extract_only": plan.get("extract_only"),
+                        "usage": delta.get("usage"),
+                    }
+                else:
+                    out_s = {
+                        "failures_count": len(delta.get("failures") or ()),
+                        "stale_tables_count": len(delta.get("stale_tables") or ()),
+                        "usage": delta.get("usage"),
+                        "report_path": delta.get("report_path") or None,
+                        "errors_path": delta.get("errors_path") or None,
+                    }
+                lvl = "WARNING" if (node_name == "step_summarize" and delta.get("failures")) else "DEFAULT"
+                sp.update(output=out_s, level=lvl)
+                return delta
+
+        return _traced
+
+    def _wrap_async_node(node_name: str, fn: Callable[[Any], Any]):
+        async def _traced(state: Any) -> dict[str, Any]:
+            if not _lf.is_tracing_active():
+                return await fn(state)
+            if node_name == "run_lane":
+                grp = str(state.get("host_group") or "")
+                in_slice: dict[str, Any] = {
+                    "host_group": grp,
+                    "modules": list(state.get("modules") or ()),
+                    "extract_only": state.get("extract_only") or "",
+                }
+                span_name = f"orchestrator.run_lane[{grp}]" if grp else "orchestrator.run_lane"
+            else:
+                in_slice = {"run_id": state.get("run_id") or ""}
+                span_name = f"orchestrator.{node_name}"
+            with _lf.span_scope(span_name, input=in_slice) as sp:
+                delta = await fn(state)
+                if node_name == "run_lane":
+                    lrs = list(delta.get("lane_results") or ())
+                    out_s: dict[str, Any] = {
+                        "results": [
+                            {
+                                "module": r.get("module"),
+                                "ok": r.get("ok"),
+                                "duration_s": r.get("duration_s"),
+                                "extract_ran": r.get("extract_ran"),
+                                "extract_ok": r.get("extract_ok"),
+                            }
+                            for r in lrs
+                        ]
+                    }
+                    lvl = "WARNING" if any(not r.get("ok") for r in lrs) else "DEFAULT"
+                else:
+                    hrs = list(delta.get("hook_results") or ())
+                    out_s = {
+                        "hooks": [
+                            {"name": h.get("name"), "ran": h.get("ran"), "ok": h.get("ok"), "early": h.get("early_triggered")}
+                            for h in hrs
+                        ]
+                    }
+                    lvl = "WARNING" if any(h.get("ran") and not h.get("ok") for h in hrs) else "DEFAULT"
+                sp.update(output=out_s, level=lvl)
+                return delta
+
+        return _traced
+
     g = StateGraph(OrchestratorState)
-    for name, fn in (("observe_context", node_observe), ("select_skills", node_select), ("run_lane", node_run_lane), ("run_post_hooks", node_post_hooks), ("step_summarize", node_summarize)):
-        g.add_node(name, fn)
+    g.add_node("observe_context", _wrap_sync_node("observe_context", node_observe))
+    g.add_node("select_skills", _wrap_sync_node("select_skills", node_select))
+    g.add_node("run_lane", _wrap_async_node("run_lane", node_run_lane))
+    g.add_node("run_post_hooks", _wrap_async_node("run_post_hooks", node_post_hooks))
+    g.add_node("step_summarize", _wrap_sync_node("step_summarize", node_summarize))
     g.add_edge(START, "observe_context")
     g.add_edge("observe_context", "select_skills")
     g.add_conditional_edges("select_skills", route_after_select, ["run_lane", "step_summarize"])
@@ -552,4 +648,37 @@ def run_orchestrator(
     }
     if today:
         init["today"] = today
-    return asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
+
+    if not _lf.is_enabled():
+        return asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
+
+    lf_in = {
+        "today": today or _dt.date.today().isoformat(),
+        "dry_run": dry_run,
+        "use_llm_plan": use_llm_plan,
+        "run_extract": run_extract,
+    }
+    with _lf.trace_scope(
+        "orchestrator_daily",
+        input=lf_in,
+        tags=["orchestrator", "dry-run" if dry_run else "live"],
+    ) as tr:
+        final = asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
+        plan = final.get("plan") or {}
+        tr.update(
+            output={
+                "today": final.get("today"),
+                "planner_mode": plan.get("planner_mode"),
+                "selected": plan.get("selected"),
+                "skipped_count": len(plan.get("skipped") or ()),
+                "failures_count": len(final.get("failures") or ()),
+                "stale_tables_count": len(final.get("stale_tables") or ()),
+                "usage": final.get("usage"),
+            },
+            metadata={
+                "report_path": final.get("report_path") or "",
+                "errors_path": final.get("errors_path") or "",
+                "trace_path": final.get("trace_path") or "",
+            },
+        )
+        return final

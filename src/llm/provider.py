@@ -13,6 +13,7 @@ from typing import Callable
 import httpx
 
 from .. import config
+from ..observability import langfuse as _lf
 from . import fencing, trace as _trace
 
 _SESSION_USAGE_LOCK = threading.Lock()
@@ -437,10 +438,16 @@ def _run_chat_loop(
     last_partial_content = ""
     last_partial_reasoning = ""
     started_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    lf_start_iso = _lf.utc_now_iso()
     t0_total = time.monotonic()
     call_usage = new_usage()
     turns: list[dict] = []
     final_ok = False
+    final_result_obj: object = None
+    final_raw_content = ""
+    final_reasoning = ""
+    last_req_messages: list[dict] | None = None
+    last_req_params: dict = {}
     active_extra = dict(extra_body) if extra_body else {}
     target_key = (base_url.rstrip("/").lower(), model.strip().lower())
     with _REASONING_INPUT_LOCK:
@@ -464,6 +471,15 @@ def _run_chat_loop(
                 for ek, ev in active_extra.items():
                     if ek not in reserved_keys:
                         req_json[ek] = ev
+                if isinstance(req_json.get("messages"), list):
+                    last_req_messages = list(req_json["messages"])
+                last_req_params = {
+                    "stream": bool(req_json.get("stream", False)),
+                    **({"max_tokens": req_json["max_tokens"]} if "max_tokens" in req_json else {}),
+                    **({"tools_count": len(req_json["tools"])} if isinstance(req_json.get("tools"), list) else {}),
+                    **({"response_format": req_json["response_format"].get("type")} if isinstance(req_json.get("response_format"), dict) else {}),
+                    **({ek: ev for ek, ev in active_extra.items() if ek not in reserved_keys}),
+                }
 
                 try:
                     done, result, u, raw_content, reasoning, v_err, feedback = send_and_handle(
@@ -545,6 +561,9 @@ def _run_chat_loop(
                     _log_turn(attempt, t_turn, "成功", usage=u,
                               raw_content=raw_content, reasoning=reasoning)
                     final_ok = True
+                    final_result_obj = result
+                    final_raw_content = raw_content
+                    final_reasoning = reasoning
                     return result
 
                 last_err, last_kind = v_err, "validation"
@@ -566,16 +585,90 @@ def _run_chat_loop(
             setattr(exc, "_partial_reasoning", last_partial_reasoning)
         raise exc
     finally:
+        total_elapsed_s = time.monotonic() - t0_total
+        redact_extra = (api_key,) if api_key else ()
         try:
             _write_llm_trace(
                 label=label, model=model, endpoint=endpoint,
                 system_prompt=trace_system, user_content=trace_user,
                 turns=turns, ok=final_ok, last_err=last_err, usage=call_usage,
-                total_elapsed_s=time.monotonic() - t0_total, max_retries=max_retries,
+                total_elapsed_s=total_elapsed_s, max_retries=max_retries,
                 started_at=started_at, stream=stream,
-                redact_extra=(api_key,) if api_key else (),
+                redact_extra=redact_extra,
             )
         except Exception:  # noqa: BLE001——观测落盘失败绝不拖垮主链路
+            pass
+        try:
+            if _lf.is_tracing_active():
+                gen_input: object = (
+                    last_req_messages
+                    if last_req_messages is not None
+                    else [
+                        {"role": "system", "content": trace_system},
+                        {"role": "user", "content": trace_user},
+                    ]
+                )
+                if final_ok:
+                    if isinstance(final_result_obj, dict) and final_result_obj.get("role") == "assistant":
+                        gen_output: object = {
+                            "role": "assistant",
+                            "content": final_result_obj.get("content", ""),
+                            **(
+                                {"reasoning_content": final_result_obj["reasoning"]}
+                                if final_result_obj.get("reasoning")
+                                else {}
+                            ),
+                            **(
+                                {"tool_calls": final_result_obj["tool_calls"]}
+                                if final_result_obj.get("tool_calls")
+                                else {}
+                            ),
+                            **(
+                                {"finish_reason": final_result_obj["finish_reason"]}
+                                if final_result_obj.get("finish_reason")
+                                else {}
+                            ),
+                        }
+                    else:
+                        gen_output = {
+                            "content": final_raw_content,
+                            **({"reasoning_content": final_reasoning} if final_reasoning else {}),
+                        }
+                else:
+                    gen_output = {
+                        "error": last_err,
+                        **({"partial_content": last_partial_content} if last_partial_content else {}),
+                        **({"partial_reasoning": last_partial_reasoning} if last_partial_reasoning else {}),
+                    }
+                _lf.record_generation(
+                    name=label,
+                    model=model,
+                    start_time=lf_start_iso,
+                    input=gen_input,
+                    output=gen_output,
+                    usage=call_usage,
+                    model_parameters=last_req_params or None,
+                    metadata={
+                        "endpoint": config.redact_url(endpoint),
+                        "attempts": len(turns),
+                        "max_retries": max_retries,
+                        "stream": stream,
+                        "stripped_reasoning_on_400": did_strip_reasoning_on_400,
+                        "elapsed_s": round(total_elapsed_s, 3),
+                        "turns": [
+                            {
+                                "attempt": t.get("attempt"),
+                                "status": t.get("status"),
+                                "elapsed_s": round(float(t.get("elapsed_s") or 0.0), 3),
+                            }
+                            for t in turns
+                        ],
+                    },
+                    level="DEFAULT" if final_ok else "ERROR",
+                    status_message=last_err if not final_ok else None,
+                    redact_extra=redact_extra,
+                )
+        except Exception:  # noqa: BLE001——Langfuse 上报失败绝不拖垮主链路
             pass
 
 

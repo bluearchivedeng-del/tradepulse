@@ -745,3 +745,41 @@ def test_compose_and_sandbox_dockerfile_enforce_four_container_isolation():
     assert ".env" not in dockerfile_sb
 
 
+_COMPOSE_LANGFUSE = Path(__file__).resolve().parents[1] / "compose.langfuse.yaml"
+
+
+def test_langfuse_security_boundaries_default_off_redaction_and_localhost_only(monkeypatch):
+    """安全加固守门：Langfuse 默认关闭、截断边界前置脱敏，且 compose.langfuse.yaml 全端口仅绑 127.0.0.1。"""
+    import re
+    from src.observability import langfuse as lf
+
+    for var in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    lf.reset_client()
+    assert config.langfuse_enabled() is False
+    assert lf.is_enabled() is False
+
+    # 密钥放在截断边界附近（第 45 字符，max_str_chars=60），必须先脱敏再截断，绝不残留半截密钥
+    secret = "sk-lf-boundarysecret1234567890abcdef"
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", secret)
+    raw = ("x" * 45) + secret + " tail"
+    sanitized = lf.sanitize_for_langfuse(raw, max_str_chars=60)
+    assert secret not in sanitized
+    assert "sk-lf-boundary" not in sanitized
+    assert "[REDACTED]" in sanitized
+
+    # 校验 compose.langfuse.yaml 全端口强制绑定 127.0.0.1 且无硬编码密钥
+    if _COMPOSE_LANGFUSE.exists():
+        lf_compose = _COMPOSE_LANGFUSE.read_text(encoding="utf-8")
+        non_comment = "\n".join(
+            ln for ln in lf_compose.splitlines() if not ln.lstrip().startswith("#")
+        )
+        assert "0.0.0.0:" not in non_comment
+        assert "sk-lf-" not in non_comment
+        assert "pk-lf-" not in non_comment
+        port_lines = re.findall(r'^\s*-\s*["\']?([^"\'\n]+:\d+)["\']?\s*$', non_comment, re.M)
+        assert port_lines, "compose.langfuse.yaml 应声明本地回环端口映射"
+        for mapping in port_lines:
+            assert mapping.startswith("127.0.0.1:"), f"Langfuse 端口未限定 127.0.0.1: {mapping}"
+
+

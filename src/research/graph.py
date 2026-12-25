@@ -44,6 +44,7 @@ from ..llm.provider import (
     render_sections,
 )
 from ..mcp.tools import AtomicToolkit, EXTERNAL_TEXT_FENCE, _split_search_terms, text_item_dedup_key
+from ..observability import langfuse as _lf
 from ..registry import CADENCE
 from .agent import (
     DEFAULT_MAX_TOKENS,
@@ -1701,21 +1702,50 @@ def build_research_graph(
         new_datasets_out: dict[str, list[dict[str, Any]]] | None = None,
     ) -> tuple[code_tasks.ResearchCalcOutcome, str]:
         """跨 gather / synthesize / critic 复用的单次 run_calc_task 执行、并账、指纹更新与留痕收口。"""
-        calc_out = code_tasks.execute_research_calc_task(
-            parsed_args=parsed_args,
-            round_no=round_no,
-            next_eid=next_eid,
-            evidence_datasets=evidence_datasets,
-            existing_evidences=existing_evidences,
-            tool_fps=tool_fps,
-            deps=codeagent_deps,
-            max_calc_tasks=max_calc_tasks_limit,
-            max_inputs_failures=max_inputs_failures,
-            calc_budget=calc_budget,
-            task_id=task_id,
-            create_evidence=create_evidence,
-            fp_prefix=fp_prefix,
-        )
+        calc_in = {
+            "node": node_name,
+            "round": round_no,
+            "task_id": task_id,
+            "goal": parsed_args.get("goal"),
+            "mode": parsed_args.get("mode", "compute"),
+            "inputs": parsed_args.get("inputs"),
+            "expected": parsed_args.get("expected"),
+            "has_seed_code": bool(str(parsed_args.get("seed_code") or "").strip()),
+        }
+        with _lf.span_scope(
+            f"tool:{code_tasks.CALC_TOOL_NAME}",
+            input=calc_in,
+            metadata={"create_evidence": create_evidence, "step_label": step_label},
+        ) as calc_sp:
+            calc_out = code_tasks.execute_research_calc_task(
+                parsed_args=parsed_args,
+                round_no=round_no,
+                next_eid=next_eid,
+                evidence_datasets=evidence_datasets,
+                existing_evidences=existing_evidences,
+                tool_fps=tool_fps,
+                deps=codeagent_deps,
+                max_calc_tasks=max_calc_tasks_limit,
+                max_inputs_failures=max_inputs_failures,
+                calc_budget=calc_budget,
+                task_id=task_id,
+                create_evidence=create_evidence,
+                fp_prefix=fp_prefix,
+            )
+            calc_sp.update(
+                output={
+                    "ok": calc_out.ok,
+                    "evidence_id": calc_out.evidence.get("id") if calc_out.evidence else "",
+                    "invoked_codeagent": calc_out.invoked_codeagent,
+                    "attempts": calc_out.attempts,
+                    "elapsed_s": calc_out.elapsed_s,
+                    "summary": calc_out.step_summary,
+                    "final_code": calc_out.final_code or None,
+                    "tool_reply": calc_out.tool_reply,
+                },
+                level="DEFAULT" if calc_out.ok else "WARNING",
+                status_message=None if calc_out.ok else calc_out.step_summary,
+            )
         merge_usage(node_usage, calc_out.usage)
         if calc_out.fp_key and calc_out.fp_value:
             tool_fps[calc_out.fp_key] = calc_out.fp_value
@@ -1886,11 +1916,22 @@ def build_research_graph(
             if sk_name in loaded_cache or sk_name in newly_loaded:
                 continue
             t_sk = time.monotonic()
-            sk_res = tk.call("load_skill", {"name": sk_name})
-            sk_elapsed = round(time.monotonic() - t_sk, 3)
-            sk_err = not bool(sk_res.get("ok"))
-            sk_text = config.redact_secrets(json.dumps(sk_res, ensure_ascii=False))
-            sk_sum, _ = _summarize_tool_result("load_skill", sk_text, sk_err)
+            with _lf.span_scope("tool:load_skill", input={"name": sk_name, "round": round_no}) as sk_sp:
+                sk_res = tk.call("load_skill", {"name": sk_name})
+                sk_elapsed = round(time.monotonic() - t_sk, 3)
+                sk_err = not bool(sk_res.get("ok"))
+                sk_text = config.redact_secrets(json.dumps(sk_res, ensure_ascii=False))
+                sk_sum, _ = _summarize_tool_result("load_skill", sk_text, sk_err)
+                sk_sp.update(
+                    output={
+                        "ok": not sk_err,
+                        "name": sk_name,
+                        "tables": sk_res.get("tables") if not sk_err else [],
+                        "content_chars": len(str(sk_res.get("content") or "")) if not sk_err else 0,
+                        "summary": sk_sum,
+                    },
+                    level="ERROR" if sk_err else "DEFAULT",
+                )
             if not sk_err:
                 newly_loaded[sk_name] = str(sk_res.get("content") or "")
                 newly_loaded_order.append(sk_name)
@@ -2190,6 +2231,12 @@ def build_research_graph(
                         dedup_ref = _lookup_request_dedup_ref(t_name, parsed_args, tool_fps, prefetched_schemas)
                         if dedup_ref:
                             dedup_skipped += 1
+                            with _lf.span_scope(
+                                f"tool:{t_name}[dedup]",
+                                input=parsed_args,
+                                metadata={"round": round_no, "step": step_no},
+                            ) as dedup_sp:
+                                dedup_sp.update(output={"deduplicated": True, "ref": dedup_ref})
                             if t_name == code_tasks.CALC_TOOL_NAME:
                                 dedup_reply = json.dumps(
                                     code_tasks.build_calc_dedup_reply(dedup_ref),
@@ -2280,42 +2327,89 @@ def build_research_graph(
                     all_text_dup = False
                     added_text_keys: list[str] = []
                     used_pre_fence_dedup = False
-                    if arg_err:
-                        raw_res: dict[str, Any] = {"ok": False, "error": arg_err}
-                        tool_text = json.dumps(raw_res, ensure_ascii=False)
-                        is_err = True
-                    elif t_name == "search_texts" and hasattr(tk, "call_search_texts_deduped"):
-                        used_pre_fence_dedup = True
-                        raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
-                            effective_args, seen_keys=seen_text_set,
-                        )
-                        is_err = not bool(raw_res.get("ok", True))
-                        tool_text = _serialize_tool_text(raw_res)
-                    else:
-                        raw_res = tk.call(t_name, effective_args)
-                        is_err = not bool(raw_res.get("ok", True))
-                        tool_text = _serialize_tool_text(raw_res)
-                    tool_elapsed = round(time.monotonic() - t_tool, 3)
+                    with _lf.span_scope(
+                        f"tool:{t_name}",
+                        input=effective_args,
+                        metadata={"round": round_no, "step": step_no},
+                    ) as tool_sp:
+                        if arg_err:
+                            raw_res: dict[str, Any] = {"ok": False, "error": arg_err}
+                            tool_text = json.dumps(raw_res, ensure_ascii=False)
+                            is_err = True
+                        elif t_name == "search_texts" and hasattr(tk, "call_search_texts_deduped"):
+                            used_pre_fence_dedup = True
+                            raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
+                                effective_args, seen_keys=seen_text_set,
+                            )
+                            is_err = not bool(raw_res.get("ok", True))
+                            tool_text = _serialize_tool_text(raw_res)
+                        else:
+                            raw_res = tk.call(t_name, effective_args)
+                            is_err = not bool(raw_res.get("ok", True))
+                            tool_text = _serialize_tool_text(raw_res)
+                        tool_elapsed = round(time.monotonic() - t_tool, 3)
 
-                    # 返回后按内容去重：query_db 相同行多重集合映射到原 E#，search_texts 剔除历史重复新闻/公告/台股备注
-                    row_hash = ""
-                    if not is_err and t_name == "query_db":
-                        q_rows = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
-                        if q_rows:
-                            q_tables = _infer_tables_for_tool(t_name, effective_args, known_tables)
-                            row_hash = _hash_query_result(q_tables, q_rows)
-                            existing_ref = result_fps.get(row_hash)
-                            if existing_ref:
+                        # 返回后按内容去重：query_db 相同行多重集合映射到原 E#，search_texts 剔除历史重复新闻/公告/台股备注
+                        row_hash = ""
+                        if not is_err and t_name == "query_db":
+                            q_rows = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
+                            if q_rows:
+                                q_tables = _infer_tables_for_tool(t_name, effective_args, known_tables)
+                                row_hash = _hash_query_result(q_tables, q_rows)
+                                existing_ref = result_fps.get(row_hash)
+                                if existing_ref:
+                                    calls_this_round += 1
+                                    dedup_skipped += 1
+                                    if req_fp:
+                                        tool_fps[req_fp] = existing_ref
+                                    tool_sp.update(
+                                        output={
+                                            "ok": True,
+                                            "deduplicated": True,
+                                            "ref": existing_ref,
+                                            "tables": q_tables,
+                                            "row_count": len(q_rows),
+                                        }
+                                    )
+                                    dup_reply = json.dumps(
+                                        {
+                                            "ok": True,
+                                            "deduplicated": True,
+                                            "ref": existing_ref,
+                                            "note": "本次查询返回与已有证据完全一致的结果行，已自动去重，请直接复用原证据编号",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                    messages.append({
+                                        "role": "tool",
+                                        "tool_call_id": tc_id,
+                                        "name": t_name,
+                                        "content": dup_reply,
+                                    })
+                                    continue
+                        elif not is_err and t_name == "search_texts":
+                            if not used_pre_fence_dedup:
+                                raw_res, added_text_keys, text_dup_skipped, all_text_dup = _dedupe_search_texts_result(
+                                    raw_res, seen_text_set,
+                                )
+                            if all_text_dup:
                                 calls_this_round += 1
                                 dedup_skipped += 1
                                 if req_fp:
-                                    tool_fps[req_fp] = existing_ref
+                                    tool_fps[req_fp] = "dedup:search_texts"
+                                tool_sp.update(
+                                    output={
+                                        "ok": True,
+                                        "deduplicated": True,
+                                        "skipped_duplicates": text_dup_skipped,
+                                    }
+                                )
                                 dup_reply = json.dumps(
                                     {
                                         "ok": True,
                                         "deduplicated": True,
-                                        "ref": existing_ref,
-                                        "note": "本次查询返回与已有证据完全一致的结果行，已自动去重，请直接复用原证据编号",
+                                        "skipped_duplicates": text_dup_skipped,
+                                        "note": "本次检索命中的全部新闻/公告/备注条目均已在历史证据池中，请直接复用已有 [E#]",
                                     },
                                     ensure_ascii=False,
                                 )
@@ -2326,60 +2420,49 @@ def build_research_graph(
                                     "content": dup_reply,
                                 })
                                 continue
-                    elif not is_err and t_name == "search_texts":
-                        if not used_pre_fence_dedup:
-                            raw_res, added_text_keys, text_dup_skipped, all_text_dup = _dedupe_search_texts_result(
-                                raw_res, seen_text_set,
-                            )
-                        if all_text_dup:
-                            calls_this_round += 1
-                            dedup_skipped += 1
-                            if req_fp:
-                                tool_fps[req_fp] = "dedup:search_texts"
-                            dup_reply = json.dumps(
-                                {
-                                    "ok": True,
-                                    "deduplicated": True,
-                                    "skipped_duplicates": text_dup_skipped,
-                                    "note": "本次检索命中的全部新闻/公告/备注条目均已在历史证据池中，请直接复用已有 [E#]",
-                                },
-                                ensure_ascii=False,
-                            )
-                            messages.append({
-                                "role": "tool",
-                                "tool_call_id": tc_id,
-                                "name": t_name,
-                                "content": dup_reply,
-                            })
-                            continue
-                        if added_text_keys:
-                            seen_text_set.update(added_text_keys)
-                            new_seen_text_keys.extend(added_text_keys)
-                        if text_dup_skipped > 0 and not used_pre_fence_dedup:
-                            tool_text = _serialize_tool_text(raw_res)
-                    elif not is_err and t_name == "get_data_catalog":
-                        extra_ctx = _extract_valid_table_context(raw_res)
-                        if extra_ctx:
-                            for k in ("schemas", "sample_rows", "code_maps"):
-                                added_table_ctx[k].update(extra_ctx.get(k) or {})
-                            prefetched_schemas.update(extra_ctx.get("schemas") or {})
+                            if added_text_keys:
+                                seen_text_set.update(added_text_keys)
+                                new_seen_text_keys.extend(added_text_keys)
+                            if text_dup_skipped > 0 and not used_pre_fence_dedup:
+                                tool_text = _serialize_tool_text(raw_res)
+                        elif not is_err and t_name == "get_data_catalog":
+                            extra_ctx = _extract_valid_table_context(raw_res)
+                            if extra_ctx:
+                                for k in ("schemas", "sample_rows", "code_maps"):
+                                    added_table_ctx[k].update(extra_ctx.get(k) or {})
+                                prefetched_schemas.update(extra_ctx.get("schemas") or {})
 
-                    eid = f"E{next_eid_num}"
-                    next_eid_num += 1
-                    calls_this_round += 1
+                        eid = f"E{next_eid_num}"
+                        next_eid_num += 1
+                        calls_this_round += 1
 
-                    ev = _build_evidence_item(
-                        eid=eid,
-                        round_no=round_no,
-                        tool_name=t_name,
-                        parsed_args=effective_args,
-                        raw_res=raw_res,
-                        tool_text=tool_text,
-                        is_err=is_err,
-                        elapsed_s=tool_elapsed,
-                        known_tables=known_tables,
-                        table_freshness=table_freshness,
-                    )
+                        ev = _build_evidence_item(
+                            eid=eid,
+                            round_no=round_no,
+                            tool_name=t_name,
+                            parsed_args=effective_args,
+                            raw_res=raw_res,
+                            tool_text=tool_text,
+                            is_err=is_err,
+                            elapsed_s=tool_elapsed,
+                            known_tables=known_tables,
+                            table_freshness=table_freshness,
+                        )
+                        tool_sp.update(
+                            output={
+                                "evidence_id": eid,
+                                "ok": not is_err,
+                                "tables": ev.get("tables") or [],
+                                "as_of_date": ev.get("as_of_date", ""),
+                                "row_count": ev.get("row_count"),
+                                "is_truncated_profile": bool(ev.get("is_truncated_profile", False)),
+                                "skipped_duplicates": text_dup_skipped or None,
+                                "summary": ev.get("summary", ""),
+                                "excerpt": str(ev.get("rows_excerpt") or "")[:3000],
+                            },
+                            level="ERROR" if is_err else "DEFAULT",
+                            status_message=str(ev.get("summary") or "") if is_err else None,
+                        )
                     if not is_err and t_name == "query_db":
                         q_cols = [str(c) for c in (raw_res.get("columns") or ())]
                         q_rows_list = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
@@ -3250,12 +3333,167 @@ def build_research_graph(
             ],
         }
 
+    def _wrap_research_node(
+        node_name: str,
+        fn: Callable[[ResearchState], dict[str, Any]],
+    ) -> Callable[[ResearchState], dict[str, Any]]:
+        """零侵入包装主图节点：记录入场 State 切片、本节点精确 State Delta 与退场水位（ResearchState 零新增字段）。"""
+
+        def _traced(state: ResearchState) -> dict[str, Any]:
+            if not _lf.is_tracing_active():
+                return fn(state)
+            cur_round = int(state.get("round") or 0)
+            eff_rnd = cur_round + 1 if node_name == "plan_and_route" else (cur_round or 1)
+            span_name = node_name if node_name == "finalize" else f"{node_name}[R{eff_rnd}]"
+            evs_before = list(state.get("evidences") or ())
+            ev_ids_before = [str(e.get("id") or "") for e in evs_before if e.get("id")]
+
+            if node_name == "plan_and_route":
+                in_slice: dict[str, Any] = {
+                    "round": eff_rnd,
+                    "max_rounds": int(state.get("max_rounds") or eff_max_rounds),
+                    "question": str(state.get("question") or ""),
+                    "tool_calls_used": int(state.get("tool_calls_used") or 0),
+                    "max_tool_calls": int(state.get("max_tool_calls") or eff_max_tool_calls),
+                    "loaded_skills": list(state.get("loaded_skill_order") or ()),
+                    "existing_evidence_ids": ev_ids_before,
+                    "critic_feedback": list(state.get("critic_feedback") or ()),
+                }
+            elif node_name == "gather_evidence":
+                pf_schemas = sorted(((state.get("prefetched_table_context") or {}).get("schemas") or {}).keys())
+                in_slice = {
+                    "round": eff_rnd,
+                    "sub_questions": list(state.get("sub_questions") or ()),
+                    "tool_calls_used": int(state.get("tool_calls_used") or 0),
+                    "max_tool_calls": int(state.get("max_tool_calls") or eff_max_tool_calls),
+                    "loaded_skills": list(state.get("loaded_skill_order") or ()),
+                    "prefetched_tables": pf_schemas,
+                    "existing_evidence_ids": ev_ids_before,
+                    "critic_feedback": list(state.get("critic_feedback") or ()),
+                }
+            elif node_name == "synthesize":
+                in_slice = {
+                    "round": eff_rnd,
+                    "sub_questions": list(state.get("all_sub_questions") or state.get("sub_questions") or ()),
+                    "evidence_ids": ev_ids_before,
+                    "datasets_available": sorted((state.get("evidence_datasets") or {}).keys()),
+                    "has_gather_notes": bool(str(state.get("gather_notes") or "").strip()),
+                    "critic_feedback": list(state.get("critic_feedback") or ()),
+                }
+            elif node_name == "critic_audit":
+                in_slice = {
+                    "round": eff_rnd,
+                    "max_rounds": int(state.get("max_rounds") or eff_max_rounds),
+                    "tool_calls_used": int(state.get("tool_calls_used") or 0),
+                    "max_tool_calls": int(state.get("max_tool_calls") or eff_max_tool_calls),
+                    "draft_chars": len(str(state.get("draft_answer") or "")),
+                    "evidence_ids": ev_ids_before,
+                    "loaded_skills": list(state.get("loaded_skill_order") or ()),
+                }
+            else:
+                in_slice = {
+                    "round": eff_rnd,
+                    "ok": state.get("ok", True),
+                    "evidences_count": len(evs_before),
+                    "circuit_breaker": str(state.get("circuit_breaker") or ""),
+                    "critic_verdict": state.get("critic_verdict") or "",
+                }
+
+            with _lf.span_scope(span_name, input=in_slice, metadata={"node": node_name, "round": eff_rnd}) as sp:
+                delta = fn(state)
+                traces = delta.get("node_traces") or []
+                node_sum = str(traces[-1].get("summary") or "") if traces else ""
+                delta_usage = delta.get("usage")
+                lvl = "ERROR" if delta.get("ok") is False else "DEFAULT"
+                st_msg = str(delta.get("error") or "") or None
+
+                if node_name == "plan_and_route":
+                    pf_new = sorted(((delta.get("prefetched_table_context") or {}).get("schemas") or {}).keys())
+                    out_delta: dict[str, Any] = {
+                        "sub_questions": delta.get("sub_questions"),
+                        "newly_loaded_skills": delta.get("loaded_skill_order"),
+                        "plan_rationale": delta.get("plan_rationale"),
+                        "prefetched_tables_added": pf_new,
+                        "stale_alerts_count": len(delta.get("stale_alerts") or ()),
+                        "verify_flags_count": len(delta.get("verify_flags") or ()),
+                    }
+                elif node_name == "gather_evidence":
+                    new_evs = delta.get("evidences") or []
+                    out_delta = {
+                        "new_evidences": [
+                            {
+                                "id": e.get("id"),
+                                "tool": e.get("tool"),
+                                "tables": e.get("tables"),
+                                "as_of_date": e.get("as_of_date"),
+                                "row_count": e.get("row_count"),
+                                "is_error": e.get("is_error"),
+                                "summary": e.get("summary"),
+                            }
+                            for e in new_evs
+                        ],
+                        "new_datasets": sorted((delta.get("evidence_datasets") or {}).keys()),
+                        "tool_calls_used": delta.get("tool_calls_used"),
+                        "gather_notes": delta.get("gather_notes") or None,
+                        "new_seen_text_keys_count": len(delta.get("seen_text_keys") or ()),
+                        "recovered_from_truncation": delta.get("recovered_from_truncation"),
+                        "recovered_from_disconnect": delta.get("recovered_from_disconnect"),
+                    }
+                elif node_name == "synthesize":
+                    draft_s = str(delta.get("draft_answer") or "")
+                    out_delta = {
+                        "draft_chars": len(draft_s),
+                        "draft_answer": draft_s or None,
+                        "new_calc_evidences": [e.get("id") for e in (delta.get("evidences") or ())],
+                        "finish_reason": delta.get("finish_reason"),
+                        "circuit_breaker": delta.get("circuit_breaker") or None,
+                    }
+                    if delta.get("circuit_breaker"):
+                        lvl = "WARNING"
+                elif node_name == "critic_audit":
+                    cr_res = delta.get("critic_result") or {}
+                    out_delta = {
+                        "critic_verdict": delta.get("critic_verdict"),
+                        "deterministic_issues": cr_res.get("deterministic_issues"),
+                        "llm_issues": cr_res.get("llm_issues"),
+                        "critic_feedback": delta.get("critic_feedback"),
+                        "circuit_breaker": delta.get("circuit_breaker") or None,
+                        "summary": cr_res.get("summary"),
+                    }
+                    if delta.get("circuit_breaker") or delta.get("critic_verdict") == "revise":
+                        lvl = "WARNING"
+                else:
+                    final_s = str(delta.get("final_answer") or "")
+                    out_delta = {
+                        "ok": delta.get("ok"),
+                        "error": delta.get("error") or None,
+                        "final_answer_chars": len(final_s),
+                        "final_answer": final_s or None,
+                    }
+
+                if delta.get("error"):
+                    out_delta["error"] = delta.get("error")
+                sp.update(
+                    output={k: v for k, v in out_delta.items() if v is not None},
+                    metadata={
+                        "node_summary": node_sum,
+                        "usage": delta_usage,
+                        "state_delta_keys": sorted(delta.keys()),
+                        "evidences_total_after": len(evs_before) + len(delta.get("evidences") or ()),
+                    },
+                    level=lvl,
+                    status_message=st_msg,
+                )
+                return delta
+
+        return _traced
+
     g = StateGraph(ResearchState)
-    g.add_node("plan_and_route", node_plan_and_route)
-    g.add_node("gather_evidence", node_gather_evidence)
-    g.add_node("synthesize", node_synthesize)
-    g.add_node("critic_audit", node_critic_audit)
-    g.add_node("finalize", node_finalize)
+    g.add_node("plan_and_route", _wrap_research_node("plan_and_route", node_plan_and_route))
+    g.add_node("gather_evidence", _wrap_research_node("gather_evidence", node_gather_evidence))
+    g.add_node("synthesize", _wrap_research_node("synthesize", node_synthesize))
+    g.add_node("critic_audit", _wrap_research_node("critic_audit", node_critic_audit))
+    g.add_node("finalize", _wrap_research_node("finalize", node_finalize))
 
     g.add_edge(START, "plan_and_route")
     g.add_edge("plan_and_route", "gather_evidence")
@@ -3353,48 +3591,109 @@ def run_research_graph(
         "usage": new_usage(),
     }
 
-    try:
-        # 每轮最多 4 节点（plan/gather/synth/critic）+ 1 个 finalize；给足 recursion_limit 防误触发
-        final_state = graph.invoke(
-            init_state,
-            config={"recursion_limit": max(20, eff_max_rounds * 6 + 6)},
-        )
-    except Exception as e:  # noqa: BLE001
-        err_s = config.redact_secrets(f"{type(e).__name__}: {e}", extra=(api_key or config.API_KEY,))
-        res = ResearchTurnResult(
+    def _execute_graph() -> ResearchTurnResult:
+        try:
+            # 每轮最多 4 节点（plan/gather/synth/critic）+ 1 个 finalize；给足 recursion_limit 防误触发
+            final_state = graph.invoke(
+                init_state,
+                config={"recursion_limit": max(20, eff_max_rounds * 6 + 6)},
+            )
+        except Exception as e:  # noqa: BLE001
+            err_s = config.redact_secrets(f"{type(e).__name__}: {e}", extra=(api_key or config.API_KEY,))
+            res = ResearchTurnResult(
+                question=q,
+                answer="",
+                ok=False,
+                error=err_s,
+                elapsed_s=round(time.monotonic() - t0, 3),
+                engine="graph",
+            )
+            if save_report:
+                res.report_path = str(save_research_report(res))
+            return res
+
+        total_usage = new_usage()
+        merge_usage(total_usage, final_state.get("usage"))
+
+        result = ResearchTurnResult(
             question=q,
-            answer="",
-            ok=False,
-            error=err_s,
+            answer=config.redact_secrets(str(final_state.get("final_answer") or "")),
+            ok=bool(final_state.get("ok", False)),
+            error=config.redact_secrets(str(final_state.get("error") or "")),
+            steps=list(final_state.get("steps") or ()),
+            loaded_skills=list(final_state.get("loaded_skill_order") or ()),
+            usage=total_usage,
+            finish_reason=str(final_state.get("finish_reason") or ""),
+            recovered_from_truncation=bool(final_state.get("recovered_from_truncation", False)),
+            recovered_from_disconnect=bool(final_state.get("recovered_from_disconnect", False)),
             elapsed_s=round(time.monotonic() - t0, 3),
             engine="graph",
+            rounds=int(final_state.get("round") or 1),
+            evidences=[dict(e) for e in (final_state.get("evidences") or ())],
+            critic_history=[dict(c) for c in (final_state.get("critic_history") or ())],
+            node_traces=[dict(n) for n in (final_state.get("node_traces") or ())],
+            circuit_breaker=str(final_state.get("circuit_breaker") or ""),
         )
         if save_report:
-            res.report_path = str(save_research_report(res))
-        return res
+            result.report_path = str(save_research_report(result))
+        return result
 
-    total_usage = new_usage()
-    merge_usage(total_usage, final_state.get("usage"))
+    if not _lf.is_enabled():
+        return _execute_graph()
 
-    result = ResearchTurnResult(
-        question=q,
-        answer=config.redact_secrets(str(final_state.get("final_answer") or "")),
-        ok=bool(final_state.get("ok", False)),
-        error=config.redact_secrets(str(final_state.get("error") or "")),
-        steps=list(final_state.get("steps") or ()),
-        loaded_skills=list(final_state.get("loaded_skill_order") or ()),
-        usage=total_usage,
-        finish_reason=str(final_state.get("finish_reason") or ""),
-        recovered_from_truncation=bool(final_state.get("recovered_from_truncation", False)),
-        recovered_from_disconnect=bool(final_state.get("recovered_from_disconnect", False)),
-        elapsed_s=round(time.monotonic() - t0, 3),
-        engine="graph",
-        rounds=int(final_state.get("round") or 1),
-        evidences=[dict(e) for e in (final_state.get("evidences") or ())],
-        critic_history=[dict(c) for c in (final_state.get("critic_history") or ())],
-        node_traces=[dict(n) for n in (final_state.get("node_traces") or ())],
-        circuit_breaker=str(final_state.get("circuit_breaker") or ""),
+    lf_in = {
+        "question": q,
+        "max_rounds": eff_max_rounds,
+        "max_tool_calls": eff_max_tool_calls,
+        "model": model or config.MODEL,
+        "reasoning_effort": reasoning_effort or "low",
+    }
+    lf_meta = {
+        "max_gather_steps": max_gather_steps,
+        "stream": stream,
+        "max_calc_tasks": max_calc_tasks,
+    }
+    scope_cm = (
+        _lf.span_scope("research_graph", input=lf_in, metadata=lf_meta)
+        if _lf.is_tracing_active()
+        else _lf.trace_scope(
+            "research_graph",
+            input=lf_in,
+            metadata=lf_meta,
+            tags=["research", f"rounds:{eff_max_rounds}"],
+            redact_extra=(api_key,) if api_key else (),
+        )
     )
-    if save_report:
-        result.report_path = str(save_research_report(result))
-    return result
+    with scope_cm as obs:
+        result = _execute_graph()
+        out_payload = {
+            "ok": result.ok,
+            "error": result.error or None,
+            "rounds": result.rounds,
+            "loaded_skills": result.loaded_skills,
+            "evidences_count": len(result.evidences),
+            "circuit_breaker": result.circuit_breaker or None,
+            "answer": result.answer,
+        }
+        out_meta = {
+            "elapsed_s": result.elapsed_s,
+            "usage": result.usage,
+            "steps_count": len(result.steps),
+            "recovered_from_truncation": result.recovered_from_truncation,
+            "recovered_from_disconnect": result.recovered_from_disconnect,
+            "report_path": result.report_path or "",
+        }
+        if isinstance(obs, _lf.SpanHandle):
+            obs.update(
+                output=out_payload,
+                metadata=out_meta,
+                level="ERROR" if not result.ok else ("WARNING" if result.circuit_breaker else "DEFAULT"),
+                status_message=result.error or None,
+            )
+        else:
+            obs.update(
+                output=out_payload,
+                metadata=out_meta,
+                tags=[*(f"skill:{s}" for s in result.loaded_skills[:4])],
+            )
+        return result

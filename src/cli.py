@@ -35,8 +35,8 @@ def cmd_check(_args):
             db_ok = True
         except sqlite3.Error:
             db_ok = False
-    print(f"  [1/5] 观测执行面(runtime) : {'✓ 正常' if tp_exists else '⚠ 缺失'} ({config.TP_ROOT})")
-    print(f"  [2/5] 生产库只读访问      : {'✓ 正常' if db_ok else '⚠ 未就绪(空库将由 skill-runner 初始化)'} ({db_path})")
+    print(f"  [1/6] 观测执行面(runtime) : {'✓ 正常' if tp_exists else '⚠ 缺失'} ({config.TP_ROOT})")
+    print(f"  [2/6] 生产库只读访问      : {'✓ 正常' if db_ok else '⚠ 未就绪(空库将由 skill-runner 初始化)'} ({db_path})")
 
     scratch_ok = False
     try:
@@ -47,10 +47,10 @@ def cmd_check(_args):
         scratch_ok = True
     except OSError:
         ok_all = False
-    print(f"  [3/5] scratch 写权限      : {'✓ 正常' if scratch_ok else '✗ 不可写'} ({config.SCRATCH})")
+    print(f"  [3/6] scratch 写权限      : {'✓ 正常' if scratch_ok else '✗ 不可写'} ({config.SCRATCH})")
 
     if not config.PROXY:
-        print("  [4/5] 代理转发连通性      : — 未配置(直连形态)")
+        print("  [4/6] 代理转发连通性      : — 未配置(直连形态)")
     else:
         parsed = urlparse(config.PROXY)
         p_host, p_port = parsed.hostname or "127.0.0.1", parsed.port or 8080
@@ -60,12 +60,18 @@ def cmd_check(_args):
                 proxy_ok = True
         except OSError:
             pass
-        print(f"  [4/5] 代理转发连通性      : {'✓ 可达' if proxy_ok else '⚠ 不可达'} ({config.redact_url(config.PROXY)})")
+        print(f"  [4/6] 代理转发连通性      : {'✓ 可达' if proxy_ok else '⚠ 不可达'} ({config.redact_url(config.PROXY)})")
 
     sb_url = config.redact_url(config.code_sandbox_url()) or "http://code-sandbox:8766"
     sb_tok = "已配Token" if config.code_sandbox_token() else "按需拉起(make research/eval 自动注入Token)"
     calc_desc = f"code-sandbox({sb_url}, {sb_tok})"
-    print(f"  [5/5] 运行模式与沙箱      : LLM={config.mode()} | Docker沙箱={'是' if config.sandboxed() else '否'} | 计算后端={calc_desc}")
+    print(f"  [5/6] 运行模式与沙箱      : LLM={config.mode()} | Docker沙箱={'是' if config.sandboxed() else '否'} | 计算后端={calc_desc}")
+
+    if config.langfuse_enabled():
+        lf_url = config.redact_url(config.langfuse_host())
+        print(f"  [6/6] Langfuse 可观测     : ✓ 已启用 ({lf_url}, 增量异步上报 / fail-open)")
+    else:
+        print("  [6/6] Langfuse 可观测     : — 未配置(关闭，零开销跳过)")
     return 0 if ok_all else 1
 
 

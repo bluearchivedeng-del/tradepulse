@@ -81,7 +81,9 @@ ifeq ($(strip $(LIST)$(JUDGE_ONLY)$(COMPARE)$(EXPORT_BLIND)$(CALIBRATE)),)
 		$(if $(JUDGE_MODEL),--judge-model "$(JUDGE_MODEL)") \
 		$(if $(JUDGE_BASE_URL),--judge-base-url "$(JUDGE_BASE_URL)") \
 		$(if $(JUDGE_API_KEY_ENV),--judge-api-key-env "$(JUDGE_API_KEY_ENV)") \
-		$(if $(JUDGE_EFFORT),--judge-effort "$(JUDGE_EFFORT)")
+		$(if $(JUDGE_EFFORT),--judge-effort "$(JUDGE_EFFORT)") \
+		$(if $(NO_LANGFUSE),--no-langfuse) \
+		$(if $(LANGFUSE_DATASET),--langfuse-dataset "$(LANGFUSE_DATASET)")
 else
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli eval \
 		$(if $(LIST),--list-questions) \

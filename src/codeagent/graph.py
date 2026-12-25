@@ -18,6 +18,7 @@ from typing import Any, Callable, TypedDict
 
 from .. import config as app_config
 from ..llm.provider import build_assistant_tool_message, merge_usage, new_usage
+from ..observability import langfuse as _lf
 from .abort_guard import check_abort_request
 from .backend import (
     BackendCapabilities,
@@ -1052,6 +1053,194 @@ def _route_step(state: _CodeAgentState) -> str:
     return str(state.get("next_step") or "finalize")
 
 
+def _codeagent_span_input(node_name: str, state: _CodeAgentState) -> tuple[str, dict[str, Any]]:
+    attempts = int(state.get("attempts") or 0)
+    if node_name == "prepare":
+        task = state.get("task")
+        raw_inputs = getattr(task, "inputs", None) or {}
+        in_summary = {
+            str(k): (
+                len(v.rows)
+                if isinstance(v, DatasetRef)
+                else (len(v.get("rows") or ()) if isinstance(v, dict) else 0)
+            )
+            for k, v in (raw_inputs.items() if isinstance(raw_inputs, dict) else ())
+        }
+        return (
+            "codeagent.prepare",
+            {
+                "task_id": getattr(task, "task_id", ""),
+                "mode": getattr(task, "mode", ""),
+                "goal": getattr(task, "goal", ""),
+                "inputs": in_summary,
+                "has_seed_code": bool(str(getattr(task, "seed_code", "") or "").strip()),
+            },
+        )
+    if node_name == "generate":
+        return (
+            f"codeagent.generate#{attempts + 1}",
+            {
+                "attempts": attempts,
+                "no_tool_streak": int(state.get("no_tool_streak") or 0),
+                "last_fp": str(state.get("last_fp") or ""),
+                "fp_streak": int(state.get("fp_streak") or 0),
+                "messages_count": len(state.get("messages") or ()),
+                "usage": dict(state.get("usage") or {}),
+            },
+        )
+    if node_name == "execute":
+        return (
+            f"codeagent.execute#{attempts + 1}",
+            {
+                "code": str(state.get("pending_code") or ""),
+                "method_note": str(state.get("pending_note") or ""),
+                "datasets": {k: len(v) for k, v in (state.get("raw_inputs") or {}).items()},
+            },
+        )
+    if node_name == "validate":
+        outcome = state.get("last_outcome")
+        raw_res = outcome.result if outcome is not None else None
+        task = state.get("task")
+        expected = getattr(task, "expected", None)
+        return (
+            f"codeagent.validate#{attempts}",
+            {
+                "result_keys": list(raw_res.keys())[:30] if isinstance(raw_res, dict) else None,
+                "expected": expected.to_dict() if isinstance(expected, OutputSpec) else expected,
+            },
+        )
+    return (
+        "codeagent.finalize",
+        {
+            "status": state.get("status") or "",
+            "attempts": attempts,
+            "failure_reason": str(state.get("failure_reason") or ""),
+        },
+    )
+
+
+def _codeagent_span_output(
+    node_name: str,
+    delta: dict[str, Any],
+) -> tuple[dict[str, Any], str, str | None]:
+    level = "DEFAULT"
+    status_msg: str | None = None
+    if node_name == "prepare":
+        out: dict[str, Any] = {
+            "next_step": delta.get("next_step"),
+            "status": delta.get("status"),
+            "input_columns": delta.get("input_columns"),
+            "failure_reason": delta.get("failure_reason"),
+        }
+        if delta.get("status") == "invalid_input":
+            level = "WARNING"
+            status_msg = str(delta.get("failure_reason") or "")
+        return {k: v for k, v in out.items() if v is not None}, level, status_msg
+
+    if node_name == "generate":
+        log_tail = (delta.get("attempt_log") or [])[-1:]
+        out = {
+            "next_step": delta.get("next_step"),
+            "status": delta.get("status"),
+            "pending_code": delta.get("pending_code") or None,
+            "pending_note": delta.get("pending_note") or None,
+            "last_fp": delta.get("last_fp") or None,
+            "fp_streak": delta.get("fp_streak"),
+            "missing_fields": delta.get("missing_fields"),
+            "failure_reason": delta.get("failure_reason"),
+            "usage": delta.get("usage"),
+        }
+        if log_tail and not log_tail[0].get("ok"):
+            out["last_attempt"] = {
+                k: log_tail[0].get(k)
+                for k in ("stage", "fingerprint", "error", "code")
+                if log_tail[0].get(k)
+            }
+            level = "WARNING"
+        if delta.get("status") in ("llm_error", "execution_failed", "budget_exceeded"):
+            level = "ERROR"
+            status_msg = str(delta.get("failure_reason") or "")
+        return {k: v for k, v in out.items() if v is not None}, level, status_msg
+
+    if node_name == "execute":
+        outcome = delta.get("last_outcome")
+        out = {
+            "next_step": delta.get("next_step"),
+            "attempts": delta.get("attempts"),
+            "status": delta.get("status"),
+            "last_fp": delta.get("last_fp") or None,
+            "fp_streak": delta.get("fp_streak"),
+            "failure_reason": delta.get("failure_reason"),
+        }
+        if isinstance(outcome, ExecOutcome):
+            out["exec_ok"] = outcome.ok
+            out["backend"] = outcome.backend
+            out["elapsed_s"] = outcome.elapsed_s
+            if outcome.ok:
+                out["result"] = outcome.result
+            else:
+                out["error_type"] = outcome.error_type
+                out["error_message"] = outcome.error_message
+                out["error_lineno"] = outcome.error_lineno
+                level = "ERROR" if delta.get("next_step") == "finalize" else "WARNING"
+                status_msg = outcome.error_message[:300]
+            if outcome.stdout:
+                out["stdout"] = outcome.stdout
+        elif delta.get("status"):
+            level = "ERROR"
+            status_msg = str(delta.get("failure_reason") or "")
+        return {k: v for k, v in out.items() if v is not None}, level, status_msg
+
+    if node_name == "validate":
+        log_tail = (delta.get("attempt_log") or [])[-1:]
+        issues = log_tail[0].get("validation_issues") if log_tail else None
+        out = {
+            "next_step": delta.get("next_step"),
+            "status": delta.get("status"),
+            "last_fp": delta.get("last_fp") or None,
+            "issues": issues,
+            "failure_reason": delta.get("failure_reason"),
+        }
+        if delta.get("status") != "ok":
+            level = "ERROR" if delta.get("next_step") == "finalize" else "WARNING"
+            status_msg = str(delta.get("failure_reason") or (issues[0].get("message") if issues else "")) or None
+        return {k: v for k, v in out.items() if v is not None}, level, status_msg
+
+    cr = delta.get("code_result")
+    if isinstance(cr, CodeResult):
+        out = {
+            "status": cr.status,
+            "attempts": cr.attempts,
+            "elapsed_s": cr.elapsed_s,
+            "usage": cr.usage,
+            "trace_path": cr.trace_path,
+            "failure_reason": cr.failure_reason or None,
+            "missing_fields": cr.missing_fields or None,
+        }
+        if not cr.ok:
+            level = "WARNING" if cr.status == "missing_data" else "ERROR"
+            status_msg = cr.failure_reason or cr.status
+        return {k: v for k, v in out.items() if v is not None}, level, status_msg
+    return {}, level, status_msg
+
+
+def _wrap_codeagent_node(
+    node_name: str,
+    fn: Callable[[_CodeAgentState], dict[str, Any]],
+) -> Callable[[_CodeAgentState], dict[str, Any]]:
+    def _traced(state: _CodeAgentState) -> dict[str, Any]:
+        if not _lf.is_tracing_active():
+            return fn(state)
+        span_name, in_slice = _codeagent_span_input(node_name, state)
+        with _lf.span_scope(span_name, input=in_slice) as sp:
+            delta = fn(state)
+            out_slice, lvl, st_msg = _codeagent_span_output(node_name, delta)
+            sp.update(output=out_slice, level=lvl, status_message=st_msg)
+            return delta
+
+    return _traced
+
+
 def _get_compiled_graph() -> Any:
     """延迟编译不可变、无检查点的私有 StateGraph（线程安全，可并发 invoke）。"""
     global _COMPILED_GRAPH
@@ -1063,11 +1252,11 @@ def _get_compiled_graph() -> Any:
         from langgraph.graph import END, START, StateGraph
 
         g = StateGraph(_CodeAgentState)
-        g.add_node("prepare", _node_prepare)
-        g.add_node("generate", _node_generate)
-        g.add_node("execute", _node_execute)
-        g.add_node("validate", _node_validate)
-        g.add_node("finalize", _node_finalize)
+        g.add_node("prepare", _wrap_codeagent_node("prepare", _node_prepare))
+        g.add_node("generate", _wrap_codeagent_node("generate", _node_generate))
+        g.add_node("execute", _wrap_codeagent_node("execute", _node_execute))
+        g.add_node("validate", _wrap_codeagent_node("validate", _node_validate))
+        g.add_node("finalize", _wrap_codeagent_node("finalize", _node_finalize))
 
         g.add_edge(START, "prepare")
         g.add_conditional_edges("prepare", _route_step, ["generate", "execute", "finalize"])
@@ -1087,27 +1276,84 @@ def run_code_task(task: CodeTask, deps: CodeAgentDeps) -> CodeResult:
     t0 = clock()
     budget = task.budget or CodeBudget()
     compiled = _get_compiled_graph()
-    try:
-        final_state = compiled.invoke(
-            {"task": task},
-            config={
-                "configurable": {"deps": deps},
-                "recursion_limit": max(10, int(budget.recursion_limit)),
-            },
+
+    def _run_body() -> CodeResult:
+        try:
+            final_state = compiled.invoke(
+                {"task": task},
+                config={
+                    "configurable": {"deps": deps},
+                    "recursion_limit": max(10, int(budget.recursion_limit)),
+                },
+            )
+            res = final_state.get("code_result")
+            if isinstance(res, CodeResult):
+                return res
+            return CodeResult(
+                status="execution_failed",
+                failure_reason="CodeAgent 内部未返回结构化结果",
+                elapsed_s=round(max(0.0, clock() - t0), 3),
+            )
+        except Exception as e:  # noqa: BLE001
+            ename = type(e).__name__
+            status: CodeStatus = "budget_exceeded" if "Recursion" in ename else "execution_failed"
+            return CodeResult(
+                status=status,
+                failure_reason=sanitize_untrusted_text(f"CodeAgent 异常中止 ({ename}: {e})", max_chars=260),
+                elapsed_s=round(max(0.0, clock() - t0), 3),
+            )
+
+    if not _lf.is_enabled():
+        return _run_body()
+
+    inputs_summary = {
+        str(k): (
+            len(v.rows)
+            if isinstance(v, DatasetRef)
+            else (len(v.get("rows") or ()) if isinstance(v, dict) else 0)
         )
-        res = final_state.get("code_result")
-        if isinstance(res, CodeResult):
-            return res
-        return CodeResult(
-            status="execution_failed",
-            failure_reason="CodeAgent 内部未返回结构化结果",
-            elapsed_s=round(max(0.0, clock() - t0), 3),
+        for k, v in (task.inputs.items() if isinstance(task.inputs, dict) else ())
+    }
+    lf_input = {
+        "task_id": task.task_id,
+        "mode": task.mode,
+        "goal": task.goal,
+        "inputs": inputs_summary,
+        "expected": task.expected.to_dict() if isinstance(task.expected, OutputSpec) else task.expected,
+        "has_seed_code": bool(str(task.seed_code or "").strip()),
+    }
+    lf_meta = {
+        "max_attempts": budget.max_attempts,
+        "exec_timeout_s": budget.exec_timeout_s,
+        "wall_timeout_s": budget.wall_timeout_s,
+    }
+    scope_cm = (
+        _lf.span_scope("codeagent.run_code_task", input=lf_input, metadata=lf_meta)
+        if _lf.is_tracing_active()
+        else _lf.trace_scope(
+            "codeagent.run_code_task",
+            input=lf_input,
+            metadata=lf_meta,
+            tags=["codeagent", f"mode:{task.mode}"],
         )
-    except Exception as e:  # noqa: BLE001
-        ename = type(e).__name__
-        status: CodeStatus = "budget_exceeded" if "Recursion" in ename else "execution_failed"
-        return CodeResult(
-            status=status,
-            failure_reason=sanitize_untrusted_text(f"CodeAgent 异常中止 ({ename}: {e})", max_chars=260),
-            elapsed_s=round(max(0.0, clock() - t0), 3),
-        )
+    )
+    with scope_cm as obs:
+        res = _run_body()
+        out_payload = {
+            "status": res.status,
+            "attempts": res.attempts,
+            "elapsed_s": res.elapsed_s,
+            "usage": res.usage,
+            "result": res.result,
+            "output_rows_count": len(res.output_rows) if res.output_rows is not None else None,
+            "final_code": res.final_code or None,
+            "method_note": res.method_note or None,
+            "missing_fields": res.missing_fields or None,
+            "failure_reason": res.failure_reason or None,
+        }
+        if isinstance(obs, _lf.SpanHandle):
+            lvl = "DEFAULT" if res.ok else ("WARNING" if res.status == "missing_data" else "ERROR")
+            obs.update(output=out_payload, level=lvl, status_message=res.failure_reason or None)
+        else:
+            obs.update(output=out_payload, metadata={"status": res.status, "attempts": res.attempts})
+        return res

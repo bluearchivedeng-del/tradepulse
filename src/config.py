@@ -184,6 +184,26 @@ def code_sandbox_token() -> str:
     return _raw_env("TPA_SANDBOX_TOKEN", "")
 
 
+def langfuse_host() -> str:
+    """可选 Langfuse 服务地址（留空即完全关闭可观测上报）。"""
+    return _raw_env("LANGFUSE_HOST", "").rstrip("/")
+
+
+def langfuse_public_key() -> str:
+    """可选 Langfuse 项目 Public Key（pk-lf-*）。"""
+    return _raw_env("LANGFUSE_PUBLIC_KEY", "")
+
+
+def langfuse_secret_key() -> str:
+    """可选 Langfuse 项目 Secret Key（sk-lf-*，严禁打印或落盘）。"""
+    return _raw_env("LANGFUSE_SECRET_KEY", "")
+
+
+def langfuse_enabled() -> bool:
+    """仅当 LANGFUSE_HOST / PUBLIC_KEY / SECRET_KEY 三项皆非空时激活，默认关闭零开销。"""
+    return bool(langfuse_host() and langfuse_public_key() and langfuse_secret_key())
+
+
 def mode() -> str:
     """deepseek(真实模型) | deterministic(无 API Key 确定性降级)。"""
     return "deepseek" if API_KEY else "deterministic"

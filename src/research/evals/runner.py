@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -39,6 +40,7 @@ from ... import config
 from ...llm import fencing
 from ...llm.provider import call_openai_json, new_usage
 from ...mcp.tools import AtomicToolkit
+from ...observability import langfuse as _lf
 from ...registry import CADENCE
 from ..agent import (
     DEFAULT_MAX_TOKENS,
@@ -1291,7 +1293,8 @@ def compute_cohens_kappa(y_true: Sequence[str], y_pred: Sequence[str]) -> dict[s
 
 
 def _build_langfuse_scores(det: dict[str, Any], judge: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """生成扁平化评分数组，预留给阶段四 Langfuse Dataset Run / Score 无缝导入。"""
+    """生成扁平化评分数组，供阶段五 Langfuse Dataset Run / Scores 直接上报。"""
+    usage = det.get("usage") if isinstance(det.get("usage"), dict) else {}
     scores: list[dict[str, Any]] = [
         {"name": "ok", "value": 1.0 if det.get("ok") else 0.0},
         {"name": "skill_recall", "value": float(det.get("skill_recall", 0.0))},
@@ -1300,6 +1303,8 @@ def _build_langfuse_scores(det: dict[str, Any], judge: dict[str, Any] | None) ->
         {"name": "table_coverage", "value": float(det.get("table_coverage", 0.0))},
         {"name": "table_precision", "value": float(det.get("table_precision", 0.0))},
         {"name": "tool_error_rate", "value": float(det.get("tool_error_rate", 0.0))},
+        {"name": "elapsed_s", "value": float(det.get("elapsed_s", 0.0))},
+        {"name": "total_tokens", "value": float(usage.get("total_tokens", 0))},
     ]
     if det.get("valid_citation_rate") is not None:
         scores.append({"name": "valid_citation_rate", "value": float(det["valid_citation_rate"])})
@@ -1313,6 +1318,43 @@ def _build_langfuse_scores(det: dict[str, Any], judge: dict[str, Any] | None) ->
             {"name": "task_pass", "value": 1.0 if judge["task_pass"] else 0.0},
         ])
     return scores
+
+
+def _langfuse_dataset_item_id(dataset_name: str, question_id: str) -> str:
+    return f"{dataset_name}:{question_id}"
+
+
+def _sync_questions_to_langfuse_dataset(
+    dataset_name: str,
+    meta: dict[str, Any],
+    questions: Sequence[EvalQuestion],
+) -> None:
+    """幂等同步评测题目至 Langfuse Dataset（fail-open，不阻断离线评测）。"""
+    _lf.upsert_dataset(
+        dataset_name,
+        description=str(meta.get("description") or "tradepulse Research Agent V2 客观离线评测题库"),
+        metadata={"dataset_version": meta.get("dataset_version", 1)},
+    )
+    for q in questions:
+        _lf.upsert_dataset_item(
+            dataset_name=dataset_name,
+            item_id=_langfuse_dataset_item_id(dataset_name, q.id),
+            input={
+                "question_id": q.id,
+                "title": q.title,
+                "question": q.question,
+            },
+            expected_output={
+                "expected_skills": list(q.expected_skills),
+                "required_tables": list(q.required_tables),
+                "must_check_points": list(q.must_check_points),
+            },
+            metadata={
+                "category": q.category,
+                "difficulty": q.difficulty,
+                "suites": list(q.suites),
+            },
+        )
 
 
 def _execute_candidate_on_question(
@@ -1357,45 +1399,127 @@ def evaluate_question(
     runner_fn: Callable[[CandidateSpec, EvalQuestion, Any], ResearchTurnResult] | None = None,
     judge_llm_fn: Callable[[dict[str, Any], dict[str, int]], dict[str, Any]] | None = None,
     on_progress: Callable[[str], None] | None = None,
+    langfuse_dataset_name: str = "",
+    langfuse_run_name: str = "",
+    run_id: str = "",
 ) -> dict[str, Any]:
-    """运行单题 × 单候选 × 单次试验的完整双轨客观评测。"""
+    """运行单题 × 单候选 × 单次试验的完整双轨客观评测（启用 Langfuse 时自动绑定 Trace/Dataset Run/Scores）。"""
     jcfg = judge_config or JudgeConfig()
     if on_progress:
         t_lbl = f" [T{trial}]" if trial > 1 else ""
         on_progress(f"[eval] 运行 {spec.name} ({spec.engine}){t_lbl} → {question.id}: {question.title}")
-    result, recorded = _execute_candidate_on_question(
-        spec, question, toolkit, runner_fn=runner_fn, on_progress=on_progress
-    )
-    det = compute_deterministic_metrics(question, result, recorded_calls=recorded)
-    db_ctx = _build_db_ground_truth_context(toolkit, question)
-    compact_evs, bundle_text = build_evidence_bundle_for_judge(
-        result, recorded_calls=recorded, db_context=db_ctx
+
+    lf_enabled = _lf.is_enabled()
+    trace_cm = (
+        _lf.trace_scope(
+            f"eval:{spec.name}:{question.id}",
+            input={
+                "question_id": question.id,
+                "title": question.title,
+                "question": question.question,
+                "candidate": spec.to_dict(),
+                "trial": trial,
+            },
+            tags=["eval", f"candidate:{spec.name}", f"q:{question.id}", *(f"suite:{s}" for s in question.suites)],
+            metadata={
+                "run_id": run_id,
+                "dataset_name": langfuse_dataset_name,
+                "category": question.category,
+                "difficulty": question.difficulty,
+            },
+        )
+        if lf_enabled
+        else nullcontext(None)
     )
 
-    judge_res: dict[str, Any] | None = None
-    judge_usage = new_usage()
-    if jcfg.enabled:
-        if det["ok"]:
-            if on_progress:
-                mode_tag = "原子拆分" if jcfg.atomic else "客观核查"
-                on_progress(f"[eval] 裁判({mode_tag}) {spec.name} → {question.id}...")
-            judge_res, judge_usage = judge_answer(
-                question,
-                result.answer,
-                bundle_text,
-                judge_config=jcfg,
-                judge_llm_fn=judge_llm_fn,
+    lf_trace_id = ""
+    with trace_cm as tr:
+        if tr is not None and tr.trace_id:
+            lf_trace_id = tr.trace_id
+
+        result, recorded = _execute_candidate_on_question(
+            spec, question, toolkit, runner_fn=runner_fn, on_progress=on_progress
+        )
+        det = compute_deterministic_metrics(question, result, recorded_calls=recorded)
+        db_ctx = _build_db_ground_truth_context(toolkit, question)
+        compact_evs, bundle_text = build_evidence_bundle_for_judge(
+            result, recorded_calls=recorded, db_context=db_ctx
+        )
+
+        judge_res: dict[str, Any] | None = None
+        judge_usage = new_usage()
+        if jcfg.enabled:
+            if det["ok"]:
+                if on_progress:
+                    mode_tag = "原子拆分" if jcfg.atomic else "客观核查"
+                    on_progress(f"[eval] 裁判({mode_tag}) {spec.name} → {question.id}...")
+                with _lf.span_scope(
+                    "eval_judge",
+                    input={
+                        "question_id": question.id,
+                        "candidate": spec.name,
+                        "judge_config": jcfg.to_public_dict(),
+                    },
+                ) as jsp:
+                    judge_res, judge_usage = judge_answer(
+                        question,
+                        result.answer,
+                        bundle_text,
+                        judge_config=jcfg,
+                        judge_llm_fn=judge_llm_fn,
+                    )
+                    jsp.update(
+                        output=judge_res,
+                        metadata={"usage": judge_usage},
+                        level="DEFAULT" if (judge_res or {}).get("ok") else "WARNING",
+                    )
+            else:
+                judge_res = {
+                    "ok": False,
+                    "skipped_reason": "candidate_failed",
+                    "rubric_score": 0.0,
+                    "checklist_pass_rate": 0.0,
+                    "task_pass": False,
+                }
+
+        lf_scores = _build_langfuse_scores(det, judge_res)
+        if tr is not None:
+            tr.update(
+                output={
+                    "ok": det["ok"],
+                    "error": config.redact_secrets(str(result.error or "")) or None,
+                    "answer": config.redact_secrets(str(result.answer or "")),
+                    "deterministic": det,
+                    "judge": judge_res,
+                },
+                metadata={
+                    "judge_usage": judge_usage,
+                    "scores_count": len(lf_scores),
+                },
             )
-        else:
-            judge_res = {
-                "ok": False,
-                "skipped_reason": "candidate_failed",
-                "rubric_score": 0.0,
-                "checklist_pass_rate": 0.0,
-                "task_pass": False,
-            }
 
-    return {
+    if lf_trace_id:
+        for sc in lf_scores:
+            _lf.record_score(
+                name=str(sc["name"]),
+                value=sc["value"],
+                trace_id=lf_trace_id,
+                comment=str(sc.get("comment") or ""),
+            )
+        if langfuse_dataset_name and langfuse_run_name:
+            _lf.create_dataset_run_item(
+                run_name=langfuse_run_name,
+                dataset_item_id=_langfuse_dataset_item_id(langfuse_dataset_name, question.id),
+                trace_id=lf_trace_id,
+                run_description=f"{spec.name} (engine={spec.engine}, rounds={spec.max_rounds}, trial={trial})",
+                metadata={
+                    "candidate": spec.to_dict(),
+                    "trial": trial,
+                    "judge_config": jcfg.to_public_dict(),
+                },
+            )
+
+    out_item: dict[str, Any] = {
         "question_id": question.id,
         "question_title": question.title,
         "category": question.category,
@@ -1414,8 +1538,11 @@ def evaluate_question(
         "answer": config.redact_secrets(str(result.answer or "")),
         "evidences": compact_evs,
         "db_ground_truth": db_ctx,
-        "langfuse_scores": _build_langfuse_scores(det, judge_res),
+        "langfuse_scores": lf_scores,
     }
+    if lf_trace_id:
+        out_item["langfuse_trace_id"] = lf_trace_id
+    return out_item
 
 
 def _avg(vals: Sequence[float]) -> float | None:
@@ -1813,6 +1940,8 @@ def run_evaluation(
     db_path: Path | None = None,
     judge_config: JudgeConfig | None = None,
     enable_judge: bool | None = None,
+    enable_langfuse: bool | None = None,
+    langfuse_dataset: str = "",
     write_outputs: bool = True,
     output_dir: Path | None = None,
     runner_fn: Callable[[CandidateSpec, EvalQuestion, Any], ResearchTurnResult] | None = None,
@@ -1820,7 +1949,7 @@ def run_evaluation(
     pairwise_llm_fn: Callable[[dict[str, Any], dict[str, int]], dict[str, Any]] | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """执行完整 V2 客观离线评测（支持多候选、多试验 pass@k/pass^k 与双向 Swap-Testing Pairwise）。"""
+    """执行完整 V2 客观离线评测（支持多候选、多试验 pass@k/pass^k、双向 Swap-Testing 与可选 Langfuse 上报）。"""
     if not candidates:
         raise ValueError("至少需要 1 个候选配置")
     seen_names: set[str] = set()
@@ -1844,49 +1973,85 @@ def run_evaluation(
     by_cand: dict[str, list[dict[str, Any]]] = {c.name: [] for c in candidates}
     by_cand_key: dict[str, dict[tuple[str, int], dict[str, Any]]] = {c.name: {} for c in candidates}
 
-    for q in questions:
-        for t_idx in range(1, eff_trials + 1):
-            for spec in candidates:
-                rec = evaluate_question(
-                    q,
-                    spec,
-                    tk,
-                    trial=t_idx,
-                    judge_config=jcfg,
-                    runner_fn=runner_fn,
-                    judge_llm_fn=judge_llm_fn,
-                    on_progress=on_progress,
-                )
-                items.append(rec)
-                by_cand[spec.name].append(rec)
-                by_cand_key[spec.name][(q.id, t_idx)] = rec
+    suppress_cm = _lf.suppress_tracing() if enable_langfuse is False else nullcontext()
+    with suppress_cm:
+        lf_active = _lf.is_enabled()
+        lf_dataset_name = ""
+        if lf_active:
+            lf_dataset_name = (langfuse_dataset or "").strip() or str(meta.get("dataset_name") or "tradepulse-research-evals")
+            _sync_questions_to_langfuse_dataset(lf_dataset_name, meta, questions)
 
-    # 当存在恰好 2 个候选且开启 pairwise 时，执行匿名双向 Swap-Testing 盲评
-    pairwise_results: dict[str, dict[str, Any]] = {}
-    pairwise_usage_total = new_usage()
-    if len(candidates) == 2 and jcfg.enabled and jcfg.pairwise:
-        ca, cb = candidates[0].name, candidates[1].name
         for q in questions:
             for t_idx in range(1, eff_trials + 1):
-                ia = by_cand_key[ca][(q.id, t_idx)]
-                ib = by_cand_key[cb][(q.id, t_idx)]
-                if on_progress:
-                    on_progress(f"[eval] 双向 Swap-Testing 盲评 {q.id} (T{t_idx}): {ca} vs {cb}...")
-                pw, pw_u = pairwise_judge_swap(
-                    q,
-                    name_a=ca,
-                    answer_a=ia["answer"],
-                    evidences_a=ia["evidences"],
-                    name_b=cb,
-                    answer_b=ib["answer"],
-                    evidences_b=ib["evidences"],
-                    db_ground_truth=ia.get("db_ground_truth") or ib.get("db_ground_truth"),
-                    judge_config=jcfg,
-                    pairwise_llm_fn=pairwise_llm_fn,
-                )
-                for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
-                    pairwise_usage_total[k] += int(pw_u.get(k, 0))
-                pairwise_results[f"{q.id}#T{t_idx}" if eff_trials > 1 else q.id] = pw
+                for spec in candidates:
+                    lf_run_name = (
+                        f"{run_id}:{spec.name}" + (f":T{t_idx}" if eff_trials > 1 else "")
+                        if lf_active
+                        else ""
+                    )
+                    rec = evaluate_question(
+                        q,
+                        spec,
+                        tk,
+                        trial=t_idx,
+                        judge_config=jcfg,
+                        runner_fn=runner_fn,
+                        judge_llm_fn=judge_llm_fn,
+                        on_progress=on_progress,
+                        langfuse_dataset_name=lf_dataset_name,
+                        langfuse_run_name=lf_run_name,
+                        run_id=run_id,
+                    )
+                    items.append(rec)
+                    by_cand[spec.name].append(rec)
+                    by_cand_key[spec.name][(q.id, t_idx)] = rec
+
+        # 当存在恰好 2 个候选且开启 pairwise 时，执行匿名双向 Swap-Testing 盲评
+        pairwise_results: dict[str, dict[str, Any]] = {}
+        pairwise_usage_total = new_usage()
+        if len(candidates) == 2 and jcfg.enabled and jcfg.pairwise:
+            ca, cb = candidates[0].name, candidates[1].name
+            for q in questions:
+                for t_idx in range(1, eff_trials + 1):
+                    ia = by_cand_key[ca][(q.id, t_idx)]
+                    ib = by_cand_key[cb][(q.id, t_idx)]
+                    if on_progress:
+                        on_progress(f"[eval] 双向 Swap-Testing 盲评 {q.id} (T{t_idx}): {ca} vs {cb}...")
+                    pw, pw_u = pairwise_judge_swap(
+                        q,
+                        name_a=ca,
+                        answer_a=ia["answer"],
+                        evidences_a=ia["evidences"],
+                        name_b=cb,
+                        answer_b=ib["answer"],
+                        evidences_b=ib["evidences"],
+                        db_ground_truth=ia.get("db_ground_truth") or ib.get("db_ground_truth"),
+                        judge_config=jcfg,
+                        pairwise_llm_fn=pairwise_llm_fn,
+                    )
+                    for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
+                        pairwise_usage_total[k] += int(pw_u.get(k, 0))
+                    pairwise_results[f"{q.id}#T{t_idx}" if eff_trials > 1 else q.id] = pw
+
+                    if lf_active and pw.get("ok"):
+                        win_name = str(pw.get("winner") or "tie")
+                        cons_val = 1.0 if pw.get("position_consistent") else 0.0
+                        for cname_cur, other_name, item_cur in ((ca, cb, ia), (cb, ca, ib)):
+                            tid_cur = str(item_cur.get("langfuse_trace_id") or "")
+                            if not tid_cur:
+                                continue
+                            win_val = 1.0 if win_name == cname_cur else (0.5 if win_name == "tie" else 0.0)
+                            _lf.record_score(
+                                name="pairwise_win",
+                                value=win_val,
+                                trace_id=tid_cur,
+                                comment=f"vs {other_name}: winner={win_name}, consistent={pw.get('position_consistent')}",
+                            )
+                            _lf.record_score(
+                                name="pairwise_position_consistent",
+                                value=cons_val,
+                                trace_id=tid_cur,
+                            )
 
     summary = {c.name: summarize_candidate_items(by_cand[c.name], trials=eff_trials) for c in candidates}
     ab = (
@@ -2219,6 +2384,8 @@ def build_arg_parser(ap: argparse.ArgumentParser | None = None) -> argparse.Argu
     parser.add_argument("--compare", nargs=2, metavar=("RUN_A_JSON", "RUN_B_JSON"), default=None, help="跨文件 A/B 对比模式")
     parser.add_argument("--export-blind", default="", help="从已有 eval-*.json 导出人工盲审标注模板（*.blind.json）")
     parser.add_argument("--calibrate", nargs=2, metavar=("EVAL_JSON", "HUMAN_JSON"), default=None, help="计算人工标注与自动裁判的一致率及 Cohen's Kappa")
+    parser.add_argument("--no-langfuse", action="store_true", help="显式关闭本次评测的 Langfuse Dataset/Scores 上报")
+    parser.add_argument("--langfuse-dataset", default="", help="可选：覆盖上报到 Langfuse 的 Dataset 名称（默认取题库 dataset_name）")
     parser.add_argument("--no-save", action="store_true", help="仅打印汇总，不落盘 scratch/evals/")
     return parser
 
@@ -2291,6 +2458,8 @@ def run_cli(args: argparse.Namespace) -> int:
         trials=int(getattr(args, "trials", 1) or 1),
         db_path=db_arg,
         judge_config=jcfg,
+        enable_langfuse=(False if getattr(args, "no_langfuse", False) else None),
+        langfuse_dataset=getattr(args, "langfuse_dataset", ""),
         write_outputs=not bool(getattr(args, "no_save", False)),
         on_progress=_prog,
     )
