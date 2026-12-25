@@ -68,8 +68,18 @@ def cmd_check(_args):
     print(f"  [5/6] 运行模式与沙箱      : LLM={config.mode()} | Docker沙箱={'是' if config.sandboxed() else '否'} | 计算后端={calc_desc}")
 
     if config.langfuse_enabled():
-        lf_url = config.redact_url(config.langfuse_host())
-        print(f"  [6/6] Langfuse 可观测     : ✓ 已启用 ({lf_url}, v4 OTLP/HTTP 增量上报 / fail-open)")
+        lf_host = config.langfuse_host()
+        lf_url = config.redact_url(lf_host)
+        lf_ok = False
+        try:
+            import httpx
+
+            r = httpx.get(f"{lf_host}/api/public/health", timeout=1.5, trust_env=False)
+            lf_ok = 200 <= r.status_code < 300
+        except Exception:  # noqa: BLE001
+            lf_ok = False
+        lf_state = "✓ 已启用且可达" if lf_ok else "⚠ 已启用但未连通"
+        print(f"  [6/6] Langfuse 可观测     : {lf_state} ({lf_url}, v4 OTLP/HTTP 增量上报 / fail-open)")
     else:
         print("  [6/6] Langfuse 可观测     : — 未配置(关闭，零开销跳过)")
     return 0 if ok_all else 1

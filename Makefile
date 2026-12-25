@@ -1,4 +1,5 @@
 SHELL := /bin/bash
+LF_COMPOSE_ARGS := $(shell docker network inspect tradepulse-langfuse_default >/dev/null 2>&1 && echo "-f compose.yaml -f compose.langfuse-bridge.yaml")
 .PHONY: build sandbox-build check test daily orchestrate orchestrate-dry verify restore-db mcp research eval langfuse-init langfuse-up langfuse-down langfuse-status
 
 build:       ## 构建全部容器镜像（orchestrator / skill-runner / verifier + code-sandbox）
@@ -8,8 +9,8 @@ build:       ## 构建全部容器镜像（orchestrator / skill-runner / verifie
 sandbox-build: ## 仅构建独立断网科学计算沙箱镜像（code-sandbox：numpy/pandas/scipy/scikit-learn/statsmodels）
 	docker compose --profile sandbox build code-sandbox
 
-check:       ## 环境自检（挂载/数据库/权限/代理/模型/计算沙箱）
-	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli check
+check:       ## 环境自检（挂载/数据库/权限/代理/模型/计算沙箱/Langfuse）
+	docker compose $(LF_COMPOSE_ARGS) run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli check
 
 test:        ## 全量验证（单元测试与安全回归）
 	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m pytest tests -q
@@ -20,13 +21,13 @@ daily:       ## 每日 LangGraph 双容器编排采集与公告语义提取（or
 	set -o pipefail; \
 	export TPA_RUNNER_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_hex(32))')"; \
 	trap 'docker compose stop skill-runner >/dev/null 2>&1 || true; docker compose rm -f skill-runner >/dev/null 2>&1 || true' EXIT; \
-	docker compose run --rm orchestrator 2>&1 | tee -a runtime/data/logs/daily.log scratch/logs/orchestrate.log
+	docker compose $(LF_COMPOSE_ARGS) run --rm orchestrator 2>&1 | tee -a runtime/data/logs/daily.log scratch/logs/orchestrate.log
 	printf '===== %s 完成 =====\n' "$$(date '+%F %T')" | tee -a runtime/data/logs/daily.log
 
 orchestrate: daily ## daily 别名：运行双容器 LangGraph 编排采集与提取
 
 orchestrate-dry: ## 预演 LangGraph 技能菜单决策（不启动 skill-runner、不触网、不写库）
-	docker compose run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli orchestrate --dry-run $(if $(DATE),--date $(DATE))
+	docker compose $(LF_COMPOSE_ARGS) run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 -m src.cli orchestrate --dry-run $(if $(DATE),--date $(DATE))
 
 verify:      ## 跨模块确定性守门、控制台生成与本地库备份（无网络、无密钥）
 	mkdir -p runtime/data/logs scratch/reports
@@ -44,7 +45,7 @@ ifeq ($(strip $(LIST)$(SEARCH)),)
 	export TPA_SANDBOX_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_hex(32))')"; \
 	trap 'docker compose --profile sandbox stop code-sandbox >/dev/null 2>&1 || true; docker compose --profile sandbox rm -f code-sandbox >/dev/null 2>&1 || true' EXIT; \
 	docker compose --profile sandbox up -d --wait code-sandbox && \
-	docker compose run --rm --no-deps \
+	docker compose $(LF_COMPOSE_ARGS) run --rm --no-deps \
 		-e TPA_SKILL_RUNNER_URL= \
 		-e TPA_CODE_SANDBOX_URL=http://code-sandbox:8766 \
 		-e TPA_SANDBOX_TOKEN="$$TPA_SANDBOX_TOKEN" \
@@ -64,7 +65,7 @@ ifeq ($(strip $(LIST)$(JUDGE_ONLY)$(COMPARE)$(EXPORT_BLIND)$(CALIBRATE)),)
 	export TPA_SANDBOX_TOKEN="$$(python3 -c 'import secrets; print(secrets.token_hex(32))')"; \
 	trap 'docker compose --profile sandbox stop code-sandbox >/dev/null 2>&1 || true; docker compose --profile sandbox rm -f code-sandbox >/dev/null 2>&1 || true' EXIT; \
 	docker compose --profile sandbox up -d --wait code-sandbox && \
-	docker compose run --rm --no-deps \
+	docker compose $(LF_COMPOSE_ARGS) run --rm --no-deps \
 		-e TPA_SKILL_RUNNER_URL= \
 		-e TPA_CODE_SANDBOX_URL=http://code-sandbox:8766 \
 		-e TPA_SANDBOX_TOKEN="$$TPA_SANDBOX_TOKEN" \

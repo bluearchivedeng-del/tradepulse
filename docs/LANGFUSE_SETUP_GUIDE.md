@@ -22,7 +22,7 @@
 | [.env.langfuse.example](../.env.langfuse.example) | Langfuse 服务端环境变量模板（零真实密钥） | 已入库 |
 | [scripts/init_langfuse_env.py](../scripts/init_langfuse_env.py) | 强随机密钥生成器（自动生成 64 位十六进制 `ENCRYPTION_KEY`、各组件独立密码及 `pk-lf-`/`sk-lf-` 初始项目 Key，权限 `600`，不回显明文） | 已入库 |
 | [.env.example](../.env.example) | 已预留客户端上报项 `LANGFUSE_HOST` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 已入库 |
-| [compose.yaml](../compose.yaml) | `orchestrator` 已预配 `extra_hosts: host.docker.internal:host-gateway`（Linux/macOS/WSL2 容器内统一通过 `http://host.docker.internal:3000` 访问宿主机 Langfuse） | 已入库 |
+| [compose.langfuse-bridge.yaml](../compose.langfuse-bridge.yaml) | 可选私网桥接覆写：检测到本地 `tradepulse-langfuse_default` 网络时由 `Makefile` 自动仅将 `orchestrator` 接入，容器内统一用 `http://langfuse-web:3000` 直连（兼容原生 Linux，无需暴露 `0.0.0.0`） | 已入库 |
 | [Makefile](../Makefile) | 新增 `make langfuse-init` / `make langfuse-up` / `make langfuse-down` / `make langfuse-status` | 已入库 |
 
 ---
@@ -68,11 +68,11 @@ curl -fsS http://127.0.0.1:3000/api/public/health
 在本地仓库根目录 `.env` 中补充以下 3 项（把 `.env.langfuse` 中对应的 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` 和 `LANGFUSE_INIT_PROJECT_SECRET_KEY` 填入，严禁输出或提交）：
 
 ```dotenv
-LANGFUSE_HOST=http://host.docker.internal:3000
+LANGFUSE_HOST=http://langfuse-web:3000
 LANGFUSE_PUBLIC_KEY=pk-lf-...
 LANGFUSE_SECRET_KEY=sk-lf-...
 ```
-> 提示：若在宿主机直接跑 Python 脚本（非容器内），将 `LANGFUSE_HOST` 设为 `http://127.0.0.1:3000`；在 `make research` / `make eval`（Docker `orchestrator` 容器内）运行则使用 `http://host.docker.internal:3000`。
+> 提示：在 `make research` / `make eval` / `make check`（Docker `orchestrator` 容器内）运行时，`Makefile` 会自动检测本地 Langfuse 网络并叠加 `compose.langfuse-bridge.yaml`，使用 `http://langfuse-web:3000` 即可在原生 Linux / macOS / WSL2 上稳定私网直连（且宿主机仍仅监听 `127.0.0.1:3000`）；若在宿主机直接跑 Python 脚本则设为 `http://127.0.0.1:3000`。
 
 ### 第 6 步：日常启停与彻底重置
 - **日常用完关闭（保留历史数据卷）**：`make langfuse-down`
