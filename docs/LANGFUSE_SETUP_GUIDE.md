@@ -52,7 +52,7 @@ make langfuse-init
 ```bash
 make langfuse-up
 ```
-首次运行会拉取 6 个官方镜像（`langfuse/langfuse:4`、`langfuse/langfuse-worker:4`、`postgres:17`、`clickhouse/clickhouse-server:26.4`、`redis:7`、`minio/minio`）并自动执行 Postgres 与 ClickHouse v4 建表迁移，约需 1–3 分钟。
+首次运行会拉取 6 个官方镜像（`langfuse/langfuse:4`、`langfuse/langfuse-worker:4`、`postgres:17`、`clickhouse/clickhouse-server:26.4`、`redis:7`、`cgr.dev/chainguard/minio`）并自动执行 Postgres 与 ClickHouse v4 建表迁移，约需 1–3 分钟。
 
 ### 第 4 步：等待健康检查全部就绪并验收
 ```bash

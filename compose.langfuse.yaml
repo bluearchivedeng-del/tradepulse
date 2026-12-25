@@ -98,7 +98,7 @@ services:
       start_period: 5s
 
   minio:
-    image: minio/minio
+    image: cgr.dev/chainguard/minio
     restart: unless-stopped
     entrypoint: sh
     command: -c 'mkdir -p /data/${LANGFUSE_S3_BUCKET:-langfuse} && minio server --address ":9000" --console-address ":9001" /data'
@@ -110,11 +110,11 @@ services:
     volumes:
       - langfuse_minio_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 5s
       timeout: 5s
       retries: 15
-      start_period: 5s
+      start_period: 10s
 
   redis:
     image: redis:7
