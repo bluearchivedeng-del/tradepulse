@@ -1,5 +1,5 @@
 # tradepulse 三容器物理隔离编排：
-#   - orchestrator：LangGraph 技能菜单规划、统一 LLM 调用与自检/单测容器（./runtime 全程只读、剥离 FAS_API_KEY）
+#   - orchestrator：LangGraph 技能菜单规划、统一 LLM 调用与自检/单测容器（./runtime 全程只读、剥离 FAS_API_KEY / EIA_API_KEY）
 #   - skill-runner：隔离技能执行沙箱与 DB 唯一采集写口（零模型密钥、仅容器私网可达）
 #   - verifier：断网无密钥确定性守门、静态控制台生成与库备份
 name: tradepulse
@@ -23,7 +23,7 @@ x-runtime: &runtime
     - ./runtime/reality_console:/srv/trade-pulse/reality_console
 
 services:
-  # 隔离技能执行沙箱（仅持 FAS_API_KEY、代理与 runtime/data 写权；零模型密钥、零 src/、不暴露宿主机端口）
+  # 隔离技能执行沙箱（仅持 FAS_API_KEY / EIA_API_KEY、代理与 runtime/data 写权；零模型密钥、零 src/、不暴露宿主机端口）
   skill-runner:
     <<: *runtime
     volumes:
@@ -34,6 +34,7 @@ services:
       HOME: /tmp
       TZ: UTC
       FAS_API_KEY: "${FAS_API_KEY:-}"
+      EIA_API_KEY: "${EIA_API_KEY:-}"
       TPA_DAILY_PROXY: "${TPA_DAILY_PROXY:-${TPA_PROXY:-}}"
       TPA_RUNNER_TOKEN: "${TPA_RUNNER_TOKEN:-}"
     healthcheck:
@@ -43,7 +44,7 @@ services:
       retries: 15
     command: python3 tools/skill_runner.py --host 0.0.0.0 --port 8765
 
-  # LangGraph 主控编排 Agent（持模型密钥；剥离 FAS_API_KEY；./runtime 全程只读 :ro；
+  # LangGraph 主控编排 Agent（持模型密钥；剥离 FAS_API_KEY / EIA_API_KEY；./runtime 全程只读 :ro；
   # 经私有内网 RPC 并发派发任务给隔离容器 skill-runner，不挂载 docker.sock）
   orchestrator:
     <<: *base
@@ -60,6 +61,7 @@ services:
       HOME: /tmp
       TZ: UTC
       FAS_API_KEY: ""
+      EIA_API_KEY: ""
       TPA_TP_ROOT: /srv/trade-pulse
       TPA_SCRATCH: /work/scratch
       TPA_SANDBOX: "1"

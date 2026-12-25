@@ -1,9 +1,22 @@
 # 每日流水线：快照恢复 → LangGraph 双容器增量采集与公告语义提取（含原始错误记录）→ 确定性守门/控制台生成/库备份 → 发布快照与报告 → 部署 GitHub Pages。
+# 手动 workflow_dispatch 支持定向模式：mode=full(同定时) | verify_only(跳过采集，零外部 API/零 LLM Token) | only_modules(仅跑 modules 指定采集器)。
 name: daily
 on:
   schedule:
     - cron: "23 0 * * *"   # UTC 00:23（北京时间 08:23，美国/欧洲数据圈已闭圈，分钟错开整点洪峰）
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "full=完整日跑(同定时) | verify_only=跳过采集只做守门/出图/发布 | only_modules=仅跑 modules 指定采集器"
+        required: false
+        default: "full"
+        type: choice
+        options: ["full", "verify_only", "only_modules"]
+      modules:
+        description: "仅 mode=only_modules 生效：逗号分隔的采集器装载名（如 eia 或 eia,twse）"
+        required: false
+        default: ""
+        type: string
 
 concurrency:
   group: daily
@@ -23,6 +36,9 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       TPA_RELEASE_TARGET: ${{ github.sha }}
+      # 定时触发恒为 full；手动触发取 inputs（schedule 事件无 inputs 上下文，用 || 兜底）
+      TPA_RUN_MODE: ${{ github.event.inputs.mode || 'full' }}
+      TPA_ONLY_MODULES: ${{ github.event.inputs.modules || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,13 +65,15 @@ jobs:
       - name: 写入配置与密钥文件
         env:
           FAS_API_KEY: ${{ secrets.FAS_API_KEY }}
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           # 未配 secret 时自动回退：编排走确定性节律模式，tp-extract 跳过提取（原文留存 text_archive），采集回退 DEMO_KEY。
-          # compose.yaml 严格隔离三容器密钥：orchestrator 仅持模型 Key 且只读 runtime，skill-runner 仅持 FAS_API_KEY 与代理，verifier 断网无密钥。
-          grep -v -e '^DEEPSEEK_API_KEY=' -e '^FAS_API_KEY=' .env.example > .env
+          # compose.yaml 严格隔离三容器密钥：orchestrator 仅持模型 Key 且只读 runtime，skill-runner 仅持 FAS_API_KEY / EIA_API_KEY 与代理，verifier 断网无密钥。
+          grep -v -e '^DEEPSEEK_API_KEY=' -e '^FAS_API_KEY=' -e '^EIA_API_KEY=' .env.example > .env
           printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY" >> .env
           printf 'FAS_API_KEY=%s\n' "$FAS_API_KEY" >> .env
+          printf 'EIA_API_KEY=%s\n' "$EIA_API_KEY" >> .env
           printf 'TPA_LLM_TRACE=1\n' >> .env
           printf 'TPA_LLM_TRACE_TAG=daily\n' >> .env
           chmod 600 .env
@@ -80,7 +98,15 @@ jobs:
 
       - name: 增量采集与公告语义提取（LangGraph 双容器编排）
         id: daily_run
-        run: make daily
+        # verify_only 模式零外部 API 请求、零 LLM Token：跳过采集直接走守门/出图/发布
+        if: env.TPA_RUN_MODE != 'verify_only'
+        run: |
+          case "$TPA_RUN_MODE" in
+            only_modules)
+              [ -n "$TPA_ONLY_MODULES" ] || { echo "::error::mode=only_modules 须在 modules 填写采集器名(如 eia)"; exit 1; }
+              make daily "ONLY=$TPA_ONLY_MODULES" ;;
+            *) make daily ;;
+          esac
 
       - name: 跨模块确定性守门、控制台生成与库备份
         id: verify_run

@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS llm_extract_log(
   user_prompt    TEXT,
   extracted_json TEXT,
   evidence       TEXT,
+  spec_fp        TEXT,        -- 上次裁决所用提示词/规约指纹(engine.spec_fingerprint);NULL=历史无指纹
   PRIMARY KEY(source, item_key));
 
 -- 控制台 §〇 近期更新动态流水（随 db-*.gz 跨日持久化，支持多日异步回溯）:
@@ -222,6 +223,59 @@ CREATE TABLE IF NOT EXISTS tw_remark_labels(
   model_id         TEXT NOT NULL,
   labeled_at       TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rl_pk ON tw_remark_labels(code, remark_hash);
+
+-- ===== 全球能源供需与库存时钟（EIA API v2，src-eia/eia）=====
+-- 1. 周度石油与天然气实盘序列（商业原油剔 SPR/库欣/汽柴油库存、炼厂开工与投入、原油产销出口、Lower 48 储气库）
+--    周期统一为周五截止的 week_end；EIA 回溯修订由增量窗口幂等覆盖吸收
+CREATE TABLE IF NOT EXISTS eia_weekly(
+  series_id  TEXT NOT NULL,
+  week_end   TEXT NOT NULL,     -- YYYY-MM-DD（每周五截止）
+  value      REAL,
+  unit       TEXT,              -- 如 MBBL / MBBL/D / PCT / BCF
+  fetched_at TEXT,
+  PRIMARY KEY(series_id, week_end));
+CREATE INDEX IF NOT EXISTS idx_eia_weekly_week ON eia_weekly(week_end);
+
+-- 2. STEO 月度全球液体燃料供需与 OECD 库存最新状态
+CREATE TABLE IF NOT EXISTS eia_steo(
+  series_id TEXT NOT NULL,
+  period    TEXT NOT NULL,      -- YYYY-MM（含历史实绩与未来 12-24 个月预测）
+  value     REAL,
+  unit      TEXT,
+  PRIMARY KEY(series_id, period));
+
+-- 3. STEO 不可回补月度版本快照（镜像 psd_vintage，用于「STEO 修订考古」）
+CREATE TABLE IF NOT EXISTS eia_steo_vintage(
+  snapshot_date TEXT NOT NULL,  -- YYYY-MM-DD（采到变更或月首快照的 UTC 日期）
+  series_id     TEXT NOT NULL,
+  period        TEXT NOT NULL,  -- YYYY-MM
+  value         REAL,
+  unit          TEXT,
+  PRIMARY KEY(snapshot_date, series_id, period));
+CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date);
+
+-- ===== 三机构全球石油供需平衡对照：IEA OMR / OPEC MOMR 月报（src-oil/reports）=====
+-- 原文留档复用 text_archive(source='iea_omr'|'opec_momr', item_key=报告期号 YYYY-MM)，
+-- 防重复提取与审计沿用 llm_extract_log（按缩减后正文 content_hash 去重）。
+-- 每行=一份月报对一个日历年(period)的供需快照，由 tp-extract 两阶段提取 + 硬守门产出：
+-- 供需水平与同比变化为原文逐字数值（原文未给则 NULL，禁止心算补出）；balance = supply − demand
+-- 由确定性代码现算，LLM 不做任何加减。
+CREATE TABLE IF NOT EXISTS oil_balance_snapshot(
+  source              TEXT NOT NULL,   -- iea_omr | opec_momr
+  report_month        TEXT NOT NULL,   -- YYYY-MM（报告期号=发布月）
+  period              TEXT NOT NULL,   -- YYYY（报告给出当年与下一年；1 月刊为上年与当年）
+  supply_mmbd         REAL,            -- 全球石油供给（百万桶/日）
+  demand_mmbd         REAL,            -- 全球石油需求（百万桶/日）
+  balance_mmbd        REAL,            -- supply − demand（任一缺失则 NULL）
+  demand_chg_yoy_mmbd REAL,            -- 同比变化（百万桶/日，可负）
+  supply_chg_yoy_mmbd REAL,
+  rev_balance_mmbd    REAL,            -- 本期平衡较上一期报告同 period 平衡的修订
+  key_note            TEXT,            -- ≤80 字原文连续片段
+  evidence_quote      TEXT NOT NULL,   -- 逐字证据句（空白归一化后须命中原文）
+  release_date        TEXT,            -- YYYY-MM-DD
+  source_url          TEXT,
+  fetched_at          TEXT,
+  PRIMARY KEY(source, report_month, period));
 """
 
 _MIGRATIONS = (
@@ -232,6 +286,7 @@ _MIGRATIONS = (
     ("llm_extract_log", "user_prompt", "TEXT"),
     ("llm_extract_log", "extracted_json", "TEXT"),
     ("llm_extract_log", "evidence", "TEXT"),
+    ("llm_extract_log", "spec_fp", "TEXT"),
     ("console_changelog", "token_usage", "TEXT"),
     ("console_changelog", "daily_brief", "TEXT"),
 )
@@ -327,6 +382,9 @@ FRESHNESS_TABLES = (
     ("vn_item_monthly", "month"),
     ("vn_fast_monthly", "month"),
     ("tw_revenue_monthly", "year_month"),
+    ("eia_weekly", "week_end"),
+    ("eia_steo_vintage", "snapshot_date"),
+    ("oil_balance_snapshot", "report_month"),
 )
 
 

@@ -25,6 +25,14 @@ _CSV_EXPORTS = (
     ("circular_issue", "*", "circular_issue.csv", "", " ORDER BY series, published"),
     ("news_event", "*", "news_events.csv", "", " ORDER BY eventid"),
     ("freight_daily", "*", "freight_daily.csv", "", " ORDER BY index_id, date"),
+    # §九 能源时钟:eia_weekly 剔除 fetched_at(仅采集时间戳,与观测值无关),保证连跑哈希稳定
+    ("eia_weekly", "series_id, week_end, value, unit", "eia_weekly.csv", "", " ORDER BY series_id, week_end"),
+    ("eia_steo_vintage", "*", "eia_steo_vintage.csv", "", " ORDER BY snapshot_date, series_id, period"),
+    # §九 ④ 三机构对照:IEA/OPEC 月报供需快照(剔除 source_url/fetched_at 采集痕迹,保证连跑哈希稳定)
+    ("oil_balance_snapshot",
+     "source, report_month, period, supply_mmbd, demand_mmbd, balance_mmbd, demand_chg_yoy_mmbd,"
+     " supply_chg_yoy_mmbd, rev_balance_mmbd, key_note, release_date",
+     "oil_balance_snapshot.csv", "", " ORDER BY source, report_month, period"),
 )
 
 CONSOLE_CSS = (
@@ -81,13 +89,16 @@ CONSOLE_CSS = (
     ".s6-cell{background:#fff;border:1px solid #e2e8f0;padding:5px 7px;vertical-align:top}"
     ".s6-cell-red{background:#fef2f2;border:1.5px solid #ef4444}"
     ".s6-cell-org{background:#fffbeb;border:1.5px solid #f59e0b}"
+    ".s6-cell-grn{background:#f0fdf4;border:1.5px solid #22c55e}"
     ".s6-na{background:#fafafa;border:1px dashed #e2e8f0;color:#cbd5e1;text-align:center;vertical-align:middle}"
     ".s6-top{display:flex;justify-content:space-between;align-items:baseline}"
     ".s6-val{font-size:1.05em;font-weight:700;color:#0f172a}"
     ".s6-cell-red .s6-val{color:#b91c1c}.s6-cell-org .s6-val{color:#b45309}"
+    ".s6-cell-grn .s6-val{color:#15803d}"
     ".s6-unit{font-size:.72em;font-weight:400;color:#64748b;margin-left:1px}"
     ".s6-ptg{font-size:.72em;font-weight:600;color:#64748b;background:#f1f5f9;padding:0 4px;border-radius:3px}"
     ".s6-ptg-red{background:#dc2626;color:#fff}.s6-ptg-org{background:#d97706;color:#fff}"
+    ".s6-ptg-grn{background:#16a34a;color:#fff}"
     ".s6-bar-row{display:flex;align-items:center;gap:5px;margin-top:3px}"
     ".s6-track{position:relative;flex:1;height:5px;background:#f1f5f9;border-radius:2px;overflow:hidden}"
     ".s6-zero{position:absolute;left:50%;top:0;bottom:0;width:1px;background:#94a3b8}"
@@ -95,6 +106,7 @@ CONSOLE_CSS = (
     ".s6-bar-pos{position:absolute;left:50%;top:0;bottom:0;background:#ef4444}"
     ".s6-dt{font-size:.72em;font-weight:600;min-width:32px;text-align:right}"
     ".s6-dt-neg{color:#059669}.s6-dt-pos{color:#dc2626}.s6-dt-0{color:#94a3b8}"
+    ".s6-dt-bull{color:#059669}.s6-dt-bear{color:#dc2626}"
     ".s6-spark{margin:3px 0 1px;padding-top:2px;border-top:1px dashed #e2e8f0}"
     ".s6-spark svg{width:100%;height:22px;display:block}"
     "table.s6 th:first-child,table.s6 td.s6-cty{position:sticky;left:0;z-index:2}"
@@ -210,7 +222,7 @@ def _spark_line(vals, w=48, h=20, stroke="#0284c7", dot=False):
 # ---- CSV 导出 ----
 
 def _export_csvs(c):
-    """导出 10 张现役表 CSV（按主键排序保证输出确定性）。"""
+    """按 `_CSV_EXPORTS` 导出现役表 CSV（按主键排序保证输出确定性）。"""
     comments = []
     for table, cols, fname, wcond, order in _CSV_EXPORTS:
         rows = c.execute(f"SELECT {cols} FROM {table}{wcond}{order}").fetchall()

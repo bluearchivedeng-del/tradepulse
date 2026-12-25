@@ -1,6 +1,6 @@
 # tradepulse 技能包说明
 
-`runtime/skills/` 按业务域划分为 **14 个自包含技能目录**（9 个数据源域技能 + 5 个公共支撑技能），每个目录包含面向 Agent/模型的标准 `SKILL.md` 及对应源码。`tp/` 作为按需懒加载装载器，暴露全部 15 个运行时采集装载名（`tp.<装载名>`）。
+`runtime/skills/` 按业务域划分为 **16 个自包含技能目录**（11 个数据源域技能 + 5 个公共支撑技能），每个目录包含面向 Agent/模型的标准 `SKILL.md` 及对应源码。`tp/` 作为按需懒加载装载器，暴露全部 18 个运行时采集装载名（`tp.<装载名>`）。
 
 ## 技能目录
 
@@ -15,8 +15,10 @@
 | `src-taiwan` | `monthly.py` (`taiwan`) / `items.py` (`taiwanitem`) | 台湾财政部(MOF) Table 2 月度总量与 Table 6–9 品目/伙伴表（共享枢纽页与 ODS 通道） |
 | `src-vietnam` | `monthly.py` (`vietnam`) / `fast.py` (`vnfast`) | 越南统计总局(NSO) E01/E02/E04–E07 终值表与越语站 M+6 快报原文抓取 |
 | `src-twse` | `collector.py` (`twse`) | 台湾证交所(TWSE)公开资讯观测站上市/上柜全市场月营收面板（供 §八.2 台股侧写与营收说明文本挖掘） |
+| `src-eia` | `collector.py` (`eia`) | 美国能源信息署 EIA Open Data API v2：周度石油周报 WPSR/天然气储存周报（11 序列 → `eia_weekly`）+ STEO 全球液态燃料产需与 OECD 库存（`eia_steo` / `eia_steo_vintage` 按发布落快照）；需 `EIA_API_KEY`（仅经 `X-Api-Key` 请求头、仅注入 `eia` 子进程），供 §九 能源库存时钟 |
+| `src-oil` | `reports.py` (`iea_omr` / `opec_momr`，入口 `run_iea_omr` / `run_opec_momr`) | IEA《Oil Market Report》与 OPEC《Monthly Oil Market Report》月报公开摘要留档（`text_archive`，期号=发布月）。两源站均在 Cloudflare 人机验证后：首选投喂箱 `runtime/data/inbox/oil/<source>-YYYY-MM.txt`（按原文 sha256 去重），到了发布日且未留档时逢周一/周四以如实 UA 单次请求、被拦即中性跳过——不设代理、不伪装浏览器、不点击验证；留档后触发 `tp-extract` 提取为 `oil_balance_snapshot`，供 §九 ④ 三机构供需平衡对照 |
 | `kernel` | `db.py` / `biffread.py` / `net.py` / `parse.py` | SQLite 数据层、纯标准库 HTTP 与 ODS/BIFF8/HTML 解析 |
-| `tp-extract` | `reduce.py` / `engine.py` / `specs.py` / `runner.py` / `twse_labels.py` | 通用公告文本语义提取（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门）与台股月营收备注增量批量标注（`twse_remarks`，`orchestrator` + `skill-runner` 双容器协作） |
-| `tp-console` | `reality_console.py` / `console_ui.py` / `changelog.py` / `sections/*`（含 `eastasia`）/ `summary.py` / `charts.py` / `indicators.py` / `krzh.py` + `krzh_dict.json` / `scripts/accept.sh` | 贸易现实控制台（九节）静态页面、多日更新日志、SVG 图表、CSV、`summary.json` 结构化摘要导出与基线验收 |
-| `tp-collect` | `collectors.md` / `scripts/run_one.py` | 15 个现役采集器速查表（与 `src/registry.py` 同步校验）与单源手工调试脚本 |
-| `tp-verify` | `verifier.py` | 跨模块确定性数据守门与控制台徽章刷新（无密钥，→ `cross_verify` + `verify_report.json`） |
+| `tp-extract` | `reduce.py` / `engine.py` / `specs.py` / `runner.py` / `twse_labels.py` | 通用公告文本语义提取（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门 + 可选引文复核钩子与原文摘录型字段；现役源 `korea_flash` / `vnfast` / `iea_omr` / `opec_momr`）与台股月营收备注增量批量标注（`twse_remarks`，`orchestrator` + `skill-runner` 双容器协作） |
+| `tp-console` | `reality_console.py` / `console_ui.py` / `changelog.py` / `sections/*`（含 `eastasia` / `energy`）/ `summary.py` / `charts.py` / `indicators.py` / `krzh.py` + `krzh_dict.json` / `scripts/accept.sh` | 贸易现实控制台（十节）静态页面、多日更新日志、SVG 图表、CSV、`summary.json` 结构化摘要导出与基线验收 |
+| `tp-collect` | `collectors.md` / `scripts/run_one.py` | 18 个现役采集器速查表（与 `src/registry.py` 同步校验）与单源手工调试脚本 |
+| `tp-verify` | `verifier.py` | 跨模块确定性数据守门（含 `eia` 量级带/库欣<商业原油/开工率/STEO 带/原油库存跳周，以及 `oil_consensus` 月报快照量级带/平衡恒等式/证据句命中与三机构分歧度）与控制台徽章刷新（无密钥，→ `cross_verify` + `verify_report.json`） |

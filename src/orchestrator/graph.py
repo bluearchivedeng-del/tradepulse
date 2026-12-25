@@ -22,10 +22,10 @@ import uuid
 from .. import config
 from ..llm import fencing
 from ..llm.provider import get_session_usage, merge_usage, new_usage
-from ..registry import EXTRACT_SOURCES, HOST_GROUPS
+from ..registry import COLLECTOR_BY_MODULE, EXTRACT_SOURCES, HOST_GROUPS
 from ..tools import failure_store, freshness as fw
 from . import executor, menu as menu_mod, planner, runlog
-from .schema import HookResult, OrchestratorState, PostHook, SkillRunResult
+from .schema import HookResult, OrchestratorState, PlanDecision, PostHook, SkillRunResult
 
 SKILL_OUTPUT_FENCE = fencing.Fence(
     label="skill_output",
@@ -39,6 +39,31 @@ def register_post_hook(hook: PostHook) -> PostHook:
     POST_HOOKS[:] = [h for h in POST_HOOKS if h.name != hook.name]
     POST_HOOKS.append(hook)
     return hook
+
+
+def resolve_only_modules(raw) -> list[str]:
+    """解析 --only 定向白名单（逗号分隔或序列）：逐项校验现役采集器并按 registry 声明序去重。
+
+    空值返回 []（走常规规划）；含未知模块名即抛 ValueError，杜绝拼写错误静默退化为全量日跑。
+    """
+    toks = raw.split(",") if isinstance(raw, str) else list(raw or ())
+    wanted = {str(t).strip() for t in toks if str(t).strip()}
+    if not wanted:
+        return []
+    bad = sorted(wanted - set(COLLECTOR_BY_MODULE))
+    if bad:
+        raise ValueError(
+            f"--only 含未知采集器: {','.join(bad)}（可选: {' '.join(sorted(COLLECTOR_BY_MODULE))}）")
+    return [m for m in COLLECTOR_BY_MODULE if m in wanted]
+
+
+def only_plan(only: list[str]) -> PlanDecision:
+    """--only 定向决策：仅执行指定采集器（关联提取由通道内既有逻辑触发），跳过规划器与护栏。"""
+    return PlanDecision(
+        selected=list(only), skipped=[], guardrail_added=[], extract_only=[],
+        planner_mode="only",
+        summary=f"定向模式(--only)：仅执行 {len(only)} 项（{','.join(only)}），跳过规划器与护栏",
+    )
 
 
 def _parse_today(state: OrchestratorState) -> _dt.date:
@@ -169,6 +194,7 @@ def build_orchestrator_graph(
     pending_extracts: dict[str, int] | None = None,
     recent_failures: set[str] | None = None,
     wasde_dates: list[str] | None = None,
+    steo_dates: list[str] | None = None,
     db_path: Path | None = None,
     write_report: bool = True,
     emit_progress: bool = False,
@@ -202,6 +228,7 @@ def build_orchestrator_graph(
             backend_label=backend_label, dry_run=bool(state.get("dry_run", False)),
         )
         w_dates = list(wasde_dates) if wasde_dates is not None else (state.get("wasde_dates") or menu_mod.load_wasde_release_dates())
+        s_dates = list(steo_dates) if steo_dates is not None else menu_mod.load_steo_release_dates()
         items = menu_mod.build_skill_menu(
             today=ref_day, freshness_map=freshness_map, pending_extracts=pending_extracts,
             recent_failures=recent_failures, db_path=db_path,
@@ -209,17 +236,24 @@ def build_orchestrator_graph(
         rec.record_observe(items, w_dates)
         with sess_lock:
             sessions[run_id] = _RunSession(recorder=rec)
-        return {"run_id": run_id, "today": ref_day.isoformat(), "weekday": ref_day.strftime("%A"), "menu": items, "wasde_dates": w_dates}
+        return {"run_id": run_id, "today": ref_day.isoformat(), "weekday": ref_day.strftime("%A"),
+                "menu": items, "wasde_dates": w_dates, "steo_dates": s_dates}
 
     def node_select(state: OrchestratorState) -> dict:
         ref_day, run_id = _parse_today(state), str(state.get("run_id") or "")
         sess = _get_session(run_id)
         assert sess is not None
         t_start, p_trace = sess.recorder.rel_s(), {}
-        decision, usage = planner.plan_skills(
-            state["menu"], ref_day, wasde_dates=state.get("wasde_dates") or [],
-            use_llm=state.get("use_llm_plan", True), llm_fn=planner_llm_fn, trace_out=p_trace,
-        )
+        # --only 定向模式：白名单非空时跳过规划器与护栏，只扇出指定采集器（手工调试，勿用于定时日跑）
+        only = [m for m in (state.get("only_modules") or ()) if m in COLLECTOR_BY_MODULE]
+        if only:
+            decision, usage = only_plan(only), new_usage()
+        else:
+            decision, usage = planner.plan_skills(
+                state["menu"], ref_day, wasde_dates=state.get("wasde_dates") or [],
+                steo_dates=state.get("steo_dates") or [],
+                use_llm=state.get("use_llm_plan", True), llm_fn=planner_llm_fn, trace_out=p_trace,
+            )
         t_end = sess.recorder.rel_s()
         sess.recorder.record_plan(
             decision, planner_input=p_trace.get("planner_input"),
@@ -227,11 +261,14 @@ def build_orchestrator_graph(
             usage=usage, t_start=t_start, t_end=t_end,
         )
         sess.recorder.set_hook_order([h.name for h in active_hooks])
-        _progress(
-            f"规划完成({decision['planner_mode']}, {t_end - t_start:.1f}s): "
-            f"选中 {len(decision['selected'])}/{len(state['menu'])} [{','.join(decision['selected'])}]，跳过 {len(decision['skipped'])}"
-            + (f"，护栏拉回 {len(decision['guardrail_added'])}" if decision["guardrail_added"] else "")
-        )
+        if only:
+            _progress(f"定向模式(--only): 仅执行 {','.join(only)}(跳过规划器与护栏)")
+        else:
+            _progress(
+                f"规划完成({decision['planner_mode']}, {t_end - t_start:.1f}s): "
+                f"选中 {len(decision['selected'])}/{len(state['menu'])} [{','.join(decision['selected'])}]，跳过 {len(decision['skipped'])}"
+                + (f"，护栏拉回 {len(decision['guardrail_added'])}" if decision["guardrail_added"] else "")
+            )
 
         if not state.get("dry_run", False) and eff_collect is None and (decision["selected"] or decision["extract_only"]):
             with sess_lock:
@@ -574,15 +611,22 @@ def run_orchestrator(
     use_llm_plan: bool = True,
     run_extract: bool = True,
     run_brief: bool = False,
+    only_modules: Sequence[str] | str | None = None,
     **graph_kwargs: Any,
 ) -> dict[str, Any]:
-    """同步便捷入口：执行 LangGraph 技能编排并返回最终状态字典。"""
+    """同步便捷入口：执行 LangGraph 技能编排并返回最终状态字典。
+
+    only_modules 非空时进入定向模式（仅执行指定采集器及其关联提取，跳过规划器与护栏），
+    未知模块名在进入图前即抛 ValueError。
+    """
+    only = resolve_only_modules(only_modules)
     graph = build_orchestrator_graph(**graph_kwargs)
     init: OrchestratorState = {
         "dry_run": dry_run,
         "use_llm_plan": use_llm_plan,
         "run_extract": run_extract,
         "run_brief": run_brief,
+        "only_modules": only,
         "lane_results": [],
         "hook_results": [],
     }

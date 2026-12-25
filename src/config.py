@@ -97,6 +97,7 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
         API_KEY,
         os.environ.get("DEEPSEEK_API_KEY", "").strip(),
         os.environ.get("FAS_API_KEY", "").strip(),
+        os.environ.get("EIA_API_KEY", "").strip(),
         os.environ.get("COMTRADE_KEY", "").strip(),
         os.environ.get("KOREA_AI_API_KEY", "").strip(),
         os.environ.get("GH_TOKEN", "").strip(),

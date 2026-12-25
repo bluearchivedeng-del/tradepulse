@@ -5,7 +5,8 @@
   1. 仅监听容器私网、不暴露宿主机端口；写/执行端点强制 Bearer Token 鉴权（恒定时间比对），
      未设 TPA_RUNNER_TOKEN 拒绝启动（fail-closed），响应显式 Connection: close。
   2. 仅允许执行 tp._COLLECTORS 与 specs.SPECS 白名单，入口函数名服务端硬编码映射。
-  3. 采集器在最小白名单子进程中执行，仅 exportsales 注入 FAS_API_KEY，同主机组加锁串行。
+  3. 采集器在最小白名单子进程中执行，仅 exportsales 注入 FAS_API_KEY、仅 eia 注入 EIA_API_KEY，
+     同主机组加锁串行。
   4. /extract/prepare 仅返回纯数据（不下发 system_prompt）；/extract/commit 重算 content_hash
      防 TOCTOU 竞态，并执行 engine.py 三道硬守门后落库。
 """
@@ -41,9 +42,10 @@ import twse_labels as _twse_labels  # noqa: E402
 _MAX_BODY_BYTES = 256 * 1024
 _EXTRACT_SOURCES = frozenset(_extract_specs.SPECS) | {_twse_labels.SOURCE_NAME}
 _ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "LANGUAGE", "TZ", "PYTHONIOENCODING", "PYTHONUTF8", "TMPDIR")
-_ENTRIES = {"ukrbonds": ("run_onvista",)}
+_ENTRIES = {"ukrbonds": ("run_onvista",), "iea_omr": ("run_iea_omr",), "opec_momr": ("run_opec_momr",)}
 _NEED_PROXY = frozenset({"newswatch", "ukrbonds", "taiwan", "taiwanitem"})
 _NEED_FAS_KEY = frozenset({"exportsales"})
+_NEED_EIA_KEY = frozenset({"eia"})
 _DEFAULT_TIMEOUTS = {"koreakcs": 900, "vietnam": 600, "twse": 600}
 _HOST_GROUP = {
     "portwatch": "portwatch+tradenow", "tradenow": "portwatch+tradenow",
@@ -97,7 +99,7 @@ def _redact(text: str, extra: tuple[str, ...] = ()) -> str:
     if not text:
         return ""
     out = text
-    for name in ("FAS_API_KEY", "TPA_RUNNER_TOKEN", "DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
+    for name in ("FAS_API_KEY", "EIA_API_KEY", "TPA_RUNNER_TOKEN", "DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
         val = os.environ.get(name, "").strip()
         if val and len(val) >= 6 and val != "DEMO_KEY" and val in out:
             out = out.replace(val, "[REDACTED]")
@@ -118,13 +120,15 @@ def _detect_silent_failure(text: str) -> str | None:
 
 
 def build_collector_env(module: str, *, use_proxy: bool = False, proxy_url: str = "") -> dict[str, str]:
-    """最小白名单子进程环境：严禁注入模型 Key / runner Token；仅 exportsales 注入 FAS_API_KEY。"""
+    """最小白名单子进程环境：严禁注入模型 Key / runner Token；仅 exportsales 注入 FAS_API_KEY、仅 eia 注入 EIA_API_KEY。"""
     env: dict[str, str] = {"HOME": "/tmp"}
     for k in _ENV_ALLOWLIST:
         if (v := os.environ.get(k)) is not None:
             env[k] = v
     if module in _NEED_FAS_KEY and (fas := os.environ.get("FAS_API_KEY", "").strip()):
         env["FAS_API_KEY"] = fas
+    if module in _NEED_EIA_KEY and (eia := os.environ.get("EIA_API_KEY", "").strip()):
+        env["EIA_API_KEY"] = eia
     if use_proxy and module in _NEED_PROXY and proxy_url:
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
             env[k] = proxy_url
@@ -303,12 +307,14 @@ class SkillRunnerBackend:
         with self._db_lock:
             conn = db.connect(init_schema=False, db_path=self.db_path)
             try:
+                # item_key → (content_hash, 是否需重提)；needs_review 仅在 retry_review 或提示词/规约指纹变更
+                # （含历史无指纹）时自动重提一次，与 runner.run 及菜单待提统计同口径
+                cur_fp = _extract_runner.engine.spec_fingerprint(spec)
                 done = {} if force else {
-                    k: h
-                    for k, h, v in conn.execute(
-                        "SELECT item_key, content_hash, verdict FROM llm_extract_log WHERE source=?", (source,),
+                    k: (h, _extract_runner.review_retryable(v, fp, cur_fp, retry_review=retry_review))
+                    for k, h, v, fp in conn.execute(
+                        "SELECT item_key, content_hash, verdict, spec_fp FROM llm_extract_log WHERE source=?", (source,),
                     )
-                    if not (retry_review and v == "needs_review")
                 }
                 synced = 0
                 for key in spec.list_keys(conn, include_legacy=include_legacy):
@@ -325,7 +331,8 @@ class SkillRunnerBackend:
                         continue
                     chash = _extract_reduce.content_hash(md)
                     synced += _extract_runner._sync_reduced_archive(conn, source, key, md)
-                    if done.get(key) != chash:
+                    prev = done.get(key)
+                    if prev is None or prev[0] != chash or prev[1]:
                         items.append({"item_key": key, "content_hash": chash, "meta": item.get("meta") or {}, "reduced_md": md})
                 if synced:
                     conn.commit()

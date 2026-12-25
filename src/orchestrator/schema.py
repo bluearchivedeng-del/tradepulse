@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import operator
 from typing import Annotated, Any, Callable, Literal, TypedDict
 
-PlannerMode = Literal["llm", "deterministic", "llm_fallback"]
+# only = --only 定向模式（手工调试：仅执行指定采集器，跳过规划器与护栏）
+PlannerMode = Literal["llm", "deterministic", "llm_fallback", "only"]
 
 
 class SkillMenuItem(TypedDict):
@@ -102,8 +103,10 @@ class OrchestratorState(TypedDict, total=False):
     use_llm_plan: bool
     run_extract: bool
     run_brief: bool
+    only_modules: list[str]                                     # --only 定向白名单（非空时跳过规划器与护栏）
     menu: list[SkillMenuItem]
     wasde_dates: list[str]
+    steo_dates: list[str]                                        # STEO 发布日历（EIA 节律与护栏）
     plan: PlanDecision
     lane_results: Annotated[list[SkillRunResult], operator.add]
     hook_results: Annotated[list[HookResult], operator.add]

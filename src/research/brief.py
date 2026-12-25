@@ -20,7 +20,8 @@ from ..mcp.tools import AtomicToolkit
 from .agent import ResearchSession
 
 _ALLOWED_ANCHORS = frozenset({
-    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn", "s9",
+    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn",
+    "energy", "s10", "s9",  # s9 保留兼容:发布状态已顺延为 s10
 })
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.S | re.I)
 
@@ -37,8 +38,8 @@ _DAILY_BRIEF_PROMPT = """请基于当前 tradepulse 生产库，为今日（{tod
   "headline": "一句话总结今日全球贸易流核心脉络（不超过 45 字）",
   "bullets": [
     {{
-      "topic": "简短主题（2~6字，如 海运与运价 / 对华大豆 / 东亚半导体 / 政策风险）",
-      "anchor": "最相关章节锚点（仅限 s1/s2/s3/anomaly/s5/s6/s7/eastasia/ea-kr/ea-tw/ea-tw-rev/ea-vn/s9 之一）",
+      "topic": "简短主题（2~6字，如 海运与运价 / 对华大豆 / 东亚半导体 / 能源库存 / 政策风险）",
+      "anchor": "最相关章节锚点（仅限 s1/s2/s3/anomaly/s5/s6/s7/eastasia/ea-kr/ea-tw/ea-tw-rev/ea-vn/energy/s10 之一；能源库存与 STEO 供需平衡用 energy）",
       "text": "跨源实证要点（不超过 90 字，包含具体数据口径与截止日期）"
     }}
   ],

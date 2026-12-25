@@ -15,6 +15,7 @@ def test_subprocess_env_strips_all_api_keys(monkeypatch, load_skill_runner):
     monkeypatch.setenv("TPA_RUNNER_TOKEN", "tok-runner-secret-999999")
     monkeypatch.setenv("GH_TOKEN", "ghp_" + "0" * 24)
     monkeypatch.setenv("FAS_API_KEY", "fake-fas-api-key-abcdef")
+    monkeypatch.setenv("EIA_API_KEY", "fake-eia-api-key-abcdef")
 
     env = sr.build_collector_env("portwatch")
     assert "DEEPSEEK_API_KEY" not in env
@@ -22,7 +23,38 @@ def test_subprocess_env_strips_all_api_keys(monkeypatch, load_skill_runner):
     assert "TPA_RUNNER_TOKEN" not in env
     assert "GH_TOKEN" not in env
     assert "FAS_API_KEY" not in env
+    assert "EIA_API_KEY" not in env
     assert env["HOME"] == "/tmp"
+
+
+def test_eia_key_isolation_only_eia_subprocess_and_redaction(monkeypatch, load_skill_runner):
+    """EIA_API_KEY 物理隔离（镜像 FAS_API_KEY）：仅 eia 子进程注入、其余采集器一律剥离、日志与报告双重脱敏。"""
+    sr = load_skill_runner()
+    eia_key = "eia-secret-key-abcdef0123456789"
+    fas_key = "fas-secret-key-abcdef0123456789"
+    monkeypatch.setenv("EIA_API_KEY", eia_key)
+    monkeypatch.setenv("FAS_API_KEY", fas_key)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-" + "e" * 24)
+
+    # 非 eia 采集器（含需要 FAS Key 的 exportsales）一律拿不到 EIA Key
+    for mod in ("portwatch", "usda", "twse", "exportsales", "koreakcs"):
+        assert "EIA_API_KEY" not in sr.build_collector_env(mod), mod
+    # eia 子进程仅注入 EIA Key：拿不到 FAS Key / 模型 Key / runner Token / 代理
+    env_eia = sr.build_collector_env("eia", use_proxy=True, proxy_url="http://p:8080")
+    assert env_eia["EIA_API_KEY"] == eia_key
+    assert "FAS_API_KEY" not in env_eia
+    assert "DEEPSEEK_API_KEY" not in env_eia
+    assert "TPA_RUNNER_TOKEN" not in env_eia
+    assert "http_proxy" not in env_eia and "https_proxy" not in env_eia
+
+    # 采集器输出经 skill_runner._redact 脱敏（含请求头形态与 URL 查询参数纵深兜底）
+    leak = (f"[eia] HTTP Error 403 key={eia_key} X-Api-Key: {eia_key} "
+            f"https://api.eia.gov/v2/steo/data/?api_key={eia_key}&facets[seriesId][]=PAPR_WORLD")
+    red = sr._redact(leak)
+    assert eia_key not in red and "[REDACTED]" in red
+    # orchestrator 侧报告/留档经 config.redact_secrets 同样擦除 EIA Key
+    red2 = config.redact_secrets(f"collect failed: {eia_key} / {fas_key}")
+    assert eia_key not in red2 and fas_key not in red2
 
 
 def test_query_db_enforces_readonly_single_statement(tmp_path, monkeypatch):

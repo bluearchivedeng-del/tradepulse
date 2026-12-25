@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 import importlib.util
 from pathlib import Path
@@ -34,6 +35,7 @@ from src.orchestrator import (
     run_orchestrator,
 )
 from src.orchestrator import menu as menu_mod
+from src.orchestrator import planner as planner_mod
 from src.orchestrator.schema import SkillRunResult, validate_plan_output
 
 
@@ -60,6 +62,13 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         "vn_item_monthly": "2026-10",
         "vn_fast_monthly": "2026-11",
         "tw_revenue_monthly": "2026-11",
+        # EIA：12-11 周五截止期于美东周三 12-16 发布 → 周四 12-17 UTC 晨跑才可见，周三库内 12-04 即最新；
+        # STEO 12-08 发布 → 12-09 UTC 晨跑落快照
+        "eia_weekly": "2026-12-04",
+        "eia_steo_vintage": "2026-12-09",
+        # IEA / OPEC 12 月月报约 12 日发布，中旬已投喂留档并提取（期号=发布月）
+        "oil_balance_snapshot:iea_omr": "2026-12",
+        "oil_balance_snapshot:opec_momr": "2026-12",
     }
 
 
@@ -80,8 +89,16 @@ def test_registry_host_groups_sync_with_runtime_main(runtime_root):
         "koreacustoms": "korea_flash",
         "vnfast": "vnfast",
         "twse": "twse_remarks",
+        "iea_omr": "iea_omr",
+        "opec_momr": "opec_momr",
     }
     assert registry.NEED_FAS_KEY == frozenset({"exportsales"})
+    assert registry.NEED_EIA_KEY == frozenset({"eia"})
+    # IEA/OPEC 月报：源站有人机验证，不得经代理绕过，也不注入任何 Key
+    assert not ({"iea_omr", "opec_momr"} & registry.NEED_PROXY)
+    assert registry.HOSTS["iea_omr"] == "www.iea.org"
+    assert registry.HOSTS["opec_momr"] == "www.opec.org"
+    assert registry.HOST_GROUPS["iea_omr"] == ("iea_omr",) and registry.HOST_GROUPS["opec_momr"] == ("opec_momr",)
 
 
 def test_skill_menu_reads_skill_md_partitions_and_pending_extracts(tmp_path, runtime_root):
@@ -165,7 +182,7 @@ def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_onl
     assert set(plan["selected"]) == {"portwatch", "ukrbonds", "freight", "newswatch"}
     skipped_mods = {s["module"] for s in plan["skipped"]}
     assert {
-        "tradenow", "usda", "context", "exportsales",
+        "tradenow", "usda", "context", "exportsales", "eia",
         "koreacustoms", "koreakcs", "taiwan", "taiwanitem", "vietnam", "vnfast",
     } <= skipped_mods
     # koreacustoms 采集虽跳过，但 text_archive 有存量待提公告 → 仅补跑提取
@@ -206,7 +223,7 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(runtime_
     req = guardrail_required_modules(items, today, wasde_dates=["2026-02-15"])
     assert {"portwatch", "ukrbonds", "freight", "newswatch", "koreakcs", "usda", "taiwan", "vnfast"} <= set(req)
 
-    # 模拟模型激进跳过全部 15 个模块
+    # 模拟模型激进跳过全部 16 个模块
     def skip_all_llm(_payload, valid_mods):
         return {
             "selected": [],
@@ -493,6 +510,88 @@ def test_skill_runner_http_auth_whitelist_body_limit_and_fail_closed(tmp_path, m
         srv.server_close()
 
 
+def test_extract_prepare_and_menu_count_share_needs_review_fingerprint_rule(tmp_path, monkeypatch, runtime_root):
+    """/extract/prepare 与菜单待提统计同口径：needs_review 仅在提示词/规约指纹变更（含历史无指纹）
+    或显式 retry_review 时重提一次；指纹未变的待复核条目留给人工复核，不再触发每日空跑。"""
+    monkeypatch.setattr(config, "TP_ROOT", runtime_root)
+    from tp import db
+
+    sr = _load_skill_runner_mod(runtime_root)
+    db_file = tmp_path / "fp.db"
+    html = (
+        "<html><body><h2>2026년 11월 수출입 현황 [확정치]</h2><p>단위: 백만 달러</p>"
+        "<table><tr><td>수출</td><td>121674</td></tr><tr><td>수입</td><td>73024</td></tr>"
+        "<tr><td>무역수지</td><td>48650</td></tr></table>"
+        "<p>전년동기대비 수출 100.3% 증가, 수입 42.4% 증가.</p></body></html>"
+    )
+    conn = sqlite3.connect(db_file)
+    db.ensure_schema(conn)
+    conn.execute(
+        "INSERT INTO text_archive(source, item_key, content, raw_content)"
+        " VALUES('korea_flash', '2026-11-30|M|final', ?, ?)", (html, html))
+    conn.commit()
+    conn.close()
+    backend = sr.SkillRunnerBackend(token="fp-rule-token-0123456789abcdef", db_path=db_file)
+    kf = sr._extract_specs.SPECS["korea_flash"]
+    key = "2026-11-30|M|final"
+    chash = sr._extract_reduce.content_hash(
+        sr._extract_reduce.reduce_announcement(html, kf.reduce_spec))
+
+    def prep(**extra):
+        code, body = backend.handle_extract_prepare({"source": "korea_flash", **extra})
+        assert code == 200 and body["ok"] is True
+        return [it["item_key"] for it in body["items"]]
+
+    def commit(raw_out):
+        code, body = backend.handle_extract_commit(
+            {"source": "korea_flash", "item_key": key, "content_hash": chash, "model": "mock", "raw_out": raw_out})
+        assert code == 200 and body["ok"] is True
+        return body["verdict"]
+
+    def pending():
+        return menu_mod.collect_pending_extracts(db_path=db_file, tp_root=runtime_root)
+
+    def logged():
+        conn = sqlite3.connect(db_file)
+        try:
+            return conn.execute("SELECT verdict, spec_fp FROM llm_extract_log").fetchone()
+        finally:
+            conn.close()
+
+    hallucinated = {"fields": {"exp_usd": {
+        "value": 121674, "unit": "million_usd", "sign": "pos", "quote": "수출 | 99999"}}}
+    valid = {"fields": {
+        "exp_usd": {"value": 121674, "unit": "million_usd", "sign": "pos", "quote": "수출 | 121674"},
+        "exp_yoy": {"value": 100.3, "unit": "pct", "sign": "pos", "quote": "수출 100.3% 증가"},
+        "imp_usd": {"value": 73024, "unit": "million_usd", "sign": "pos", "quote": "수입 | 73024"},
+        "imp_yoy": {"value": 42.4, "unit": "pct", "sign": "pos", "quote": "수입 42.4% 증가"},
+        "balance_usd": {"value": 48650, "unit": "million_usd", "sign": "pos", "quote": "무역수지 | 48650"},
+    }}
+
+    # 1) 未提取 → 待提；幻觉引文被拦 → needs_review 并记录当前规约指纹
+    assert prep() == [key] and pending() == {"korea_flash": 1}
+    assert commit(hallucinated) == "needs_review"
+    cur_fp = sr._extract_runner.engine.spec_fingerprint(kf)
+    assert logged() == ("needs_review", cur_fp)
+    # 2) 指纹未变：不再重提、不再计入待提（此前每天被菜单当成"待触发"空跑）；显式 retry_review 可强制重提
+    assert prep() == [] and pending() == {}
+    assert prep(retry_review=True) == [key]
+    # 3) 历史无指纹的旧行（线上卡住的 2026-11-30|M|final 即此形态）→ 部署后自动补提一次
+    conn = sqlite3.connect(db_file)
+    conn.execute("UPDATE llm_extract_log SET spec_fp=NULL")
+    conn.commit()
+    conn.close()
+    assert prep() == [key] and pending() == {"korea_flash": 1}
+    assert commit(hallucinated) == "needs_review" and prep() == [] and pending() == {}
+    # 4) 规约变更（指纹变化）→ 自动重提一次，修复后落库
+    monkeypatch.setitem(sr._extract_specs.SPECS, "korea_flash", dataclasses.replace(
+        kf, prompt_rules=kf.prompt_rules + ("(测试) 新口径",)))
+    assert logged()[1] != sr._extract_runner.engine.spec_fingerprint(sr._extract_specs.SPECS["korea_flash"])
+    assert prep() == [key] and pending() == {"korea_flash": 1}
+    assert commit(valid) == "extracted"
+    assert prep() == [] and pending() == {}
+
+
 def test_two_container_remote_runner_prepare_fenced_llm_commit_and_toctou(
     tmp_path, monkeypatch, isolated_store, runtime_root
 ):
@@ -700,6 +799,13 @@ def test_compose_two_container_physical_isolation_boundaries():
     assert "./runtime:/srv/trade-pulse:ro" in or_block
     assert "./runtime/data:" not in or_block
     assert 'FAS_API_KEY: ""' in or_block
+    # EIA Key 三容器物理隔离：skill-runner 透传、orchestrator 显式清空、verifier 零密钥
+    assert 'EIA_API_KEY: ""' in or_block
+    assert 'EIA_API_KEY: "${EIA_API_KEY:-}"' in sr_block
+    m_vf = re.search(r"(?ms)^  verifier:\n(.*?)(?:^  \S|\Z)", text)
+    assert m_vf is not None
+    assert "EIA_API_KEY" not in m_vf.group(1) and "FAS_API_KEY" not in m_vf.group(1)
+    assert "env_file" not in m_vf.group(1)
     assert "docker.sock" not in or_block
     assert "skill-runner:" in or_block
     # 旧 agent / collector / extractor 服务已彻底下线（仅保留三容器）
@@ -1103,3 +1209,208 @@ def test_deterministic_plan_respects_twse_11th_filing_window(runtime_root):
     )
     plan_12 = deterministic_plan(items_12, _dt.date(2026, 12, 12), wasde_dates=["2026-12-10"])
     assert "twse" not in plan_12["selected"]
+
+
+# ---------- --only 定向模式（daily.yml workflow_dispatch: only_modules / verify_only）----------
+
+def test_only_modules_whitelist_validation_and_registry_order():
+    from src.orchestrator.graph import only_plan, resolve_only_modules
+
+    assert resolve_only_modules(None) == []
+    assert resolve_only_modules("") == [] and resolve_only_modules(" , ") == []
+    # 按 registry 声明序去重，而非用户输入序（保证通道扇出与留档顺序确定）
+    assert resolve_only_modules(" twse , portwatch ,twse") == ["portwatch", "twse"]
+    assert resolve_only_modules(["ukrbonds"]) == ["ukrbonds"]
+    # 未知模块名必须报错（杜绝拼写错误静默退化为全量日跑），并按字母序列出全部非法项
+    with pytest.raises(ValueError, match="未知采集器: bogus"):
+        resolve_only_modules("portwatch,bogus")
+    with pytest.raises(ValueError, match="bogus,zzz"):
+        resolve_only_modules("zzz,bogus")
+    plan = only_plan(["portwatch"])
+    assert plan["planner_mode"] == "only" and plan["selected"] == ["portwatch"]
+    assert plan["skipped"] == [] and plan["guardrail_added"] == [] and plan["extract_only"] == []
+
+
+def test_only_mode_fans_out_single_module_skips_planner_and_runs_linked_extract(
+    isolated_store, runtime_root
+):
+    calls: list[str] = []
+    ext_calls: list[str] = []
+
+    def planner_must_not_run(_payload, _valid):
+        raise AssertionError("定向模式不得调用规划器")
+
+    def fake_collect(mod: str) -> SkillRunResult:
+        calls.append(mod)
+        return SkillRunResult(
+            module=mod, host_group=registry.COLLECTOR_BY_MODULE[mod].host_group or mod,
+            ok=True, exit_code=0, duration_s=0.05, tail=f"{mod} ok",
+            silent_failure=None, used_proxy=False,
+        )
+
+    def fake_extract(src: str) -> dict:
+        ext_calls.append(src)
+        return {"ok": True, "processed": 1, "updates": 1, "needs_review": 0, "summary": f"{src} ok"}
+
+    # 1. 单模块扇出：只执行 ukrbonds，规划器零调用；存量待提公告（korea_flash）不触发 extract_only 补跑
+    final = run_orchestrator(
+        today="2026-12-16", dry_run=False, use_llm_plan=True, run_extract=False,
+        only_modules="ukrbonds", planner_llm_fn=planner_must_not_run, collect_fn=fake_collect,
+        freshness_map=_fresh_mid_dec_map(), pending_extracts={"korea_flash": 1},
+        recent_failures=set(), wasde_dates=["2026-12-10"],
+    )
+    assert calls == ["ukrbonds"]
+    assert final["plan"]["planner_mode"] == "only" and final["plan"]["selected"] == ["ukrbonds"]
+    assert final["plan"]["skipped"] == [] and final["plan"]["extract_only"] == []
+    assert [r["module"] for r in final["lane_results"]] == ["ukrbonds"]
+    assert "定向模式(--only)：仅执行 1 项（ukrbonds）" in final["report"]
+    assert "规划模式: `only`" in final["report"]
+    assert ext_calls == []
+
+    # 2. 关联提取：仅指定 koreacustoms 时，其公告源 korea_flash 提取随通道触发，其余模块与存量待提源均不动
+    calls.clear()
+    final_kr = run_orchestrator(
+        today="2026-12-16", dry_run=False, use_llm_plan=False, run_extract=True,
+        only_modules=["koreacustoms"], collect_fn=fake_collect, extract_fn=fake_extract,
+        freshness_map=_fresh_mid_dec_map(), pending_extracts={"vnfast": 1},
+        recent_failures=set(), wasde_dates=["2026-12-10"],
+    )
+    assert calls == ["koreacustoms"] and ext_calls == ["korea_flash"]
+    kr = final_kr["lane_results"][0]
+    assert kr["extract_ran"] is True and kr["extract_ok"] is True and kr["extract_updates"] == 1
+    assert "→ tp-extract(korea_flash)=OK" in final_kr["report"]
+
+    # 3. 未知模块名：进入图前即报错，零采集调用（不得静默退化为全量日跑）
+    calls.clear()
+    with pytest.raises(ValueError, match="未知采集器: bogus"):
+        run_orchestrator(
+            today="2026-12-16", dry_run=False, use_llm_plan=False, run_extract=False,
+            only_modules="ukrbonds,bogus", collect_fn=fake_collect,
+            freshness_map=_fresh_mid_dec_map(), pending_extracts={}, recent_failures=set(),
+            wasde_dates=[],
+        )
+    assert calls == []
+
+    # 4. dry-run + --only：零执行，仅渲染定向决策
+    final_dry = run_orchestrator(
+        today="2026-12-16", dry_run=True, use_llm_plan=False, run_extract=False,
+        only_modules="twse", collect_fn=fake_collect,
+        freshness_map=_fresh_mid_dec_map(), pending_extracts={}, recent_failures=set(),
+        wasde_dates=[],
+    )
+    assert final_dry["lane_results"] == [] and final_dry["plan"]["selected"] == ["twse"]
+    assert "DRY-RUN" in final_dry["report"] and calls == []
+
+
+def test_cli_only_rejects_unknown_module_without_running(monkeypatch, capsys):
+    """cli --only 校验失败须返回非零并打印脱敏错误；合法白名单原样透传给编排入口。"""
+    import types
+    import src.cli as cli
+    import src.orchestrator as orch_pkg
+
+    seen: list[dict] = []
+
+    def fake_run(**kw):
+        seen.append(kw)
+        return {"report": "# 摘要", "failures": []}
+
+    monkeypatch.setattr(orch_pkg, "run_orchestrator", fake_run)
+
+    rc_bad = cli.cmd_orchestrate(
+        types.SimpleNamespace(date="", dry_run=True, no_llm_plan=True, no_extract=True, only="bogus-mod")
+    )
+    assert rc_bad == 2 and seen == []
+    err = capsys.readouterr().err
+    assert "[ERROR]" in err and "bogus-mod" in err and "未知采集器" in err
+
+    rc_ok = cli.cmd_orchestrate(
+        types.SimpleNamespace(date="", dry_run=True, no_llm_plan=True, no_extract=True, only=" portwatch , twse ")
+    )
+    assert rc_ok == 0 and seen[0]["only_modules"] == ["portwatch", "twse"]   # 已校验并按 registry 序
+
+    # 未带 --only（旧调用形态）时透传空列表，走常规规划
+    rc_none = cli.cmd_orchestrate(
+        types.SimpleNamespace(date="", dry_run=True, no_llm_plan=True, no_extract=True)
+    )
+    assert rc_none == 0 and seen[1]["only_modules"] == []
+
+
+_DAILY_YML = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "daily.yml"
+_MAKEFILE = Path(__file__).resolve().parents[1] / "Makefile"
+
+
+@pytest.mark.skipif(not (_DAILY_YML.exists() and _MAKEFILE.exists()),
+                    reason="容器内未挂载 .github 与 Makefile")
+def test_daily_workflow_dispatch_modes_keep_schedule_full():
+    """daily.yml：schedule 触发恒为 full；手动 mode=verify_only 跳过采集步，only_modules 经 ONLY 透传。"""
+    text = _DAILY_YML.read_text(encoding="utf-8")
+    assert '- cron: "23 0 * * *"' in text
+    assert 'options: ["full", "verify_only", "only_modules"]' in text
+    assert "${{ github.event.inputs.mode || 'full' }}" in text
+    assert "if: env.TPA_RUN_MODE != 'verify_only'" in text
+    assert 'make daily "ONLY=$TPA_ONLY_MODULES"' in text
+    assert "::error::mode=only_modules" in text
+    # Makefile：ONLY 为空走默认命令，非空覆盖为 --only 定向命令（逗号多模块不拆裂）
+    mk = _MAKEFILE.read_text(encoding="utf-8")
+    assert '$(if $(ONLY),python3 -m src.cli orchestrate --only "$(ONLY)")' in mk
+
+
+# ---------- EIA 节律（周三/周四美东发布 → 周四/周五 UTC 晨跑可见；STEO 发布窗护栏）----------
+
+_STEO_CAL = ["2026-11-10", "2026-12-08", "2027-01-12"]
+
+
+def test_deterministic_plan_eia_weekly_and_steo_cadence(runtime_root):
+    """EIA：周三(发布前)跳过、周四发布窗补新周、入库后跳过、断流≥14 天兜底；
+    命中 STEO 发布窗(发布日次日 0–2 天)且未落快照时护栏强制拉回，规划输入携带 steo_release_dates。"""
+    d = _dt.date
+
+    def eia_state(day, wk, snap):
+        fm = _fresh_mid_dec_map()
+        fm["eia_weekly"], fm["eia_steo_vintage"] = wk, snap
+        items = build_skill_menu(
+            today=day, freshness_map=fm, pending_extracts={}, recent_failures=set(), tp_root=runtime_root,
+        )
+        plan = deterministic_plan(items, day, wasde_dates=["2026-12-10"], steo_dates=_STEO_CAL)
+        req = guardrail_required_modules(items, day, wasde_dates=["2026-12-10"], steo_dates=_STEO_CAL)
+        reasons = {s["module"]: s["reason"] for s in plan["skipped"]}
+        return "eia" in plan["selected"], "eia" in req, reasons.get("eia", ""), items
+
+    # 1. 周三 12-16：上周五(12-11)期当晚美东才发布，库内 12-04 即最新 → 跳过且无护栏
+    sel, req, reason, _ = eia_state(d(2026, 12, 16), "2026-12-04", "2026-12-09")
+    assert (sel, req) == (False, False) and "已入库" in reason
+    # 2. 周四 12-17：12-11 期已可见 → 发布窗补新周；周五/周六入库后恢复跳过
+    assert eia_state(d(2026, 12, 17), "2026-12-04", "2026-12-09")[0] is True
+    assert eia_state(d(2026, 12, 18), "2026-12-11", "2026-12-09")[0] is False
+    assert eia_state(d(2026, 12, 19), "2026-12-11", "2026-12-09")[0] is False
+    # 3. 周三补缺：12-04 期缺失已 19 天 → 超期护栏兜底选中
+    assert eia_state(d(2026, 12, 16), "2026-11-27", "2026-12-09")[:2] == (True, True)
+    # 4. STEO 12-08 12:00 ET 发布 → 12-09 UTC 起可见：发布日当天不拉回；12-09~12-11 未落快照强制拉回
+    assert eia_state(d(2026, 12, 8), "2026-12-04", "2026-12-01")[1] is False
+    sel, req, _, items = eia_state(d(2026, 12, 9), "2026-12-04", "2026-12-01")
+    assert (sel, req) == (True, True)
+    assert "命中 STEO 发布窗(2026-12-08" in guardrail_required_modules(
+        items, d(2026, 12, 9), ["2026-12-10"], _STEO_CAL)["eia"]
+    assert eia_state(d(2026, 12, 11), "2026-12-04", "2026-12-01")[1] is True
+    assert eia_state(d(2026, 12, 12), "2026-12-04", "2026-12-01")[1] is False     # 0–2 天窗已过
+    assert eia_state(d(2026, 12, 9), "2026-12-04", "2026-12-09")[1] is False      # 已落当日快照
+
+    # 5. 模型全跳过时护栏拉回 eia；规划输入携带 STEO 日历；系统提示词覆盖 16 个模块
+    def skip_all(_payload, valid_mods):
+        return {"selected": [], "skipped": [{"module": m, "reason": "全跳过"} for m in sorted(valid_mods)],
+                "summary": "尝试全跳过"}
+
+    tr: dict = {}
+    plan, _ = plan_skills(
+        items, d(2026, 12, 9), wasde_dates=["2026-12-10"], steo_dates=_STEO_CAL,
+        use_llm=True, llm_fn=skip_all, trace_out=tr,
+    )
+    assert "eia" in plan["selected"] and "eia" in {g["module"] for g in plan["guardrail_added"]}
+    assert tr["planner_input"]["steo_release_dates"] == ["2026-11-10", "2026-12-08"]
+    # 系统提示词里的模块数随注册表派生（新增采集器时自动跟随，不再写死）
+    assert f"{len(registry.COLLECTORS)} 个现役采集技能" in planner_mod._PLANNER_SYSTEM
+    assert "<steo_release_dates>" in planner_mod._PLANNER_SYSTEM
+
+    # 6. 未显式传 STEO 日历时回退 config.json 的 steo_release_dates（与 WASDE 同源加载）
+    assert menu_mod.load_steo_release_dates(tp_root=runtime_root)[:2] == ["2026-01-13", "2026-02-10"]
+    assert len(menu_mod.load_steo_release_dates(tp_root=runtime_root)) == 24

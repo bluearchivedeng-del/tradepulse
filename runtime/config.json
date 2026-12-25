@@ -164,6 +164,12 @@
     "2027-01-12", "2027-02-10", "2027-03-10", "2027-04-09", "2027-05-12", "2027-06-11",
     "2027-07-09", "2027-08-12", "2027-09-10", "2027-10-08", "2027-11-10", "2027-12-10"
   ],
+  "steo_release_dates": [
+    "2026-01-13", "2026-02-10", "2026-03-10", "2026-04-07", "2026-05-12", "2026-06-09",
+    "2026-07-07", "2026-08-11", "2026-09-09", "2026-10-06", "2026-11-10", "2026-12-08",
+    "2027-01-12", "2027-02-09", "2027-03-09", "2027-04-06", "2027-05-11", "2027-06-08",
+    "2027-07-07", "2027-08-10", "2027-09-08", "2027-10-13", "2027-11-09", "2027-12-07"
+  ],
   "fgis_start_year": 2019,
   "ukrbonds": {
     "isins": {
@@ -196,5 +202,33 @@
   "twse_console": {
     "china_entity_regex": "中國|中国|大陸|大陆|陸企|陸廠|陸系|中資|內地|兩岸|人民幣|北京|上海|深圳|蘇州|昆山|武漢|成都|廣州|杭州|寧波|廈門|天津|重慶|東莞|江蘇|浙江|廣東|福建|安徽|常州|無錫|泉州|西安|吳江|江陰|太倉|華為|比亞迪|寧德|以舊換新|十一長假|十月長假|黃金週|雙十一|雙11|618|五一|國慶",
     "cny_smoothing": true
+  },
+  "eia": {
+    "weekly_start": "2016-01-01",
+    "weekly_window_weeks": 16,
+    "steo_start": "2021-01",
+    "steo_window_months": 36,
+    "weekly": [
+      {"id": "WCESTUS1", "name": "商业原油库存(剔SPR)", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
+      {"id": "W_EPC0_SAX_YCUOK_MBBL", "name": "库欣原油库存", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
+      {"id": "WGTSTUS1", "name": "车用汽油库存", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
+      {"id": "WDISTUS1", "name": "馏分油库存", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
+      {"id": "WPULEUS3", "name": "炼厂开工率", "route": "petroleum/pnp/wiup/data/", "unit": "%"},
+      {"id": "WCRRIUS2", "name": "炼厂原油投入", "route": "petroleum/pnp/wiup/data/", "unit": "MBBL/D"},
+      {"id": "WCRFPUS2", "name": "美国原油产量", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
+      {"id": "WCREXUS2", "name": "美国原油出口", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
+      {"id": "WGFUPUS2", "name": "汽油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
+      {"id": "WDIUPUS2", "name": "馏分油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
+      {"id": "NW2_EPG0_SWO_R48_BCF", "name": "Lower48地下储气库", "route": "natural-gas/stor/wkly/data/", "unit": "BCF"}
+    ],
+    "steo": [
+      {"id": "PAPR_WORLD", "name": "全球液态燃料产量", "unit": "million barrels per day"},
+      {"id": "PATC_WORLD", "name": "全球液态燃料消费", "unit": "million barrels per day"},
+      {"id": "PASC_OECD_T3", "name": "OECD商业石油库存", "unit": "million barrels, end-of-period"}
+    ]
+  },
+  "oil_reports": {
+    "inbox_dir": "data/inbox/oil",
+    "release_from_day": {"iea_omr": 10, "opec_momr": 10}
   }
 }

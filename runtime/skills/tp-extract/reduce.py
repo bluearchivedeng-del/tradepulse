@@ -360,4 +360,32 @@ PRESETS = {
         min_keep_chars=100,
         max_chars=6000,
     ),
+    # IEA / OPEC 月报公开摘要页：自「Published 日期 / Highlights」起截到页面尾部导航，
+    # 保住 Highlights + Pressure points 两段正文（含 OPEC+ 产量表），供年度供需提取
+    "iea_omr": ReduceSpec(
+        start_patterns=(r"Published", r"Highlights"),
+        stop_patterns=(
+            r"Related tags",
+            r"Subscribe to newsletters",
+            r"The best of the IEA",
+            r"Top energy experts",
+            r"Purchase licence",
+        ),
+        lookback_chars=200,
+        min_keep_chars=120,
+        max_chars=9000,
+    ),
+    "opec_momr": ReduceSpec(
+        start_patterns=(r"Monthly Oil Market Report", r"MOMR", r"Highlights", r"world oil demand"),
+        stop_patterns=(
+            r"Related (?:news|articles|links|topics)",
+            r"Subscribe to (?:our )?newsletter",
+            r"All rights reserved",
+            r"Privacy (?:Policy|policy)",
+            r"\bCookie Policy\b",
+        ),
+        lookback_chars=200,
+        min_keep_chars=120,
+        max_chars=9000,
+    ),
 }

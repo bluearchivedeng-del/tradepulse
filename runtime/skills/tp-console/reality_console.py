@@ -16,6 +16,7 @@ for _p in (str(_RUNTIME_ROOT), str(_CONSOLE_DIR)):
 import changelog as _changelog  # noqa: E402
 import console_ui as ui  # noqa: E402
 from sections import eastasia as _eastasia  # noqa: E402
+from sections.energy import render_energy as _render_energy  # noqa: E402
 from sections.grain import _render_china_grain, _render_psd  # noqa: E402
 from sections.maritime import (  # noqa: E402
     _render_anomalies,
@@ -137,7 +138,8 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
         "<a class='tn-sub' href='#ea-kr'>八.1 韩</a>"
         "<a class='tn-sub' href='#ea-tw'>八.2 台</a>"
         "<a class='tn-sub' href='#ea-vn'>八.3 越</a>"
-        "<a href='#s9'>九、发布状态</a></nav>",
+        "<a href='#energy'>九、能源库存</a>"
+        "<a href='#s10'>十、发布状态</a></nav>",
     ]
     idx_after_overview = len(html)
 
@@ -167,6 +169,19 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
         html.append(
             "<h2 id='eastasia'>八、东亚外贸晴雨表（韩国·台湾·越南）</h2>"
             f"<p class='warnline'>⚠️ 东亚板块本次渲染失败({type(e).__name__}),"
+            "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
+
+    energy_meta: dict = {}
+    try:
+        energy_html, energy_meta = _render_energy(conn, cfg, CHARTS)
+        html.extend(energy_html)
+    except Exception as e:  # noqa: BLE001 §九 为独立大板块：半份数据/上游改版不得拖垮其余九节
+        for stale in CHARTS.glob("eia_*.svg"):  # 失败即清图，杜绝孤儿 SVG
+            stale.unlink(missing_ok=True)
+        print(f"[reality-console][WARN] §九 能源板块渲染异常,已降级为提示: {type(e).__name__}: {e}")
+        html.append(
+            "<h2 id='energy'>九、全球能源供需与库存时钟</h2>"
+            f"<p class='warnline'>⚠️ 能源板块本次渲染失败({type(e).__name__}),"
             "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
 
     html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all, cfg=cfg))
@@ -206,6 +221,7 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
             token_usage=eff_usage,
             daily_brief=eff_brief,
             twse_revenue=twse_meta or None,
+            energy=energy_meta or None,
         ),
     )
     n_svg = len(list(CHARTS.glob("*.svg")))

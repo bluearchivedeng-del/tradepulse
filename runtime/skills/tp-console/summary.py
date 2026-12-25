@@ -30,6 +30,7 @@ def build_summary(
     token_usage: dict | None = None,
     daily_brief: dict | None = None,
     twse_revenue: dict | None = None,
+    energy: dict | None = None,
 ) -> dict:
     """构建结构化观测摘要对象。"""
     payload = {
@@ -47,6 +48,7 @@ def build_summary(
         },
         "sections_status": {
             "eastasia_rendered": eastasia_ok,
+            "energy_rendered": energy is not None,
         },
     }
     if token_usage is not None:
@@ -55,6 +57,9 @@ def build_summary(
         payload["daily_brief"] = dict(daily_brief)
     if twse_revenue:
         payload["twse_revenue"] = dict(twse_revenue)
+    if energy:
+        # §九 能源时钟纯数值口径(可用天数/5 年同周分位/STEO 隐含平衡),零 HTML,供研究 Agent 直接引用
+        payload["energy"] = dict(energy)
     return payload
 
 

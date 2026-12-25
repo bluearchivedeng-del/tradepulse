@@ -116,18 +116,18 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
 动手写正式采集器前，**必须先用单条只读探针核验下表所有路由与 `series` / `seriesId` 在 live API 返回非空数据与精确单位**（注意两类路由的 facet 参数名不同！）：
 - 石油与天然气周报路由：`facets[series][]=<CODE>`
 - STEO 月度路由：`facets[seriesId][]=<CODE>`（注意驼峰 `seriesId`）
-- 请求头统一带 `X-Api-Key: <EIA_API_KEY>` 与 `User-Agent: <net.TP_UA>`，绝不把 Key 放进 URL。
+- 请求头统一带 `X-Api-Key: <EIA_API_KEY>`，绝不把 Key 放进 URL；`User-Agent` **必须**为 `Python-urllib/<主.次> trade-pulse/0.1 (personal research)`（**不能**复用 `net.TP_UA`：实盘探针证实 EIA 边缘风控对非标准 HTTP 库前缀的 UA 一律返回 403 Access Denied，详见「八、实施核对记录」）。
 
 ### 4.2 核心采集序列清单（写入 `runtime/config.json` 的 `"eia"` 段）
 
 | 逻辑分类 | 序列 ID | EIA API v2 路由 | Facet 键 | 含义与预期单位 | 业务用途 |
 |---|---|---|---|---|---|
 | 商业原油库存 | `WCESTUS1` | `/v2/petroleum/sum/sndw/data/` | `series` | 美国商业原油期末库存（**剔除 SPR**），千桶 | 核心库存时钟主线（类比 Ex-China） |
-| 库欣原油库存 | `W_EPC0_SAX_YCUOK_MBBL` | `/v2/petroleum/stoc/wstk/data/` *(探针确认是否亦在 `sum/sndw`)* | `series` | WTI 交割地库欣原油库存，千桶 | 交割逼仓/现货贴水前瞻 |
+| 库欣原油库存 | `W_EPC0_SAX_YCUOK_MBBL` | `/v2/petroleum/sum/sndw/data/`（探针确认同在 `sum/sndw`） | `series` | WTI 交割地库欣原油库存，千桶 | 交割逼仓/现货贴水前瞻 |
 | 车用汽油库存 | `WGTSTUS1` | `/v2/petroleum/sum/sndw/data/` | `series` | 美国车用汽油总库存，千桶 | 成品油出行消费库存 |
 | 馏分油库存 | `WDISTUS1` | `/v2/petroleum/sum/sndw/data/` | `series` | 美国馏分油（柴油/取暖油）库存，千桶 | 工业与货运真实景气锚 |
-| 炼厂开工率 | `WPULEUS3` | `/v2/petroleum/pnp/wiup/data/` *(或 `sum/sndw`)* | `series` | 美国炼厂可运转产能利用率，% | 判断“炼厂抢不抢货” |
-| 炼厂原油投入 | `WCRRIUS2` | `/v2/petroleum/pnp/wiup/data/` *(或 `sum/sndw`)* | `series` | 炼厂净原油投入量（Crude Runs），千桶/日 | 计算商业原油**可用天数**分母 |
+| 炼厂开工率 | `WPULEUS3` | `/v2/petroleum/pnp/wiup/data/`（探针确认 `sum/sndw` 亦有） | `series` | 美国炼厂可运转产能利用率，% | 判断“炼厂抢不抢货” |
+| 炼厂原油投入 | `WCRRIUS2` | `/v2/petroleum/pnp/wiup/data/`（探针确认 `sum/sndw` 亦有） | `series` | 炼厂净原油投入量（Crude Runs），千桶/日 | 计算商业原油**可用天数**分母 |
 | 美国原油产量 | `WCRFPUS2` | `/v2/petroleum/sum/sndw/data/` | `series` | 美国原油田间产量，千桶/日 | 监测页岩油供给压制 |
 | 美国原油出口 | `WCREXUS2` | `/v2/petroleum/sum/sndw/data/` | `series` | 美国原油出口量，千桶/日 | 联动 §一 BDTI / VLCC 吨海里 |
 | 汽油表观消费 | `WGFUPUS2` | `/v2/petroleum/sum/sndw/data/` | `series` | 汽油隐含消费，千桶/日 | 计算汽油可用天数与需求同比 |
@@ -135,7 +135,7 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
 | 地下储气库 | `NW2_EPG0_SWO_R48_BCF` | `/v2/natural-gas/stor/wkly/data/` | `series` | Lower 48 地下工作天然气库存，Bcf | 天然气 5 年季节性分位 |
 | 全球液态产量 | `PAPR_WORLD` | `/v2/steo/data/` | `seriesId` | 全球石油与液态燃料总产量，百万桶/日 | STEO 全球供需平衡供给侧 |
 | 全球液态消费 | `PATC_WORLD` | `/v2/steo/data/` | `seriesId` | 全球石油与液态燃料总消费，百万桶/日 | STEO 全球供需平衡需求侧 |
-| OECD 商业库存 | `PASC_OECD_T3` *(探针核实实际 STEO ID，如 `PASC_OECD` / `PASC_OECD_T3`)* | `/v2/steo/data/` | `seriesId` | OECD 商业石油库存（百万桶或可用天数） | 全球可贸易缓冲厚度 |
+| OECD 商业库存 | `PASC_OECD_T3`（探针确认：`PASC_OECD` 不存在） | `/v2/steo/data/` | `seriesId` | OECD 商业石油库存（百万桶或可用天数） | 全球可贸易缓冲厚度 |
 
 > **关键实现要求**：
 > - **分页与限速**：单次请求 `length=5000`，读 `response.total` 自动翻页；每请求间隔 `0.4s`，遇 `429`/`5xx` 退避重试 3 次，报错日志必须先经 `_redact_key()` 清洗。
@@ -294,3 +294,97 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
 4. `eia_steo_vintage` 双触发是否幂等（连续重跑不产生冗余重复快照）；
 5. `§九` 全字段 HTML 转义、零 `<script>`、空库降级与 SVG 零孤儿；
 6. 现有全部 194+ 单测无弱化且新增测试全绿。
+
+---
+
+## 八、实施核对记录（2026-12-21 实盘探针与阶段 0–7 落地结果）
+
+> 本节为本地 Agent 按「零 → 七」逐阶段落地后的核对留痕，供最终复审对照；所有结论均来自对 `api.eia.gov` 的只读实盘探针（Key 仅经 `X-Api-Key` 请求头）。
+
+### 8.1 传输层结论（修正本设计的两处预设）
+
+1. **`X-Api-Key` 请求头可用**（尽管 EIA 官方文档只写了 `?api_key=` 查询参数）：应用层接受请求头鉴权，Key 全程不进 URL、不进日志（`_redact_key()` + `src/config.py:redact_secrets` 双重脱敏）。
+2. **真正的 403 根因是 `User-Agent`，不是鉴权方式**：EIA 前置的 Akamai 边缘对「携带有效 Key 但 UA 不以已知 HTTP 库开头」的请求统一回 `403 Access Denied`（非 JSON）。`net.TP_UA` 必被拦；受控实验证实 `Python-urllib/`、`curl/`、`python-requests/` 前缀均放行。采集器固定使用 `Python-urllib/<主.次> trade-pulse/0.1 (personal research)`，并在 403 非 JSON 时给出「疑边缘风控拦截：UA 须为 `Python-urllib/` 前缀」的提示。首次探针曾误判为「请求头鉴权被拦」，已更正。
+3. 因此本设计「红线 2（仅 `X-Api-Key`）」原样保留，未改用查询参数。
+
+### 8.2 探针核实的数据口径（已固化到 `runtime/config.json` 与 `src-eia/collector.py`）
+
+- **必须显式传 `data[]=value`**，否则响应没有 `value` / `units` 列；**必须显式 `sort[0][column]=period&sort[0][direction]=asc`**，默认顺序并非时间升序。
+- 分页：`length` 上限 5000，`offset` 翻页在显式排序下确定；读 `response.total` 判定是否还有页。全史响应约 1 MB、慢链路单次约 45 s；增量（约 17 行）很快。
+- `start` 为包含式下界：周报传 `YYYY-MM-DD`，STEO 传 `YYYY-MM`（含该月）。
+- 周报路由：库存/产量/出口/表观消费在 `petroleum/sum/sndw/data/`；炼厂开工率与炼厂原油投入在 `petroleum/pnp/wiup/data/`（`sum/sndw` 亦有）；天然气储库 `NW2_EPG0_SWO_R48_BCF` 在 `natural-gas/stor/wkly/data/`（`BCF`）。周报行键为 `period`（周五）/ `value`（字符串）/ `units`（复数）。
+- STEO 路由 `steo/data/`，唯一有效 facet 为 `facets[seriesId][]`：`PAPR_WORLD` / `PATC_WORLD`（`million barrels per day`）、`PASC_OECD_T3`（`million barrels, end-of-period`）；`PASC_OECD` 不存在。STEO 行键为 `period`（`YYYY-MM`）/ `value` / `unit`（单数）。单位与预期不符时采集器拒写（`parse_rows` 抛错），守住「严防量级错 1000 倍」。
+- STEO 发布日历（12:00–12:15 ET，UTC 次日晨跑起可见）共 24 期写入 `config.json:steo_release_dates`（2026-01-13 … 2027-12-07）。
+
+### 8.3 落地与验收结果
+
+| 阶段 | 结果 |
+|---|---|
+| 0 定向模式 | `--only` / `make only ONLY=` / `workflow_dispatch(mode, modules)`；未知采集器在 CLI 层报错退出 2 |
+| 1 Schema 与密钥隔离 | `eia_weekly` / `eia_steo` / `eia_steo_vintage` 三表 + FRESHNESS；`EIA_API_KEY` 仅注入 `eia` 子进程，`orchestrator` 显式置空、`verifier` 零密钥断网 |
+| 2 采集器 | `src-eia/collector.py` 纯标准库；实盘增量 187 周报行 + 144 STEO 行，首份快照 `2026-12-21`；回填 11 序列 × 572 周（2016-01-01 → 2026-12-11）+ STEO 84 期（2021-01 → 2027-12）；库保持 `DELETE` 日志模式 |
+| 3 编排接入 | 16 采集器菜单；`eia` 周四/五发布窗 + ≥14 天兜底；STEO 发布窗护栏 |
+| 4 控制台 | `§九 #energy`（库存矩阵 / 炼厂流动 / STEO 平衡与修订考古 / 3 张季节带图），`§九 发布状态` 顺延为 `§十 #s10`；`make verify` + `accept.sh` 全 PASS（163 图零孤儿零缺失、11 CSV 幂等） |
+| 5 守门 | `_det_eia`：量级带、库欣 < 同周商业原油、开工率 `(0,105]`（`<40%` 记 `needs_review`）、STEO `[50,150]`、原油库存单周 `\|>15%\|` 跳变留痕；真实 11 年数据零告警 |
+| 6 研究 Skill | 第 10 个研究 Skill `energy-stocks-steo-chain`（3 条只读 SQL 模板实库执行 ≥1 行）；检索 Top-1 基准 27 → 30 组全绿；MCP 固定 6 工具不变 |
+| 7 全量验证 | 见交回复审清单 |
+
+### 8.4 实施中额外加固的两点（超出原设计）
+
+- 控制台 §九 对库内日期做**严格 10 位 ISO 校验且不截断**：截断会让 `2026-12-11'><script>` 伪装成合法日期混入序列并成为「最新值」，单测已覆盖。
+- 变更日志 `_WATCH_SPECS` 对 `eia_weekly` 仅在**新一周落地**时上报，纯历史回填不计入「月报更新」，避免刷屏。
+
+### 8.5 生成验证包时发现并修复的缺陷
+
+- **STEO 季度列取错月份**：`_steo_periods` 曾把季度月份写成 `q + 1 + i`（应为 `q * 3 + 1 + i`），导致「2026Q4」实际取 2–4 月、仅 Q1 正确。原单测用全年同值的月度夹具，各季度均值恰好相等而未暴露。已修复并新增回归用例 `test_steo_quarters_use_real_calendar_months`（逐月递增夹具 + 跨年/年中/年末三种日期），同时在验证包生成脚本里加入不变量自检「四个季度均值再平均 = 年度均值」。
+- 算法与输出的独立验证包见 `docs/EIA_ENERGY_VERIFY_PACKET_<YYYYMMDD>.md`（由 `scratch/build_eia_verify_packet.py` 只读生成）。
+- **复核反馈（2026-12-22，规则层 §0–§2.12）修复的 3 处边界**：
+  1. 5 年同周分位的历史池改按 **ISO 年**筛选（与季节带图同口径）并做 **周号跨年环绕**（第 1 周 ↔ 第 52/53 周）。旧规则按日历年且不环绕：在 2027-01-01 这类跨年周历史池只剩 5 个样本（低于下限 8），还会把上周自己的观测混入"历史"。
+  2. 流量表同比配色改为**按价格含义**（需求侧增长=利多·绿、供给侧增长=利空·红），不再照搬库存的"负绿正红"符号配色；表下写明规则。
+  3. 护栏：可用天数的分母（流量）未覆盖到库存周时，格内明示「分母滞后 n 周」并把分母截止日写入 `summary.json`；STEO 期号须为严格 `YYYY-MM`；季度/年度均值与修订考古的年度均值须月份齐全，缺月留空。
+
+## 九、扩展落地记录：IEA OMR / OPEC MOMR 月报与三机构供需平衡对照（2026-12-22）
+
+§九 ④「三机构全球供需平衡对照」把 EIA STEO 与 IEA《Oil Market Report》、OPEC《Monthly Oil Market Report》的全球供需隐含平衡并排。本节记录落地结果、与原扩展方案的差异以及仍待维护者决定的事项。
+
+### 9.1 开工前探针结论（决定了取数通道）
+
+- `www.iea.org` 与 `www.opec.org` 均在 **Cloudflare 托管挑战**（`cf-mitigated: challenge`，「Just a moment…」）之后：容器内 `net.fetch`（如实 UA）、curl、OPEC 静态 PDF 路径一律 403；本机代理未监听；archive.org 不可达。纯标准库 HTTP 客户端无法通过 JS 挑战。
+- 真实浏览器可读到 IEA 12 月月报公开摘要页（Highlights + Pressure points，含 2027 年供需水平与两年同比变化）；OPEC 月报页停在验证页。**未做**任何绕过：不伪装 UA、不点击验证控件、不经第三方代理。
+- 因此取数以**投喂箱**为首选通道：`runtime/data/inbox/oil/<source>-<YYYY-MM>.txt`（人工把浏览器里读到的页面正文存成文件），下次运行自动留档并触发提取；HTTP 仅作巡检日（周一/周四）单次尝试，被拦即中性降级。
+
+### 9.2 与原扩展方案的差异（及理由）
+
+| 原方案 | 实际落地 | 理由 |
+|---|---|---|
+| 新表 `oil_balance_doc`（原文、sha256、extract_status） | **复用** `text_archive`（`source=iea_omr\|opec_momr`，`item_key=报告期号`）+ `llm_extract_log` | 现有「留档 + 按缩减后 `content_hash` 去重 + 审计」机制已完整覆盖其职责，避免第二套防重复提取逻辑；原文 sha256 去重落在采集器层 |
+| 新表 `oil_balance_snapshot`，PK `(source, report_month, period)` | 照建；另带 `release_date` / `source_url` / `fetched_at` | 期号=发布月；`period` 为日历年；`balance = supply − demand` 由代码现算 |
+| `source ∈ {'iea','opec'}` | `iea_omr` / `opec_momr` | 与装载名、`text_archive.source`、`llm_extract_log.source`、`extract_source` 同一命名空间 |
+| LLM 产出当年与下一年共 8 个数值 + 单条 `evidence_quote` | 一份月报按「报告期\|目标年份」拆成**两个提取条目**，每个条目 4 个数值字段**各自带逐字引文**；`evidence_quote` 由代码从原文定位 | 沿用引擎「字段级引文锚定」这一更强的证据链；一次只提一个年份可显著降低串年概率 |
+| `evidence_quote` 须在原文命中否则 `needs_review` | 证据句**构造即原文子串**（含目标年份且命中最多所提数值的句子）；若引文靠省略号跨句拼接、没有任何一句同时含年份与数值 → 拒写 | 守门由「事后校验」升级为「构造保证 + 定位失败即拒」 |
+| `key_note` ≤80 字 | ≤**160 字符**，且必须是**原文连续片段**（`text_fields` 新能力） | 英文摘要句普遍 80–150 字符（真实样本首句即 86）；要求逐字命中杜绝模型自由撰写 |
+| 量级守门 supply/demand ∈ [50,150]、同比 ∈ [−15,15] | 照办（`FieldSpec` 上下界） | 另加：引文须含目标年份（串年防护）、英文方向词与正负号一致、同报告相邻两年「水平差 ≈ 同比变化」（容差 0.15） |
+| 采集器直接 HTTP 抓取 | 投喂箱留档 + 巡检日如实 UA 单次请求，被拦中性降级 | 见 9.1；不设 `need_proxy` |
+| `_det_oil_consensus` | `oil_consensus`：量级带、平衡恒等式、证据句/摘要句命中、三机构方向相反或极差 > 1.5 → `needs_review` | 另校验 `key_note` 命中与长度 |
+| （未提及）空表对线上告警的影响 | 注册表新增 `manual_feed` 标记；`alert_issue.py` 对「人工投喂源 + 从未出数」的 `(空/缺表)` 行只在正文「待投喂源」留痕，不触发告警 | 告警脚本只要有一行超期表就会挂置顶 Issue；线上没有投喂通道，不处理就会从上线第一天起永久挂一条告警、淹没真实故障。规则刻意收窄：曾出数后断更照常告警，非人工投喂源的空表（如未配 Key 的 `eia_*`）照常告警，注册表加载失败退回全部告警 |
+
+### 9.3 落地与验收
+
+- **采集层**：`runtime/skills/src-oil/reports.py`（第 17、18 个采集器，入口 `run_iea_omr` / `run_opec_momr`）；注册表 18 个采集器 / 15 个主机组；`oil_balance_snapshot` 新鲜度按机构分片（`TABLE_PARTITION_COLS`，IEA/OPEC 互不遮蔽）；规划器按发布月判节律（当月期已留档或未到 10 日跳过，空表/超期由护栏强制运行）。
+- **提取层**：`engine.py` 新增两个**默认关闭**的可选扩展（`SourceSpec.check_quotes` 引文复核钩子、`SourceSpec.text_fields` 原文摘录型字段），既有两源的提示词与行为逐字节不变；`specs.py` 新增 `iea_omr` / `opec_momr` 两源。反例句式取自各机构公开摘要的真实写法，但**数值刻意改写**——不得把任何一期的答案写进常驻提示词。
+- **控制台**：§九 ④ 三机构对照（EIA 取 STEO 当年 12 个月齐全的年均；IEA/OPEC 取最新一期；平衡负=去库·利多·绿、正=累库·利空·红；均值/极差仅 ≥2 家出数；缺失留空、无月报显示「⏳ 月报待采集」），写入 `summary.energy.consensus_balance_mmbd`，④ 独立 `try/except`；§十 新增 IEA/OPEC 月报两行与公告腿状态；CSV 新增 `oil_balance_snapshot`；变更日志按机构分 watch。
+- **实盘**（本地库，真实模型 `glm-5.3`）：IEA 2026-12 期两年份一次提对、零待复核——2027 年供给 106.9 / 需求 104.4 / 隐含平衡 **+2.5**、同比 +5.6 / +2.2；2026 年原文只给同比（需求 −2.7、供给 −5.0），水平**如实留空**（未倒推出 102.2）。`oil_consensus`：EIA STEO 2027 平衡 +3.80 vs IEA +2.50，极差 1.30 ≤ 1.5 → 通过。
+- **验证**：全量 271 项通过（带 `.github` / `Makefile` / `compose.yaml` 挂载时 271 通过；`make test` 不带挂载时 268 通过 + 3 项挂载依赖用例按设计跳过）；新增 `tests/test_oil_balance.py` 26 项（证据句未命中 / 量级越界 / 仅 EIA 时 ①–③ 对改造前基线逐字节零回归 / 三家齐备的均值极差配色 summary / 串年·方向词·心算·伪造摘要拦截 / 跨年算术不变式与修订链 / 注入围栏 / skill-runner 两阶段契约 / 渲染隔离与 XSS / 守门 / 规划器与分片新鲜度 / 告警 Issue 留痕口径），四个守门的变异检查均按预期变红；`make verify` 511 项（告警数与改动前持平）、`accept.sh` 全 PASS（163 图零孤儿、12 CSV 幂等）、`make orchestrate-dry` 正确判 `iea_omr` 为「当月期已留档」。
+
+### 9.4 落地过程中修掉的三个真实缺陷
+
+- **菜单待提统计关联错位**：待提数原按 `text_archive.item_key = llm_extract_log.item_key` 等值关联，而月报留档键（`2026-12`）与审计键（`2026-12|2026` / `2026-12|2027`）不同，导致留档行永远关联不到审计记录——菜单恒显「待提 1」并每日排一个空提取通道。已改为以规约 `list_keys`（提取条目的单一事实源）逐条对照审计日志，与 `/extract/prepare` 真正同口径。
+- **浮点尾巴落库**：平衡与修订量曾存成 `2.799999999999997` / `-0.29999999999999716`，已统一取整 4 位（与引擎 `round(db_val, 4)` 一致）。
+- **空表会永久挂起线上告警**：告警脚本把 `ERRORS-*.md` 里任何一行超期表都算作告警条件，而两源在线上没有任何取数通道，等于上线即永久告警。已按 9.2 末行收窄，并补回归（仅留痕 / 叠加真实超期时的留痕与告警拆分 / 注册表不可达时退回全部告警）。
+
+### 9.5 仍待维护者决定的事项
+
+1. **线上（GitHub Actions）取数通道**：投喂箱 `runtime/data/inbox/oil/` 属于 `runtime/data/*`（不入 Git），只对本地库生效；在线库目前只有 `opec_momr`/`iea_omr` 两个采集器的巡检请求（会被源站拦截并中性跳过）。要让线上控制台也出现 IEA/OPEC 行，需要另定通道（例如把月报正文以文件形式纳入仓库、或给 Action 增加一个人工投喂入口）——未替维护者做此决定。
+2. **OPEC 一侧没有真实样本**：源站月报页在真实浏览器里也停在验证页，`opec_momr` 的规约只用**合成样本**做过回归；拿到第一期真实正文投喂后，应先看 `llm_extract_log` 的裁决与 `oil_consensus` 结果，再决定是否微调口径规则。
+3. **空表期的超期留痕**：某机构尚无任何月报时，`oil_balance_snapshot:<source>` 会每天出现在 `ERRORS-*.md` 的表龄期超期清单里（`(空/缺表)`，如实状态）；自 9.4 的修复起它**不再**单独挂起置顶告警 Issue（仅当 Issue 因其它原因存在时在正文「待投喂源」留痕），投喂第一期后清单里即消失。若维护者希望空表也告警，去掉两源注册表项上的 `manual_feed=True` 即可。
+4. **GitHub Secret `EIA_API_KEY`** 仍需维护者自行添加（见 §零）；本地 `tp-agent-proxy-relay-1` 旧容器未动。

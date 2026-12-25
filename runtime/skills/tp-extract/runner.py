@@ -2,7 +2,8 @@
 """tp-extract：通用公告文本语义提取运行器与全链路审计导出工具。
 
 职责：
-  1. 扫描 text_archive 中未提取或缩减后 content_hash 变更的公告；
+  1. 扫描 text_archive 中未提取或缩减后 content_hash 变更的公告
+     （needs_review 条目仅在提示词/规约指纹变更或显式 retry_review 时重提，避免每日重复消耗 Token）；
   2. 执行 HTML→Markdown 缩减（同步刷新 text_archive.content，保留 raw_content 原始全文不动）；
   3. 生产 LLM 调用统一由 orchestrator（src/llm/provider.py）+ skill-runner（/extract/prepare & /commit）
      物理隔离执行；本模块保留可注入 llm 回调的离线运行器、共享审计落库辅助函数与 --export-audit 审计包导出。
@@ -56,22 +57,30 @@ def _md_fence(text):
 
 def _save_audit_log(conn, *, source, item_key, chash, model_name,
                     system_prompt, user_prompt, raw_out, extracted,
-                    rejected, verdict, evidence, checked_at):
+                    rejected, verdict, evidence, checked_at, spec_fp=None):
     raw_s = json.dumps(raw_out, ensure_ascii=False) if raw_out is not None else None
     ext_s = json.dumps({"extracted": extracted, "rejected": rejected}, ensure_ascii=False)
     conn.execute(
         "INSERT INTO llm_extract_log("
         "source, item_key, content_hash, verdict, raw_json, checked_at,"
-        " model, system_prompt, user_prompt, extracted_json, evidence)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+        " model, system_prompt, user_prompt, extracted_json, evidence, spec_fp)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(source, item_key) DO UPDATE SET "
         "content_hash=excluded.content_hash, verdict=excluded.verdict,"
         " raw_json=excluded.raw_json, checked_at=excluded.checked_at,"
         " model=excluded.model, system_prompt=excluded.system_prompt,"
         " user_prompt=excluded.user_prompt, extracted_json=excluded.extracted_json,"
-        " evidence=excluded.evidence",
+        " evidence=excluded.evidence, spec_fp=excluded.spec_fp",
         (source, item_key, chash, verdict, raw_s, checked_at,
-         model_name, system_prompt, user_prompt, ext_s, evidence))
+         model_name, system_prompt, user_prompt, ext_s, evidence, spec_fp))
+
+
+def review_retryable(verdict, stored_fp, current_fp, *, retry_review=False):
+    """needs_review 条目是否应重提：显式 retry_review，或上次裁决所用提示词/规约指纹已变更（历史无指纹视为过期）。
+
+    /extract/prepare（生产）与 runner.run（离线）共用，保证两端口径一致。
+    """
+    return verdict == "needs_review" and (bool(retry_review) or stored_fp != current_fp)
 
 
 def _commit_extracted_item(conn, spec, *, source, item_key, db_values, md, chash,
@@ -85,7 +94,8 @@ def _commit_extracted_item(conn, spec, *, source, item_key, db_values, md, chash
         conn, source=source, item_key=item_key, chash=chash, model_name=model_name,
         system_prompt=system_prompt, user_prompt=user_prompt, raw_out=raw_out,
         extracted=extracted, rejected=rejected, verdict=rec["verdict"],
-        evidence=rec["evidence"], checked_at=checked_at)
+        evidence=rec["evidence"], checked_at=checked_at,
+        spec_fp=engine.spec_fingerprint(spec))
     if spec.mirror_key:
         badge_v = "verified" if rec["verdict"] == "extracted" else rec["verdict"]
         db.upsert_verify_mirror(conn, spec.mirror_key(item_key), badge_v, rec["evidence"], checked_at)
@@ -115,10 +125,13 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
         return []
     eff_model = model_name or "custom"
 
-    done_hashes = {} if force else {
-        (s, k): h for s, k, h, v in conn.execute(
-            "SELECT source, item_key, content_hash, verdict FROM llm_extract_log")
-        if not (retry_review and v == "needs_review")
+    # 各源当前提示词/规约指纹；(source, item_key) → (content_hash, 是否需重提)
+    # needs_review 仅在 retry_review 或指纹变更（含历史无指纹）时重提一次，与 /extract/prepare 同口径
+    cur_fp = {s: engine.spec_fingerprint(spec) for s, spec in specs.SPECS.items()}
+    done = {} if force else {
+        (s, k): (h, s in cur_fp and review_retryable(v, fp, cur_fp[s], retry_review=retry_review))
+        for s, k, h, v, fp in conn.execute(
+            "SELECT source, item_key, content_hash, verdict, spec_fp FROM llm_extract_log")
     }
 
     # 按源收集待处理条目（最新优先），跨源交错避免大源饿死小源
@@ -141,7 +154,8 @@ def run(conn, *, sources=None, keys=None, limit=12, include_legacy=False,
             if not md:
                 continue
             chash = _reduce.content_hash(md)
-            if done_hashes.get((src, key)) != chash:
+            prev = done.get((src, key))
+            if prev is None or prev[0] != chash or prev[1]:
                 pending.append((src, key, item, md, chash))
             else:
                 synced_existing += _sync_reduced_archive(conn, src, key, md)

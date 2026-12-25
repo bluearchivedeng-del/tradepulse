@@ -82,6 +82,26 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "数据质量": ("data-quality-health-audit", "cross_verify", "llm_extract_log", "体检"),
     "token": ("data-quality-health-audit", "console_changelog", "token_usage", "开销"),
     "开销": ("data-quality-health-audit", "console_changelog", "token_usage"),
+    # 能源库存 × STEO 供需链(通用词「库存」不作键,避免把粮食库存类查询拉偏)
+    "能源": ("energy-stocks-steo-chain", "eia", "eia_weekly", "原油", "energy"),
+    "原油": ("energy-stocks-steo-chain", "eia", "eia_weekly", "crude", "石油"),
+    "石油": ("energy-stocks-steo-chain", "eia", "eia_weekly", "crude", "oil"),
+    "天然气": ("energy-stocks-steo-chain", "eia", "eia_weekly", "natural gas", "储库"),
+    "炼厂": ("energy-stocks-steo-chain", "eia", "开工率", "refinery"),
+    "开工率": ("energy-stocks-steo-chain", "eia", "WPULEUS3", "炼厂", "refinery"),
+    "库欣": ("energy-stocks-steo-chain", "eia", "cushing", "原油"),
+    "柴油": ("energy-stocks-steo-chain", "eia", "馏分油", "distillate"),
+    "馏分油": ("energy-stocks-steo-chain", "eia", "柴油", "distillate", "WDISTUS1"),
+    "汽油": ("energy-stocks-steo-chain", "eia", "gasoline"),
+    "eia": ("energy-stocks-steo-chain", "eia_weekly", "eia_steo", "eia_steo_vintage", "能源"),
+    "steo": ("energy-stocks-steo-chain", "eia_steo", "eia_steo_vintage", "供需", "能源"),
+    "供需差": ("energy-stocks-steo-chain", "eia_steo", "steo", "供需平衡"),
+    # 三机构月报对照(IEA OMR / OPEC MOMR;通用词「月报」不作键,避免把各国月报类查询拉偏)
+    "iea": ("energy-stocks-steo-chain", "iea_omr", "oil_balance_snapshot", "OPEC", "三机构"),
+    "omr": ("energy-stocks-steo-chain", "iea_omr", "oil_balance_snapshot", "IEA"),
+    "opec": ("energy-stocks-steo-chain", "opec_momr", "oil_balance_snapshot", "MOMR", "三机构"),
+    "momr": ("energy-stocks-steo-chain", "opec_momr", "oil_balance_snapshot", "OPEC"),
+    "三机构": ("energy-stocks-steo-chain", "oil_balance_snapshot", "consensus_balance_mmbd", "IEA", "OPEC"),
 }
 
 

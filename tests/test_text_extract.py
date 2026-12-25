@@ -6,9 +6,11 @@
   3. runner.py + specs.py：
      - 纯 LLM 从 text_archive 新建业务表行（korea_flash / vn_fast_monthly + partner_monthly 同步）；
      - 全链路审计留痕（text_archive.raw_content/content + llm_extract_log 完整输入/输出/模型）与 --export-audit 导出；
-     - content_hash 幂等跳重与原文变更自动重提；无回调优雅降级；
-     - 动态注册第 3 个全新公告源 SourceSpec（验证零框架改码扩展性）。
+     - content_hash 幂等跳重与原文变更自动重提；needs_review 仅在规约指纹变更（含历史无指纹）或显式重试时重提一次；无回调优雅降级；
+     - 动态注册第 3 个全新公告源 SourceSpec（验证零框架改码扩展性）；
+  4. 2026-12-21 线上误拦回归：「 | 」跳列摘录同一表行可锚定、宽表行省略写法入提示词、原始模型输出回放建终值行。
 """
+import dataclasses
 import importlib.util
 import json
 import sqlite3
@@ -478,4 +480,172 @@ def test_runner_keys_retry_review_legacy_audit_and_vn_desc_resync(runner):
     ).fetchone()
     assert pm5[0] == 20000.0
     assert json.loads(pm5[1])["exp_to_us"] == 14600.0
+    conn.close()
+
+
+# 2026-12-21 Action 50703242058 留痕：korea_flash/2026-11-30|M|final（확정치）缩减 MD 的核心数据段与模型原始输出。
+# 该表整行 101 字（超出当时提示词「≤90字」上限），模型用「 | 」跳列摘录且未加省略号，旧引擎判"引文未在原文命中"，
+# 3 个金额字段被拦 → 缺必填 → 整行拒写 → needs_review（数值本身全部正确）。
+_FINAL_MD = (
+    "2026년 11월 월간 수출입 현황 [확정치]\n\n"
+    "2026년 11월 월간 수출입 현황 [확정치]\n"
+    "- 수출(1,217억 달러) 역대 최대로 18개월 연속 증가, 무역수지 22개월 연속 흑자"
+    " - 반도체 수출(632억 달러) 3개월 연속 500억 달러 돌파, 21개월 연속 증가"
+    " - 1~11월 누적 수출액 사상 최초 1조 달러를 넘어 1조 518억 달러 기록\n\n"
+    "1. 2026년 11월 수출입 현황\n\n"
+    "○ (총 괄) 전년 동월 대비 수출은 100.3% 증가한 1,217억 달러,"
+    " 수입은 42.4% 증가한 730억 달러로, 무역수지는 487억 달러 흑자를 기록하였다.\n\n"
+    "(단위: 백만 달러, %)\n\n"
+    "| 구분 | 2025년 | | 2026년 | | |\n"
+    "| --- | --- | --- | --- | --- | --- |\n"
+    "| 구분 | 11월 | 1~11월 | 10월 | 11월 | 1~11월 |\n"
+    "| 수 출 (전년동기대비) | 60,753 (7.9) | 639,816 (2.8) | 115,375 (93.9) | 121,674 (100.3) | 1,051,813 (64.4) |\n"
+    "| 수 입 (전년동기대비) | 51,285 (1.1) | 574,528 (△0.4) | 72,748 (36.0) | 73,024 (42.4) | 708,561 (23.3) |\n"
+    "| 무역수지 | 9,468 | 65,289 | 42,627 | 48,650 | 343,252 |\n\n"
+    "- 11월 수출(100.3%)은 반도체(역대 최대실적) 호조로 최대실적 경신,"
+    " 3개월 연속 1,100억 달러를 넘어서며, 18개월 연속 증가하였다.\n"
+)
+
+_FINAL_RAW_OUT = {"fields": {
+    "exp_usd": {"value": 121674, "unit": "million_usd", "sign": "pos",
+                "quote": "수 출 (전년동기대비) | 115,375 (93.9) | 121,674 (100.3)"},
+    "exp_yoy": {"value": 100.3, "unit": "pct", "sign": "pos",
+                "quote": "전년 동월 대비 수출은 100.3% 증가한 1,217억 달러"},
+    "imp_usd": {"value": 73024, "unit": "million_usd", "sign": "pos",
+                "quote": "수 입 (전년동기대비) | 72,748 (36.0) | 73,024 (42.4)"},
+    "imp_yoy": {"value": 42.4, "unit": "pct", "sign": "pos",
+                "quote": "수입은 42.4% 증가한 730억 달러로"},
+    "balance_usd": {"value": 48650, "unit": "million_usd", "sign": "pos",
+                    "quote": "무역수지 | 42,627 | 48,650"},
+    "dayavg_exp_yoy": {"value": None, "unit": "pct", "sign": "pos", "quote": ""},
+    "semis_usd": {"value": 632, "unit": "eok_usd", "sign": "pos",
+                  "quote": "반도체 수출(632억 달러) 3개월 연속 500억 달러 돌파, 21개월 연속 증가"},
+}}
+
+
+def test_engine_pipe_abridged_row_quote_anchors_within_single_line(runner):
+    """线上误拦回归：「 | 」跳列摘录同一原文表行可锚定；跨行拼接、幻觉单元格与乱序仍被拒。"""
+    eng = runner.engine
+    # 1. 同一原文行内按序跳列 → 放行；与省略号写法等价
+    for q in ("수 출 (전년동기대비) | 115,375 (93.9) | 121,674 (100.3)",
+              "수 출 (전년동기대비) … 115,375 (93.9) | 121,674 (100.3)"):
+        assert eng.anchor_ok(_FINAL_MD, 121674, q)[0], q
+    assert eng.anchor_ok(_FINAL_MD, 73024, "수 입 (전년동기대비) | 72,748 (36.0) | 73,024 (42.4)")[0]
+    assert eng.anchor_ok(_FINAL_MD, 48650, "무역수지 | 42,627 | 48,650")[0]
+    # 2. 跨行拼接（出口行标签 + 进口行数值）、幻觉单元格、乱序、无行标签的纯数字引文 → 仍拦截
+    assert not eng.anchor_ok(_FINAL_MD, 73024, "수 출 (전년동기대비) | 73,024 (42.4)")[0]
+    assert not eng.anchor_ok(_FINAL_MD, 121674, "수 출 (전년동기대비) | 121,675 (100.3)")[0]
+    assert not eng.anchor_ok(_FINAL_MD, 121674, "121,674 (100.3) | 수 출 (전년동기대비)")[0]
+    assert eng.anchor_ok(_FINAL_MD, 121674, "115,375 (93.9) | 121,674 (100.3) | 1,051,813 (64.4)") == (
+        False, "引文缺少非数字上下文")
+    md_tbl = "| 수출 | 60000 | 121639 |\n| 수입 | 50000 | 73029 |\n| 무역수지 | 10000 | 48609 |"
+    assert eng.anchor_ok(md_tbl, 121639, "수출 | 121639")[0]
+    assert not eng.anchor_ok(md_tbl, 10000, "수출 | 10000")[0]
+
+
+def test_runner_replays_final_value_output_that_was_falsely_rejected(runner):
+    """用 2026-12-21 线上原始模型输出回放：三道守门全过并建立 2026-11-30|M|final 终值行。"""
+    conn = sqlite3.connect(":memory:")
+    db.ensure_schema(conn)
+    conn.execute(
+        "INSERT INTO text_archive(source, item_key, content, raw_content)"
+        " VALUES('korea_flash', '2026-11-30|M|final', ?, ?)", (_FINAL_MD, _FINAL_MD))
+    conn.commit()
+    calls = {"n": 0}
+
+    def replay_llm(system, user):
+        calls["n"] += 1
+        return json.loads(json.dumps(_FINAL_RAW_OUT))
+
+    res = runner.run(conn, sources=["korea_flash"], keys=["2026-11-30|M|final"],
+                     llm=replay_llm, sleep_s=0)
+    assert calls["n"] == 1 and res[0]["verdict"] == "extracted" and res[0]["rejected"] == 0
+    row = conn.execute(
+        "SELECT exp_usd, exp_yoy, imp_usd, imp_yoy, balance_usd, dayavg_exp_yoy, semis_usd"
+        " FROM korea_flash WHERE period='2026-11-30' AND seg='M' AND basis='final'").fetchone()
+    assert row == (121674.0, 100.3, 73024.0, 42.4, 48650.0, None, 63200.0)
+    conn.close()
+
+
+def test_prompt_documents_ellipsis_abridgement_and_spec_fingerprint(runner, monkeypatch, tmp_path):
+    """提示词须约定宽表行的省略写法（引文上限放宽到 120 字）；反例只用合成数值（零锚定盲提）；
+    规约指纹稳定，且对口径规则、反例、字段守门参数与提取模块源码变更均敏感。"""
+    eng = runner.engine
+    kf, vf = runner.specs.SPECS["korea_flash"], runner.specs.SPECS["vnfast"]
+    system, user = eng.build_prompt(kf, {"目标期间": "2026-11-30"}, "body")
+    assert "quote 必须是原文连续片段" in system and "必须用 … 标出省略" in system
+    assert "严禁不带 … 地用 | 拼接不相邻的单元格" in system
+    assert "≤120字" in system and "≤90字" not in system
+    assert "跳过中间列却没有 … 的写法不是原文连续片段" in user.split("<announcement>", 1)[0]
+    for leak in ("121,674", "73,024", "48,650", "60,753"):
+        assert leak not in system and leak not in user.split("<announcement>", 1)[0]
+
+    fp = eng.spec_fingerprint(kf)
+    assert len(fp) == 16 and fp == eng.spec_fingerprint(kf) and fp != eng.spec_fingerprint(vf)
+    assert fp != eng.spec_fingerprint(dataclasses.replace(kf, prompt_rules=kf.prompt_rules + ("新口径",)))
+    assert fp != eng.spec_fingerprint(dataclasses.replace(kf, anti_examples=kf.anti_examples[:-1]))
+    fields = (dataclasses.replace(kf.fields[0], max_val=999999.0),) + kf.fields[1:]
+    assert fp != eng.spec_fingerprint(dataclasses.replace(kf, fields=fields))
+    # 守门/不变式函数所在模块的源码变更同样触发（以临时文件模拟新版本 engine.py）
+    fake_src = tmp_path / "engine.py"
+    fake_src.write_text("# 新版守门代码\n", encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.setattr(eng, "__file__", str(fake_src))
+        assert fp != eng.spec_fingerprint(kf)
+    assert fp == eng.spec_fingerprint(kf)
+
+
+def test_runner_retries_needs_review_once_per_spec_fingerprint(runner):
+    """needs_review 仅在规约指纹变更（含历史无指纹）或显式 retry_review 时重提一次；指纹未变不再调用 LLM。"""
+    conn = sqlite3.connect(":memory:")
+    db.ensure_schema(conn)
+    txt = "12월 수출 457억 달러(△5.2% 감소), 수입 437억 달러(△0.7% 감소), 무역수지 20억 달러 흑자."
+    conn.execute(
+        "INSERT INTO text_archive(source, item_key, content, raw_content)"
+        " VALUES('korea_flash', '2019-12-31|M|prelim', ?, ?)", (txt, txt))
+    conn.commit()
+    src, keys, calls = ["korea_flash"], ["2019-12-31|M|prelim"], {"n": 0}
+
+    def wrong_sign_llm(s, u):
+        calls["n"] += 1
+        return {"fields": {"balance_usd": {
+            "value": 20, "unit": "eok_usd", "sign": "neg", "quote": "무역수지 20억 달러 흑자"}}}
+
+    def fixed_llm(s, u):
+        calls["n"] += 1
+        return {"fields": {
+            "exp_usd": {"value": 457, "unit": "eok_usd", "sign": "pos", "quote": "12월 수출 457억 달러"},
+            "exp_yoy": {"value": 5.2, "unit": "pct", "sign": "neg", "quote": "△5.2% 감소"},
+            "imp_usd": {"value": 437, "unit": "eok_usd", "sign": "pos", "quote": "수입 437억 달러"},
+            "imp_yoy": {"value": 0.7, "unit": "pct", "sign": "neg", "quote": "△0.7% 감소"},
+            "balance_usd": {"value": 20, "unit": "eok_usd", "sign": "pos", "quote": "무역수지 20억 달러 흑자"},
+        }}
+
+    kf = runner.specs.SPECS["korea_flash"]
+    cur_fp = runner.engine.spec_fingerprint(kf)
+    r1 = runner.run(conn, sources=src, keys=keys, llm=wrong_sign_llm, sleep_s=0)
+    assert r1[0]["verdict"] == "needs_review" and calls["n"] == 1
+    assert conn.execute("SELECT verdict, spec_fp FROM llm_extract_log").fetchone() == ("needs_review", cur_fp)
+    # 指纹未变：默认跳过，不重复消耗 Token；显式 retry_review 才重提
+    assert runner.run(conn, sources=src, keys=keys, llm=wrong_sign_llm, sleep_s=0) == [] and calls["n"] == 1
+    r2 = runner.run(conn, sources=src, keys=keys, retry_review=True, llm=wrong_sign_llm, sleep_s=0)
+    assert r2[0]["verdict"] == "needs_review" and calls["n"] == 2
+    # 历史无指纹的旧库行（线上卡住的 2026-11-30|M|final 即此形态）视为未在当前规约下重提 → 自动重提一次
+    conn.execute("UPDATE llm_extract_log SET spec_fp=NULL")
+    conn.commit()
+    r3 = runner.run(conn, sources=src, keys=keys, llm=wrong_sign_llm, sleep_s=0)
+    assert r3[0]["verdict"] == "needs_review" and calls["n"] == 3
+    assert runner.run(conn, sources=src, keys=keys, llm=wrong_sign_llm, sleep_s=0) == [] and calls["n"] == 3
+    # 规约变更（指纹变化）→ 无需人工干预自动重提一次，修复后指纹随之更新
+    runner.specs.register_spec(dataclasses.replace(
+        kf, prompt_rules=kf.prompt_rules + ("(测试) 新口径",)))
+    try:
+        new_fp = runner.engine.spec_fingerprint(runner.specs.SPECS["korea_flash"])
+        assert new_fp != cur_fp
+        r4 = runner.run(conn, sources=src, keys=keys, llm=fixed_llm, sleep_s=0)
+        assert r4[0]["verdict"] == "extracted" and calls["n"] == 4
+        assert conn.execute("SELECT verdict, spec_fp FROM llm_extract_log").fetchone() == ("extracted", new_fp)
+        assert runner.run(conn, sources=src, keys=keys, llm=fixed_llm, sleep_s=0) == [] and calls["n"] == 4
+    finally:
+        runner.specs.register_spec(kf)
     conn.close()

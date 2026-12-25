@@ -42,6 +42,9 @@ _GROUPS = (
         ("vnfast", "vnfast", "run"),
     )),
     ("twse", (("twse", "twse", "run"),)),
+    ("eia", (("eia", "eia", "run"),)),
+    ("iea", (("iea_omr", "iea_omr", "run_iea_omr"),)),
+    ("opec", (("opec_momr", "opec_momr", "run_opec_momr"),)),
 )
 _DEFAULT_ENTRY = {mod: entry for _, legs in _GROUPS for _, mod, entry in legs if entry != "run"}
 

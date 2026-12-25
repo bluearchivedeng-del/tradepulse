@@ -7,12 +7,15 @@
      单位换算与符号合成全部由确定性 Python 代码执行。
   3. 三道硬守门：
      ① Schema / 数值量级 / 单位线索校验（拦截 100 倍单位错乱与越界幻觉）；
-     ② 逐字引文（含上下文长度与同行省略号跨度限制）+ 词边界无符号原值锚定 + 正负号一致性校验；
+     ② 逐字引文（含上下文长度与同行省略号跨度限制；「 | 」跳列引文须同一原文行按序命中）
+        + 词边界无符号原值锚定 + 正负号一致性校验；
      ③ 源级业务不变式校验（SourceSpec.check_invariants）；被拦截字段拒写并记 needs_review，
         必填字段缺失或整条不变式未通过则整条拒写。
 """
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import re
 import sys
@@ -77,6 +80,15 @@ class FieldSpec:
 
 
 @dataclass(frozen=True)
+class TextFieldSpec:
+    """原文逐字摘录类字段（如摘要句）：值必须是缩减后原文的连续片段（空白折叠后字面命中）且不超长，
+    LLM 不能自由撰写——落库文本因此天然可被确定性复核。"""
+    name: str
+    label: str
+    max_len: int = 80
+
+
+@dataclass(frozen=True)
 class SourceSpec:
     """单个公告文本数据源的完整声明式规约。"""
     source: str
@@ -90,9 +102,17 @@ class SourceSpec:
     anti_examples: tuple = ()
     check_invariants: object = None    # (conn, item_key, merged) -> list[str]
     mirror_key: object = None          # (item_key) -> (tbl, cols, vals) | None
+    # 可选：数值字段的源级引文复核 (item_key, extracted, quotes) -> {field: 拦截原因}；
+    # 返回的字段拒写并记 needs_review（如「引文须含目标年份」「英文方向词与正负号一致」）。None=不启用。
+    check_quotes: object = None
+    # 可选：原文逐字摘录类字段（默认空，现有源的行为与提示词保持逐字节不变）
+    text_fields: tuple = ()
 
     def field_map(self):
         return {f.name: f for f in self.fields}
+
+    def text_field_map(self):
+        return {f.name: f for f in self.text_fields}
 
 
 # ==================== Prompt 编译器（零锚定 + 围栏防注入） ====================
@@ -115,9 +135,11 @@ def build_prompt(spec, meta, md_text):
         f"1. {ANNOUNCEMENT_FENCE.notice}{META_FENCE.notice}\n"
         "2. 只提取 <announcement> 中明确支持且严格符合 <meta> 目标期间与口径的数值。\n"
         "3. 每个字段输出 JSON 对象：{\"value\": <无符号数字或null>, \"unit\": \"<允许单位枚举>\", "
-        "\"sign\": \"pos|neg|zero\", \"quote\": \"<原文逐字短引文,≤90字>\"}。\n"
+        "\"sign\": \"pos|neg|zero\", \"quote\": \"<原文逐字短引文,≤120字>\"}。\n"
         "4. quote 必须取自 value 所在的同一句或同一表行，且 quote 内必须逐字包含所填的 value"
-        "（如 value=48609 取自 백만 달러 表，quote 须抄含 48609 的表行，不可改贴含 486억 的摘要句）。\n"
+        "（如 value=48609 取自 백만 달러 表，quote 须抄含 48609 的表行，不可改贴含 486억 的摘要句）。"
+        "quote 必须是原文连续片段；表行过长需跳过中间单元格时，必须用 … 标出省略"
+        "（如 수출 … 11,111 | 22,222），严禁不带 … 地用 | 拼接不相邻的单元格。\n"
         "5. 严禁心算单位换算！按原文实际单位如实填写 value 与 unit（例如表头单位为 백만 달러 则填 "
         "million_usd，正文写 억 달러 则填 eok_usd）。\n"
         "6. 原文未提及、缺失或口径模糊的字段必须填 value=null，严禁编造或用累计/上年/他期值替代。\n"
@@ -146,6 +168,9 @@ def build_prompt(spec, meta, md_text):
     for f in spec.fields:
         u_str = ", ".join(f.units.keys())
         lines.append(f"| {f.name} | {f.label} | {u_str} | {'是' if f.allow_negative else '否'} |")
+    # 原文摘录类字段：value 直接填原文连续片段（无单位/符号），仅声明了 text_fields 的源才出现
+    for f in spec.text_fields:
+        lines.append(f"| {f.name} | {f.label}(≤{f.max_len} 字符,原文连续片段,value 直接填摘录) | 原文摘录 | — |")
 
     max_ann_chars = max(
         fencing.MAX_FENCED_CHARS,
@@ -160,6 +185,29 @@ def build_prompt(spec, meta, md_text):
         "", ann_block,
     ]
     return system, "\n".join(lines)
+
+
+def _module_source_digest(name):
+    """提取模块源码摘要（只读；打包或缺文件时退化为空串），使守门/不变式函数的代码变更同样能触发重提。"""
+    path = getattr(sys.modules.get(name), "__file__", None)
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else ""
+    except OSError:
+        return ""
+
+
+def spec_fingerprint(spec):
+    """提示词/规约指纹：system 模板、口径规则、反例、字段表、字段守门参数或提取模块源码任一变更即变化。
+
+    /extract/prepare 据此判定 needs_review 条目是否值得在当前规约下自动重提一次；
+    指纹未变的待复核条目留给人工/强模型复核，不重复消耗 Token。
+    """
+    system, user = build_prompt(spec, {}, "")
+    head = user.split(ANNOUNCEMENT_FENCE.open, 1)[0]
+    fields = json.dumps([asdict(f) for f in spec.fields], sort_keys=True, ensure_ascii=False)
+    texts = json.dumps([asdict(f) for f in spec.text_fields], sort_keys=True, ensure_ascii=False)
+    source = "".join(_module_source_digest(n) for n in ("engine", "specs"))
+    return hashlib.sha256(f"{system}\n{head}\n{fields}\n{texts}\n{source}".encode("utf-8")).hexdigest()[:16]
 
 
 # ==================== 原文引文与词边界数字锚定 ====================
@@ -255,7 +303,7 @@ def _ellipsis_match(nm_nl, parts, max_gap=_ELLIPSIS_MAX_GAP, max_newlines=1):
 
 
 def _quote_in_text(md_text, quote):
-    """引文（支持同行/相邻行省略号 ... / … 与韩/中排版散空格）是否真实存在于原文中。"""
+    """引文是否真实存在于原文中（支持同行/相邻行省略号 ... / …、同一表行内「 | 」跳列与韩/中排版散空格）。"""
     for compact in (False, True):
         nq = _norm_stream(quote, compact_cjk=compact)
         nm = _norm_stream(md_text, compact_cjk=compact)
@@ -263,11 +311,21 @@ def _quote_in_text(md_text, quote):
             return False
         if nq in nm:
             return True
+        nm_nl = None
         if _ELLIPSIS_RE.search(nq):
             parts = [p.strip() for p in _ELLIPSIS_RE.split(nq) if len(p.strip()) >= 2]
             if len(parts) >= 2:
                 nm_nl = _norm_stream(md_text, compact_cjk=compact, keep_nl=True)
                 if _ellipsis_match(nm_nl, parts):
+                    return True
+        if "|" in quote:
+            # 「 | 」跳列摘录（压缩宽表行的常见写法）：各单元格须在同一原文行内按序命中、间距沿用省略号上限，
+            # 不跨行——强度不低于同行省略号路径。
+            cells = [c for c in (_norm_stream(p, compact_cjk=compact) for p in quote.split("|")) if len(c) >= 2]
+            if len(cells) >= 2:
+                if nm_nl is None:
+                    nm_nl = _norm_stream(md_text, compact_cjk=compact, keep_nl=True)
+                if any(_ellipsis_match(ln, cells) for ln in nm_nl.split("\n")):
                     return True
     return False
 
@@ -380,6 +438,32 @@ def _parse_single_entry(fspec, entry, md_text):
     return round(db_val, 4), quote, None
 
 
+def _ws(text):
+    """空白折叠（不改动其它字符）：原文摘录类字段的命中判定与落库口径。"""
+    return " ".join((text or "").split())
+
+
+def _parse_text_entry(tspec, entry, md_text):
+    """原文摘录类字段：value 须为字符串、空白折叠后字面命中缩减原文且不超长；不做任何改写。"""
+    if entry is None:
+        return None, "", None
+    if not isinstance(entry, dict):
+        return None, "", "字段结构非对象"
+    raw = entry.get("value")
+    if raw is None or raw == "":
+        return None, "", None
+    if not isinstance(raw, str):
+        return None, "", f"摘录非字符串({type(raw).__name__})"
+    text = _ws(raw)
+    if not text or len(_QUOTE_WORD_RE.findall(text)) < 2:
+        return None, text, "摘录缺少非数字上下文"
+    if len(text) > tspec.max_len:
+        return None, text, f"摘录超长({len(text)}>{tspec.max_len})"
+    if text not in _ws(md_text):
+        return None, text, "摘录未在原文命中"
+    return text, text, None
+
+
 def parse_and_validate(spec, raw_out, md_text):
     """解析并守门检验 LLM 原始输出 → (extracted, quotes, rejected)。"""
     extracted, quotes, rejected = {}, {}, {}
@@ -393,6 +477,16 @@ def parse_and_validate(spec, raw_out, md_text):
         if fname not in container:
             continue
         val, q, err = _parse_single_entry(fspec, container.get(fname), md_text)
+        if err:
+            rejected[fname] = err
+        elif val is not None:
+            extracted[fname] = val
+            quotes[fname] = q
+    for tspec in spec.text_fields:
+        fname = tspec.name
+        if fname not in container:
+            continue
+        val, q, err = _parse_text_entry(tspec, container.get(fname), md_text)
         if err:
             rejected[fname] = err
         elif val is not None:
@@ -426,6 +520,18 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
         return {"verdict": "needs_review", "updates": {},
                 "evidence": "; ".join(evid_parts)[:500]}
 
+    # 源级引文复核（可选）：串年防护、方向词与正负号一致性等数值守门无法表达的语义检查
+    if spec.check_quotes:
+        for fk, why in (spec.check_quotes(item_key, extracted, quotes) or {}).items():
+            extracted.pop(fk, None)
+            quotes.pop(fk, None)
+            rejected[fk] = why
+            verdict = "needs_review"
+            evid_parts.append(f"{fk}: 拦截({why})")
+        if not extracted:
+            return {"verdict": "needs_review", "updates": {},
+                    "evidence": "; ".join(evid_parts)[:500]}
+
     # 校验必填字段是否齐全（针对新建行；既有行允许单列补全）
     is_new_row = all(v is None for v in db_values.values()) if db_values else True
     if is_new_row:
@@ -436,13 +542,19 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
                     "evidence": "; ".join(evid_parts)[:500]}
 
     fmap = spec.field_map()
+    tmap = spec.text_field_map()
     proposed = dict(db_values)
     candidate_updates = {}
     for fk, new_val in extracted.items():
         fspec = fmap.get(fk)
-        tol = fspec.agree_tol if fspec else 0.05
         old_val = db_values.get(fk)
-        if old_val is None or abs(new_val - old_val) > tol:
+        if fk in tmap:
+            # 原文摘录类字段：字符串全等比较（摘要句换了即更新）
+            changed = new_val != old_val
+        else:
+            tol = fspec.agree_tol if fspec else 0.05
+            changed = old_val is None or abs(new_val - old_val) > tol
+        if changed:
             candidate_updates[fk] = new_val
             proposed[fk] = new_val
 
@@ -458,9 +570,10 @@ def apply_extraction(conn, spec, item_key, db_values, extracted, quotes, rejecte
         applied = spec.write_values(conn, item_key, candidate_updates, md_text)
         for fk, (old_val, new_val) in applied.items():
             updates[fk] = new_val
-            old_s = "NULL" if old_val is None else f"{old_val:.10g}"
+            old_s = "NULL" if old_val is None else (old_val if fk in tmap else f"{old_val:.10g}")
+            new_s = new_val if fk in tmap else f"{new_val:.10g}"
             q = quotes.get(fk, "")
-            evid_parts.append(f"{fk}: {old_s} → {new_val:.10g} ← {q}")
+            evid_parts.append(f"{fk}: {old_s} → {new_s} ← {q}")
         if updates and verdict != "needs_review":
             verdict = "extracted" if is_new_row else "corrected"
 

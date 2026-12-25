@@ -5,6 +5,7 @@ import datetime as _dt
 import json
 from pathlib import Path
 import sqlite3
+import sys
 
 from .. import config
 from ..registry import COLLECTORS, SKILL_FILE, TABLE_PARTITIONS
@@ -20,22 +21,37 @@ def read_skill_description(skill_dir: str, *, tp_root: Path | None = None) -> st
     return entry.description if entry else ""
 
 
-def load_wasde_release_dates(*, tp_root: Path | None = None) -> list[str]:
-    """只读读取 runtime/config.json 中的 WASDE 发布日历（供 USDA 节律判断与护栏）。"""
+def load_release_dates(key: str, *, tp_root: Path | None = None) -> list[str]:
+    """只读读取 runtime/config.json 中的官方报告发布日历（供节律判断与护栏；键如 wasde_release_dates / steo_release_dates）。"""
     root = tp_root or config.TP_ROOT
     cfg_path = root / "config.json"
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    dates = data.get("wasde_release_dates") if isinstance(data, dict) else None
+    dates = data.get(key) if isinstance(data, dict) else None
     if not isinstance(dates, list):
         return []
     return [str(d).strip() for d in dates if isinstance(d, str) and len(d.strip()) >= 10]
 
 
+def load_wasde_release_dates(*, tp_root: Path | None = None) -> list[str]:
+    """只读读取 runtime/config.json 中的 WASDE 发布日历（供 USDA 节律判断与护栏）。"""
+    return load_release_dates("wasde_release_dates", tp_root=tp_root)
+
+
+def load_steo_release_dates(*, tp_root: Path | None = None) -> list[str]:
+    """只读读取 runtime/config.json 中的 STEO 发布日历（供 EIA 节律判断与护栏；与 WASDE 同源加载）。"""
+    return load_release_dates("steo_release_dates", tp_root=tp_root)
+
+
 def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | None = None) -> dict[str, int]:
-    """只读统计待提取/待标注条数（text_archive 未提或 needs_review + tw_revenue_monthly 未标新备注）。"""
+    """只读统计待提取/待标注条数。
+
+    公告源：text_archive 尚无审计记录，或 needs_review 且尚未在当前提示词/规约指纹下重提
+    （与 /extract/prepare 同口径；指纹未变的待复核条目留给人工/强模型复核，不再触发每日空跑）；
+    台股：tw_revenue_monthly 近窗未标新备注。
+    """
     path = db_path or config.live_db()
     if not path.exists():
         return {}
@@ -48,21 +64,39 @@ def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | Non
         tables = query_db.existing_tables(conn)
         if "text_archive" in tables:
             if "llm_extract_log" not in tables:
-                rows = conn.execute(
-                    "SELECT source, COUNT(*) FROM text_archive GROUP BY source"
-                ).fetchall()
+                for src, cnt in conn.execute("SELECT source, COUNT(*) FROM text_archive GROUP BY source"):
+                    if cnt:
+                        out[str(src)] = int(cnt)
             else:
-                rows = conn.execute(
-                    "SELECT a.source, COUNT(*) "
-                    "FROM text_archive a "
-                    "LEFT JOIN llm_extract_log l "
-                    "  ON l.source = a.source AND l.item_key = a.item_key "
-                    "WHERE l.item_key IS NULL OR l.verdict = 'needs_review' "
-                    "GROUP BY a.source"
-                ).fetchall()
-            for src, cnt in rows:
-                if cnt:
-                    out[str(src)] = int(cnt)
+                ext_specs, cur_fp = _load_extract_specs(tp_root=tp_root)
+                has_fp = "spec_fp" in {r[1] for r in conn.execute("PRAGMA table_info(llm_extract_log)")}
+                log = {
+                    (str(s), str(k)): (v, fp if has_fp else None)
+                    for s, k, v, fp in conn.execute(
+                        "SELECT source, item_key, verdict, " + ("spec_fp" if has_fp else "NULL") +
+                        " FROM llm_extract_log")
+                }
+
+                def _is_pending(src: str, key: str) -> bool:
+                    rec = log.get((src, key))
+                    return rec is None or (
+                        rec[0] == "needs_review"
+                        and (cur_fp is None or (src in cur_fp and rec[1] != cur_fp[src])))
+
+                known: set[str] = set()
+                if ext_specs is not None:
+                    # 已注册规约的源：以规约 list_keys（提取条目的单一事实源）为准，与 /extract/prepare 完全同口径——
+                    # 留档键与审计键可以不同（如月报留档 2026-12，审计 2026-12|2026 与 2026-12|2027 两个年份条目）
+                    for src, spec in ext_specs.SPECS.items():
+                        known.add(src)
+                        n = sum(1 for key in spec.list_keys(conn) if _is_pending(src, str(key)))
+                        if n:
+                            out[src] = out.get(src, 0) + n
+                # 未注册规约的留档源（或规约装载失败）：沿用按留档行口径
+                for src, key in conn.execute("SELECT source, item_key FROM text_archive"):
+                    src, key = str(src), str(key)
+                    if src not in known and _is_pending(src, key):
+                        out[src] = out.get(src, 0) + 1
 
         if "tw_revenue_monthly" in tables:
             helper = config.load_twse_labels_module(tp_root)
@@ -216,3 +250,29 @@ def format_menu_for_llm(menu: list[SkillMenuItem]) -> list[dict]:
         }
         for item in menu
     ]
+
+
+# ==================== 公告源规约指纹 ====================
+
+def _load_extract_specs(*, tp_root: Path | None = None):
+    """只读加载 tp-extract 规约并计算各公告源当前提示词/规约指纹 → (specs 模块, {源: 指纹})。
+
+    加载失败返回 (None, None)，此时待提统计退回按留档行口径，绝不阻塞菜单构造。
+    """
+    try:
+        root = Path(tp_root) if tp_root is not None else config.TP_ROOT
+        saved = sys.path[:]
+        sys.path[:0] = [str(root), str(root / "skills" / "tp-extract")]
+        try:
+            import engine as ext_engine  # noqa: PLC0415
+            import specs as ext_specs  # noqa: PLC0415
+        finally:
+            sys.path[:] = saved
+        return ext_specs, {src: ext_engine.spec_fingerprint(spec) for src, spec in ext_specs.SPECS.items()}
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _current_spec_fingerprints(*, tp_root: Path | None = None) -> dict[str, str] | None:
+    """只读加载 tp-extract 规约并计算各公告源当前提示词/规约指纹（engine.spec_fingerprint），供 collect_pending_extracts 使用。"""
+    return _load_extract_specs(tp_root=tp_root)[1]

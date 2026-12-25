@@ -2,6 +2,7 @@
 from datetime import date as _date, timedelta as _td
 import importlib.util
 from pathlib import Path
+import re
 import sys
 
 from tp import charts, indicators
@@ -82,7 +83,7 @@ def _render_news_and_bonds(conn, c, cfg, today):
 
 
 def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all, cfg=None):
-    """§九、生成时钟与数据源发布状态。"""
+    """§十、生成时钟与数据源发布状态。"""
     def _mx(sql):
         try:
             r = c.execute(sql).fetchone()
@@ -142,6 +143,44 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         exp = _last_dow(0) - _td(days=4)
         return "✅ 已更新" if a >= exp else ("⏳ 待周一覆盖更新" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
 
+    def _eia_weekly_stat(actual):
+        """周报以周五为数据截止日:石油周三/天然气周四 10:30 ET 发布,UTC 次日晨跑起可见——
+        预期截止周 = 最新一个「周五 + 6 天 ≤ 今日」。"""
+        a = _d9(actual)
+        if a is None:
+            return "⚠️ 无数据"
+        d = today - _td(days=6)
+        exp = d - _td(days=(d.weekday() - 4) % 7)
+        return ("✅ 已更新" if a >= exp else
+                "⏳ 待发布/待采集(石油周四、天然气周五 UTC 晨跑可见)" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
+
+    def _steo_stat(actual):
+        """STEO 月度发布(日历取 config steo_release_dates):发布次日 UTC 晨跑起可见,0-2 天窗内未落快照属等待。"""
+        avails = []
+        for raw in (cfg or {}).get("steo_release_dates") or []:
+            try:
+                avails.append(_date.fromisoformat(str(raw)[:10]) + _td(days=1))
+            except ValueError:
+                continue
+        avail = max((d for d in avails if d <= today), default=None)
+        a = _d9(actual)
+        if a is None:
+            return "⏳ STEO 发布窗,待采集" if (avail and (today - avail).days <= 2) else ("⚠️ 无数据" if avail else "⏳ 待发布")
+        if avail is None or a >= avail:
+            return "✅ 已更新"
+        return "⏳ STEO 发布窗,待采集" if (today - avail).days <= 2 else "⚠️ 滞后(查采集)"
+
+    def _oil_report_stat(actual):
+        """IEA/OPEC 月报(期号=发布月,约 10-15 日发布;源站有人机验证,靠投喂箱留档后自动提取):
+        理应已发布的最近一期 = 当月(10 日起)否则上月；到期未留档先提示待投喂，过了月底仍缺才记滞后。"""
+        actual = actual if (actual and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", actual)) else None
+        exp = today.strftime("%Y-%m") if today.day >= 10 else _month_floor(today, 1).strftime("%Y-%m")
+        if actual and actual >= exp:
+            return "✅ 已更新"
+        if not actual:
+            return "⏳ 月报待投喂/待采集"
+        return "⏳ 本月报待发布/待投喂" if 10 <= today.day <= 20 else "⚠️ 滞后(待投喂月报)"
+
     psd_max = snap_dates[-1] if snap_dates else None
     cir_max = cir_all[0][1] if cir_all else None
     nw_max = _mx("SELECT MAX(published) FROM news_event")
@@ -155,6 +194,10 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     vn_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
     vnf_max = _mx("SELECT MAX(month) FROM vn_fast_monthly")
     vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
+    eia_wk = _mx("SELECT MAX(week_end) FROM eia_weekly")
+    eia_steo = _mx("SELECT MAX(snapshot_date) FROM eia_steo_vintage")
+    iea_m = _mx("SELECT MAX(report_month) FROM oil_balance_snapshot WHERE source='iea_omr'")
+    opec_m = _mx("SELECT MAX(report_month) FROM oil_balance_snapshot WHERE source='opec_momr'")
 
     src_rows = (
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天", cp_max, _lag(cp_max, 11, 15), "§一"),
@@ -180,9 +223,17 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
         ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
+        ("EIA · 石油周报 WPSR / 天然气储存周报", "周度:数据周五截止;石油周三、天然气周四 10:30 ET 发布(UTC 次日晨跑可见;需 EIA_API_KEY)",
+         eia_wk, _eia_weekly_stat(eia_wk), "§九"),
+        ("EIA · 短期能源展望 STEO(月度)", "月度:每月 6-13 日 12:00 ET 发布(日历 steo_release_dates),发布次日 0-2 天窗落快照",
+         eia_steo, _steo_stat(eia_steo), "§九"),
+        ("IEA · 月度石油市场报告 OMR 🧠", "月度:约 10-15 日发布,期号=发布月(源站有人机验证:靠投喂箱留档后自动提取)",
+         iea_m, _oil_report_stat(iea_m), "§九"),
+        ("OPEC · 月度石油市场报告 MOMR 🧠", "月度:约 10-15 日发布,期号=发布月(源站有人机验证:靠投喂箱留档后自动提取)",
+         opec_m, _oil_report_stat(opec_m), "§九"),
     )
     return [
-        "<h2 id='s9'>九、生成时钟与数据源发布状态</h2>"
+        "<h2 id='s10'>十、生成时钟与数据源发布状态</h2>"
         "<table><tr><th>数据源</th><th>发布节奏</th><th>数据至</th><th>状态</th><th>消费节区</th></tr>"
         + "".join(
             f"<tr><td>{n}</td><td class='note'>{r}</td><td class='note'>{_esc((v or '—')[:10])}</td>"
@@ -225,6 +276,8 @@ def _llm_extract_leg_status(c, cfg=None):
     legs = (
         ("korea_flash", "韩国关税厅 旬/月报公告"),
         ("vnfast", "越南 NSO 越语快报公告"),
+        ("iea_omr", "IEA 月度石油市场报告 OMR"),
+        ("opec_momr", "OPEC 月度石油市场报告 MOMR"),
     )
     has_log = _q("SELECT COUNT(*) FROM llm_extract_log") is not None
     rows = []
@@ -256,12 +309,14 @@ def _llm_extract_leg_status(c, cfg=None):
                     stat += f"(累计待复核 {n_nr})"
         else:
             ext_key, stat = "—", "⏳ 语义提取腿尚未运行"
+        # 月报类条目键为「报告期|目标年份」(如 2026-12|2027)，完整展示才看得出提到了哪一年
+        ext_show = ext_key if re.fullmatch(r"\d{4}-\d{2}\|\d{4}", ext_key or "") else (ext_key or "—")[:10]
         rows.append(
             f"<tr><td>{_esc(label)} 🧠</td>"
             f"<td class='note'>{_esc((arch_key or '—')[:10])}"
             + (f"(抓于 {_esc((arch_at or '')[:10])})" if arch_at else "")
             + f"</td><td class='note'>{arch_n}</td>"
-            f"<td class='note'>{_esc((ext_key or '—')[:10])}</td><td>{stat}</td></tr>")
+            f"<td class='note'>{_esc(ext_show)}</td><td>{stat}</td></tr>")
 
     # 台股月营收备注增量标注腿（复用 twse_labels.label_coverage 单一口径）
     tw_cov = None
@@ -300,9 +355,15 @@ def _llm_extract_leg_status(c, cfg=None):
     ]
     active_sources = tuple(src for src, _ in legs)
     placeholders = ",".join("?" * len(active_sources))
+
+    def _brief_evidence(ev, head=140, tail=59):
+        """evidence 首尾截断：尾部常是「缺少必填字段(...)」「不变式拦截(...)」等裁决关键信息，纯头部截断会把它丢掉。"""
+        ev = ev or ""
+        return ev if len(ev) <= head + tail + 1 else ev[:head] + "…" + ev[-tail:]
+
     try:
         nr = c.execute(
-            "SELECT source, item_key, substr(coalesce(evidence,''),1,80) FROM llm_extract_log"
+            "SELECT source, item_key, coalesce(evidence,'') FROM llm_extract_log"
             f" WHERE verdict='needs_review' AND source IN ({placeholders})"
             " ORDER BY source, item_key",
             active_sources,
@@ -310,7 +371,7 @@ def _llm_extract_leg_status(c, cfg=None):
     except Exception:  # noqa: BLE001
         nr = []
     if nr:
-        shown = "；".join(f"{_esc(s)}/{_esc(k)}({_esc(e)})"
+        shown = "；".join(f"{_esc(s)}/{_esc(k)}({_esc(_brief_evidence(e))})"
                          for s, k, e in nr[:12])
         more = f" …等共 {len(nr)} 条" if len(nr) > 12 else ""
         out.append(

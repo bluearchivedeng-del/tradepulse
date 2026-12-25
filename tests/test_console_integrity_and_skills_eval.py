@@ -1,7 +1,7 @@
-"""控制台验收回归、9 专题研究 Skill SQL 实库验证、检索 Top-1 基准、每日 AI 速读与自动告警测试。"""
+"""控制台验收回归、10 专题研究 Skill SQL 实库验证、检索 Top-1 基准、每日 AI 速读与自动告警测试。"""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import importlib.util
 import json
@@ -148,6 +148,51 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
              noise, pt, "", cn_rel, cn_sent, rsum, 0, "test-seed", "2026-12-11T00:00:00+00:00"),
         )
 
+    # 3b. EIA 能源周报(60 周,11 序列) + STEO 两份跨月快照 + 霍尔木兹/博斯普鲁斯油轮 + BCTI(供研究 Skill 模板 ③ 对齐)
+    eia_vals = {
+        "WCESTUS1": ("MBBL", 420000.0, 1000.0), "W_EPC0_SAX_YCUOK_MBBL": ("MBBL", 23600.0, 50.0),
+        "WGTSTUS1": ("MBBL", 226000.0, 300.0), "WDISTUS1": ("MBBL", 113340.0, 200.0),
+        "NW2_EPG0_SWO_R48_BCF": ("BCF", 3756.0, 20.0), "WPULEUS3": ("%", 96.9, 0.1),
+        "WCRRIUS2": ("MBBL/D", 16400.0, 5.0), "WCRFPUS2": ("MBBL/D", 14200.0, 4.0),
+        "WCREXUS2": ("MBBL/D", 4280.0, 10.0), "WGFUPUS2": ("MBBL/D", 8460.0, 8.0),
+        "WDIUPUS2": ("MBBL/D", 3810.0, 3.0),
+    }
+    eia_end = date(2026, 12, 11)
+    for k in range(60):
+        wk = (eia_end - timedelta(weeks=59 - k)).isoformat()
+        for sid, (unit, base, step) in eia_vals.items():
+            conn.execute(
+                "INSERT INTO eia_weekly VALUES (?,?,?,?,?)",
+                (sid, wk, base - step * (59 - k), unit, "2026-12-23T00:00:00Z"))
+    for snap, cons in (("2026-11-10", 103.0), ("2026-12-09", 103.4)):
+        for m in range(1, 13):
+            p = f"2026-{m:02d}"
+            conn.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)",
+                         (snap, "PAPR_WORLD", p, 102.0, "million barrels per day"))
+            conn.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)",
+                         (snap, "PATC_WORLD", p, cons, "million barrels per day"))
+            if snap == "2026-12-09":
+                conn.execute("INSERT INTO eia_steo VALUES (?,?,?,?)",
+                             ("PAPR_WORLD", p, 102.0, "million barrels per day"))
+                conn.execute("INSERT INTO eia_steo VALUES (?,?,?,?)",
+                             ("PATC_WORLD", p, cons, "million barrels per day"))
+    for i in range(30):
+        day = f"2026-11-{i + 1:02d}"
+        for pid, nm, tankers in (("chokepoint3", "Strait of Hormuz", 70 + (i % 6)),
+                                 ("chokepoint8", "Bosporus Strait", 22 + (i % 4))):
+            conn.execute(
+                "INSERT INTO chokepoints_daily VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (day, pid, nm, 110 + (i % 5), 25, tankers, 15, 1, 4, 45,
+                 150000.0, 50000.0, 60000.0, 30000.0, 2000.0))
+        conn.execute("INSERT INTO freight_daily VALUES('BCTI', ?, ?)", (day, 720.0 + i * 3.0))
+    # 3c. IEA OMR / OPEC MOMR 月报供需快照(合成值;供研究 Skill 模板 ④ 与 §九④ 三机构对照)
+    for src, s, d, sc, dc in (("iea_omr", 105.2, 104.0, 4.1, 1.8), ("opec_momr", 106.5, 105.4, 1.1, 1.2)):
+        conn.execute(
+            "INSERT INTO oil_balance_snapshot(source, report_month, period, supply_mmbd, demand_mmbd,"
+            " balance_mmbd, supply_chg_yoy_mmbd, demand_chg_yoy_mmbd, evidence_quote, release_date)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (src, "2026-12", "2027", s, d, round(s - d, 4), sc, dc, "seed evidence", "2026-12-11"))
+
     # 4. 乌债 + 新闻 + 审计 + 校验 + changelog
     for d, p in (("2026-10-25", 52.5), ("2026-11-30", 56.8)):
         conn.execute("INSERT INTO bond_daily VALUES('UKRBOND_2034D', ?, ?, 11.2)", (d, p))
@@ -160,7 +205,9 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
         "'needs_review','暂确漂移超阈值',NULL,'2026-12-10 01:00:00')"
     )
     conn.execute(
-        "INSERT INTO llm_extract_log VALUES('korea_flash','2026-11-30|M|final','abc123','verified',"
+        "INSERT INTO llm_extract_log(source, item_key, content_hash, verdict, raw_json, checked_at,"
+        " model, system_prompt, user_prompt, extracted_json, evidence)"
+        " VALUES('korea_flash','2026-11-30|M|final','abc123','verified',"
         "'{}','2026-12-10 01:05:00','deepseek-chat','sys','usr','{}','证据句')"
     )
     conn.execute(
@@ -171,7 +218,7 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
     return conn
 
 
-# ==================== 1. 全部 9 个研究 Skill 的 SQL 模板实库执行测试 ====================
+# ==================== 1. 全部 10 个研究 Skill 的 SQL 模板实库执行测试 ====================
 
 def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, runtime_root):
     db_path = tmp_path / "full.db"
@@ -180,7 +227,7 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
 
     skills_dir = config.PROJECT_ROOT / "src" / "research" / "skills"
     skill_files = sorted(skills_dir.glob("*/SKILL.md"))
-    assert len(skill_files) >= 9, f"预期至少 9 个研究 Skill，实得 {len(skill_files)}"
+    assert len(skill_files) >= 10, f"预期至少 10 个研究 Skill，实得 {len(skill_files)}"
 
     sql_re = re.compile(r"```sql\s*\n(.*?)\n```", re.S | re.I)
     total_executed = 0
@@ -194,10 +241,10 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
             assert len(res.get("rows") or []) >= 1, f"{sf.parent.name} SQL #{idx} 在种子库上返回 0 行"
             total_executed += 1
 
-    assert total_executed >= 20
+    assert total_executed >= 23
 
 
-# ==================== 2. 9 个研究 Skill 检索 Top-1 基准评测（27 组中英查询） ====================
+# ==================== 2. 10 个研究 Skill 检索 Top-1 基准评测（30 组中英查询） ====================
 
 @pytest.mark.parametrize(
     ("query_text", "expected_skill"),
@@ -234,6 +281,12 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("平台 体检 数据质量 校验告警 提取审计 Token 开销", "data-quality-health-audit"),
         ("llm_extract_log console_changelog health-audit", "data-quality-health-audit"),
         ("数据 新鲜度 超期 公告提取 复核 消耗", "data-quality-health-audit"),
+        # energy-stocks-steo-chain
+        ("美国 原油 库存 可用天数 炼厂 开工率 天然气 储库", "energy-stocks-steo-chain"),
+        ("EIA STEO 全球 供需差 修订 柴油 库欣 紧平衡", "energy-stocks-steo-chain"),
+        ("eia_weekly eia_steo_vintage WCESTUS1 PAPR_WORLD", "energy-stocks-steo-chain"),
+        ("IEA OMR OPEC MOMR 三机构 全球 供需平衡 分歧度", "energy-stocks-steo-chain"),
+        ("iea_omr opec_momr oil_balance_snapshot", "energy-stocks-steo-chain"),
         # twse-revenue-signals
         ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),
         ("TWSE 营收备注 大陆需求 成本传导", "twse-revenue-signals"),

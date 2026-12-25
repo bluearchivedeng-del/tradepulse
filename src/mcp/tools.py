@@ -321,9 +321,10 @@ class AtomicToolkit:
                         },
                         "source": {
                             "type": "string",
-                            "enum": ["all", "news", "archive", "korea_flash", "vnfast", "tw_remarks"],
+                            "enum": ["all", "news", "archive", "korea_flash", "vnfast", "iea_omr", "opec_momr", "tw_remarks"],
                             "default": "all",
-                            "description": "检索范围：all / news(新闻哨兵) / archive(全部公告) / korea_flash / vnfast / tw_remarks(台股月营收备注)",
+                            "description": "检索范围：all / news(新闻哨兵) / archive(全部公告) / korea_flash / vnfast /"
+                                          " iea_omr(IEA 月报) / opec_momr(OPEC 月报) / tw_remarks(台股月营收备注)",
                         },
                         "since_date": {
                             "type": "string",
@@ -599,10 +600,10 @@ class AtomicToolkit:
                     for r in rows
                 ]
 
-            if source in ("all", "archive", "korea_flash", "vnfast") and "text_archive" in existing:
+            if source in ("all", "archive", "korea_flash", "vnfast", "iea_omr", "opec_momr") and "text_archive" in existing:
                 clauses = []
                 params = []
-                if source in ("korea_flash", "vnfast"):
+                if source in ("korea_flash", "vnfast", "iea_omr", "opec_momr"):
                     clauses.append("source = ?")
                     params.append(source)
                 if q:

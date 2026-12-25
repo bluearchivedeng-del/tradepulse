@@ -5,6 +5,7 @@ from .graph import (
     SKILL_OUTPUT_FENCE,
     build_orchestrator_graph,
     register_post_hook,
+    resolve_only_modules,
     run_orchestrator,
 )
 from .menu import build_skill_menu, format_menu_for_llm
@@ -31,5 +32,6 @@ __all__ = [
     "guardrail_required_modules",
     "plan_skills",
     "register_post_hook",
+    "resolve_only_modules",
     "run_orchestrator",
 ]

@@ -1,7 +1,7 @@
 """表新鲜度观测与确定性超期检测。
 
-读取现役表最新期号（含 partner_monthly 按 TW/VN 分片）并按 registry.CADENCE 判定是否超龄。
-evaluate() 为纯函数（单测友好），collect() 仅以只读方式访问生产库。
+读取现役表最新期号（含共用表分片：partner_monthly 按 TW/VN、oil_balance_snapshot 按来源机构）并按
+registry.CADENCE 判定是否超龄。evaluate() 为纯函数（单测友好），collect() 仅以只读方式访问生产库。
 """
 import datetime as _dt
 from pathlib import Path
@@ -11,7 +11,7 @@ import sys
 from typing import Any
 
 from .. import config
-from ..registry import CADENCE, TABLE_PARTITIONS
+from ..registry import CADENCE, TABLE_PARTITION_COLS, TABLE_PARTITIONS
 
 _MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
@@ -31,7 +31,7 @@ def collect_table_stats(
     extra_date_cols: dict[str, str] | None = None,
     existing: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """只读查询现役表（含 partner_monthly 分片）的最新日期与行数，兼容不完整测试库。"""
+    """只读查询现役表（含共用表分片）的最新日期与行数，兼容不完整测试库。"""
     from .query_db import existing_tables
 
     tables = existing if existing is not None else existing_tables(conn)
@@ -53,16 +53,17 @@ def collect_table_stats(
             cnt = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
             out[tbl] = {"latest": "", "rows": int(cnt or 0)}
 
-    if "partner_monthly" in tables:
-        by_cc = {
-            cc: (mx or "", int(cnt or 0))
-            for cc, mx, cnt in conn.execute(
-                "SELECT country, MAX(date), COUNT(*) FROM partner_monthly GROUP BY country"
+    for tbl, (key_col, date_col) in TABLE_PARTITION_COLS.items():
+        if tbl not in tables:
+            continue
+        by_key = {
+            key: (mx or "", int(cnt or 0))
+            for key, mx, cnt in conn.execute(
+                f'SELECT "{key_col}", MAX("{date_col}"), COUNT(*) FROM "{tbl}" GROUP BY "{key_col}"'
             ).fetchall()
         }
-        for part_key, _, _ in TABLE_PARTITIONS.get("partner_monthly", ()):
-            cc = part_key.split(":", 1)[1]
-            latest, cnt = by_cc.get(cc, ("", 0))
+        for part_key, _, _ in TABLE_PARTITIONS.get(tbl, ()):
+            latest, cnt = by_key.get(part_key.split(":", 1)[1], ("", 0))
             out[part_key] = {"latest": latest, "rows": cnt}
     return out
 
@@ -75,16 +76,17 @@ def collect(*, db_path: Path | None = None) -> dict[str, str]:
     try:
         tp = _load_tp()
         out = {t: info["latest"] for t, info in tp.db.table_freshness(conn).items()}
-        if "partner_monthly" in out:
-            by_cc = {
-                cc: (mx or "")
-                for cc, mx in conn.execute(
-                    "SELECT country, MAX(date) FROM partner_monthly GROUP BY country"
+        for tbl, (key_col, date_col) in TABLE_PARTITION_COLS.items():
+            if tbl not in out:
+                continue
+            by_key = {
+                key: (mx or "")
+                for key, mx in conn.execute(
+                    f'SELECT "{key_col}", MAX("{date_col}") FROM "{tbl}" GROUP BY "{key_col}"'
                 ).fetchall()
             }
-            for part_key, _, _ in TABLE_PARTITIONS.get("partner_monthly", ()):
-                cc = part_key.split(":", 1)[1]
-                out[part_key] = by_cc.get(cc, "")
+            for part_key, _, _ in TABLE_PARTITIONS.get(tbl, ()):
+                out[part_key] = by_key.get(part_key.split(":", 1)[1], "")
         return out
     finally:
         conn.close()

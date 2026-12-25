@@ -34,7 +34,8 @@ _EXPAND_DAYS = 5
 _DISPLAY_DAYS = 14
 _WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _ALLOWED_ANCHORS = frozenset({
-    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn", "s9",
+    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn",
+    "energy", "s9", "s10",  # s9 保留兼容历史日志里的旧锚点(发布状态已顺延为 s10)
 })
 
 # (key, table, dcol, where_sql, tier, sec, anchor, label)
@@ -53,6 +54,10 @@ _WATCH_SPECS = (
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
+    ("eia_weekly", "eia_weekly", "week_end", "", "weekly", "九", "energy", "EIA 能源周报"),
+    ("eia_steo", "eia_steo_vintage", "snapshot_date", "", "monthly", "九", "energy", "EIA STEO 能源平衡"),
+    ("iea_omr", "oil_balance_snapshot", "report_month", "WHERE source='iea_omr'", "monthly", "九", "energy", "IEA 月报 OMR"),
+    ("opec_momr", "oil_balance_snapshot", "report_month", "WHERE source='opec_momr'", "monthly", "九", "energy", "OPEC 月报 MOMR"),
     ("chokepoints", "chokepoints_daily", "date", "", "routine", "一", "s1", "海峡通行"),
     ("ports", "ports_daily", "date", "", "routine", "二", "s2", "中国港口"),
     ("freight", "freight_daily", "date", "", "routine", "一", "s1", "航贸运价"),
@@ -238,6 +243,29 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0] is not None:
                 return f"至 {latest}{rev_tag}（出口 {row[0] / 100.0:,.1f} 亿$）"
+        elif key == "eia_weekly" and latest:
+            row = cur.execute(
+                "SELECT value FROM eia_weekly WHERE week_end=? AND series_id='WCESTUS1'", (latest,)
+            ).fetchone()
+            if row and row[0] is not None:
+                return f"至 {latest}{rev_tag}（美国商业原油库存 {row[0] / 1e5:.2f} 亿桶）"
+        elif key == "eia_steo" and latest:
+            row = cur.execute(
+                "SELECT AVG(CASE WHEN series_id='PAPR_WORLD' THEN value END) "
+                "- AVG(CASE WHEN series_id='PATC_WORLD' THEN value END) FROM eia_steo_vintage "
+                "WHERE snapshot_date=? AND series_id IN ('PAPR_WORLD','PATC_WORLD') AND period LIKE ?",
+                (latest, latest[:4] + "-%"),
+            ).fetchone()
+            if row and row[0] is not None:
+                return f"快照 {latest}{rev_tag}（{latest[:4]} 年隐含供需差 {row[0]:+.2f} 百万桶/日）"
+        elif key in ("iea_omr", "opec_momr") and latest:
+            row = cur.execute(
+                "SELECT period, balance_mmbd FROM oil_balance_snapshot"
+                " WHERE source=? AND report_month=? AND balance_mmbd IS NOT NULL"
+                " ORDER BY period DESC LIMIT 1", (key, latest),
+            ).fetchone()
+            if row and row[1] is not None:
+                return f"{latest} 期{rev_tag}（{row[0]} 年隐含平衡 {row[1]:+.1f} 百万桶/日）"
     except _sq.OperationalError:
         pass
     return f"至 {latest}{rev_tag}" if latest else f"变更 {dn:+d} 行"
@@ -377,6 +405,8 @@ def compute_day_entry(
                 if key in skip_keys or key not in changed:
                     continue
                 _, _, _, _, new_n, old_n, new_lat, old_lat = changed[key]
+                if key == "eia_weekly" and new_lat == old_lat:
+                    continue  # 仅历史回填、无新周落地:不算新闻,避免刷屏
                 if tier == "routine":
                     routines.append({
                         "sec": sec, "anchor": anchor, "label": label,

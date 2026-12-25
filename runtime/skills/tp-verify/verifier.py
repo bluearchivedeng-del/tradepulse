@@ -9,13 +9,18 @@
       * vietnam：vn_fast_monthly 表内 exp!=imp 与单月量级带 + vn_fast ↔ E01/E02 双边终值（±3%）；
       * korea_cross：flash(M,final) ↔ Σkcs_item lvl3 比率中位带（±2pp）、semis ↔ 44300（±5%）；
       * freight：BDI 日环比 |>15%| 跳变标记；
-      * twse：近 6 期月营收 4 分片完整度与行数下限（≥1000）+ tw_remark_labels 枚举与跨字段不变式。
+      * twse：近 6 期月营收 4 分片完整度与行数下限（≥1000）+ tw_remark_labels 枚举与跨字段不变式；
+      * eia：周报库存/产量正值与量级带（防量级错 1000 倍）、库欣 < 同周商业原油、炼厂开工率 (0,105]、
+        STEO 全球产需 [50,150] 百万桶/日、商业原油库存单周环比 |>15%| 跳变留痕。
+      * oil_consensus：IEA OMR / OPEC MOMR 月报供需快照量级带、隐含平衡 = 供给 − 需求、证据句/摘要句
+        须在留档原文命中；同一报告期三机构隐含平衡方向相反或极差 > 1.5 百万桶/日 → needs_review（口径差异留痕）。
   - 产出：cross_verify（+ korea_verify / tw_verify 控制台徽章镜像）与 reality_console/verify_report.json。
 """
 import argparse
 import datetime as _dtm
 import json
 from pathlib import Path
+import re
 import statistics
 import sys
 import time
@@ -297,6 +302,223 @@ def _det_twse(conn):
     return out
 
 
+# EIA 周报量级带(下限, 上限):单位千桶(天然气 Bcf、产量千桶/日);史界留宽余量,专防量级错 1000 倍与符号翻转
+_EIA_STOCK_BANDS = (
+    ("WCESTUS1", "商业原油库存(剔 SPR)", 300000.0, 700000.0),
+    ("W_EPC0_SAX_YCUOK_MBBL", "库欣原油库存", 0.0, 80000.0),
+    ("WGTSTUS1", "车用汽油库存", 50000.0, 350000.0),
+    ("WDISTUS1", "馏分油库存", 20000.0, 250000.0),
+    ("NW2_EPG0_SWO_R48_BCF", "天然气储库(Lower 48)", 500.0, 5000.0),
+    ("WCRFPUS2", "美国原油产量", 2000.0, 20000.0),
+)
+_EIA_STEO_BAND = (50.0, 150.0)          # 全球液态燃料产量/消费(百万桶/日)合理带
+
+
+def _eia_series(conn, sid):
+    """周报序列 [(ISO 周五, 值)] 升序;只收严格 10 位 ISO 日期行(残缺/投毒日期不参与守门)。"""
+    out = []
+    for d, v in conn.execute(
+            "SELECT week_end, value FROM eia_weekly WHERE series_id=? AND value IS NOT NULL "
+            "ORDER BY week_end", (sid,)):
+        d = str(d)
+        try:
+            if len(d) != 10:
+                continue
+            _dtm.date.fromisoformat(d)
+            out.append((d, float(v)))
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def _det_eia(conn):
+    """EIA 守门:周报库存/产量正值与量级带 + 库欣 < 同周商业原油 + 炼厂开工率 (0,105]
+    + STEO 全球产需量级带 [50,150] + 商业原油库存单周环比 |>15%| 跳变留痕(needs_review)。"""
+    out = {}
+    series = {}
+    issues = []
+    for sid, name, lo, hi in _EIA_STOCK_BANDS:
+        rows = _eia_series(conn, sid)
+        if not rows:
+            continue
+        series[sid] = dict(rows)
+        wk, v = rows[-1]
+        if not (lo <= v <= hi):
+            issues.append(f"{name} {wk}={v:,.0f} 越出 [{lo:,.0f},{hi:,.0f}]")
+    crude = series.get("WCESTUS1") or {}
+    cushing = series.get("W_EPC0_SAX_YCUOK_MBBL") or {}
+    bad_cush = sorted(w for w, cv in cushing.items() if w in crude and cv >= crude[w])
+    if bad_cush:
+        issues.append(f"库欣 ≥ 同周商业原油 共 {len(bad_cush)} 周(如 {bad_cush[0]})")
+    if crude:
+        wk_ref = max(crude)
+        out["stocks|latest"] = {
+            "module": "eia", "item_key": "stocks|latest", "metric": "physical_bands",
+            "db_value": f"{crude[wk_ref]:,.0f}@{wk_ref}",
+            "verdict": "mismatch" if issues else "verified",
+            "evidence": "; ".join(issues)[:500] if issues else
+            f"{len(series)} 条库存/产量序列最新值为正且在量级带内,库欣 < 商业原油(至 {wk_ref})",
+            "mirror": None,
+        }
+    util = _eia_series(conn, "WPULEUS3")
+    if util:
+        wk, v = util[-1]
+        # 硬不变式 (0,105] 违背 → mismatch;落在 (0,40) 虽合法但史所未见(疫期谷值亦 >65%)→ 疑小数错位,留痕复核
+        verdict = ("mismatch" if not (0 < v <= 105.0)
+                   else "needs_review" if v < 40.0 else "verified")
+        out["refinery|latest"] = {
+            "module": "eia", "item_key": "refinery|latest", "metric": "utilization_range",
+            "db_value": f"{v:.1f}%@{wk}", "verdict": verdict,
+            "evidence": (f"炼厂开工率 {v:.1f}% 在 (0,105] 内" if verdict == "verified"
+                         else f"炼厂开工率 {v:.1f}% 越出 (0,105]" if verdict == "mismatch"
+                         else f"炼厂开工率 {v:.1f}% 低于 40%,疑小数/百分数错位(如 0.969 应为 96.9)"),
+            "mirror": None,
+        }
+    prev_d = prev_v = None
+    for d, v in sorted(crude.items()):
+        if prev_v and abs(v / prev_v - 1) > 0.15:
+            out[f"crude_jump|{d}"] = {
+                "module": "eia", "item_key": f"crude_jump|{d}", "metric": "week_jump",
+                "db_value": f"{v:,.0f}", "verdict": "needs_review",
+                "evidence": (f"商业原油库存周环比 {100 * (v / prev_v - 1):+.1f}%"
+                             f"({prev_d} {prev_v:,.0f}→{d} {v:,.0f}),疑缺周错位/上游修订"),
+                "mirror": None,
+            }
+        prev_d, prev_v = d, v
+    for sid, name in (("PAPR_WORLD", "全球液态燃料产量"), ("PATC_WORLD", "全球液态燃料消费")):
+        rows = conn.execute(
+            "SELECT period, value FROM eia_steo WHERE series_id=? AND value IS NOT NULL ORDER BY period",
+            (sid,)).fetchall()
+        if not rows:
+            continue
+        lo, hi = _EIA_STEO_BAND
+        bad = [f"{p}={v:.1f}" for p, v in rows if not (lo <= v <= hi)]
+        last_p, last_v = rows[-1]
+        out[f"steo|{sid}"] = {
+            "module": "eia", "item_key": f"steo|{sid}", "metric": "magnitude_band",
+            "db_value": f"{last_v:.2f}@{last_p}", "verdict": "mismatch" if bad else "verified",
+            "evidence": (f"{name} {len(bad)}/{len(rows)} 期越出 [{lo:.0f},{hi:.0f}] 百万桶/日(如 {'; '.join(bad[:3])})"
+                         if bad else f"{name} 全部 {len(rows)} 期在 [{lo:.0f},{hi:.0f}] 百万桶/日内"),
+            "mirror": None,
+        }
+    return out
+
+
+_OIL_LEVEL_BAND = (50.0, 150.0)      # 全球石油供给/需求年均(百万桶/日)合理带
+_OIL_CHG_BAND = (-15.0, 15.0)        # 同比变化量合理带
+_OIL_DIVERGE = 1.5                   # 三机构隐含平衡极差告警阈值(百万桶/日)
+_OIL_SOURCES = {"iea_omr": "IEA OMR", "opec_momr": "OPEC MOMR"}
+_MONTH_KEY_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_YEAR_KEY_RE = re.compile(r"^\d{4}$")
+
+
+def _ws(text):
+    """空白折叠(与 tp-extract 原文摘录/证据句的落库口径一致)。"""
+    return " ".join((text or "").split())
+
+
+def _eia_annual_balance(conn, year):
+    """EIA STEO 某年隐含平衡(产量年均 − 消费年均，各须 12 个月齐全；缺月不出数)。"""
+    means = {}
+    for sid in ("PAPR_WORLD", "PATC_WORLD"):
+        rows = conn.execute(
+            "SELECT period, value FROM eia_steo WHERE series_id=? AND substr(period,1,4)=?"
+            " AND value IS NOT NULL", (sid, str(year))).fetchall()
+        ok = (len(rows) == 12 and len({p for p, _v in rows if _MONTH_KEY_RE.match(str(p))}) == 12)
+        means[sid] = (sum(float(v) for _p, v in rows) / 12.0) if ok else None
+    p, c = means["PAPR_WORLD"], means["PATC_WORLD"]
+    return (p - c) if (p is not None and c is not None) else None
+
+
+def _det_oil_consensus(conn):
+    """IEA/OPEC 月报供需快照守门 + 三机构对照。
+
+    快照行：供需/同比量级带、隐含平衡 = 供给 − 需求、证据句与摘要句须在留档原文命中(空白折叠后字面)；
+    跨机构：同一报告期三家的隐含平衡符号相反或极差 > 1.5 百万桶/日 → needs_review(口径差异留痕，非故障)。
+    """
+    out = {}
+    latest, recs = {}, {}
+    for r in conn.execute(
+            "SELECT source, report_month, period, supply_mmbd, demand_mmbd, balance_mmbd,"
+            " demand_chg_yoy_mmbd, supply_chg_yoy_mmbd, key_note, evidence_quote"
+            " FROM oil_balance_snapshot").fetchall():
+        src, month, period = str(r[0]), str(r[1]), str(r[2])
+        if src not in _OIL_SOURCES or not _MONTH_KEY_RE.match(month) or not _YEAR_KEY_RE.match(period):
+            continue
+        if src not in latest or month > latest[src]:
+            latest[src] = month
+        recs[(src, month, period)] = r
+
+    def _f(x):
+        try:
+            f = float(x)
+        except (TypeError, ValueError):
+            return None
+        return f if f == f else None
+
+    balances = {}
+    for src, month in sorted(latest.items()):
+        issues = []
+        for (s, m, p), r in sorted(recs.items()):
+            if s != src or m != month:
+                continue
+            supply, demand, bal = _f(r[3]), _f(r[4]), _f(r[5])
+            dchg, schg = _f(r[6]), _f(r[7])
+            for name, v, band in (("供给", supply, _OIL_LEVEL_BAND), ("需求", demand, _OIL_LEVEL_BAND),
+                                  ("需求同比变化", dchg, _OIL_CHG_BAND), ("供给同比变化", schg, _OIL_CHG_BAND)):
+                if v is not None and not (band[0] <= v <= band[1]):
+                    issues.append(f"{p} 年{name} {v:g} 越出 [{band[0]:g},{band[1]:g}]")
+            if bal is not None and (supply is None or demand is None or abs(bal - (supply - demand)) > 1e-6):
+                issues.append(f"{p} 年隐含平衡 {bal:g} ≠ 供给 − 需求")
+            arch = conn.execute(
+                "SELECT content, raw_content FROM text_archive WHERE source=? AND item_key=?",
+                (src, month)).fetchone()
+            text = _ws(arch[0] or arch[1]) if arch else ""
+            ev, note = _ws(r[9]), _ws(r[8])
+            if not ev:
+                issues.append(f"{p} 年证据句为空")
+            elif text and ev not in text:
+                issues.append(f"{p} 年证据句未在留档原文命中")
+            if note and text and note not in text:
+                issues.append(f"{p} 年摘要句未在留档原文命中")
+            if bal is not None:
+                balances.setdefault(p, {})[_OIL_SOURCES[src]] = bal
+        if issues:
+            out[f"{src}|{month}"] = {
+                "module": "oil_consensus", "item_key": f"{src}|{month}", "metric": "magnitude_and_evidence",
+                "db_value": month, "verdict": "mismatch",
+                "evidence": "; ".join(issues)[:500], "mirror": None,
+            }
+        else:
+            out[f"{src}|{month}"] = {
+                "module": "oil_consensus", "item_key": f"{src}|{month}", "metric": "magnitude_and_evidence",
+                "db_value": month, "verdict": "verified",
+                "evidence": f"{_OIL_SOURCES[src]} {month} 期快照量级、平衡恒等式与证据句全部通过", "mirror": None,
+            }
+
+    for period in sorted(balances):
+        eia = _eia_annual_balance(conn, int(period))
+        vals = {"EIA STEO": eia} if eia is not None else {}    # 展示序固定：EIA 在前，其后 IEA / OPEC
+        vals.update(balances[period])
+        shown = "、".join(f"{k} {v:+.2f}" for k, v in vals.items())
+        if len(vals) < 2:
+            continue
+        have = list(vals.values())
+        opposite = min(have) < 0 < max(have)
+        spread = max(have) - min(have)
+        flag = opposite or spread > _OIL_DIVERGE
+        out[f"consensus|{period}"] = {
+            "module": "oil_consensus", "item_key": f"consensus|{period}", "metric": "cross_institution",
+            "db_value": f"{spread:.2f}",
+            "verdict": "needs_review" if flag else "verified",
+            "evidence": ((f"{period} 年三机构隐含平衡{'方向相反' if opposite else f'极差 {spread:.2f} > {_OIL_DIVERGE:g}'}"
+                          f"(口径差异留痕): {shown}")
+                         if flag else f"{period} 年三机构隐含平衡极差 {spread:.2f}(≤{_OIL_DIVERGE:g}): {shown}"),
+            "mirror": None,
+        }
+    return out
+
+
 DET_CHECKS = {
     "korea_flash": _det_korea_flash,
     "taiwan": _det_taiwan,
@@ -304,6 +526,8 @@ DET_CHECKS = {
     "korea_cross": _det_korea_cross,
     "freight": _det_freight,
     "twse": _det_twse,
+    "eia": _det_eia,
+    "oil_consensus": _det_oil_consensus,
 }
 
 
@@ -377,7 +601,7 @@ def main():
     ap = argparse.ArgumentParser(description="tp-verify：跨模块确定性数据守门器")
     ap.add_argument("--modules", default="",
                     help="限定守门模块(逗号分隔: korea_flash,taiwan,vietnam,"
-                         "korea_cross,freight)")
+                         "korea_cross,freight,twse,eia,oil_consensus)")
     args = ap.parse_args()
 
     mods = [m.strip() for m in args.modules.split(",") if m.strip()] or None

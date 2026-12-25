@@ -1,7 +1,7 @@
 """tradepulse CLI（4 个核心入口；速查 `python3 -m src.cli --help`）。
 
   check        环境自检（挂载/数据库/写权限/代理/模型）
-  orchestrate  LangGraph 技能菜单自选并行调度（--dry-run 预演 / 即时公告提取 / 原始错误记录）
+  orchestrate  LangGraph 技能菜单自选并行调度（--dry-run 预演 / 即时公告提取 / 原始错误记录 / --only 定向单模块）
   mcp          启动只读 MCP (Model Context Protocol) stdio 服务端（动态 Skill + 6 个固定原子工具）
   research     交互式只读贸易研究（动态检索 Skill + 固定原子工具，支持单问/多轮 REPL）
 """
@@ -66,10 +66,16 @@ def cmd_check(_args):
 
 
 def cmd_orchestrate(args):
-    """LangGraph 技能菜单自选并行编排入口（支持 --dry-run / --no-llm-plan / --date）。"""
-    from .orchestrator import run_orchestrator
+    """LangGraph 技能菜单自选并行编排入口（支持 --dry-run / --no-llm-plan / --date / --only）。"""
+    from .orchestrator import resolve_only_modules, run_orchestrator
 
     config.default_trace_tag("orchestrate")
+    try:
+        # --only 白名单校验：定向模式拼写错误不得静默退化为全量日跑，直接报错退出
+        only = resolve_only_modules(getattr(args, "only", "") or None)
+    except ValueError as e:
+        print(f"[ERROR] {config.redact_secrets(str(e))}", file=sys.stderr)
+        return 2
     final = run_orchestrator(
         today=args.date or "",
         dry_run=bool(args.dry_run),
@@ -77,6 +83,7 @@ def cmd_orchestrate(args):
         run_extract=not bool(args.no_extract),
         run_brief=bool(getattr(args, "with_brief", False)) and not bool(getattr(args, "no_brief", False)),
         emit_progress=not bool(args.dry_run),
+        only_modules=only,
     )
     if not args.dry_run:
         for item in final.get("failures") or ():
@@ -187,6 +194,9 @@ def main():
     o.add_argument("--with-brief", action="store_true", help="开启收口阶段的每日 AI 跨源盘面速读（默认关闭以节省 Token）")
     o.add_argument("--no-brief", action="store_true", help="显式跳过收口阶段的每日 AI 跨源盘面速读（默认已关闭）")
     o.add_argument("--date", default="", help="指定参考日期 YYYY-MM-DD（默认今日，便于 --dry-run 预演）")
+    o.add_argument("--only", default="",
+                   help="定向模式：逗号分隔的采集器白名单（如 eia 或 eia,twse），仅执行指定模块及其关联提取，"
+                        "跳过规划器与护栏；未知模块名报错退出（手工调试用，定时日跑勿用）")
     o.set_defaults(fn=cmd_orchestrate)
 
     m = sub.add_parser("mcp", help="启动只读 MCP stdio 服务端（动态 Skill + 6 个原子工具）")
