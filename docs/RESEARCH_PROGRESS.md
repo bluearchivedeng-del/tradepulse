@@ -1,7 +1,7 @@
 # Research Agent 开发进度与会话交接记录
 
 - **分支**：`main`（已合并 `feat/research-agent`）
-- **最近更新**：2026-12-24
+- **最近更新**：2026-12-25
 - **总体方案**：见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)
 - **阶段二全生命周期图谱与研读手册**：见 [RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)
 - **阶段二 5 题实盘验证与三层问题归因复盘**：见 [RESEARCH_STAGE2_VALIDATION.md](RESEARCH_STAGE2_VALIDATION.md)
@@ -107,7 +107,7 @@
 
 ---
 
-## 3. 阶段三完成归档与下一步清单（→ 阶段四 Langfuse 可观测）
+## 3. 阶段三完成归档与下一步清单（→ 阶段五 Langfuse → 阶段六 RAG → 阶段七 Memory → 阶段八 RSI）
 
 1. **阶段三：V2 零主观打分离线评测、A/B 验收、`loop` 退休与确定性防线/沙盒计算升级（2026-12-23 完成闭环）**：
    - [x] 完成 18 题标准评测集 `src/research/evals/questions.json`（`seed5` 原 Q01–Q05、`seed` Q01–Q06 覆盖全 9 技能、`full` Q01–Q18）及 V2 零主观打分运行器 `src/research/evals/runner.py`（轨迹 Recall/Precision/F1 + CoT-First 事实账本/二元 Checklist/硬封顶 + `--atomic-judge` + `--pairwise` 双向 Swap-Testing + 跨家族独立裁判 + `pass@k`/`pass^k` + 真匿名盲审 Cohen's Kappa 校准）。
@@ -125,7 +125,11 @@
    - [x] **5.1b 研究图薄适配层、多节点共享与防接力死磕护栏（`src/research/code_tasks.py`）**：以 `run_calc_task` 统一开放给 `gather_evidence`、`synthesize`（最多 2 次补算新增 `E#`）与 `critic_audit`（最多 1 次独立复算不污染 `evidences`，且强制保留末尾 `tools=[]` 轮次防 JSON 失败）；`ResearchState` 零新增字段（失败签名防死磕、同数据集跨节点失败冷却护栏、委托上限与失败披露全部复用 `tool_fingerprints`），失败不生成 `E#` 且不泄露失败脚本，支持 `transform` 输出注册入 `evidence_datasets` 链式复用。
    - [x] **5.4 唯一计算后端：断网科学计算容器（`code-sandbox` + `DockerSandboxBackend`）与 AST 退役**：落地 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含纯标准库 RPC 服务端 `src/codeagent/sandbox_server.py`（Bearer Token fail-closed + 每请求短命 `python3 -I` 零密钥 worker + `RLIMIT_CPU/FSIZE` + 墙钟强杀 + `strict_result`）与客户端 `src/codeagent/docker_backend.py`；`compose.yaml` 演进为四容器物理隔离（`code-sandbox` 仅接 `internal: true` 的 `sandbox-net`、与 `skill-runner` 隔离、零卷/零密钥/`read_only: true`/`cap_drop: ALL`/`pids_limit`/`mem_limit`）；全面删除 `src/research/safe_calc.py`、`AstSubprocessBackend`、`TPA_CALC_BACKEND` / `--calc-backend` 双开关与 `make research-sandbox`，统一由 `make research` / `make eval` 自动拉起并回收 `code-sandbox`，不可用时严格 fail-closed 绝不降级；并取消原 5.2 AST 表格算子计划。
    - [ ] **5.3（后续）**：计算专项评测集（基于 `code-sandbox` 实盘验收与 A/B 对比）。
-3. **阶段五（原里程碑 4，置于 RSI 之前）：Langfuse 开源自托管可观测与评测可视化看板**：
-   - 本地开发态按需接入开源自托管 **Langfuse**（上报前全量 `redact_secrets` 脱敏），可视化展示主图节点、`run_code_task` 嵌套子图、局部 `messages`、工具 SQL/沙盒脚本、Token 瀑布流，并挂载评测 Dataset / Scores 与日常难例沉淀。
-4. **阶段六（里程碑 6）：受控离线 RSI（递归自我改进）演化闭环**：
-   - 复用阶段三/四 V2 客观评测与阶段五沉淀的 `Train / Holdout` 题库，按「Skill 检索与路由（第 1 层）→ MCP 工具描述（第 2 层）→ 受控 `SKILL.md` 精炼（第 3 层）」离线演化候选补丁，严格经 `make test` + 盲测 `Holdout` + 跨模型回归 + 人工 PR 审阅合入，严禁在线自改。
+3. **阶段五（原里程碑 4，进行中，详见 [TODO_LANGFUSE.md](TODO_LANGFUSE.md)）：Langfuse v4 开源自托管可观测与评测可视化看板**：
+   - 已完成纯 `httpx` 原生 OTLP/HTTP JSON 追踪接入（全量前置 `redact_secrets` 脱敏、默认关闭零开销、strict fail-open）、V2 评测 Dataset/Scores 联动与本地首条含 CodeAgent 的实盘 Trace 跑通；待完成 Step 5 界面精读、可选单题 `eval` 体验与文档收口。
+4. **阶段六（新增，先于 Memory）：Hybrid RAG 混合文本检索与召回评测**：
+   - 结构化时序表与 23 份 `SKILL.md` 继续保持确定性 SQL 与词法渐进式披露；针对 `tw_revenue_monthly.remark` 等非结构化长尾文本升级 `search_texts` 为 `SQLite FTS5 BM25 + 向量语义检索 + 元数据过滤 + RRF 重排`，配套 `Recall@K` / `MRR` 离线评测并全程接入 Langfuse 观测。
+5. **阶段七（新增，复用阶段六 RAG 底座）：基于 LangGraph 的分层 Memory 记忆管理体系**：
+   - 基于 LangGraph `Checkpointer`（短期多轮续研 + 长对话 Compaction）与 `BaseStore`（长期异步 `Extract → Retrieve → Consolidate`、`ADD/UPDATE/DELETE/NOOP` 冲突消解、`valid_from/valid_to` 时效轨迹、`(tenant_id, user_id, memory_type)` 存储层硬隔离、可遗忘治理），配套 LongMemEval 思路冲突/误记离线评测与 Langfuse 追踪（同时保持 `src/codeagent/` `checkpointer=False` 物理隔离）。
+6. **阶段八（原阶段六，顺延）：受控离线 RSI（递归自我改进）演化闭环**：
+   - 复用阶段三/四 V2 客观评测、阶段五 Langfuse 沉淀的 `Train / Holdout` 题库及阶段六/七检索与记忆观测信号，按「Skill 检索与路由（第 1 层）→ MCP 工具描述（第 2 层）→ 受控 `SKILL.md` 精炼（第 3 层）」离线演化候选补丁，严格经 `make test` + 盲测 `Holdout` + 跨模型回归 + 人工 PR 审阅合入，严禁在线自改。

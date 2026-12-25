@@ -106,13 +106,15 @@
 
 ---
 
-## 4. 后续可顺带回顾的其余待办（非本次阶段五范围）
+## 4. 后续演进路线与其余待办（非本次阶段五范围，详案见 [RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)）
 
-- **RAG 升级候选（实库文本盘点结论）**：结构化时序表（~160 万行）与 23 份 `SKILL.md` 继续走 SQL/词法匹配；`tw_revenue_monthly.remark` 存有 **55,832 条非空 / 25,442 条去重**繁体供应链/财报备注（`tw_remark_labels` 仅覆盖约 22%），适合在阶段五收口后将 `search_texts` 升级为 **Hybrid RAG**（SQLite FTS5 BM25 + 本地向量检索 + RRF + 召回率离线评测，全程接入 Langfuse 观测）。
-- **合并本地 EIA 能源分支**：梳理并合入本地 `wip/eia-energy-local` 分支（参见 [docs/P1_EIA_ENERGY_DESIGN.md](P1_EIA_ENERGY_DESIGN.md)）。
-- **阶段四收尾 `5.3`**：在 [src/research/evals/questions.json](../src/research/evals/questions.json) 增补 6~8 道确定性答案的统计/计量/ML 计算题基准（直接进 Langfuse Dataset 追踪跑分）。
-- **阶段六（受控离线 RSI）**：基于阶段五在 Langfuse 沉淀的难例 + `Train / Holdout` 盲测集，离线分三层优化 Skill 路由、MCP 工具描述与 `SKILL.md` 正文。
-- **代码结构可选优化**：拆分 `src/research/graph.py`（`prompts.py` / `critic_rules.py` / `evidence.py` / `graph.py`）；为 `plan_and_route` / `gather_evidence` 增加可选 `TPA_FAST_MODEL` 大小模型分层路由。
+- **阶段六（Hybrid RAG 混合文本检索）**：结构化时序表（~160 万行）与 23 份 `SKILL.md` 继续走 SQL/词法匹配；`tw_revenue_monthly.remark` 存有 **55,832 条非空 / 25,442 条去重**繁体供应链/财报备注（`tw_remark_labels` 仅覆盖约 22%），在阶段五收口后将 `search_texts` 升级为 **Hybrid RAG**（SQLite FTS5 BM25 + 本地向量检索 + 元数据过滤 + RRF + 召回率离线评测，全程接入 Langfuse 观测）。
+- **阶段七（LangGraph 分层 Memory 记忆管理）**：在阶段六打通混合检索读路径后，基于 LangGraph `Checkpointer`（短期多轮续研 + 长对话 Compaction）与 `BaseStore`（长期异步 `Extract → Retrieve → Consolidate`、`ADD/UPDATE/DELETE/NOOP` 冲突消解、双时态软过期、多租户命名空间硬隔离与可遗忘治理，可按需融合 `LangMem` / `Mem0` 等开源思路）建设现代分层记忆系统，并补齐冲突/误记离线评测与 Langfuse 观测。
+- **阶段八（受控离线 RSI，原阶段六）**：基于阶段五在 Langfuse 沉淀的难例、阶段六/七的检索与记忆信号及 `Train / Holdout` 盲测集，离线分三层优化 Skill 路由、MCP 工具描述与 `SKILL.md` 正文。
+- **其余支线待办**：
+  - **合并本地 EIA 能源分支**：梳理并合入本地 `wip/eia-energy-local` 分支（参见 [docs/P1_EIA_ENERGY_DESIGN.md](P1_EIA_ENERGY_DESIGN.md)）。
+  - **阶段四收尾 `5.3`**：在 [src/research/evals/questions.json](../src/research/evals/questions.json) 增补 6~8 道确定性答案的统计/计量/ML 计算题基准（直接进 Langfuse Dataset 追踪跑分）。
+  - **代码结构可选优化**：拆分 `src/research/graph.py`（`prompts.py` / `critic_rules.py` / `evidence.py` / `graph.py`）；为 `plan_and_route` / `gather_evidence` 增加可选 `TPA_FAST_MODEL` 大小模型分层路由。
 
 ---
 

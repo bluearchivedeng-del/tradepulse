@@ -128,17 +128,38 @@ flowchart TD
 
 ---
 
-### 阶段五（原阶段四，置于 RSI 前）：Langfuse 开源自托管可观测与评测可视化看板
+### 阶段五（原阶段四，置于后续能力与 RSI 前）：Langfuse 开源自托管可观测与评测可视化看板（进行中，详见 [TODO_LANGFUSE.md](TODO_LANGFUSE.md)）
 
-- [ ] 本地开发态部署开源自托管 **Langfuse**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
-- [ ] 接入 LangGraph 回调 / Span 上报：全链路可视化追踪主图节点、`run_code_task` 嵌套子图 Span、`State` 摘要、工具 SQL、沙盒计算脚本、局部 `messages`（上报前须经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流。
-- [ ] 将阶段三/四的基准评测集与多版本 A/B 跑分写入 Langfuse Dataset / Scores，并将日常真实提问暴露的难例持续沉淀为阶段六 `Train / Holdout` 题库。
+- [x] 本地开发态部署开源自托管 **Langfuse v4**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
+- [x] 接入纯 `httpx` 原生 OTLP/HTTP JSON 追踪：全链路可视化追踪主图节点、`run_code_task` 嵌套子图 Span、`State` 增量摘要、工具 SQL、沙盒计算脚本、局部 `messages`（上报前经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，并已在本地跑通首条含 CodeAgent 的实盘 Trace。
+- [x] 实现阶段三/四的基准评测集与多版本 A/B 跑分写入 Langfuse Dataset / Scores（待本地实盘界面精读、可选单题 `eval` 体验与文档收口；后续日常真实提问暴露的难例将持续沉淀为阶段八 `Train / Holdout` 题库）。
 
 ---
 
-### 阶段六：受控离线 RSI（Recursive Self-Improvement）演化闭环
+### 阶段六：Hybrid RAG 文本混合检索与召回评测（先于 Memory）
 
-复用阶段三 V2 客观评测器（`skill_f1` / `tool_error_rate` / `rubric_score` / `task_pass`）与阶段四 Langfuse 沉淀的真实难例，建设**仅限离线分支 + PR 审阅制**（严禁运行态在线自改、严禁触碰安全红线代码）的分层自我改进闭环：
+坚持克制选型：结构化时序表（~160 万行）继续走确定性 SQL，23 份 `SKILL.md` 继续走轻量词法与渐进式披露；聚焦实库高价值非结构化长尾文本（`tw_revenue_monthly.remark` 55,832 条非空 / 25,442 条去重繁体供应链与财报备注，及公告/新闻语料），在不突破固定 6 个 MCP 工具总数的前提下升级 `search_texts`：
+
+- [ ] **双路混合检索底座（仅位于 `src/`，严守 `runtime/` 零三方依赖与只读原库红线）**：离线派生独立检索索引（绝不改写生产 SQLite 主库），融合 **SQLite FTS5 BM25 词法召回 + 向量语义检索 + 元数据前置过滤（时间/公司/行业/来源）+ RRF（Reciprocal Rank Fusion）重排**，兼顾繁简异体词与隐含供应链语义。
+- [ ] **安全围栏与 Langfuse 观测打通**：召回文本强制经 `EXTERNAL_TEXT_FENCE` 消毒与 `redact_secrets()` 脱敏；检索耗时、双路命中与 RRF 排序作为子 Span 接入 Langfuse。
+- [ ] **RAG 专项离线评测闭环**：构建繁体财报/供应链长尾检索评测集，量化对比 `LIKE` vs `FTS5 BM25` vs `Hybrid RAG` 的 `Recall@K`、`MRR/NDCG`、端到端忠实度与延迟，跑分写入 Langfuse Dataset / Scores。
+
+---
+
+### 阶段七：基于 LangGraph 的分层 Memory 记忆管理体系（复用阶段六 RAG 底座）
+
+现代长期 Memory 本质上是「动态可写 + 冲突消解 + 带时效 + 租户隔离的 RAG」。在阶段六打通混合检索与评测后，复用读路径底座并在 LangGraph 之上落地主流/前沿记忆架构（兼顾 `make research` 多轮续研与面向多客户商用 Agent 的工程实践）：
+
+- [ ] **短期工作记忆与多轮续研（LangGraph `Checkpointer` + Compaction）**：按需挂载 `SqliteSaver`（可扩展 `PostgresSaver`），按 `thread_id` 持久化多轮会话与既有 `evidences` 证据池（追问免重查旧 SQL）；超长会话支持滑动窗口 + 增量摘要压缩，同时维持 `src/codeagent/` `checkpointer=False` 物理隔离边界不变。
+- [ ] **长期语义/情景记忆写入流水线（`BaseStore` + 异步冲突消解）**：基于 LangGraph `BaseStore`（可结合 `LangMem` / `Mem0` 等开源生态模式）实现异步 `Extract → Retrieve → Consolidate` 流水线——过滤一次性任务噪声、检索同命名空间相似旧记忆并执行 **`ADD / UPDATE / DELETE / NOOP`** 决策，维护 `valid_from / valid_to` 软过期轨迹而非盲覆盖。
+- [ ] **多租户硬隔离、时效加权召回与可遗忘治理**：在存储/索引层强制按 `(tenant_id, user_id, memory_type)` 隔离防串话；采用「少量常驻核心画像 + 动态混合召回（`相似度 × 时间衰减 × 置信度`）+ 当前轮次优先护栏」；提供查看/编辑/彻底遗忘（Inspect / Edit / Forget）治理接口并全程脱敏。
+- [ ] **Memory 离线评测与 Langfuse 观测**：参考 **LongMemEval / LoCoMo** 构造多轮偏好变更、一次性误导与遗忘测试用例，量化度量**召回准确率、冲突更新正确率、防误记率**，将异步提取、冲突判别与召回链路接入 Langfuse。
+
+---
+
+### 阶段八（原阶段六）：受控离线 RSI（Recursive Self-Improvement）演化闭环
+
+复用阶段三 V2 客观评测器（`skill_f1` / `tool_error_rate` / `rubric_score` / `task_pass`）、阶段五 Langfuse 沉淀的真实难例，以及阶段六/七积累的检索与记忆观测信号，建设**仅限离线分支 + PR 审阅制**（严禁运行态在线自改、严禁触碰安全红线代码）的分层自我改进闭环：
 
 - [ ] **严格防过拟合的数据划分与门禁**：拆分 `Train`（诊断演化集）与 `Holdout`（优化器不可见的盲测验收集），强约束候选变更须同时通过 `make test` 全绿（含安全加固回归）+ `Train` 客观提分 + `Holdout` 及跨模型回归不退化 + 文本长度预算上限（鼓励精炼、防止 Prompt 膨胀）。
 - [ ] **第 1 层（优先落地）：Skill 检索与路由命中率 RSI** — 离线演化 9 份 `SKILL.md` 的 YAML `description`/`tags`、`src/skills/loader.py` 同义词词典与 `PLAN_SYSTEM_PROMPT`，冲刺 `Skill F1` 与 Top-2 召回率（近 0 成本、跨模型通用）。
