@@ -1232,7 +1232,8 @@ def _wrap_codeagent_node(
         if not _lf.is_tracing_active():
             return fn(state)
         span_name, in_slice = _codeagent_span_input(node_name, state)
-        with _lf.span_scope(span_name, input=in_slice) as sp:
+        obs_type = "tool" if node_name == "execute" else "chain"
+        with _lf.span_scope(span_name, input=in_slice, observation_type=obs_type) as sp:
             delta = fn(state)
             out_slice, lvl, st_msg = _codeagent_span_output(node_name, delta)
             sp.update(output=out_slice, level=lvl, status_message=st_msg)
@@ -1328,13 +1329,14 @@ def run_code_task(task: CodeTask, deps: CodeAgentDeps) -> CodeResult:
         "wall_timeout_s": budget.wall_timeout_s,
     }
     scope_cm = (
-        _lf.span_scope("codeagent.run_code_task", input=lf_input, metadata=lf_meta)
+        _lf.span_scope("codeagent.run_code_task", input=lf_input, metadata=lf_meta, observation_type="agent")
         if _lf.is_tracing_active()
         else _lf.trace_scope(
             "codeagent.run_code_task",
             input=lf_input,
             metadata=lf_meta,
             tags=["codeagent", f"mode:{task.mode}"],
+            observation_type="agent",
         )
     )
     with scope_cm as obs:

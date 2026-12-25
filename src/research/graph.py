@@ -1716,6 +1716,7 @@ def build_research_graph(
             f"tool:{code_tasks.CALC_TOOL_NAME}",
             input=calc_in,
             metadata={"create_evidence": create_evidence, "step_label": step_label},
+            observation_type="tool",
         ) as calc_sp:
             calc_out = code_tasks.execute_research_calc_task(
                 parsed_args=parsed_args,
@@ -1916,7 +1917,7 @@ def build_research_graph(
             if sk_name in loaded_cache or sk_name in newly_loaded:
                 continue
             t_sk = time.monotonic()
-            with _lf.span_scope("tool:load_skill", input={"name": sk_name, "round": round_no}) as sk_sp:
+            with _lf.span_scope("tool:load_skill", input={"name": sk_name, "round": round_no}, observation_type="tool") as sk_sp:
                 sk_res = tk.call("load_skill", {"name": sk_name})
                 sk_elapsed = round(time.monotonic() - t_sk, 3)
                 sk_err = not bool(sk_res.get("ok"))
@@ -2235,6 +2236,7 @@ def build_research_graph(
                                 f"tool:{t_name}[dedup]",
                                 input=parsed_args,
                                 metadata={"round": round_no, "step": step_no},
+                                observation_type="tool",
                             ) as dedup_sp:
                                 dedup_sp.update(output={"deduplicated": True, "ref": dedup_ref})
                             if t_name == code_tasks.CALC_TOOL_NAME:
@@ -2331,6 +2333,7 @@ def build_research_graph(
                         f"tool:{t_name}",
                         input=effective_args,
                         metadata={"round": round_no, "step": step_no},
+                        observation_type="tool",
                     ) as tool_sp:
                         if arg_err:
                             raw_res: dict[str, Any] = {"ok": False, "error": arg_err}
@@ -3399,7 +3402,7 @@ def build_research_graph(
                     "critic_verdict": state.get("critic_verdict") or "",
                 }
 
-            with _lf.span_scope(span_name, input=in_slice, metadata={"node": node_name, "round": eff_rnd}) as sp:
+            with _lf.span_scope(span_name, input=in_slice, metadata={"node": node_name, "round": eff_rnd}, observation_type="chain") as sp:
                 delta = fn(state)
                 traces = delta.get("node_traces") or []
                 node_sum = str(traces[-1].get("summary") or "") if traces else ""
@@ -3654,13 +3657,14 @@ def run_research_graph(
         "max_calc_tasks": max_calc_tasks,
     }
     scope_cm = (
-        _lf.span_scope("research_graph", input=lf_in, metadata=lf_meta)
+        _lf.span_scope("research_graph", input=lf_in, metadata=lf_meta, observation_type="agent")
         if _lf.is_tracing_active()
         else _lf.trace_scope(
             "research_graph",
             input=lf_in,
             metadata=lf_meta,
             tags=["research", f"rounds:{eff_max_rounds}"],
+            observation_type="agent",
             redact_extra=(api_key,) if api_key else (),
         )
     )

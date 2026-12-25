@@ -69,7 +69,7 @@ def cmd_check(_args):
 
     if config.langfuse_enabled():
         lf_url = config.redact_url(config.langfuse_host())
-        print(f"  [6/6] Langfuse 可观测     : ✓ 已启用 ({lf_url}, 增量异步上报 / fail-open)")
+        print(f"  [6/6] Langfuse 可观测     : ✓ 已启用 ({lf_url}, v4 OTLP/HTTP 增量上报 / fail-open)")
     else:
         print("  [6/6] Langfuse 可观测     : — 未配置(关闭，零开销跳过)")
     return 0 if ok_all else 1

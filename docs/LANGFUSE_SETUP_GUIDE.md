@@ -1,6 +1,6 @@
-# 阶段五准备：本地 Langfuse v3 自托管环境配置与安装指引
+# 阶段五准备：本地 Langfuse v4 自托管环境配置与安装指引
 
-本指南面向**本地高配电脑（及本地 AI Agent 自动部署）**，用于独立拉起最新 **Langfuse v3** 开源自托管可观测看板，与主业务编排 [compose.yaml](../compose.yaml) 物理分离，不影响 GitHub Actions 与 Codespace 日常开发。
+本指南面向**本地高配电脑（及本地 AI Agent 自动部署）**，用于独立拉起最新 **Langfuse v4** 开源自托管可观测看板（Observations-first ClickHouse 宽表模型 + 原生 OTLP/HTTP v4 实时上报），与主业务编排 [compose.yaml](../compose.yaml) 物理分离，不影响 GitHub Actions 与 Codespace 日常开发。
 
 ---
 
@@ -8,7 +8,7 @@
 
 | 环境 | 推荐模式 | 说明 |
 |---|---|---|
-| **本地高配电脑**（建议 ≥ 4 vCPU / 16 GiB RAM / 20 GiB 可用磁盘） | **自托管完整 Langfuse v3**（本指引） | 独立运行 `compose.langfuse.yaml`（`langfuse-web`、`langfuse-worker`、`postgres`、`clickhouse`、`redis`、`minio` 6 容器），完整体验生产级架构与全部功能；用完随时 `make langfuse-down` 释放内存。 |
+| **本地高配电脑**（建议 ≥ 4 vCPU / 16 GiB RAM / 20 GiB 可用磁盘） | **自托管完整 Langfuse v4**（本指引） | 独立运行 `compose.langfuse.yaml`（`langfuse-web:4`、`langfuse-worker:4`、`postgres:17`、`clickhouse:26.4`、`redis:7`、`minio` 6 容器），完整体验最新 v4 架构与原生 OTLP 瀑布流；用完随时 `make langfuse-down` 释放内存。 |
 | **GitHub Codespace**（2 vCPU / 7.8 GiB） | **默认关闭**（或直连 Langfuse Cloud 免费档） | 不在 Codespace 内拉起 6 容器；日常改代码跑 `make test` 零开销，若需在 Codespace 实时看 Trace 可在 `.env` 填写 Cloud 免费档 URL 与 Key。 |
 | **GitHub Actions**（每日定时采集） | **默认关闭** | 未配置 `LANGFUSE_HOST`/`KEY` 时自动跳过，零网络与耗时开销。 |
 
@@ -18,7 +18,7 @@
 
 | 文件 | 用途 | Git 状态 |
 |---|---|---|
-| [compose.langfuse.yaml](../compose.langfuse.yaml) | 独立 Langfuse v3 6 容器编排（全部端口强制仅绑 `127.0.0.1`、带 4 存储健康检查与首次冷启动 Headless Init） | 已入库 |
+| [compose.langfuse.yaml](../compose.langfuse.yaml) | 独立 Langfuse v4 6 容器编排（全部端口强制仅绑 `127.0.0.1`、ClickHouse 26.4、带 4 存储健康检查与首次冷启动 Headless Init） | 已入库 |
 | [.env.langfuse.example](../.env.langfuse.example) | Langfuse 服务端环境变量模板（零真实密钥） | 已入库 |
 | [scripts/init_langfuse_env.py](../scripts/init_langfuse_env.py) | 强随机密钥生成器（自动生成 64 位十六进制 `ENCRYPTION_KEY`、各组件独立密码及 `pk-lf-`/`sk-lf-` 初始项目 Key，权限 `600`，不回显明文） | 已入库 |
 | [.env.example](../.env.example) | 已预留客户端上报项 `LANGFUSE_HOST` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 已入库 |
@@ -48,11 +48,11 @@ make langfuse-init
 - 若 `.env.langfuse` 已存在则不会覆盖。
 - 首次冷启动会按文件内 `LANGFUSE_INIT_*` 自动创建组织 `TradePulse Local`、项目 `TradePulse Research Agent`、本地管理员账号 `admin@tradepulse.local` 以及一对初始项目密钥（`pk-lf-*` / `sk-lf-*`）。
 
-### 第 3 步：拉起 Langfuse v3 6 容器栈
+### 第 3 步：拉起 Langfuse v4 6 容器栈
 ```bash
 make langfuse-up
 ```
-首次运行会拉取 6 个官方镜像（`langfuse/langfuse:3`、`langfuse/langfuse-worker:3`、`postgres:17`、`clickhouse/clickhouse-server:24.8`、`redis:7`、`minio/minio`）并自动执行 Postgres 与 ClickHouse 建表迁移，约需 1–3 分钟。
+首次运行会拉取 6 个官方镜像（`langfuse/langfuse:4`、`langfuse/langfuse-worker:4`、`postgres:17`、`clickhouse/clickhouse-server:26.4`、`redis:7`、`minio/minio`）并自动执行 Postgres 与 ClickHouse v4 建表迁移，约需 1–3 分钟。
 
 ### 第 4 步：等待健康检查全部就绪并验收
 ```bash
@@ -97,7 +97,7 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 回到本地高配电脑后，可直接把下面这段指令贴给本地 Agent 执行安装与验收：
 
 ```text
-请阅读本仓库的 docs/LANGFUSE_SETUP_GUIDE.md 并按步骤完成本地 Langfuse v3 自托管环境安装与验收：
+请阅读本仓库的 docs/LANGFUSE_SETUP_GUIDE.md 并按步骤完成本地 Langfuse v4 自托管环境安装与验收：
 1. 检查 Docker 与 Docker Compose 可用性及 3000/3030/9090 端口占用情况；
 2. 执行 `make langfuse-init` 生成本地强随机 `.env.langfuse`（严禁在回复或日志中打印 `.env.langfuse` 或 `.env` 里的任何明文密码与密钥）；
 3. 执行 `make langfuse-up` 拉起 6 容器栈，等待 4 个存储容器 healthy 后检查 `make langfuse-status` 与 `curl -fsS http://127.0.0.1:3000/api/public/health`；

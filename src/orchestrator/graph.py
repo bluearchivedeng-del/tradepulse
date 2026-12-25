@@ -536,7 +536,7 @@ def build_orchestrator_graph(
             elif node_name == "step_summarize":
                 in_slice["lane_results_count"] = len(state.get("lane_results") or ())
                 in_slice["hook_results_count"] = len(state.get("hook_results") or ())
-            with _lf.span_scope(f"orchestrator.{node_name}", input=in_slice) as sp:
+            with _lf.span_scope(f"orchestrator.{node_name}", input=in_slice, observation_type="chain") as sp:
                 delta = fn(state)
                 if node_name == "observe_context":
                     out_s: dict[str, Any] = {
@@ -583,7 +583,7 @@ def build_orchestrator_graph(
             else:
                 in_slice = {"run_id": state.get("run_id") or ""}
                 span_name = f"orchestrator.{node_name}"
-            with _lf.span_scope(span_name, input=in_slice) as sp:
+            with _lf.span_scope(span_name, input=in_slice, observation_type="chain") as sp:
                 delta = await fn(state)
                 if node_name == "run_lane":
                     lrs = list(delta.get("lane_results") or ())
@@ -662,6 +662,7 @@ def run_orchestrator(
         "orchestrator_daily",
         input=lf_in,
         tags=["orchestrator", "dry-run" if dry_run else "live"],
+        observation_type="agent",
     ) as tr:
         final = asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
         plan = final.get("plan") or {}

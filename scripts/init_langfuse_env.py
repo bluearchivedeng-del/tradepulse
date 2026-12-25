@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""幂等生成本地 Langfuse v3 强随机密钥文件 `.env.langfuse`（纯标准库，绝不在终端回显明文密钥）。
+"""幂等生成本地 Langfuse v4 强随机密钥文件 `.env.langfuse`（纯标准库，绝不在终端回显明文密钥）。
 
 用法：
   python3 scripts/init_langfuse_env.py            # 若 .env.langfuse 不存在则生成（权限 600）
@@ -22,7 +22,7 @@ def _render_env_content() -> str:
     pub_key = f"pk-lf-{uuid.uuid4()}"
     sec_key = f"sk-lf-{uuid.uuid4()}"
     lines = [
-        "# 由 scripts/init_langfuse_env.py 自动生成的本地 Langfuse v3 强随机配置（严禁提交 Git）",
+        "# 由 scripts/init_langfuse_env.py 自动生成的本地 Langfuse v4 强随机配置（严禁提交 Git）",
         "LANGFUSE_PORT=3000",
         "LANGFUSE_WORKER_PORT=3030",
         "LANGFUSE_MINIO_PORT=9090",
@@ -62,7 +62,7 @@ def _render_env_content() -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="生成本地 Langfuse v3 强随机密钥文件 .env.langfuse")
+    ap = argparse.ArgumentParser(description="生成本地 Langfuse v4 强随机密钥文件 .env.langfuse")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="输出路径（默认仓库根 .env.langfuse）")
     ap.add_argument("--force", action="store_true", help="强制覆盖已有文件")
     args = ap.parse_args()

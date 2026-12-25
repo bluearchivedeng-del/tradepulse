@@ -318,7 +318,7 @@ sequenceDiagram
 | `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 | `scripts/alert_issue.py` | 无人值守自动告警同步器（纯标准库 + `gh` CLI）：连续失败 ≥ 3 次、表超期或关键步骤异常时维护唯一告警 Issue，恢复后自动关闭 | 由 `.github/workflows/daily.yml` 在每日收口时调用（仅主仓 `main` 非 fork）。 |
-| `compose.langfuse.yaml` & `scripts/init_langfuse_env.py` | 可选本地自托管 Langfuse v3 6 容器可观测编排（仅绑 `127.0.0.1`、带 Headless Init）与强随机密钥初始化脚本（详见 `docs/LANGFUSE_SETUP_GUIDE.md`） | 仅在本地高配机通过 `make langfuse-init` / `make langfuse-up` 按需启停，与主业务四容器编排及 GitHub Actions 物理隔离。 |
+| `compose.langfuse.yaml` & `scripts/init_langfuse_env.py` | 可选本地自托管 Langfuse v4 6 容器可观测编排（仅绑 `127.0.0.1`、ClickHouse 26.4、带 Headless Init）与强随机密钥初始化脚本（详见 `docs/LANGFUSE_SETUP_GUIDE.md`） | 仅在本地高配机通过 `make langfuse-init` / `make langfuse-up` 按需启停，与主业务四容器编排及 GitHub Actions 物理隔离。 |
 
 ---
 

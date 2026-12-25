@@ -1328,9 +1328,9 @@ def _sync_questions_to_langfuse_dataset(
     dataset_name: str,
     meta: dict[str, Any],
     questions: Sequence[EvalQuestion],
-) -> None:
-    """幂等同步评测题目至 Langfuse Dataset（fail-open，不阻断离线评测）。"""
-    _lf.upsert_dataset(
+) -> str:
+    """幂等同步评测题目至 Langfuse v4 Dataset（返回服务端 dataset id 供 OTLP experiment 属性关联，fail-open）。"""
+    ds_id = _lf.upsert_dataset(
         dataset_name,
         description=str(meta.get("description") or "tradepulse Research Agent V2 客观离线评测题库"),
         metadata={"dataset_version": meta.get("dataset_version", 1)},
@@ -1355,6 +1355,7 @@ def _sync_questions_to_langfuse_dataset(
                 "suites": list(q.suites),
             },
         )
+    return ds_id or dataset_name
 
 
 def _execute_candidate_on_question(
@@ -1400,16 +1401,36 @@ def evaluate_question(
     judge_llm_fn: Callable[[dict[str, Any], dict[str, int]], dict[str, Any]] | None = None,
     on_progress: Callable[[str], None] | None = None,
     langfuse_dataset_name: str = "",
+    langfuse_dataset_id: str = "",
     langfuse_run_name: str = "",
     run_id: str = "",
 ) -> dict[str, Any]:
-    """运行单题 × 单候选 × 单次试验的完整双轨客观评测（启用 Langfuse 时自动绑定 Trace/Dataset Run/Scores）。"""
+    """运行单题 × 单候选 × 单次试验的完整双轨客观评测（启用 Langfuse v4 时经原生 OTLP Experiment 属性关联）。"""
     jcfg = judge_config or JudgeConfig()
     if on_progress:
         t_lbl = f" [T{trial}]" if trial > 1 else ""
         on_progress(f"[eval] 运行 {spec.name} ({spec.engine}){t_lbl} → {question.id}: {question.title}")
 
     lf_enabled = _lf.is_enabled()
+    exp_cfg: dict[str, Any] | None = None
+    if lf_enabled and langfuse_dataset_name and langfuse_run_name:
+        exp_cfg = {
+            "id": langfuse_run_name,
+            "name": langfuse_run_name,
+            "dataset_id": langfuse_dataset_id or langfuse_dataset_name,
+            "item_id": _langfuse_dataset_item_id(langfuse_dataset_name, question.id),
+            "description": f"{spec.name} (engine={spec.engine}, rounds={spec.max_rounds}, trial={trial})",
+            "expected_output": {
+                "expected_skills": list(question.expected_skills),
+                "required_tables": list(question.required_tables),
+                "must_check_points": list(question.must_check_points),
+            },
+            "metadata": {
+                "candidate": spec.to_dict(),
+                "trial": trial,
+                "judge_config": jcfg.to_public_dict(),
+            },
+        }
     trace_cm = (
         _lf.trace_scope(
             f"eval:{spec.name}:{question.id}",
@@ -1421,6 +1442,9 @@ def evaluate_question(
                 "trial": trial,
             },
             tags=["eval", f"candidate:{spec.name}", f"q:{question.id}", *(f"suite:{s}" for s in question.suites)],
+            environment="eval",
+            observation_type="agent",
+            experiment=exp_cfg,
             metadata={
                 "run_id": run_id,
                 "dataset_name": langfuse_dataset_name,
@@ -1460,6 +1484,7 @@ def evaluate_question(
                         "candidate": spec.name,
                         "judge_config": jcfg.to_public_dict(),
                     },
+                    observation_type="evaluator",
                 ) as jsp:
                     judge_res, judge_usage = judge_answer(
                         question,
@@ -1505,18 +1530,6 @@ def evaluate_question(
                 value=sc["value"],
                 trace_id=lf_trace_id,
                 comment=str(sc.get("comment") or ""),
-            )
-        if langfuse_dataset_name and langfuse_run_name:
-            _lf.create_dataset_run_item(
-                run_name=langfuse_run_name,
-                dataset_item_id=_langfuse_dataset_item_id(langfuse_dataset_name, question.id),
-                trace_id=lf_trace_id,
-                run_description=f"{spec.name} (engine={spec.engine}, rounds={spec.max_rounds}, trial={trial})",
-                metadata={
-                    "candidate": spec.to_dict(),
-                    "trial": trial,
-                    "judge_config": jcfg.to_public_dict(),
-                },
             )
 
     out_item: dict[str, Any] = {
@@ -1977,9 +1990,10 @@ def run_evaluation(
     with suppress_cm:
         lf_active = _lf.is_enabled()
         lf_dataset_name = ""
+        lf_dataset_id = ""
         if lf_active:
             lf_dataset_name = (langfuse_dataset or "").strip() or str(meta.get("dataset_name") or "tradepulse-research-evals")
-            _sync_questions_to_langfuse_dataset(lf_dataset_name, meta, questions)
+            lf_dataset_id = _sync_questions_to_langfuse_dataset(lf_dataset_name, meta, questions)
 
         for q in questions:
             for t_idx in range(1, eff_trials + 1):
@@ -1999,6 +2013,7 @@ def run_evaluation(
                         judge_llm_fn=judge_llm_fn,
                         on_progress=on_progress,
                         langfuse_dataset_name=lf_dataset_name,
+                        langfuse_dataset_id=lf_dataset_id,
                         langfuse_run_name=lf_run_name,
                         run_id=run_id,
                     )

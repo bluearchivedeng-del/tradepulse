@@ -35,10 +35,10 @@
 │   ├── config.json             # 监控海峡、港口、品种、国别与新闻关键词配置
 │   └── tools/skill_runner.py   # 隔离执行沙箱内网 RPC（零模型密钥、白名单采集与硬守门落库）
 ├── scripts/                    # snapshot.sh（双层 Release 持久化）与 alert_issue.py（连续故障自动 Issue 告警）
-├── docs/                       # 架构全景（ARCHITECTURE.md）、研究演进计划/进度与本地 Langfuse v3 指引（LANGFUSE_SETUP_GUIDE.md）
+├── docs/                       # 架构全景（ARCHITECTURE.md）、研究演进计划/进度与本地 Langfuse v4 指引（LANGFUSE_SETUP_GUIDE.md）
 ├── .github/workflows/          # CI 校验（ci.yml）与每日自动流水线（daily.yml，UTC 00:23 / 北京 08:23）
 ├── compose.yaml                # 四容器最小权限与物理密钥隔离（orchestrator / skill-runner / verifier + 按需 code-sandbox）
-├── compose.langfuse.yaml       # 可选本地自托管 Langfuse v3 6 容器可观测编排（仅绑定 127.0.0.1，与主业务解耦）
+├── compose.langfuse.yaml       # 可选本地自托管 Langfuse v4 6 容器可观测编排（仅绑定 127.0.0.1，与主业务解耦）
 ├── Makefile                    # 核心运维入口
 └── tests/                      # 单元测试、编排回归与安全加固回归
 ```
@@ -58,7 +58,7 @@ make verify                     # 跨模块确定性守门、控制台生成与�
 make mcp                        # 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具）
 make research                   # 只读交互式贸易研究（自动拉起断网 code-sandbox 科学计算容器；单问：make research Q="问题" SAVE=1；免 Key 检索：make research SEARCH="半导体"）
 make eval                       # Research Agent V2 客观离线评测与 A/B 对比（运行问答时自动拉起 code-sandbox；题单：make eval LIST=1）
-make langfuse-init              # 可选：首次在本地高配机生成 Langfuse v3 强随机密钥 .env.langfuse（指引见 docs/LANGFUSE_SETUP_GUIDE.md）
+make langfuse-init              # 可选：首次在本地高配机生成 Langfuse v4 强随机密钥 .env.langfuse（指引见 docs/LANGFUSE_SETUP_GUIDE.md）
 make test                       # 全量单元测试与安全回归
 ```
 

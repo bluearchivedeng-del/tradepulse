@@ -11,7 +11,7 @@
 
 | 资产 | 文件 | 说明 |
 |---|---|---|
-| 本地 6 容器自托管编排 | [compose.langfuse.yaml](../compose.langfuse.yaml) | Langfuse v3（`web`/`worker`/`postgres`/`clickhouse`/`redis`/`minio`），全部端口仅绑 `127.0.0.1`，带 Headless Init |
+| 本地 6 容器自托管编排 | [compose.langfuse.yaml](../compose.langfuse.yaml) | Langfuse v4（`web:4`/`worker:4`/`postgres:17`/`clickhouse:26.4`/`redis:7`/`minio`），全部端口仅绑 `127.0.0.1`，带 Headless Init |
 | 密钥模板与强随机生成器 | [.env.langfuse.example](../.env.langfuse.example)、[scripts/init_langfuse_env.py](../scripts/init_langfuse_env.py) | `make langfuse-init` 自动生成 `.env.langfuse`（权限 `600`，已 gitignore） |
 | 主控容器访问宿主机网络 | [compose.yaml](../compose.yaml) | `orchestrator` 已配 `extra_hosts: host.docker.internal:host-gateway` |
 | 客户端环境变量预留 | [.env.example](../.env.example) | 已预留 `LANGFUSE_HOST`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` |
@@ -33,11 +33,12 @@
 
 ---
 
-## 2. 技术选型（已定案：方案 A —— 纯 `httpx` 零新增依赖 + 增量异步上报）
+## 2. 技术选型（已定案：方案 A —— 纯 `httpx` 零新增依赖 + Langfuse v4 原生 OTLP/HTTP JSON）
 
 已落地 **方案 A（`src/observability/langfuse.py`）**：
-- 直连 Langfuse v3 公开 REST API（`POST /api/public/ingestion` 批量增量上报 `trace-create` / `span-create` / `span-update` / `generation-create`、`POST /api/public/scores`、`POST /api/public/v2/datasets`、`POST /api/public/dataset-items`、`POST /api/public/dataset-run-items`）；
-- 零新增第三方依赖（无需重建 `tradepulse:latest` 镜像），按需懒启动单条轻量后台 daemon 线程边运行边增量推送（未配置时零线程、零 HTTP），根 Trace 退出同步排空，全量前置 `redact_secrets()` 脱敏、`trust_env=False` 与严格 `fail-open`。
+- 直连 **Langfuse v4** 原生 OTLP/HTTP JSON 接口（`POST /api/public/otel/v1/traces` + Basic Auth + `x-langfuse-ingestion-version: 4`）与 v4 兼容 REST 接口（`POST /api/public/scores`、`POST /api/public/v2/datasets`、`POST /api/public/dataset-items`）；
+- 采用标准 32 位 hex `traceId`、16 位 hex `spanId`、纳秒时间戳、`langfuse.observation.type` 原生语义类型（`agent` / `chain` / `tool` / `generation` / `evaluator`）与 v4 原生 `langfuse.experiment.*` 实验绑定属性；
+- 零新增第三方依赖（无需安装 OpenTelemetry SDK，无需重建 `tradepulse:latest` 镜像），按需懒启动单条轻量后台 daemon 线程边运行边增量推送（未配置时零线程、零 HTTP），根 Span 退出同步排空，全量前置 `redact_secrets()` 脱敏、`trust_env=False` 与严格 `fail-open`，同时兼容最新自托管 Langfuse v4 与 Langfuse Cloud。
 
 ---
 
@@ -47,10 +48,10 @@
 - [x] 在 `src/config.py` 补充动态配置读取函数：`langfuse_host()`、`langfuse_public_key()`、`langfuse_secret_key()`、`langfuse_enabled()`（三项皆非空返回 `True`）。
 - [x] 在 `src/cli.py:cmd_check` 补充 Langfuse 状态显示（`[6/6]`，仅显示「未配置(关闭，零开销跳过)」或脱敏后的 URL，严禁打印 Key）。
 - [x] 新建 `src/observability/__init__.py` 与 `src/observability/langfuse.py`：
-  - 基于 `contextvars.ContextVar` 维护当前活跃 `trace_id` 与观察栈 `parent_observation_id`（天然支持嵌套且无需污染现有函数签名）；
-  - 提供上下文管理器与便捷 API：`trace_scope(...)`、`span_scope(...)`、`record_generation(...)`、`record_score(...)`、`upsert_dataset(...)`、`upsert_dataset_item(...)`、`create_dataset_run_item(...)`、`suppress_tracing()`、`flush()`；
+  - 基于 `contextvars.ContextVar` 维护当前活跃 `trace_id`、`root_span_id`、实验上下文与观察栈 `parentSpanId`（天然支持多层嵌套且无需污染现有函数签名）；
+  - 提供上下文管理器与便捷 API：`trace_scope(...)`、`span_scope(...)`、`record_generation(...)`、`record_score(...)`、`upsert_dataset(...)`、`upsert_dataset_item(...)`、`suppress_tracing()`、`flush()`；
   - 对所有待上报对象递归执行 `config.redact_secrets()` 前置脱敏 + 单字段字符上限截断 + 批量分片；
-  - 边运行边轻量后台线程增量推送 + root trace 退出短超时同步 `flush()`（`trust_env=False` 避免本地 `host.docker.internal` 误走代理，严格 fail-open 与短时退避）。
+  - 边运行边轻量后台线程增量推送已完成 Span 至 `/api/public/otel/v1/traces` + root trace 退出短超时同步 `flush()`（`trust_env=False` 避免本地 `host.docker.internal` 误走代理，严格 fail-open 与短时退避）。
 
 ### Step 2：主图、CodeAgent 嵌套子图与统一 LLM 层接入
 - [x] **`src/llm/provider.py`**：在 `_run_chat_loop` 收口 `finally` 中（紧邻 `_write_llm_trace`），若当前存在活跃 Langfuse trace，自动上报一条 `generation`（包含 `name=label`、`model`、结构化 chat messages `input`、脱敏后 `output`/`reasoning_content`/`tool_calls`、`usage`（prompt/completion/total）、耗时、`level="ERROR"`（若失败）、重试次数与 400 剥离标记）。
@@ -66,7 +67,7 @@
 ### Step 3：V2 离线评测 Dataset / Scores 联动（`src/research/evals/runner.py` + `Makefile`）
 - [x] 保持离线默认零侵入：仅当 Langfuse 已启用且未传 `--no-langfuse`（Makefile `NO_LANGFUSE=1`）时激活，支持 `--langfuse-dataset`（Makefile `LANGFUSE_DATASET=...`）指定数据集名。
 - [x] 同步 `src/research/evals/questions.json` 题目到 Langfuse Dataset（幂等 upsert 题号、标题、分组、`expected_skills`、`required_tables`、`must_check_points`）。
-- [x] 每道评测题的候选运行自动绑定到对应 Dataset Item Run，并把 V2 确定性 + 客观裁判指标写入 Langfuse Scores（含 `skill_f1`、`table_coverage`、`tool_error_rate`、`valid_citation_rate`、`rubric_score`、`task_pass`、`claim_support_rate`、`elapsed_s`、`total_tokens`；开启 `--pairwise` 时同步上报 `pairwise_win` 与 `pairwise_position_consistent`）。
+- [x] 每道评测题的候选运行经 Langfuse v4 原生 OTLP `langfuse.experiment.*` 属性自动绑定对应 Dataset Item 与实验 Run（`root_observation_id == root spanId`），`eval_judge` 标为 `evaluator`，并把 V2 确定性 + 客观裁判指标写入 `POST /api/public/scores`（含 `skill_f1`、`table_coverage`、`tool_error_rate`、`valid_citation_rate`、`rubric_score`、`task_pass`、`claim_support_rate`、`elapsed_s`、`total_tokens`；开启 `--pairwise` 时同步上报 `pairwise_win` 与 `pairwise_position_consistent`）。
 
 ### Step 4：0-Token 确定性单测与安全回归（Codespace 无需拉起 6 容器即可全绿）
 - [x] 新建 `tests/test_langfuse.py`（10 项测试）：覆盖默认关闭零开销、全链路嵌套瀑布流 + State Delta + CodeAgent 失败脚本隔离零泄露、`provider.py` Generation/思考链/400 剥离、边运行边增量异步上报、3 类 Fail-Open 容错、纵深密钥脱敏、V2 评测 Dataset/Run Items/Scores/Pairwise & 抑制、每日编排追踪与 `cli check` 脱敏展示。
@@ -74,7 +75,7 @@
 - [x] 运行全量 `make test` 与 `make check` 全绿。
 
 ### Step 5：真机实盘验收与文档收口
-- [ ] 在本地高配机按 [docs/LANGFUSE_SETUP_GUIDE.md](LANGFUSE_SETUP_GUIDE.md) 执行 `make langfuse-init` → `make langfuse-up` 并写入 `.env`（或 Codespace 配 Langfuse Cloud 免费档）。
+- [ ] 在本地高配机按 [docs/LANGFUSE_SETUP_GUIDE.md](LANGFUSE_SETUP_GUIDE.md) 执行 `make langfuse-init` → `make langfuse-up`（拉起 Langfuse v4 6 容器）并写入 `.env`（或 Codespace 配 Langfuse Cloud 免费档）。
 - [ ] 实跑 1 条含计算的 `make research Q="..."` 与 1 条 `make eval SUITE=seed IDS=Q01`，在 Langfuse UI 核验：
   - 主图 5 节点耗时/Token 瀑布流清晰；
   - `run_calc_task` 下能展开 `codeagent` 嵌套子图与 LLM 思考/生成明细；
@@ -100,5 +101,5 @@
 本次我们要推进阶段五：接入 Langfuse 可观测与评测看板。
 1. 先按 docs/TODO_LANGFUSE.md 第 2 节和我确认技术选型（纯 httpx 零新增依赖 vs 官方 langfuse SDK）；
 2. 确认后按第 3 节 Step 1 -> Step 4 逐步实现（严格遵守默认关闭零开销、fail-open、全量 redact_secrets 脱敏、ResearchState 零新增字段、runtime/ 零三方依赖），并补齐 0-Token 单测跑通 make test；
-3. 如本地已拉起 Langfuse v3，再配合完成 Step 5 实盘 Trace 验收与文档收口。
+3. 如本地已拉起 Langfuse v4，再配合完成 Step 5 实盘 Trace 验收与文档收口。
 ```

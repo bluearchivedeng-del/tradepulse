@@ -1,5 +1,6 @@
-# tradepulse 可选本地 Langfuse v3 自托管可观测编排（阶段五准备）
+# tradepulse 可选本地 Langfuse v4 自托管可观测编排（阶段五）
 # 与主 compose.yaml 完全独立：默认不随 make daily / make research / make test 启动。
+# 采用 Langfuse v4（Observations-first ClickHouse 宽表模型 + 原生 OTLP/HTTP v4 实时上报）。
 # 推荐在 4 vCPU / 16 GiB RAM 以上的本地电脑按需启停：
 #   1. make langfuse-init      （首次生成随机强密钥 .env.langfuse，已 gitignore）
 #   2. make langfuse-up        （拉起 6 容器栈，仅监听 127.0.0.1 回环地址）
@@ -15,6 +16,7 @@ x-langfuse-common-env: &langfuse-common-env
   LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-false}"
   CLICKHOUSE_MIGRATION_URL: "clickhouse://clickhouse:9000"
   CLICKHOUSE_URL: "http://clickhouse:8123"
+  CLICKHOUSE_DB: "default"
   CLICKHOUSE_USER: "${CLICKHOUSE_USER:-clickhouse}"
   CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?请在 .env.langfuse 配置 CLICKHOUSE_PASSWORD}"
   CLICKHOUSE_CLUSTER_ENABLED: "false"
@@ -39,7 +41,7 @@ x-langfuse-common-env: &langfuse-common-env
 
 services:
   langfuse-worker:
-    image: langfuse/langfuse-worker:3
+    image: langfuse/langfuse-worker:4
     restart: unless-stopped
     depends_on: &langfuse-depends-on
       postgres:
@@ -56,7 +58,7 @@ services:
       <<: *langfuse-common-env
 
   langfuse-web:
-    image: langfuse/langfuse:3
+    image: langfuse/langfuse:4
     restart: unless-stopped
     depends_on: *langfuse-depends-on
     ports:
@@ -77,13 +79,14 @@ services:
       LANGFUSE_INIT_USER_PASSWORD: "${LANGFUSE_INIT_USER_PASSWORD:-}"
 
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8
+    image: clickhouse/clickhouse-server:26.4
     restart: unless-stopped
     user: "101:101"
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: "${CLICKHOUSE_USER:-clickhouse}"
       CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?请在 .env.langfuse 配置 CLICKHOUSE_PASSWORD}"
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     volumes:
       - langfuse_clickhouse_data:/var/lib/clickhouse
       - langfuse_clickhouse_logs:/var/log/clickhouse-server

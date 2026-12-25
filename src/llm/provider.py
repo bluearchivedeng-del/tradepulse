@@ -438,7 +438,7 @@ def _run_chat_loop(
     last_partial_content = ""
     last_partial_reasoning = ""
     started_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    lf_start_iso = _lf.utc_now_iso()
+    lf_start_ns = _lf.utc_now_ns()
     t0_total = time.monotonic()
     call_usage = new_usage()
     turns: list[dict] = []
@@ -643,7 +643,7 @@ def _run_chat_loop(
                 _lf.record_generation(
                     name=label,
                     model=model,
-                    start_time=lf_start_iso,
+                    start_time=lf_start_ns,
                     input=gen_input,
                     output=gen_output,
                     usage=call_usage,

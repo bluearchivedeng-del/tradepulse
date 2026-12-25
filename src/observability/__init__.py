@@ -1,10 +1,9 @@
-"""可观测性底座：轻量零新增依赖 Langfuse v3 客户端与嵌套上下文传播。"""
+"""可观测性底座：轻量零新增依赖 Langfuse v4 原生 OTLP/HTTP 客户端与嵌套上下文传播。"""
 from .langfuse import (
     LangfuseClient,
     SpanHandle,
     TraceHandle,
     configure_client,
-    create_dataset_run_item,
     current_observation_id,
     current_trace_id,
     flush,
@@ -20,6 +19,7 @@ from .langfuse import (
     upsert_dataset,
     upsert_dataset_item,
     utc_now_iso,
+    utc_now_ns,
 )
 
 __all__ = [
@@ -27,7 +27,6 @@ __all__ = [
     "SpanHandle",
     "TraceHandle",
     "configure_client",
-    "create_dataset_run_item",
     "current_observation_id",
     "current_trace_id",
     "flush",
@@ -43,4 +42,5 @@ __all__ = [
     "upsert_dataset",
     "upsert_dataset_item",
     "utc_now_iso",
+    "utc_now_ns",
 ]

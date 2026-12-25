@@ -777,6 +777,9 @@ def test_langfuse_security_boundaries_default_off_redaction_and_localhost_only(m
         assert "0.0.0.0:" not in non_comment
         assert "sk-lf-" not in non_comment
         assert "pk-lf-" not in non_comment
+        assert "langfuse/langfuse:4" in non_comment
+        assert "langfuse/langfuse-worker:4" in non_comment
+        assert "clickhouse/clickhouse-server:24." not in non_comment
         port_lines = re.findall(r'^\s*-\s*["\']?([^"\'\n]+:\d+)["\']?\s*$', non_comment, re.M)
         assert port_lines, "compose.langfuse.yaml 应声明本地回环端口映射"
         for mapping in port_lines:

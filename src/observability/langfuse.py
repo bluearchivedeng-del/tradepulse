@@ -1,14 +1,16 @@
-"""轻量零新增依赖 Langfuse v3 HTTP/REST 客户端与 contextvars 嵌套追踪内核。
+"""轻量零新增依赖 Langfuse v4 原生 OTLP/HTTP JSON 客户端与 contextvars 嵌套追踪内核。
 
-核心工程约束：
-  1. 默认关闭、零开销：LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY 任一为空时
+核心协议与工程约束（对齐 Langfuse v4 Observations-first 架构）：
+  1. 原生 OTLP/HTTP JSON 实时上报：直连 `POST /api/public/otel/v1/traces`，携带 Basic Auth 与
+     `x-langfuse-ingestion-version: 4`；采用标准 32 位十六进制 `traceId`、16 位十六进制 `spanId`、
+     纳秒时间戳与 `langfuse.observation.*` / `langfuse.trace.*` / `langfuse.experiment.*` 语义属性，
+     同时兼容最新自托管 Langfuse v4 与 Langfuse Cloud，且零新增第三方依赖（不引入重型 OTel/protobuf 栈）。
+  2. 默认关闭、零开销：LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY 任一为空时
      全链路直接短路跳过（不建连接、不启后台线程、不做序列化）。
-  2. 边运行边增量上报 + 退出兜底 flush：按需懒启动单条轻量后台 daemon 线程，节点/工具/LLM 完成时
-     非阻塞唤醒批量推送至 POST /api/public/ingestion，根 trace 退出时短超时同步排空。
-  3. 严格 Fail-Open：网络不可达、超时、HTTP 4xx/5xx 均静默吞错（限频输出脱敏 stderr 警告并短时退避），
-     绝不拖垮或阻塞 research / eval / codeagent / orchestrate 主流程。
-  4. 纵深前置脱敏与体量护栏：所有字段均先执行 config.redact_secrets() 再截断（防边界泄露半截密钥），
-     并按事件数与字节上限自动拆分 batch；httpx 客户端强制 trust_env=False 防止本地地址误走代理。
+  3. 边运行边增量上报 + 退出兜底 flush：节点/工具/LLM 完成时即刻入队并唤醒轻量后台 daemon 线程推送，
+     根 Trace 退出时写入完整根 Span 并短超时同步排空。
+  4. 严格 Fail-Open 与纵深脱敏：所有字段先执行 `config.redact_secrets()` 再截断（防边界残留半截密钥）；
+     强制 `trust_env=False` 防止本地地址误走代理；网络/HTTP 异常静默吞错并短时退避，绝不拖垮主流程。
 """
 from __future__ import annotations
 
@@ -16,8 +18,10 @@ import atexit
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 import datetime as _dt
 import json
+import secrets
 import sys
 import threading
 import time
@@ -28,19 +32,49 @@ import httpx
 
 from .. import config
 
-_SDK_NAME = "tradepulse-httpx"
-_SDK_VERSION = "1.0.0"
+_SDK_NAME = "tradepulse-httpx-otel"
+_SDK_VERSION = "2.0.0"
+_OTEL_TRACES_PATH = "/api/public/otel/v1/traces"
+_OTEL_INGESTION_HEADERS = {"x-langfuse-ingestion-version": "4"}
 _HTTPX_CLIENT_CLS = httpx.Client
 
 _DEFAULT_TIMEOUT_S = 3.0
 _DEFAULT_FLUSH_INTERVAL_S = 1.0
-_DEFAULT_MAX_BATCH_EVENTS = 25
+_DEFAULT_MAX_BATCH_SPANS = 25
 _DEFAULT_MAX_BATCH_BYTES = 400_000
-_DEFAULT_MAX_QUEUE_EVENTS = 2000
+_DEFAULT_MAX_QUEUE_SPANS = 2000
 _TRANSPORT_COOLDOWN_S = 30.0
 _TRANSPORT_FAIL_THRESHOLD = 2
 
-_CURRENT_TRACE_ID: ContextVar[str | None] = ContextVar("tp_lf_trace_id", default=None)
+_VALID_OBS_TYPES = frozenset({
+    "span",
+    "generation",
+    "event",
+    "embedding",
+    "agent",
+    "tool",
+    "chain",
+    "retriever",
+    "guardrail",
+    "evaluator",
+})
+
+
+@dataclass
+class _TraceContext:
+    """跨子 Span 传播的 Langfuse v4 Trace / Experiment 上下文（Observations-first 过滤必需）。"""
+
+    trace_id: str
+    root_span_id: str
+    trace_name: str
+    tags: list[str] = field(default_factory=list)
+    session_id: str | None = None
+    user_id: str | None = None
+    environment: str | None = None
+    experiment: dict[str, Any] | None = None
+
+
+_CURRENT_TRACE_CTX: ContextVar[_TraceContext | None] = ContextVar("tp_lf_trace_ctx", default=None)
 _OBSERVATION_STACK: ContextVar[tuple[str, ...]] = ContextVar("tp_lf_obs_stack", default=())
 _ACTIVE_CLIENT: ContextVar["LangfuseClient | None"] = ContextVar("tp_lf_client", default=None)
 _TRACE_SUPPRESSED: ContextVar[bool] = ContextVar("tp_lf_suppressed", default=False)
@@ -51,10 +85,55 @@ _DEFAULT_CLIENT_CREDS: tuple[str, str, str] | None = None
 _CUSTOM_CLIENT: "LangfuseClient | None" = None
 
 
+def utc_now_ns() -> int:
+    """生成 OTLP 标准 UTC Unix 纳秒时间戳。"""
+    return time.time_ns()
+
+
 def utc_now_iso() -> str:
-    """生成 Langfuse v3 标准 UTC ISO-8601 毫秒时间戳。"""
+    """生成 UTC ISO-8601 毫秒时间戳（兼容外部调用与日志留痕）。"""
     now = _dt.datetime.now(_dt.timezone.utc)
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
+def _to_unix_nano_str(ts: int | float | str | None) -> str:
+    if ts is None:
+        return str(utc_now_ns())
+    if isinstance(ts, int):
+        return str(ts)
+    if isinstance(ts, float):
+        return str(int(ts))
+    s = str(ts).strip()
+    if s.isdigit():
+        return s
+    try:
+        dt = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return str(int(dt.timestamp() * 1_000_000_000))
+    except ValueError:
+        return str(utc_now_ns())
+
+
+def _new_trace_id() -> str:
+    """生成 32 位小写十六进制 OTel Trace ID（16 字节，无连字符）。"""
+    tid = uuid.uuid4().hex
+    return tid if any(ch != "0" for ch in tid) else secrets.token_hex(16)
+
+
+def _new_span_id() -> str:
+    """生成 16 位小写十六进制 OTel Span ID（8 字节，无连字符）。"""
+    sid = secrets.token_hex(8)
+    return sid if any(ch != "0" for ch in sid) else "0000000000000001"
+
+
+def _normalize_trace_id(raw: str | None) -> str:
+    if not raw:
+        return _new_trace_id()
+    cleaned = raw.strip().lower().replace("-", "")
+    if len(cleaned) == 32 and all(c in "0123456789abcdef" for c in cleaned) and any(c != "0" for c in cleaned):
+        return cleaned
+    return _new_trace_id()
 
 
 def sanitize_for_langfuse(
@@ -140,8 +219,131 @@ def _clean_none_fields(body: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in body.items() if v is not None}
 
 
+def _to_json_str(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _otel_attr(key: str, value: Any) -> dict[str, Any] | None:
+    """将 Python 值编码为 OTLP/HTTP JSON KeyValue 属性。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return {"key": key, "value": {"boolValue": value}}
+    if isinstance(value, int):
+        return {"key": key, "value": {"intValue": str(value)}}
+    if isinstance(value, float):
+        return {"key": key, "value": {"doubleValue": value}}
+    if isinstance(value, str):
+        return {"key": key, "value": {"stringValue": value}}
+    if isinstance(value, (list, tuple)) and all(isinstance(x, str) for x in value):
+        return {
+            "key": key,
+            "value": {"arrayValue": {"values": [{"stringValue": x} for x in value]}},
+        }
+    return {"key": key, "value": {"stringValue": json.dumps(value, ensure_ascii=False, separators=(",", ":"))}}
+
+
+def _append_attr(attrs: list[dict[str, Any]], key: str, value: Any) -> None:
+    item = _otel_attr(key, value)
+    if item is not None:
+        attrs.append(item)
+
+
+def _append_metadata_attrs(attrs: list[dict[str, Any]], prefix: str, metadata: dict[str, Any] | None) -> None:
+    if not isinstance(metadata, dict):
+        return
+    for mk, mv in metadata.items():
+        if mv is None:
+            continue
+        sub_key = f"{prefix}.{mk}"
+        if isinstance(mv, (bool, int, float, str)):
+            _append_attr(attrs, sub_key, mv)
+        else:
+            _append_attr(attrs, sub_key, json.dumps(mv, ensure_ascii=False, separators=(",", ":")))
+
+
+def _append_propagated_trace_attrs(
+    attrs: list[dict[str, Any]],
+    ctx: _TraceContext,
+    *,
+    is_root: bool,
+    extra_secrets: tuple[str, ...],
+) -> None:
+    """按 Langfuse v4 Observations-first 规范向每个 Span 传播 Trace 与 Experiment 过滤属性。"""
+    _append_attr(attrs, "langfuse.trace.name", str(sanitize_for_langfuse(ctx.trace_name, redact_extra=extra_secrets, max_str_chars=160)))
+    if ctx.tags:
+        safe_tags = [str(sanitize_for_langfuse(t, redact_extra=extra_secrets, max_str_chars=80)) for t in ctx.tags if t]
+        if safe_tags:
+            _append_attr(attrs, "langfuse.trace.tags", safe_tags)
+    if ctx.session_id:
+        _append_attr(attrs, "langfuse.session.id", str(sanitize_for_langfuse(ctx.session_id, redact_extra=extra_secrets, max_str_chars=160)))
+    if ctx.user_id:
+        _append_attr(attrs, "langfuse.user.id", str(sanitize_for_langfuse(ctx.user_id, redact_extra=extra_secrets, max_str_chars=160)))
+    if ctx.environment:
+        _append_attr(attrs, "langfuse.environment", str(sanitize_for_langfuse(ctx.environment, redact_extra=extra_secrets, max_str_chars=80)))
+
+    exp = ctx.experiment
+    if isinstance(exp, dict) and exp:
+        if exp.get("id"):
+            _append_attr(attrs, "langfuse.experiment.id", str(sanitize_for_langfuse(exp["id"], redact_extra=extra_secrets, max_str_chars=160)))
+        if exp.get("name"):
+            _append_attr(attrs, "langfuse.experiment.name", str(sanitize_for_langfuse(exp["name"], redact_extra=extra_secrets, max_str_chars=160)))
+        if exp.get("dataset_id"):
+            _append_attr(attrs, "langfuse.experiment.dataset.id", str(sanitize_for_langfuse(exp["dataset_id"], redact_extra=extra_secrets, max_str_chars=160)))
+        if exp.get("item_id"):
+            _append_attr(attrs, "langfuse.experiment.item.id", str(sanitize_for_langfuse(exp["item_id"], redact_extra=extra_secrets, max_str_chars=160)))
+        # Langfuse v4 关键约定：必须精确等于该实验项根 Span 的 16 位十六进制 spanId
+        _append_attr(attrs, "langfuse.experiment.item.root_observation_id", ctx.root_span_id)
+        if is_root:
+            if exp.get("description"):
+                _append_attr(
+                    attrs,
+                    "langfuse.experiment.description",
+                    str(sanitize_for_langfuse(exp["description"], redact_extra=extra_secrets, max_str_chars=400)),
+                )
+            if exp.get("expected_output") is not None:
+                safe_exp = sanitize_for_langfuse(exp["expected_output"], redact_extra=extra_secrets, max_str_chars=4_000)
+                _append_attr(attrs, "langfuse.experiment.item.expected_output", _to_json_str(safe_exp))
+            if isinstance(exp.get("metadata"), dict):
+                safe_em = sanitize_for_langfuse(exp["metadata"], redact_extra=extra_secrets, max_str_chars=1_000)
+                _append_metadata_attrs(attrs, "langfuse.experiment.metadata", safe_em)
+
+
+def _build_otel_span(
+    *,
+    trace_id: str,
+    span_id: str,
+    parent_span_id: str | None,
+    name: str,
+    start_time_ns: str,
+    end_time_ns: str,
+    attributes: list[dict[str, Any]],
+    level: str = "DEFAULT",
+    status_message: str | None = None,
+) -> dict[str, Any]:
+    span: dict[str, Any] = {
+        "traceId": trace_id,
+        "spanId": span_id,
+        "name": name,
+        "kind": 1,  # SPAN_KIND_INTERNAL
+        "startTimeUnixNano": start_time_ns,
+        "endTimeUnixNano": end_time_ns,
+        "attributes": attributes,
+        "status": (
+            {"code": 2, "message": status_message or "ERROR"}
+            if level == "ERROR"
+            else {"code": 1}
+        ),
+    }
+    if parent_span_id:
+        span["parentSpanId"] = parent_span_id
+    return span
+
+
 class LangfuseClient:
-    """纯 httpx Langfuse v3 轻量客户端（支持增量后台推送、短超时排空与 fail-open 退避）。"""
+    """纯 httpx Langfuse v4 轻量客户端（OTLP/HTTP JSON 增量后台推送 + Scores/Datasets REST + fail-open）。"""
 
     def __init__(
         self,
@@ -151,9 +353,9 @@ class LangfuseClient:
         secret_key: str,
         timeout_s: float = _DEFAULT_TIMEOUT_S,
         flush_interval_s: float = _DEFAULT_FLUSH_INTERVAL_S,
-        max_batch_events: int = _DEFAULT_MAX_BATCH_EVENTS,
+        max_batch_events: int = _DEFAULT_MAX_BATCH_SPANS,
         max_batch_bytes: int = _DEFAULT_MAX_BATCH_BYTES,
-        max_queue_events: int = _DEFAULT_MAX_QUEUE_EVENTS,
+        max_queue_events: int = _DEFAULT_MAX_QUEUE_SPANS,
         async_flush: bool = True,
         transport: httpx.BaseTransport | None = None,
         cooldown_s: float = _TRANSPORT_COOLDOWN_S,
@@ -252,46 +454,49 @@ class LangfuseClient:
             self._cooldown_until = time.monotonic() + self._cooldown_s
         self._warn_once(err_desc)
 
-    def _post_json(self, path: str, payload: dict[str, Any]) -> bool:
+    def _post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[bool, Any]:
         if self._in_cooldown():
-            return False
+            return False, None
         try:
             body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except Exception as e:  # noqa: BLE001
             self.error_count += 1
             self._warn_once(f"序列化上报载荷失败({path}): {type(e).__name__}: {e}")
-            return False
+            return False, None
 
         with self._send_lock:
             if self._in_cooldown():
-                return False
+                return False, None
             try:
                 client = self._get_http_client()
-                resp = client.post(path, content=body_bytes)
+                resp = client.post(path, content=body_bytes, headers=extra_headers)
                 if 200 <= resp.status_code < 300:
                     self._note_success()
-                    return True
+                    try:
+                        return True, resp.json()
+                    except ValueError:
+                        return True, None
                 self.error_count += 1
                 detail = config.redact_secrets((resp.text or "")[:180], extra=(self.secret_key,))
                 self._warn_once(f"HTTP {resp.status_code} ({path}): {detail}")
-                return False
+                return False, None
             except Exception as e:  # noqa: BLE001
                 self._note_transport_failure(f"上报不可达 ({path}): {type(e).__name__}: {e}")
-                return False
+                return False, None
 
-    def enqueue_event(self, event_type: str, body: dict[str, Any], *, nudge: bool = True) -> None:
-        """将单条 ingestion 事件推入有界队列，按需异步唤醒增量推送。"""
-        event = {
-            "id": str(uuid.uuid4()),
-            "type": event_type,
-            "timestamp": utc_now_iso(),
-            "body": _clean_none_fields(body),
-        }
+    def enqueue_span(self, span: dict[str, Any], *, nudge: bool = True) -> None:
+        """将单条 OTLP Span 推入有界队列，按需异步唤醒实时推送至 Langfuse v4。"""
         with self._queue_lock:
             if len(self._queue) >= self.max_queue_events:
                 self._queue.popleft()
                 self.dropped_count += 1
-            self._queue.append(event)
+            self._queue.append(span)
         if self.async_flush:
             self._ensure_worker_started()
             if nudge:
@@ -299,7 +504,7 @@ class LangfuseClient:
 
     def _pop_batch(self) -> list[dict[str, Any]]:
         batch: list[dict[str, Any]] = []
-        est_bytes = 64
+        est_bytes = 256
         with self._queue_lock:
             while self._queue and len(batch) < self.max_batch_events:
                 nxt = self._queue[0]
@@ -315,7 +520,7 @@ class LangfuseClient:
         return batch
 
     def _drain_queue_once(self, *, max_batches: int = 20, deadline: float | None = None) -> int:
-        sent_events = 0
+        sent_spans = 0
         for _ in range(max_batches):
             if deadline is not None and time.monotonic() > deadline:
                 break
@@ -328,17 +533,40 @@ class LangfuseClient:
             if not batch:
                 break
             payload = {
-                "batch": batch,
-                "metadata": {"sdk_name": _SDK_NAME, "sdk_version": _SDK_VERSION},
+                "resourceSpans": [
+                    {
+                        "resource": {
+                            "attributes": [
+                                _otel_attr("service.name", "tradepulse"),
+                                _otel_attr("telemetry.sdk.name", _SDK_NAME),
+                                _otel_attr("telemetry.sdk.version", _SDK_VERSION),
+                            ]
+                        },
+                        "scopeSpans": [
+                            {
+                                "scope": {
+                                    "name": "tradepulse.observability",
+                                    "version": _SDK_VERSION,
+                                },
+                                "spans": batch,
+                            }
+                        ],
+                    }
+                ]
             }
-            if self._post_json("/api/public/ingestion", payload):
-                sent_events += len(batch)
+            ok, _ = self._post_json(
+                _OTEL_TRACES_PATH,
+                payload,
+                extra_headers=_OTEL_INGESTION_HEADERS,
+            )
+            if ok:
+                sent_spans += len(batch)
             else:
                 self.dropped_count += len(batch)
-        return sent_events
+        return sent_spans
 
     def flush(self, *, timeout_s: float | None = None) -> int:
-        """同步排空当前内存队列至 Langfuse（严格受短超时保护，绝不抛异常）。"""
+        """同步排空当前内存队列至 Langfuse v4 OTLP 端点（严格受短超时保护，绝不抛异常）。"""
         limit = self.timeout_s if timeout_s is None else max(0.2, float(timeout_s))
         deadline = time.monotonic() + limit
         try:
@@ -349,16 +577,15 @@ class LangfuseClient:
             return 0
 
     def post_score(self, body: dict[str, Any]) -> bool:
-        return self._post_json("/api/public/scores", _clean_none_fields(body))
+        ok, _ = self._post_json("/api/public/scores", _clean_none_fields(body))
+        return ok
 
-    def upsert_dataset(self, body: dict[str, Any]) -> bool:
+    def upsert_dataset(self, body: dict[str, Any]) -> tuple[bool, Any]:
         return self._post_json("/api/public/v2/datasets", _clean_none_fields(body))
 
     def upsert_dataset_item(self, body: dict[str, Any]) -> bool:
-        return self._post_json("/api/public/dataset-items", _clean_none_fields(body))
-
-    def create_dataset_run_item(self, body: dict[str, Any]) -> bool:
-        return self._post_json("/api/public/dataset-run-items", _clean_none_fields(body))
+        ok, _ = self._post_json("/api/public/dataset-items", _clean_none_fields(body))
+        return ok
 
     def close(self) -> None:
         self._stop_event.set()
@@ -452,11 +679,14 @@ def is_enabled() -> bool:
 
 def is_tracing_active() -> bool:
     """当前上下文是否处于活跃 Trace 内部且上报启用。"""
-    return bool(not _TRACE_SUPPRESSED.get() and _CURRENT_TRACE_ID.get() and _get_client() is not None)
+    return bool(not _TRACE_SUPPRESSED.get() and _CURRENT_TRACE_CTX.get() is not None and _get_client() is not None)
 
 
 def current_trace_id() -> str | None:
-    return None if _TRACE_SUPPRESSED.get() else _CURRENT_TRACE_ID.get()
+    if _TRACE_SUPPRESSED.get():
+        return None
+    ctx = _CURRENT_TRACE_CTX.get()
+    return ctx.trace_id if ctx is not None else None
 
 
 def current_observation_id() -> str | None:
@@ -477,27 +707,32 @@ def suppress_tracing() -> Iterator[None]:
 
 
 class TraceHandle:
-    """活跃 Root Trace 的更新句柄（零开销 no-op 兼容关闭态）。"""
+    """活跃 Root Trace（即 v4 根 Span）的更新句柄（零开销 no-op 兼容关闭态）。"""
 
     def __init__(
         self,
         trace_id: str | None,
+        root_span_id: str | None,
         *,
         name: str,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         redact_extra: tuple[str, ...] = (),
+        ctx: _TraceContext | None = None,
     ) -> None:
         self.trace_id = trace_id
+        self.root_span_id = root_span_id
         self.name = name
         self.output: Any = None
         self.metadata: dict[str, Any] = dict(metadata or {})
-        self.tags: list[str] = list(tags or ())
+        self.tags: list[str] = ctx.tags if ctx is not None else list(tags or ())
+        self.level: str = "DEFAULT"
+        self.status_message: str | None = None
         self.redact_extra = redact_extra
 
     @property
     def active(self) -> bool:
-        return bool(self.trace_id)
+        return bool(self.trace_id and self.root_span_id)
 
     def update(
         self,
@@ -505,8 +740,10 @@ class TraceHandle:
         output: Any = ...,
         metadata: dict[str, Any] | None = None,
         tags: list[str] | None = None,
+        level: str | None = None,
+        status_message: str | None = None,
     ) -> None:
-        if not self.trace_id:
+        if not self.active:
             return
         if output is not ...:
             self.output = output
@@ -516,6 +753,10 @@ class TraceHandle:
             for t in tags:
                 if t and t not in self.tags:
                     self.tags.append(t)
+        if level:
+            self.level = level
+        if status_message is not None:
+            self.status_message = status_message
 
 
 class SpanHandle:
@@ -570,52 +811,51 @@ def trace_scope(
     tags: list[str] | None = None,
     session_id: str | None = None,
     user_id: str | None = None,
+    environment: str | None = None,
+    observation_type: str = "agent",
+    experiment: dict[str, Any] | None = None,
     trace_id: str | None = None,
     redact_extra: tuple[str, ...] = (),
 ) -> Iterator[TraceHandle]:
-    """开启顶层 Langfuse Trace 上下文（进入时立即发 trace-create，退出时 upsert 终态并 flush）。"""
+    """开启 Langfuse v4 Root Trace 上下文（生成根 Span 作为整棵 OTel 树的顶节点，退出时发出根 Span 并同步排空）。"""
     client = _get_client()
     if client is None:
-        yield TraceHandle(None, name=name)
+        yield TraceHandle(None, None, name=name)
         return
 
-    tid = trace_id or str(uuid.uuid4())
+    tid = _normalize_trace_id(trace_id)
+    root_sid = _new_span_id()
+    start_ns = str(utc_now_ns())
     extra_secrets = tuple(s for s in (*redact_extra, client.secret_key) if s)
-    handle = TraceHandle(tid, name=name, tags=tags, metadata=metadata, redact_extra=extra_secrets)
+    obs_type = observation_type if observation_type in _VALID_OBS_TYPES else "span"
 
-    safe_input = (
-        sanitize_for_langfuse(input, redact_extra=extra_secrets, max_str_chars=10_000)
-        if input is not None
-        else None
+    ctx = _TraceContext(
+        trace_id=tid,
+        root_span_id=root_sid,
+        trace_name=name,
+        tags=list(tags or ()),
+        session_id=session_id,
+        user_id=user_id,
+        environment=environment,
+        experiment=dict(experiment) if isinstance(experiment, dict) else None,
     )
-    safe_meta = (
-        sanitize_for_langfuse(handle.metadata, redact_extra=extra_secrets, max_str_chars=2_000)
-        if handle.metadata
-        else None
-    )
-    safe_tags = [str(sanitize_for_langfuse(t, redact_extra=extra_secrets, max_str_chars=80)) for t in handle.tags]
-
-    client.enqueue_event(
-        "trace-create",
-        {
-            "id": tid,
-            "timestamp": utc_now_iso(),
-            "name": str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160)),
-            "input": safe_input,
-            "metadata": safe_meta,
-            "tags": safe_tags or None,
-            "sessionId": session_id,
-            "userId": user_id,
-        },
-        nudge=True,
+    handle = TraceHandle(
+        tid,
+        root_sid,
+        name=name,
+        metadata=metadata,
+        redact_extra=extra_secrets,
+        ctx=ctx,
     )
 
-    tok_trace = _CURRENT_TRACE_ID.set(tid)
-    tok_stack = _OBSERVATION_STACK.set(())
+    tok_ctx = _CURRENT_TRACE_CTX.set(ctx)
+    tok_stack = _OBSERVATION_STACK.set((root_sid,))
     tok_client = _ACTIVE_CLIENT.set(client)
     try:
         yield handle
     except BaseException as exc:
+        handle.level = "ERROR"
+        handle.status_message = config.redact_secrets(f"{type(exc).__name__}: {exc}", extra=extra_secrets)[:400]
         handle.update(
             metadata={
                 "exception_type": type(exc).__name__,
@@ -625,38 +865,52 @@ def trace_scope(
         raise
     finally:
         try:
-            final_meta = (
-                sanitize_for_langfuse(handle.metadata, redact_extra=extra_secrets, max_str_chars=2_000)
-                if handle.metadata
+            end_ns = str(utc_now_ns())
+            safe_name = str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160))
+            attrs: list[dict[str, Any]] = []
+            _append_attr(attrs, "langfuse.observation.type", obs_type)
+            _append_attr(attrs, "langfuse.observation.level", handle.level)
+            safe_status = (
+                str(sanitize_for_langfuse(handle.status_message, redact_extra=extra_secrets, max_str_chars=400))
+                if handle.status_message
                 else None
             )
-            final_out = (
-                sanitize_for_langfuse(handle.output, redact_extra=extra_secrets, max_str_chars=12_000)
-                if handle.output is not None
-                else None
+            if safe_status:
+                _append_attr(attrs, "langfuse.observation.status_message", safe_status)
+            if input is not None:
+                safe_in = sanitize_for_langfuse(input, redact_extra=extra_secrets, max_str_chars=10_000)
+                in_str = _to_json_str(safe_in)
+                _append_attr(attrs, "langfuse.observation.input", in_str)
+                _append_attr(attrs, "langfuse.trace.input", in_str)
+            if handle.output is not None:
+                safe_out = sanitize_for_langfuse(handle.output, redact_extra=extra_secrets, max_str_chars=12_000)
+                out_str = _to_json_str(safe_out)
+                _append_attr(attrs, "langfuse.observation.output", out_str)
+                _append_attr(attrs, "langfuse.trace.output", out_str)
+            if handle.metadata:
+                safe_meta = sanitize_for_langfuse(handle.metadata, redact_extra=extra_secrets, max_str_chars=2_000)
+                _append_metadata_attrs(attrs, "langfuse.observation.metadata", safe_meta)
+                _append_metadata_attrs(attrs, "langfuse.trace.metadata", safe_meta)
+            _append_propagated_trace_attrs(attrs, ctx, is_root=True, extra_secrets=extra_secrets)
+
+            root_span = _build_otel_span(
+                trace_id=tid,
+                span_id=root_sid,
+                parent_span_id=None,
+                name=safe_name,
+                start_time_ns=start_ns,
+                end_time_ns=end_ns,
+                attributes=attrs,
+                level=handle.level,
+                status_message=safe_status,
             )
-            final_tags = [
-                str(sanitize_for_langfuse(t, redact_extra=extra_secrets, max_str_chars=80))
-                for t in handle.tags
-            ]
-            client.enqueue_event(
-                "trace-create",
-                {
-                    "id": tid,
-                    "timestamp": utc_now_iso(),
-                    "name": str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160)),
-                    "output": final_out,
-                    "metadata": final_meta,
-                    "tags": final_tags or None,
-                },
-                nudge=False,
-            )
+            client.enqueue_span(root_span, nudge=False)
             client.flush()
         except Exception:  # noqa: BLE001
             pass
         _ACTIVE_CLIENT.reset(tok_client)
         _OBSERVATION_STACK.reset(tok_stack)
-        _CURRENT_TRACE_ID.reset(tok_trace)
+        _CURRENT_TRACE_CTX.reset(tok_ctx)
 
 
 @contextmanager
@@ -666,48 +920,24 @@ def span_scope(
     input: Any = None,  # noqa: A002
     metadata: dict[str, Any] | None = None,
     level: str = "DEFAULT",
+    observation_type: str = "span",
     redact_extra: tuple[str, ...] = (),
 ) -> Iterator[SpanHandle]:
-    """在当前活跃 Trace / 父 Span 下开启嵌套 Span（进入发 span-create，退出发 span-update）。"""
+    """在当前活跃 Trace / 父 Span 下开启嵌套 OTel Span（完成即入队并异步实时推送至 Langfuse v4）。"""
     client = _get_client()
-    tid = _CURRENT_TRACE_ID.get() if client is not None else None
-    if client is None or not tid:
+    ctx = _CURRENT_TRACE_CTX.get() if client is not None else None
+    if client is None or ctx is None:
         yield SpanHandle(None, None)
         return
 
-    sid = str(uuid.uuid4())
+    sid = _new_span_id()
     parent_stack = _OBSERVATION_STACK.get()
-    parent_id = parent_stack[-1] if parent_stack else None
+    parent_id = parent_stack[-1] if parent_stack else ctx.root_span_id
+    start_ns = str(utc_now_ns())
     extra_secrets = tuple(s for s in (*redact_extra, client.secret_key) if s)
-    handle = SpanHandle(sid, tid, metadata=metadata, redact_extra=extra_secrets)
+    obs_type = observation_type if observation_type in _VALID_OBS_TYPES else "span"
+    handle = SpanHandle(sid, ctx.trace_id, metadata=metadata, redact_extra=extra_secrets)
     handle.level = level
-
-    start_iso = utc_now_iso()
-    safe_name = str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160))
-    safe_input = (
-        sanitize_for_langfuse(input, redact_extra=extra_secrets, max_str_chars=8_000)
-        if input is not None
-        else None
-    )
-    safe_meta = (
-        sanitize_for_langfuse(handle.metadata, redact_extra=extra_secrets, max_str_chars=2_000)
-        if handle.metadata
-        else None
-    )
-    client.enqueue_event(
-        "span-create",
-        {
-            "id": sid,
-            "traceId": tid,
-            "parentObservationId": parent_id,
-            "name": safe_name,
-            "startTime": start_iso,
-            "input": safe_input,
-            "metadata": safe_meta,
-            "level": handle.level,
-        },
-        nudge=True,
-    )
 
     tok_stack = _OBSERVATION_STACK.set((*parent_stack, sid))
     try:
@@ -719,34 +949,41 @@ def span_scope(
     finally:
         _OBSERVATION_STACK.reset(tok_stack)
         try:
-            final_out = (
-                sanitize_for_langfuse(handle.output, redact_extra=extra_secrets, max_str_chars=10_000)
-                if handle.output is not None
-                else None
-            )
-            final_meta = (
-                sanitize_for_langfuse(handle.metadata, redact_extra=extra_secrets, max_str_chars=2_000)
-                if handle.metadata
-                else None
-            )
+            end_ns = str(utc_now_ns())
+            safe_name = str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160))
+            attrs: list[dict[str, Any]] = []
+            _append_attr(attrs, "langfuse.observation.type", obs_type)
+            _append_attr(attrs, "langfuse.observation.level", handle.level)
             safe_status = (
                 str(sanitize_for_langfuse(handle.status_message, redact_extra=extra_secrets, max_str_chars=400))
                 if handle.status_message
                 else None
             )
-            client.enqueue_event(
-                "span-update",
-                {
-                    "id": sid,
-                    "traceId": tid,
-                    "endTime": utc_now_iso(),
-                    "output": final_out,
-                    "metadata": final_meta,
-                    "level": handle.level,
-                    "statusMessage": safe_status,
-                },
-                nudge=True,
+            if safe_status:
+                _append_attr(attrs, "langfuse.observation.status_message", safe_status)
+            if input is not None:
+                safe_in = sanitize_for_langfuse(input, redact_extra=extra_secrets, max_str_chars=8_000)
+                _append_attr(attrs, "langfuse.observation.input", _to_json_str(safe_in))
+            if handle.output is not None:
+                safe_out = sanitize_for_langfuse(handle.output, redact_extra=extra_secrets, max_str_chars=10_000)
+                _append_attr(attrs, "langfuse.observation.output", _to_json_str(safe_out))
+            if handle.metadata:
+                safe_meta = sanitize_for_langfuse(handle.metadata, redact_extra=extra_secrets, max_str_chars=2_000)
+                _append_metadata_attrs(attrs, "langfuse.observation.metadata", safe_meta)
+            _append_propagated_trace_attrs(attrs, ctx, is_root=False, extra_secrets=extra_secrets)
+
+            span = _build_otel_span(
+                trace_id=ctx.trace_id,
+                span_id=sid,
+                parent_span_id=parent_id,
+                name=safe_name,
+                start_time_ns=start_ns,
+                end_time_ns=end_ns,
+                attributes=attrs,
+                level=handle.level,
+                status_message=safe_status,
             )
+            client.enqueue_span(span, nudge=True)
         except Exception:  # noqa: BLE001
             pass
 
@@ -755,8 +992,8 @@ def record_generation(
     *,
     name: str,
     model: str,
-    start_time: str,
-    end_time: str | None = None,
+    start_time: int | float | str,
+    end_time: int | float | str | None = None,
     input: Any = None,  # noqa: A002
     output: Any = None,
     usage: dict[str, int] | None = None,
@@ -766,18 +1003,42 @@ def record_generation(
     status_message: str | None = None,
     redact_extra: tuple[str, ...] = (),
 ) -> str | None:
-    """在当前活跃 Trace / Span 下记录一次 LLM Generation 调用（脱敏前置，非阻塞入队）。"""
+    """在当前活跃 Trace / Span 下记录一条 Langfuse v4 Generation OTel Span（脱敏前置，非阻塞实时推送）。"""
     client = _get_client()
-    tid = _CURRENT_TRACE_ID.get() if client is not None else None
-    if client is None or not tid:
+    ctx = _CURRENT_TRACE_CTX.get() if client is not None else None
+    if client is None or ctx is None:
         return None
 
-    gid = str(uuid.uuid4())
+    gid = _new_span_id()
     stack = _OBSERVATION_STACK.get()
-    parent_id = stack[-1] if stack else None
+    parent_id = stack[-1] if stack else ctx.root_span_id
     extra_secrets = tuple(s for s in (*redact_extra, client.secret_key) if s)
 
-    usage_body: dict[str, Any] | None = None
+    safe_name = str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160))
+    safe_model = str(sanitize_for_langfuse(model, redact_extra=extra_secrets, max_str_chars=120))
+    safe_status = (
+        str(sanitize_for_langfuse(status_message, redact_extra=extra_secrets, max_str_chars=400))
+        if status_message
+        else None
+    )
+
+    attrs: list[dict[str, Any]] = []
+    _append_attr(attrs, "langfuse.observation.type", "generation")
+    _append_attr(attrs, "langfuse.observation.level", level)
+    if safe_status:
+        _append_attr(attrs, "langfuse.observation.status_message", safe_status)
+    _append_attr(attrs, "langfuse.observation.model.name", safe_model)
+    _append_attr(attrs, "gen_ai.request.model", safe_model)
+
+    if input is not None:
+        safe_in = sanitize_for_langfuse(input, redact_extra=extra_secrets, max_str_chars=10_000)
+        _append_attr(attrs, "langfuse.observation.input", _to_json_str(safe_in))
+    if output is not None:
+        safe_out = sanitize_for_langfuse(output, redact_extra=extra_secrets, max_str_chars=12_000)
+        _append_attr(attrs, "langfuse.observation.output", _to_json_str(safe_out))
+    if model_parameters:
+        safe_params = sanitize_for_langfuse(model_parameters, redact_extra=extra_secrets, max_str_chars=300)
+        _append_attr(attrs, "langfuse.observation.model.parameters", _to_json_str(safe_params))
     if isinstance(usage, dict):
         p = int(usage.get("prompt_tokens") or 0)
         c = int(usage.get("completion_tokens") or 0)
@@ -785,38 +1046,30 @@ def record_generation(
         if t == 0 and (p or c):
             t = p + c
         if p or c or t:
-            usage_body = {"input": p, "output": c, "total": t, "unit": "TOKENS"}
+            _append_attr(
+                attrs,
+                "langfuse.observation.usage_details",
+                json.dumps({"input": p, "output": c, "total": t}, separators=(",", ":")),
+            )
+            _append_attr(attrs, "gen_ai.usage.input_tokens", p)
+            _append_attr(attrs, "gen_ai.usage.output_tokens", c)
+    if metadata:
+        safe_meta = sanitize_for_langfuse(metadata, redact_extra=extra_secrets, max_str_chars=2_000)
+        _append_metadata_attrs(attrs, "langfuse.observation.metadata", safe_meta)
+    _append_propagated_trace_attrs(attrs, ctx, is_root=False, extra_secrets=extra_secrets)
 
-    client.enqueue_event(
-        "generation-create",
-        {
-            "id": gid,
-            "traceId": tid,
-            "parentObservationId": parent_id,
-            "name": str(sanitize_for_langfuse(name, redact_extra=extra_secrets, max_str_chars=160)),
-            "model": str(sanitize_for_langfuse(model, redact_extra=extra_secrets, max_str_chars=120)),
-            "startTime": start_time,
-            "endTime": end_time or utc_now_iso(),
-            "input": sanitize_for_langfuse(input, redact_extra=extra_secrets, max_str_chars=10_000)
-            if input is not None
-            else None,
-            "output": sanitize_for_langfuse(output, redact_extra=extra_secrets, max_str_chars=12_000)
-            if output is not None
-            else None,
-            "usage": usage_body,
-            "modelParameters": sanitize_for_langfuse(model_parameters, redact_extra=extra_secrets, max_str_chars=300)
-            if model_parameters
-            else None,
-            "metadata": sanitize_for_langfuse(metadata, redact_extra=extra_secrets, max_str_chars=2_000)
-            if metadata
-            else None,
-            "level": level,
-            "statusMessage": str(sanitize_for_langfuse(status_message, redact_extra=extra_secrets, max_str_chars=400))
-            if status_message
-            else None,
-        },
-        nudge=True,
+    span = _build_otel_span(
+        trace_id=ctx.trace_id,
+        span_id=gid,
+        parent_span_id=parent_id,
+        name=safe_name,
+        start_time_ns=_to_unix_nano_str(start_time),
+        end_time_ns=_to_unix_nano_str(end_time),
+        attributes=attrs,
+        level=level,
+        status_message=safe_status,
     )
+    client.enqueue_span(span, nudge=True)
     return gid
 
 
@@ -831,9 +1084,9 @@ def record_score(
     score_id: str | None = None,
     redact_extra: tuple[str, ...] = (),
 ) -> bool:
-    """向 POST /api/public/scores 上报单条评测/质量分数（严格 fail-open）。"""
+    """向 POST /api/public/scores 上报单条评测/质量分数（Langfuse v4 Scores v3 原生支持，严格 fail-open）。"""
     client = _get_client()
-    tid = trace_id or _CURRENT_TRACE_ID.get()
+    tid = trace_id or current_trace_id()
     if client is None or not tid:
         return False
     extra_secrets = tuple(s for s in (*redact_extra, client.secret_key) if s)
@@ -858,14 +1111,15 @@ def upsert_dataset(
     *,
     description: str = "",
     metadata: dict[str, Any] | None = None,
-) -> bool:
-    """幂等创建/更新 Langfuse Dataset（POST /api/public/v2/datasets）。"""
+) -> str | None:
+    """幂等创建/更新 Langfuse Dataset（POST /api/public/v2/datasets），成功返回服务端 dataset id（或 name 兜底）。"""
     client = _get_client()
     if client is None or not name:
-        return False
+        return None
     extra = (client.secret_key,)
+    safe_name = str(sanitize_for_langfuse(name, redact_extra=extra, max_str_chars=160))
     body = {
-        "name": str(sanitize_for_langfuse(name, redact_extra=extra, max_str_chars=160)),
+        "name": safe_name,
         "description": str(sanitize_for_langfuse(description, redact_extra=extra, max_str_chars=600))
         if description
         else None,
@@ -873,7 +1127,12 @@ def upsert_dataset(
         if metadata
         else None,
     }
-    return client.upsert_dataset(body)
+    ok, resp_json = client.upsert_dataset(body)
+    if not ok:
+        return None
+    if isinstance(resp_json, dict) and resp_json.get("id"):
+        return str(resp_json["id"])
+    return safe_name
 
 
 def upsert_dataset_item(
@@ -901,33 +1160,6 @@ def upsert_dataset_item(
         else None,
     }
     return client.upsert_dataset_item(body)
-
-
-def create_dataset_run_item(
-    *,
-    run_name: str,
-    dataset_item_id: str,
-    trace_id: str,
-    run_description: str = "",
-    metadata: dict[str, Any] | None = None,
-) -> bool:
-    """将单次评测 Trace 绑定至对应 Dataset Run Item，便于 Langfuse UI 跨版本对比。"""
-    client = _get_client()
-    if client is None or not run_name or not dataset_item_id or not trace_id:
-        return False
-    extra = (client.secret_key,)
-    body = {
-        "runName": str(sanitize_for_langfuse(run_name, redact_extra=extra, max_str_chars=160)),
-        "runDescription": str(sanitize_for_langfuse(run_description, redact_extra=extra, max_str_chars=400))
-        if run_description
-        else None,
-        "datasetItemId": str(sanitize_for_langfuse(dataset_item_id, redact_extra=extra, max_str_chars=160)),
-        "traceId": trace_id,
-        "metadata": sanitize_for_langfuse(metadata, redact_extra=extra, max_str_chars=1_000)
-        if metadata
-        else None,
-    }
-    return client.create_dataset_run_item(body)
 
 
 def flush(*, timeout_s: float | None = None) -> int:
