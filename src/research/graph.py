@@ -1812,36 +1812,70 @@ def build_research_graph(
                 if not skill_catalog:
                     skill_catalog = tk.skill_index.search("", category="", limit=20)
             if not table_freshness:
-                cat = tk.call("get_data_catalog", {})
-                if cat.get("ok"):
-                    cat_tables = cat.get("tables") or {}
-                    if isinstance(cat.get("twse_label_status"), dict) and cat["twse_label_status"]:
-                        cat_twse_status = dict(cat["twse_label_status"])
-                    table_freshness = {
-                        str(tbl): str(info.get("latest") or "")
-                        for tbl, info in cat_tables.items()
-                        if isinstance(info, dict) and info.get("latest")
-                    }
-                    table_freshness_meta = {
-                        str(tbl): {
-                            "latest": str(info.get("latest") or ""),
-                            "age_days": info.get("age_days"),
-                            "max_age_days": info.get("max_age_days"),
-                            "stale": bool(info.get("stale", False)),
-                            "module": str(info.get("module") or ""),
-                            **({"cadence": str(info["cadence"])} if info.get("cadence") else {}),
+                with _lf.span_scope(
+                    "prefetch:table_freshness",
+                    input={"tool": "get_data_catalog", "round": round_no},
+                    metadata={"zero_token_prefetch": True},
+                    observation_type="tool",
+                ) as pf_cat_sp:
+                    cat = tk.call("get_data_catalog", {})
+                    if cat.get("ok"):
+                        cat_tables = cat.get("tables") or {}
+                        if isinstance(cat.get("twse_label_status"), dict) and cat["twse_label_status"]:
+                            cat_twse_status = dict(cat["twse_label_status"])
+                        table_freshness = {
+                            str(tbl): str(info.get("latest") or "")
+                            for tbl, info in cat_tables.items()
+                            if isinstance(info, dict) and info.get("latest")
                         }
-                        for tbl, info in cat_tables.items()
-                        if isinstance(info, dict) and info.get("max_age_days") is not None
-                    }
-                    stale_alerts = list(cat.get("stale_alerts") or ())
-                    new_tool_fingerprints["get_data_catalog:overview"] = "prefetched:table_freshness"
+                        table_freshness_meta = {
+                            str(tbl): {
+                                "latest": str(info.get("latest") or ""),
+                                "age_days": info.get("age_days"),
+                                "max_age_days": info.get("max_age_days"),
+                                "stale": bool(info.get("stale", False)),
+                                "module": str(info.get("module") or ""),
+                                **({"cadence": str(info["cadence"])} if info.get("cadence") else {}),
+                            }
+                            for tbl, info in cat_tables.items()
+                            if isinstance(info, dict) and info.get("max_age_days") is not None
+                        }
+                        stale_alerts = list(cat.get("stale_alerts") or ())
+                        new_tool_fingerprints["get_data_catalog:overview"] = "prefetched:table_freshness"
+                    pf_cat_sp.update(
+                        output={
+                            "ok": bool(cat.get("ok")),
+                            "tables_count": len(table_freshness),
+                            "table_freshness": table_freshness,
+                            "stale_alerts": stale_alerts,
+                            **({"twse_label_status": cat_twse_status} if cat_twse_status else {}),
+                            **({"error": cat.get("error")} if not cat.get("ok") and cat.get("error") else {}),
+                        },
+                        level="DEFAULT" if cat.get("ok") else "WARNING",
+                    )
             if not verify_flags and not console_extremes:
-                snap = tk.call("get_console_snapshot", {"include_changelog_days": 5, "include_verify_flags": True})
-                if snap.get("ok"):
-                    verify_flags = list(snap.get("verify_flags") or ())
-                    console_extremes = _extract_console_extremes(snap)
-                    new_tool_fingerprints["get_console_snapshot:default"] = "prefetched:console_extremes"
+                snap_args = {"include_changelog_days": 5, "include_verify_flags": True}
+                with _lf.span_scope(
+                    "prefetch:console_snapshot",
+                    input={"tool": "get_console_snapshot", **snap_args, "round": round_no},
+                    metadata={"zero_token_prefetch": True},
+                    observation_type="tool",
+                ) as pf_snap_sp:
+                    snap = tk.call("get_console_snapshot", snap_args)
+                    if snap.get("ok"):
+                        verify_flags = list(snap.get("verify_flags") or ())
+                        console_extremes = _extract_console_extremes(snap)
+                        new_tool_fingerprints["get_console_snapshot:default"] = "prefetched:console_extremes"
+                    pf_snap_sp.update(
+                        output={
+                            "ok": bool(snap.get("ok")),
+                            "verify_flags_count": len(verify_flags),
+                            "verify_flags": verify_flags,
+                            "console_extremes": console_extremes,
+                            **({"error": snap.get("error")} if not snap.get("ok") and snap.get("error") else {}),
+                        },
+                        level="DEFAULT" if snap.get("ok") else "WARNING",
+                    )
 
         valid_skill_names = {str(item.get("name") or "") for item in skill_catalog if item.get("name")}
         loaded_cache = dict(state.get("loaded_skills") or {})
@@ -1955,6 +1989,7 @@ def build_research_graph(
                         "tables": sk_res.get("tables") if not sk_err else [],
                         "content_chars": len(str(sk_res.get("content") or "")) if not sk_err else 0,
                         "summary": sk_sum,
+                        **({"content": str(sk_res.get("content") or "")} if not sk_err else {"error": sk_res.get("error")}),
                     },
                     level="ERROR" if sk_err else "DEFAULT",
                 )
@@ -2007,15 +2042,36 @@ def build_research_graph(
 
         new_prefetched_ctx: dict[str, Any] = {}
         if tables_to_prefetch:
-            merged_pf: dict[str, Any] = {"schemas": {}, "sample_rows": {}, "code_maps": {}}
-            for i in range(0, len(tables_to_prefetch), 15):
-                batch = tables_to_prefetch[i : i + 15]
-                meta_res = tk.call("get_data_catalog", {"tables": batch})
-                if meta_res.get("ok"):
-                    chunk_ctx = _extract_valid_table_context(meta_res)
-                    merged_pf = merge_table_context(merged_pf, chunk_ctx)
-            if merged_pf["schemas"]:
-                new_prefetched_ctx = merged_pf
+            with _lf.span_scope(
+                "prefetch:table_schemas_and_samples",
+                input={
+                    "tool": "get_data_catalog",
+                    "tables": tables_to_prefetch,
+                    "from_skills": newly_loaded_order,
+                    "round": round_no,
+                },
+                metadata={"zero_token_prefetch": True},
+                observation_type="tool",
+            ) as pf_tbl_sp:
+                merged_pf: dict[str, Any] = {"schemas": {}, "sample_rows": {}, "code_maps": {}}
+                for i in range(0, len(tables_to_prefetch), 15):
+                    batch = tables_to_prefetch[i : i + 15]
+                    meta_res = tk.call("get_data_catalog", {"tables": batch})
+                    if meta_res.get("ok"):
+                        chunk_ctx = _extract_valid_table_context(meta_res)
+                        merged_pf = merge_table_context(merged_pf, chunk_ctx)
+                if merged_pf["schemas"]:
+                    new_prefetched_ctx = merged_pf
+                formatted_pf = _format_prefetched_table_context(new_prefetched_ctx)
+                pf_tbl_sp.update(
+                    output={
+                        "ok": bool(new_prefetched_ctx.get("schemas")),
+                        "tables_prefetched": sorted((new_prefetched_ctx.get("schemas") or {}).keys()),
+                        "schemas": formatted_pf.get("schemas") or {},
+                        "sample_rows": formatted_pf.get("sample_rows") or {},
+                        **({"code_maps": formatted_pf["code_maps"]} if formatted_pf.get("code_maps") else {}),
+                    },
+                )
         if cat_twse_status and "twse_label_status" not in new_prefetched_ctx:
             new_prefetched_ctx = merge_table_context(new_prefetched_ctx, {"twse_label_status": cat_twse_status})
 
@@ -2665,6 +2721,7 @@ def build_research_graph(
 
                 if total_lanes >= 2:
                     seen_text_snapshot = frozenset(seen_text_set)
+                    known_tables_snapshot = set(known_tables)
                     datasets_snapshot = dict(evidence_datasets)
                     evidences_snapshot = list(existing_evidences) + list(new_evidences)
                     calc_fps_snapshot = dict(tool_fps)
@@ -2679,20 +2736,34 @@ def build_research_graph(
                             observation_type="tool",
                         ) as tool_sp:
                             pkg = _exec_readonly_payload(t_name, effective_args, seen_keys=seen_text_snapshot)
-                            res_summary, row_count = _summarize_tool_result(t_name, pkg["tool_text"], pkg["is_err"])
+                            preview_ev = _build_evidence_item(
+                                eid="",
+                                round_no=round_no,
+                                tool_name=t_name,
+                                parsed_args=effective_args,
+                                raw_res=pkg["raw_res"],
+                                tool_text=pkg["tool_text"],
+                                is_err=pkg["is_err"],
+                                elapsed_s=pkg["tool_elapsed"],
+                                known_tables=known_tables_snapshot,
+                                table_freshness=table_freshness,
+                            )
                             sp_out: dict[str, Any] = {
                                 "ok": not pkg["is_err"],
-                                "tables": _infer_tables_for_tool(t_name, effective_args, known_tables),
-                                "row_count": row_count,
+                                "tables": preview_ev.get("tables") or [],
+                                "as_of_date": preview_ev.get("as_of_date", ""),
+                                "row_count": preview_ev.get("row_count"),
+                                "is_truncated_profile": bool(preview_ev.get("is_truncated_profile", False)),
                                 "skipped_duplicates": pkg["text_dup_skipped"] or None,
-                                "summary": config.redact_secrets(res_summary),
+                                "summary": preview_ev.get("summary", ""),
+                                "excerpt": str(preview_ev.get("rows_excerpt") or "")[:3000],
                             }
                             if pkg["all_text_dup"]:
                                 sp_out["deduplicated"] = True
                             tool_sp.update(
                                 output=sp_out,
                                 level="ERROR" if pkg["is_err"] else "DEFAULT",
-                                status_message=config.redact_secrets(res_summary) if pkg["is_err"] else None,
+                                status_message=str(preview_ev.get("summary") or "") if pkg["is_err"] else None,
                             )
                             return pkg
 
@@ -3424,13 +3495,34 @@ def build_research_graph(
         )
 
         # Layer A: 0-Token 确定性硬规则校验（每轮必跑）
-        det_issues, checked_rules = _run_deterministic_critic(
-            draft_answer=draft_answer,
-            evidences=evidences,
-            relevant_verify_flags=rel_flags,
-            current_round=round_no,
-            table_freshness_meta=dict(state.get("table_freshness_meta") or {}),
-        )
+        with _lf.span_scope(
+            "critic:deterministic_rules",
+            input={
+                "round": round_no,
+                "draft_chars": len(draft_answer),
+                "evidences_count": len(evidences),
+                "relevant_verify_flags_count": len(rel_flags),
+            },
+            metadata={"zero_token_guardrail": True},
+            observation_type="guardrail",
+        ) as det_sp:
+            det_issues, checked_rules = _run_deterministic_critic(
+                draft_answer=draft_answer,
+                evidences=evidences,
+                relevant_verify_flags=rel_flags,
+                current_round=round_no,
+                table_freshness_meta=dict(state.get("table_freshness_meta") or {}),
+            )
+            det_sp.update(
+                output={
+                    "verdict": "revise" if det_issues else "pass",
+                    "checked_rules": checked_rules,
+                    "issues_count": len(det_issues),
+                    "issues": det_issues,
+                },
+                level="WARNING" if det_issues else "DEFAULT",
+                status_message=det_issues[0] if det_issues else None,
+            )
 
         # Layer B: LLM Critic 深度审计
         # 默认策略：多轮反思模式 (max_rounds >= 2) 每轮都执行真实审校以核验返工是否真正过关或触发熔断；

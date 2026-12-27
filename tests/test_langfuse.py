@@ -481,6 +481,10 @@ def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
     for required_name in (
         "research_graph",
         "plan_and_route[R1]",
+        "prefetch:table_freshness",
+        "prefetch:console_snapshot",
+        "tool:load_skill",
+        "prefetch:table_schemas_and_samples",
         "gather_evidence[R1]",
         "tool:query_db",
         "tool:run_calc_task",
@@ -494,6 +498,7 @@ def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
         "codeagent.finalize",
         "synthesize[R1]",
         "critic_audit[R1]",
+        "critic:deterministic_rules",
         "plan_and_route[R2]",
         "gather_evidence[R2]",
         "tool:search_texts",
@@ -502,6 +507,27 @@ def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
         "finalize",
     ):
         assert required_name in by_name, f"缺少预期 OTel Span: {required_name}"
+
+    # 验证 plan_and_route 零黑箱：0-Token 预取与 load_skill 正文、表结构/前 2 行样例均在 Span 可见
+    plan_r1 = by_name["plan_and_route[R1]"]
+    pf_fresh = by_name["prefetch:table_freshness"]
+    pf_snap = by_name["prefetch:console_snapshot"]
+    load_sk = by_name["tool:load_skill"]
+    pf_tbl = by_name["prefetch:table_schemas_and_samples"]
+    det_r1 = by_name["critic:deterministic_rules"]
+
+    for child_plan_sp in (pf_fresh, pf_snap, load_sk, pf_tbl):
+        assert _pid(child_plan_sp) == _sid(plan_r1)
+        assert _attrs(child_plan_sp)["langfuse.observation.type"] == "tool"
+    load_sk_out = json.loads(_attrs(load_sk)["langfuse.observation.output"])
+    assert load_sk_out["name"] == "maritime-chokepoints"
+    assert len(load_sk_out.get("content") or "") > 100
+    pf_tbl_out = json.loads(_attrs(pf_tbl)["langfuse.observation.output"])
+    assert "chokepoints_daily" in pf_tbl_out["schemas"]
+    assert len(pf_tbl_out["sample_rows"]["chokepoints_daily"]) >= 1
+    assert _attrs(det_r1)["langfuse.observation.type"] == "guardrail"
+    det_out = json.loads(_attrs(det_r1)["langfuse.observation.output"])
+    assert "empty_or_all_error_evidences" in det_out["checked_rules"]
 
     # 验证精确 4 层父子链路与官方 SDK 原生 observation.type 语义分类
     root_sp = by_name["research_graph"]
@@ -1317,12 +1343,15 @@ def test_langfuse_parallel_gather_tools_preserve_parent_span_and_overlap(
         assert _pid(sp) == _sid(gather_r1)
     assert _pid(ca_root) == _sid(calc_spans[0])
 
-    # 验证首步 3 个并发只读工具在时间轴上真实重叠（非串行阶梯）
+    # 验证首步 3 个并发只读工具在时间轴上真实重叠（非串行阶梯），且均携带完整 excerpt
     step1_parallel = [
         s for s in (*query_spans, *search_spans)
         if str(_attrs(s).get("langfuse.observation.metadata.step")) == "1"
     ]
     assert len(step1_parallel) == 3
     assert min(s.end_time for s in step1_parallel) > max(s.start_time for s in step1_parallel)
+    for sp in step1_parallel:
+        sp_out = json.loads(_attrs(sp)["langfuse.observation.output"])
+        assert sp_out["ok"] is True and bool(sp_out.get("excerpt"))
 
 
