@@ -482,6 +482,145 @@ def test_call_openai_tools_adaptive_reasoning_content_passthrough_and_400_fallba
         provider.reset_reasoning_input_cache()
 
 
+def test_adaptive_thinking_extraction_across_protocols_and_non_thinking_models(
+    monkeypatch, fake_httpx_client,
+):
+    """验证统一 LLM 层按响应自适应识别思考与非思考模型：
+    1. inline `<think>...</think>`（非流式与 SSE 流式）：剥离标签后 JSON 正常解析，思考原文原封不动保留；
+    2. `reasoning` 字段（OpenRouter/Ollama 等网关）：原样捕获；
+    3. 非思考模型 & 空白 `<think>\\n\\n</think>`：不误存思考内容（`has_reasoning=False`）；
+    4. 正文字符串内部提及 `<think>`（非开头）：绝不误剥；
+    5. 开头未闭合 `<think>` 截断：自动归入思考并触发空正文提额重试；
+    6. `call_openai_tools` 同样支持 `<think>` 与 `reasoning` 字段剥离保留。
+    """
+    # 1. 非流式 inline <think>...</think> + JSON
+    think_raw = "先看曼德海峡通行量\n  再核查 BDI/BDTI 运价与乌债"
+    meta_inline: dict = {}
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client([
+            _ok_body(f"<think>\n{think_raw}\n</think>\n{{\"sub_questions\": [\"q1\"], \"selected_skills\": []}}"),
+        ]),
+    )
+    out1 = _call_json(label="inline_think", meta_out=meta_inline)
+    assert out1 == {"sub_questions": ["q1"], "selected_skills": []}
+    assert meta_inline == {"reasoning": think_raw, "has_reasoning": True}
+    trace_txt = (config.llm_traces_dir() / f"llm-local-{_today_stamp()}.md").read_text(encoding="utf-8")
+    assert "思考过程（reasoning_content）" in trace_txt and think_raw in trace_txt
+
+    # 2. SSE 流式 inline <think>...</think> 跨 chunk 拼装
+    sse_think = [
+        'data: {"choices": [{"delta": {"content": "<think>\\n第一行"}}]}',
+        'data: {"choices": [{"delta": {"content": "\\n第二行</think>\\n{\\"ok\\": true}"}}]}',
+        'data: {"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 25, "total_tokens": 75}}',
+        "data: [DONE]",
+    ]
+    meta_sse: dict = {}
+    monkeypatch.setattr(provider.httpx, "Client", _fake_stream_client_cls([{"lines": sse_think}]))
+    out2 = _call_json(label="sse_inline_think", stream=True, meta_out=meta_sse)
+    assert out2 == {"ok": True}
+    assert meta_sse == {"reasoning": "第一行\n第二行", "has_reasoning": True}
+
+    # 3. `reasoning` 字段（非 `reasoning_content`）
+    meta_r_field: dict = {}
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client([
+            ({"choices": [{"message": {"content": '{"ok": 1}', "reasoning": "OpenRouter 风格思考"}}], "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}}, 200),
+        ]),
+    )
+    out3 = _call_json(label="reasoning_field", meta_out=meta_r_field)
+    assert out3 == {"ok": 1}
+    assert meta_r_field == {"reasoning": "OpenRouter 风格思考", "has_reasoning": True}
+
+    # 4. 非思考模型 & 空白 <think>\n\n</think>（如 Qwen3 关闭思考模式）
+    meta_plain: dict = {}
+    meta_empty_think: dict = {}
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client([
+            _ok_body('{"sub_questions": ["只输出正文"], "selected_skills": []}'),
+            _ok_body('<think>\n  \n</think>\n{"sub_questions": ["空思考标签"], "selected_skills": []}'),
+        ]),
+    )
+    assert _call_json(label="non_thinking", meta_out=meta_plain)["sub_questions"] == ["只输出正文"]
+    assert meta_plain == {"reasoning": "", "has_reasoning": False}
+    assert _call_json(label="empty_think_tag", meta_out=meta_empty_think)["sub_questions"] == ["空思考标签"]
+    assert meta_empty_think == {"reasoning": "", "has_reasoning": False}
+
+    # 5. 正文 JSON 字符串内提及 <think> 标签（不在开头）不得误剥
+    meta_literal: dict = {}
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client([_ok_body('{"note": "说明 <think>字面量</think> 语义"}')]),
+    )
+    out5 = _call_json(label="literal_think_in_json", meta_out=meta_literal)
+    assert out5 == {"note": "说明 <think>字面量</think> 语义"}
+    assert meta_literal == {"reasoning": "", "has_reasoning": False}
+
+    # 6. 开头未闭合 <think> 截断 -> 自动归入思考并触发空正文解除 max_tokens 重试
+    captured_trunc: list[dict] = []
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client(
+            [
+                _ok_body("<think>\n长思考耗尽预算未闭合..."),
+                _ok_body('<think>简短思考</think>\n{"ok": "recovered"}'),
+            ],
+            sent_payloads=captured_trunc,
+        ),
+    )
+    meta_trunc: dict = {}
+    out6 = _call_json(label="unclosed_think_retry", max_tokens=1024, max_retries=2, meta_out=meta_trunc)
+    assert out6 == {"ok": "recovered"}
+    assert meta_trunc == {"reasoning": "简短思考", "has_reasoning": True}
+    assert captured_trunc[0]["max_tokens"] == 1024
+    assert "max_tokens" not in captured_trunc[1]
+
+    # 7. call_openai_tools 同样剥离 inline <think> 并保留到 assistant_msg["reasoning"]
+    monkeypatch.setattr(
+        provider.httpx,
+        "Client",
+        fake_httpx_client([
+            (
+                {
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "<think>\n先查 chokepoints_daily\n</think>\n准备调用查询",
+                            "tool_calls": [{
+                                "id": "tc1",
+                                "type": "function",
+                                "function": {"name": "query_db", "arguments": '{"sql":"SELECT 1"}'},
+                            }],
+                        },
+                        "finish_reason": "tool_calls",
+                    }],
+                    "usage": {"prompt_tokens": 30, "completion_tokens": 20, "total_tokens": 50},
+                },
+                200,
+            ),
+        ]),
+    )
+    msg_tool = provider.call_openai_tools(
+        base_url="https://api.example.invalid/v1",
+        api_key="sk-test",
+        model="local-think-model",
+        messages=[{"role": "user", "content": "查海峡"}],
+        tools=[],
+        usage=provider.new_usage(),
+        label="tools_inline_think",
+    )
+    assert msg_tool["content"] == "准备调用查询"
+    assert msg_tool["reasoning"] == "先查 chokepoints_daily"
+
+
+
 
 
 

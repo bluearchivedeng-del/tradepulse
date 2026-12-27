@@ -92,6 +92,23 @@ def reset_session_usage() -> None:
             _SESSION_USAGE[k] = 0
 
 
+def _extract_cached_prompt_tokens(src: dict) -> int:
+    """从 OpenAI / DeepSeek / GLM / 兼容网关 usage 对象提取缓存命中输入 Token 数。"""
+    if not isinstance(src, dict):
+        return 0
+    for details_key in ("prompt_tokens_details", "input_tokens_details"):
+        details = src.get(details_key)
+        if isinstance(details, dict):
+            raw = details.get("cached_tokens")
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+                return int(raw)
+    for flat_key in ("prompt_cache_hit_tokens", "cached_tokens", "cache_read_input_tokens"):
+        raw = src.get(flat_key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+            return int(raw)
+    return 0
+
+
 def merge_usage(dst: dict[str, int], src: dict[str, int] | None) -> None:
     """将 src 的 Token 与调用次数累加到 dst，并在 total_tokens 缺失时按 prompt+completion 兜底。"""
     if not src:
@@ -105,6 +122,9 @@ def merge_usage(dst: dict[str, int], src: dict[str, int] | None) -> None:
     dst["completion_tokens"] = dst.get("completion_tokens", 0) + c
     dst["total_tokens"] = dst.get("total_tokens", 0) + t
     dst["calls"] = dst.get("calls", 0) + int(src.get("calls") or 0)
+    cached = _extract_cached_prompt_tokens(src)
+    if cached > 0:
+        dst["cached_tokens"] = dst.get("cached_tokens", 0) + cached
 
 
 def _add_usage(
@@ -114,12 +134,15 @@ def _add_usage(
     add_call: bool = False,
     track_session: bool = False,
 ) -> None:
-    delta = {
+    cached = _extract_cached_prompt_tokens(src)
+    delta: dict[str, int] = {
         "prompt_tokens": int(src.get("prompt_tokens") or 0),
         "completion_tokens": int(src.get("completion_tokens") or 0),
         "total_tokens": int(src.get("total_tokens") or 0),
         "calls": 1 if add_call else 0,
     }
+    if cached > 0:
+        delta["cached_tokens"] = cached
     merge_usage(dst, delta)
     if track_session:
         with _SESSION_USAGE_LOCK:
@@ -159,6 +182,66 @@ def _write_llm_trace(**kwargs) -> Path | None:
     return _trace.write_llm_trace(**kwargs)
 
 
+_LEADING_THINK_BLOCK_RE = re.compile(r"^\s*<think>(.*?)</think>\s*", re.IGNORECASE | re.DOTALL)
+_LEADING_UNCLOSED_THINK_RE = re.compile(r"^\s*<think>(.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _extract_reasoning_field(obj: dict) -> str:
+    """从 OpenAI 兼容响应的 message / delta 提取结构化思考字段（兼容 reasoning_content 与 reasoning）。"""
+    for key in ("reasoning_content", "reasoning"):
+        val = obj.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
+def _split_inline_thinking(content: str, reasoning: str = "") -> tuple[str, str]:
+    """自适应剥离并原样保留正文开头的 `<think>...</think>` 思考块。
+
+    - 仅匹配正文开头的 `<think>` 块，避免误伤正文中提及 `<think>` 的普通文本或 JSON 字段；
+    - 空白思考块（如关闭思考模式的 `<think>\\n\\n</think>`）仅剥离标签，不视为有效思考；
+    - 未闭合的开头 `<think>`（典型于 max_tokens 截断）归入思考链并将正文置空，触发空正文提额重试；
+    - 非思考模型无思考字段且无 `<think>` 时返回 `(content, "")`。
+    """
+    base_r = reasoning if (isinstance(reasoning, str) and reasoning.strip()) else ""
+    if not isinstance(content, str) or not content:
+        return (content or ""), base_r
+
+    extracted: list[str] = []
+    rest = content
+    matched_any = False
+    while True:
+        m = _LEADING_THINK_BLOCK_RE.match(rest)
+        if not m:
+            break
+        matched_any = True
+        chunk = m.group(1).strip("\r\n")
+        if chunk.strip():
+            extracted.append(chunk)
+        rest = rest[m.end():]
+
+    m_open = _LEADING_UNCLOSED_THINK_RE.match(rest)
+    if m_open:
+        matched_any = True
+        chunk = m_open.group(1).strip("\r\n")
+        if chunk.strip():
+            extracted.append(chunk)
+        rest = ""
+
+    if not matched_any:
+        return content, base_r
+    if not extracted:
+        return rest, base_r
+    inline_r = "\n\n".join(extracted)
+    if not base_r:
+        merged_r = inline_r
+    elif inline_r == base_r.strip("\r\n") or inline_r in base_r:
+        merged_r = base_r
+    else:
+        merged_r = f"{base_r}\n\n{inline_r}"
+    return rest, merged_r
+
+
 def _parse_json_response(body: object) -> tuple[str, str, dict]:
     """解析非流式 OpenAI 兼容 JSON 响应，返回 (content, reasoning, usage)。"""
     if not isinstance(body, dict):
@@ -170,12 +253,13 @@ def _parse_json_response(body: object) -> tuple[str, str, dict]:
         raw_content = msg["content"]
         if not isinstance(raw_content, str):
             raise TypeError(f"message.content 非字符串: {type(raw_content).__name__}")
-        reasoning = msg.get("reasoning_content")
+        reasoning = _extract_reasoning_field(msg)
     except (KeyError, IndexError, TypeError, ValueError) as e:
         if usage_dict:
             setattr(e, "_partial_usage", usage_dict)
         raise
-    return raw_content, (reasoning if isinstance(reasoning, str) else ""), usage_dict
+    clean_content, clean_reasoning = _split_inline_thinking(raw_content, reasoning)
+    return clean_content, clean_reasoning, usage_dict
 
 
 def _consume_sse_response(
@@ -229,17 +313,19 @@ def _consume_sse_response(
                 delta = choices[0].get("message")
             if not isinstance(delta, dict):
                 continue
-            if isinstance(rc := delta.get("reasoning_content"), str) and rc:
+            if rc := _extract_reasoning_field(delta):
                 reasoning_parts.append(rc)
             if isinstance(ct := delta.get("content"), str) and ct:
                 content_parts.append(ct)
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as e:
-        setattr(e, "_partial_content", "".join(content_parts))
-        setattr(e, "_partial_reasoning", "".join(reasoning_parts))
+        p_content, p_reasoning = _split_inline_thinking("".join(content_parts), "".join(reasoning_parts))
+        setattr(e, "_partial_content", p_content)
+        setattr(e, "_partial_reasoning", p_reasoning)
         setattr(e, "_partial_usage", u)
         setattr(e, "_got_any_chunk", got_any_chunk)
         raise
-    return "".join(content_parts), "".join(reasoning_parts), u
+    clean_content, clean_reasoning = _split_inline_thinking("".join(content_parts), "".join(reasoning_parts))
+    return clean_content, clean_reasoning, u
 
 
 def _parse_tool_message(body: object) -> tuple[dict, dict]:
@@ -260,9 +346,9 @@ def _parse_tool_message(body: object) -> tuple[dict, dict]:
     finish_raw = choice.get("finish_reason")
     finish_s = str(finish_raw).strip() if finish_raw is not None else ""
     content = msg.get("content")
-    content_s = content if isinstance(content, str) else ""
-    reasoning = msg.get("reasoning_content")
-    reasoning_s = reasoning if isinstance(reasoning, str) else ""
+    raw_content_s = content if isinstance(content, str) else ""
+    raw_reasoning_s = _extract_reasoning_field(msg)
+    content_s, reasoning_s = _split_inline_thinking(raw_content_s, raw_reasoning_s)
     raw_calls = msg.get("tool_calls")
     tool_calls: list[dict] = []
     if isinstance(raw_calls, list):
@@ -350,7 +436,7 @@ def _consume_sse_tool_response(
                 delta = choice0.get("message") if isinstance(choice0, dict) else None
             if not isinstance(delta, dict):
                 continue
-            if isinstance(rc := delta.get("reasoning_content"), str) and rc:
+            if rc := _extract_reasoning_field(delta):
                 reasoning_parts.append(rc)
             if isinstance(ct := delta.get("content"), str) and ct:
                 content_parts.append(ct)
@@ -379,8 +465,9 @@ def _consume_sse_tool_response(
                         elif fn_args is not None and not isinstance(fn_args, str):
                             slot["args"].append(json.dumps(fn_args, ensure_ascii=False))
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as e:
-        setattr(e, "_partial_content", "".join(content_parts))
-        setattr(e, "_partial_reasoning", "".join(reasoning_parts))
+        p_content, p_reasoning = _split_inline_thinking("".join(content_parts), "".join(reasoning_parts))
+        setattr(e, "_partial_content", p_content)
+        setattr(e, "_partial_reasoning", p_reasoning)
         setattr(e, "_partial_usage", u)
         setattr(e, "_got_any_chunk", got_any_chunk)
         raise
@@ -398,10 +485,11 @@ def _consume_sse_tool_response(
             "function": {"name": name, "arguments": args_s},
         })
 
+    clean_content, clean_reasoning = _split_inline_thinking("".join(content_parts), "".join(reasoning_parts))
     assistant_msg: dict = {
         "role": "assistant",
-        "content": "".join(content_parts),
-        "reasoning": "".join(reasoning_parts),
+        "content": clean_content,
+        "reasoning": clean_reasoning,
         "finish_reason": finish_reason,
     }
     if tool_calls:
@@ -426,6 +514,7 @@ def _run_chat_loop(
     usage: dict[str, int],
     build_req: Callable[[], dict],
     send_and_handle: Callable[[httpx.Client, str, dict, dict, float], tuple[bool, object, dict, str, str, str, str]],
+    meta_out: dict | None = None,
 ) -> object:
     """OpenAI 兼容 /chat/completions 公共重试、400 剥离、Token 记账与脱敏留档内核。
 
@@ -446,6 +535,7 @@ def _run_chat_loop(
     final_raw_content = ""
     final_reasoning = ""
     last_req_messages: list[dict] | None = None
+    last_req_tools: list[dict] | None = None
     last_req_params: dict = {}
     active_extra = dict(extra_body) if extra_body else {}
     target_key = (base_url.rstrip("/").lower(), model.strip().lower())
@@ -474,10 +564,15 @@ def _run_chat_loop(
                             req_json[ek] = ev
                     if isinstance(req_json.get("messages"), list):
                         last_req_messages = list(req_json["messages"])
+                    if isinstance(req_json.get("tools"), list) and req_json["tools"]:
+                        last_req_tools = list(req_json["tools"])
+                    else:
+                        last_req_tools = None
                     last_req_params = {
                         "stream": bool(req_json.get("stream", False)),
                         **({"max_tokens": req_json["max_tokens"]} if "max_tokens" in req_json else {}),
                         **({"tools_count": len(req_json["tools"])} if isinstance(req_json.get("tools"), list) else {}),
+                        **({"tool_choice": req_json["tool_choice"]} if "tool_choice" in req_json else {}),
                         **({"response_format": req_json["response_format"].get("type")} if isinstance(req_json.get("response_format"), dict) else {}),
                         **({ek: ev for ek, ev in active_extra.items() if ek not in reserved_keys}),
                     }
@@ -559,12 +654,16 @@ def _run_chat_loop(
                         if did_strip_reasoning_on_400:
                             with _REASONING_INPUT_LOCK:
                                 _NO_REASONING_INPUT_TARGETS.add(target_key)
+                        norm_reasoning = reasoning if (isinstance(reasoning, str) and reasoning.strip()) else ""
                         _log_turn(attempt, t_turn, "成功", usage=u,
-                                  raw_content=raw_content, reasoning=reasoning)
+                                  raw_content=raw_content, reasoning=norm_reasoning)
                         final_ok = True
                         final_result_obj = result
                         final_raw_content = raw_content
-                        final_reasoning = reasoning
+                        final_reasoning = norm_reasoning
+                        if meta_out is not None:
+                            meta_out["reasoning"] = norm_reasoning
+                            meta_out["has_reasoning"] = bool(norm_reasoning)
                         return result
 
                     last_err, last_kind = v_err, "validation"
@@ -600,7 +699,7 @@ def _run_chat_loop(
                 pass
             try:
                 if lf_gen.active:
-                    gen_input: object = (
+                    base_messages: list[dict] = (
                         last_req_messages
                         if last_req_messages is not None
                         else [
@@ -608,14 +707,22 @@ def _run_chat_loop(
                             {"role": "user", "content": trace_user},
                         ]
                     )
+                    # 对齐官方 langfuse.openai._extract_chat_prompt：带 tools 时上报 {"tools": [...], "messages": [...]}，
+                    # 使 Langfuse UI 同时展示完整工具 Schema 定义与对话消息；无 tools 时保持纯 messages 数组。
+                    gen_input: object = (
+                        {"tools": last_req_tools, "messages": base_messages}
+                        if last_req_tools
+                        else base_messages
+                    )
                     if final_ok:
                         if isinstance(final_result_obj, dict) and final_result_obj.get("role") == "assistant":
+                            r_text = str(final_result_obj.get("reasoning") or "")
                             gen_output: object = {
                                 "role": "assistant",
                                 "content": final_result_obj.get("content", ""),
                                 **(
-                                    {"reasoning_content": final_result_obj["reasoning"]}
-                                    if final_result_obj.get("reasoning")
+                                    {"reasoning_content": r_text}
+                                    if r_text.strip()
                                     else {}
                                 ),
                                 **(
@@ -631,37 +738,48 @@ def _run_chat_loop(
                             }
                         else:
                             gen_output = {
+                                **({"reasoning_content": final_reasoning} if final_reasoning.strip() else {}),
                                 "content": final_raw_content,
-                                **({"reasoning_content": final_reasoning} if final_reasoning else {}),
                             }
                     else:
                         gen_output = {
                             "error": last_err,
                             **({"partial_content": last_partial_content} if last_partial_content else {}),
-                            **({"partial_reasoning": last_partial_reasoning} if last_partial_reasoning else {}),
+                            **({"partial_reasoning": last_partial_reasoning} if last_partial_reasoning.strip() else {}),
                         }
+                    cached_toks = min(
+                        int(call_usage.get("prompt_tokens") or 0),
+                        max(0, int(call_usage.get("cached_tokens") or 0)),
+                    )
+                    gen_meta: dict[str, object] = {
+                        "endpoint": config.redact_url(endpoint),
+                        "attempts": len(turns),
+                        "max_retries": max_retries,
+                        "stream": stream,
+                        "stripped_reasoning_on_400": did_strip_reasoning_on_400,
+                        "elapsed_s": round(total_elapsed_s, 3),
+                        "turns": [
+                            {
+                                "attempt": t.get("attempt"),
+                                "status": t.get("status"),
+                                "elapsed_s": round(float(t.get("elapsed_s") or 0.0), 3),
+                            }
+                            for t in turns
+                        ],
+                    }
+                    if cached_toks > 0:
+                        gen_meta["cached_tokens"] = cached_toks
+                        gen_meta["cache_hit_rate"] = round(
+                            cached_toks / max(1, int(call_usage.get("prompt_tokens") or 0)),
+                            4,
+                        )
                     lf_gen.update(
                         input=gen_input,
                         output=gen_output,
                         model=model,
                         usage=call_usage,
                         model_parameters=last_req_params or None,
-                        metadata={
-                            "endpoint": config.redact_url(endpoint),
-                            "attempts": len(turns),
-                            "max_retries": max_retries,
-                            "stream": stream,
-                            "stripped_reasoning_on_400": did_strip_reasoning_on_400,
-                            "elapsed_s": round(total_elapsed_s, 3),
-                            "turns": [
-                                {
-                                    "attempt": t.get("attempt"),
-                                    "status": t.get("status"),
-                                    "elapsed_s": round(float(t.get("elapsed_s") or 0.0), 3),
-                                }
-                                for t in turns
-                            ],
-                        },
+                        metadata=gen_meta,
                         level="DEFAULT" if final_ok else "ERROR",
                         status_message=last_err if not final_ok else None,
                     )
@@ -697,6 +815,7 @@ def call_openai_json(
     max_stream_seconds: float | None = None,
     max_tokens: int | None = None,
     extra_body: dict | None = None,
+    meta_out: dict | None = None,
 ) -> dict:
     """OpenAI 兼容 JSON 决策公共引擎（SSE 流式保活、断流防重复计费、自愈校验重试与脱敏留档）。"""
     resolved_user = user_content if user_content is not None else render_sections(payload or {})
@@ -772,6 +891,7 @@ def call_openai_json(
         extra_body=extra_body, reserved_keys=("model", "messages", "response_format", "stream", "max_tokens"),
         rate_limit_sleep=45.0, usage=usage,
         build_req=_build_req, send_and_handle=_send_and_handle,
+        meta_out=meta_out,
     )
 
 

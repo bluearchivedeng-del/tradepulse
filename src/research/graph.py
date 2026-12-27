@@ -19,6 +19,8 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 import hashlib
 import inspect
 import json
@@ -76,6 +78,14 @@ _DATA_TOOL_NAMES = frozenset({
     "get_console_snapshot",
     code_tasks.CALC_TOOL_NAME,
 })
+
+_PARALLEL_READONLY_TOOLS = frozenset({
+    "query_db",
+    "search_texts",
+    "get_data_catalog",
+    "get_console_snapshot",
+})
+_GATHER_MAX_TOOL_WORKERS = 4
 
 _SQL_TABLE_RE = re.compile(r"\b(?:from|join)\s+([`\"']?)([A-Za-z_][A-Za-z0-9_]*)\1", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?)\b")
@@ -143,8 +153,7 @@ PLAN_SYSTEM_PROMPT = """你是 tradepulse 全球贸易流研究规划器（plan_
 严格只输出单个 JSON 对象（禁止任何 Markdown 围栏或多余文字）：
 {
   "sub_questions": ["待查证子问题1", "待查证子问题2"],
-  "selected_skills": ["skill-name-1"],
-  "rationale": "一句话说明拆解思路与选择这些 Skill 的原因"
+  "selected_skills": ["skill-name-1"]
 }"""
 
 GATHER_SYSTEM_PROMPT = """你是 tradepulse 只读贸易数据查证员（gather_evidence）。
@@ -1863,12 +1872,20 @@ def build_research_graph(
         if evidences:
             plan_payload["existing_evidences"] = _compact_evidence_index(evidences)
 
+        plan_meta: dict[str, Any] = {}
+        plan_thinking = ""
+        fallback_note = ""
         try:
             if planner_llm_fn is not None:
                 plan_out = planner_llm_fn(plan_payload, valid_skill_names, node_usage)
                 err = validate_research_plan(plan_out, valid_skill_names)
                 if err:
                     raise ValueError(f"planner 输出校验失败: {err}")
+                raw_mock_r = plan_out.get("reasoning_content")
+                if not isinstance(raw_mock_r, str) or not raw_mock_r.strip():
+                    raw_mock_r = plan_out.get("reasoning")
+                if isinstance(raw_mock_r, str) and raw_mock_r.strip():
+                    plan_thinking = raw_mock_r
             else:
                 _ensure_api_key()
                 plan_out = call_openai_json(
@@ -1883,7 +1900,11 @@ def build_research_graph(
                     stream=stream,
                     max_tokens=plan_max_tokens,
                     extra_body=_extra_for("plan"),
+                    meta_out=plan_meta,
                 )
+                raw_api_r = str(plan_meta.get("reasoning") or "")
+                if raw_api_r.strip():
+                    plan_thinking = raw_api_r
         except Exception as e:  # noqa: BLE001
             # 缺少 API Key 或显式测试异常直接失败；其余模型规划抖动则安全降级至确定性关键词路由
             err_s = config.redact_secrets(f"{type(e).__name__}: {e}", extra=(eff_api_key,))
@@ -1901,12 +1922,16 @@ def build_research_graph(
             plan_out = {
                 "sub_questions": critic_feedback[:4] if (round_no > 1 and critic_feedback) else [question],
                 "selected_skills": [h["name"] for h in fallback_hits if h.get("name") not in loaded_cache],
-                "rationale": f"规划模型异常降级至关键词路由({err_s[:60]})",
             }
+            fallback_note = f"规划模型异常降级至关键词路由({err_s[:60]})"
 
         sub_questions = _dedupe_strings(list(plan_out.get("sub_questions") or ()))[:5] or [question]
         selected_skills = _dedupe_strings(list(plan_out.get("selected_skills") or ()))[:3]
-        rationale = config.redact_secrets(str(plan_out.get("rationale") or "").strip())
+        safe_thinking = (
+            config.redact_secrets(plan_thinking, extra=(eff_api_key,) if eff_api_key else ())
+            if plan_thinking.strip()
+            else ""
+        )
 
         # 按需去重加载新选中的 Skill 正文（仅存于 loaded_skills 缓存供 gather_evidence 使用）
         newly_loaded: dict[str, str] = {}
@@ -2002,7 +2027,8 @@ def build_research_graph(
         )
         prefetch_n = len(new_prefetched_ctx.get("schemas") or {})
         pf_tag = f" | 预喂 {prefetch_n} 表结构样例" if prefetch_n else ""
-        node_sum = f"{sk_tag} | 子问题 {len(sub_questions)} 项{pf_tag}"
+        fb_tag = f" | {fallback_note}" if fallback_note else ""
+        node_sum = f"{sk_tag} | 子问题 {len(sub_questions)} 项{pf_tag}{fb_tag}"
         _emit_node("plan_and_route", round_no, node_sum, elapsed)
 
         return {
@@ -2011,7 +2037,7 @@ def build_research_graph(
             "max_tool_calls": budget,
             "sub_questions": sub_questions,
             "all_sub_questions": sub_questions,
-            "plan_rationale": rationale,
+            "plan_thinking": safe_thinking,
             "skill_catalog": skill_catalog,
             "loaded_skills": newly_loaded,
             "loaded_skill_order": newly_loaded_order,
@@ -2185,186 +2211,130 @@ def build_research_graph(
                     break
 
                 messages.append(build_assistant_tool_message(msg, tool_calls, content=content))
-                for tc in tool_calls:
-                    tc_id = str(tc.get("id") or f"r{round_no}_c{calls_this_round}")
-                    fn = tc.get("function") or {}
-                    t_name = str(fn.get("name") or "")
 
-                    if calls_this_round >= round_limit:
-                        skip_text = json.dumps(
+                def _serialize_tool_text(res_obj: dict[str, Any]) -> str:
+                    encoded = config.redact_secrets(json.dumps(res_obj, ensure_ascii=False))
+                    return encoded[: 16_000 - 20] + "...[truncated]" if len(encoded) > 16_000 else encoded
+
+                def _append_dedup_message(
+                    *,
+                    tc_id: str,
+                    t_name: str,
+                    parsed_args: dict[str, Any],
+                    dedup_ref: str,
+                    skipped_catalog_tables: list[str],
+                ) -> None:
+                    nonlocal dedup_skipped
+                    dedup_skipped += 1
+                    with _lf.span_scope(
+                        f"tool:{t_name}[dedup]",
+                        input=parsed_args,
+                        metadata={"round": round_no, "step": step_no},
+                        observation_type="tool",
+                    ) as dedup_sp:
+                        dedup_sp.update(output={"deduplicated": True, "ref": dedup_ref})
+                    if t_name == code_tasks.CALC_TOOL_NAME:
+                        dedup_reply = json.dumps(
+                            code_tasks.build_calc_dedup_reply(dedup_ref),
+                            ensure_ascii=False,
+                        )
+                    elif skipped_catalog_tables:
+                        dedup_reply = json.dumps(
                             {
-                                "ok": False,
-                                "error": f"已达本轮查证工具配额({round_limit}次)，该条未执行，请结束本轮查证。",
+                                "ok": True,
+                                "deduplicated": True,
+                                "ref": dedup_ref,
+                                "skipped_prefetched_tables": skipped_catalog_tables,
+                                "note": "请求表已全部在上下文中且其余参数已查过，请直接复用，无需重复查证",
                             },
                             ensure_ascii=False,
                         )
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc_id,
-                            "name": t_name,
-                            "content": skip_text,
-                        })
-                        continue
-
-                    if t_name not in _DATA_TOOL_NAMES:
-                        deny_text = json.dumps(
+                    else:
+                        dedup_reply = json.dumps(
                             {
-                                "ok": False,
-                                "error": f"gather_evidence 仅允许调用只读数据工具 ({', '.join(sorted(_DATA_TOOL_NAMES))})，不支持 {t_name}",
+                                "ok": True,
+                                "deduplicated": True,
+                                "ref": dedup_ref,
+                                "note": "该信息已存在于当前会话上下文/证据池，请直接复用，无需重复查证",
                             },
                             ensure_ascii=False,
                         )
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc_id,
-                            "name": t_name,
-                            "content": deny_text,
-                        })
-                        continue
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "name": t_name,
+                        "content": dedup_reply,
+                    })
 
+                def _exec_readonly_payload(
+                    t_name: str,
+                    effective_args: dict[str, Any],
+                    *,
+                    seen_keys: set[str] | frozenset[str],
+                ) -> dict[str, Any]:
                     t_tool = time.monotonic()
-                    parsed_args, arg_err = _parse_tool_args(fn.get("arguments"))
-                    req_fp = ""
-                    skipped_catalog_tables: list[str] = []
-                    effective_args = parsed_args
-                    if not arg_err:
-                        # 调用前 0-Token 指纹拦截：命中同参重调、已预喂元数据或历史失败计算签名时不重跑、不扣配额、不增重复 E#
-                        dedup_ref = _lookup_request_dedup_ref(t_name, parsed_args, tool_fps, prefetched_schemas)
-                        if dedup_ref:
-                            dedup_skipped += 1
-                            with _lf.span_scope(
-                                f"tool:{t_name}[dedup]",
-                                input=parsed_args,
-                                metadata={"round": round_no, "step": step_no},
-                                observation_type="tool",
-                            ) as dedup_sp:
-                                dedup_sp.update(output={"deduplicated": True, "ref": dedup_ref})
-                            if t_name == code_tasks.CALC_TOOL_NAME:
-                                dedup_reply = json.dumps(
-                                    code_tasks.build_calc_dedup_reply(dedup_ref),
-                                    ensure_ascii=False,
-                                )
-                            else:
-                                dedup_reply = json.dumps(
-                                    {
-                                        "ok": True,
-                                        "deduplicated": True,
-                                        "ref": dedup_ref,
-                                        "note": "该信息已存在于当前会话上下文/证据池，请直接复用，无需重复查证",
-                                    },
-                                    ensure_ascii=False,
-                                )
-                            messages.append({
-                                "role": "tool",
-                                "tool_call_id": tc_id,
-                                "name": t_name,
-                                "content": dedup_reply,
-                            })
-                            continue
-                        if t_name == "get_data_catalog":
-                            effective_args, skipped_catalog_tables = _strip_prefetched_catalog_tables(
-                                parsed_args, prefetched_schemas,
-                            )
-                            if skipped_catalog_tables:
-                                dedup_ref_stripped = _lookup_request_dedup_ref(
-                                    t_name, effective_args, tool_fps, prefetched_schemas,
-                                )
-                                if dedup_ref_stripped:
-                                    dedup_skipped += 1
-                                    dedup_reply = json.dumps(
-                                        {
-                                            "ok": True,
-                                            "deduplicated": True,
-                                            "ref": dedup_ref_stripped,
-                                            "skipped_prefetched_tables": skipped_catalog_tables,
-                                            "note": "请求表已全部在上下文中且其余参数已查过，请直接复用，无需重复查证",
-                                        },
-                                        ensure_ascii=False,
-                                    )
-                                    messages.append({
-                                        "role": "tool",
-                                        "tool_call_id": tc_id,
-                                        "name": t_name,
-                                        "content": dedup_reply,
-                                    })
-                                    continue
-                        req_fp = _normalize_tool_request(t_name, effective_args)
-
-                    def _serialize_tool_text(res_obj: dict[str, Any]) -> str:
-                        encoded = config.redact_secrets(json.dumps(res_obj, ensure_ascii=False))
-                        return encoded[: 16_000 - 20] + "...[truncated]" if len(encoded) > 16_000 else encoded
-
-                    if not arg_err and t_name == code_tasks.CALC_TOOL_NAME:
-                        # 独立 CodeAgent 子图适配：内部试错严格私有隔离；成功才新增 1 条 E#，失败不污染证据池
-                        cand_eid = f"E{next_eid_num}"
-                        calc_out, calc_reply_json = _run_and_record_calc_call(
-                            parsed_args=effective_args,
-                            round_no=round_no,
-                            node_name="gather_evidence",
-                            step_label=f"R{round_no}:gather#{step_no}",
-                            task_id=f"r{round_no}_{cand_eid}",
-                            next_eid=cand_eid,
-                            evidence_datasets=evidence_datasets,
-                            existing_evidences=existing_evidences + new_evidences,
-                            tool_fps=tool_fps,
-                            node_usage=node_usage,
-                            steps_out=new_steps,
-                            evidences_out=new_evidences,
-                            new_datasets_out=new_evidence_datasets,
-                        )
-                        if calc_out.ok and calc_out.evidence is not None:
-                            next_eid_num += 1
-                            calls_this_round += 1
-                        elif calc_out.invoked_codeagent:
-                            calls_this_round += 1
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc_id,
-                            "name": t_name,
-                            "content": calc_reply_json,
-                        })
-                        continue
-
                     text_dup_skipped = 0
                     all_text_dup = False
                     added_text_keys: list[str] = []
                     used_pre_fence_dedup = False
-                    with _lf.span_scope(
-                        f"tool:{t_name}",
-                        input=effective_args,
-                        metadata={"round": round_no, "step": step_no},
-                        observation_type="tool",
-                    ) as tool_sp:
-                        if arg_err:
-                            raw_res: dict[str, Any] = {"ok": False, "error": arg_err}
-                            tool_text = json.dumps(raw_res, ensure_ascii=False)
-                            is_err = True
-                        elif t_name == "search_texts" and hasattr(tk, "call_search_texts_deduped"):
-                            used_pre_fence_dedup = True
-                            raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
-                                effective_args, seen_keys=seen_text_set,
-                            )
-                            is_err = not bool(raw_res.get("ok", True))
-                            tool_text = _serialize_tool_text(raw_res)
-                        else:
-                            raw_res = tk.call(t_name, effective_args)
-                            is_err = not bool(raw_res.get("ok", True))
-                            tool_text = _serialize_tool_text(raw_res)
-                        tool_elapsed = round(time.monotonic() - t_tool, 3)
+                    if t_name == "search_texts" and hasattr(tk, "call_search_texts_deduped"):
+                        used_pre_fence_dedup = True
+                        raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
+                            effective_args, seen_keys=set(seen_keys),
+                        )
+                        is_err = not bool(raw_res.get("ok", True))
+                        tool_text = _serialize_tool_text(raw_res)
+                    else:
+                        raw_res = tk.call(t_name, effective_args)
+                        is_err = not bool(raw_res.get("ok", True))
+                        tool_text = _serialize_tool_text(raw_res)
+                    return {
+                        "raw_res": raw_res,
+                        "tool_text": tool_text,
+                        "is_err": is_err,
+                        "tool_elapsed": round(time.monotonic() - t_tool, 3),
+                        "added_text_keys": added_text_keys,
+                        "text_dup_skipped": text_dup_skipped,
+                        "all_text_dup": all_text_dup,
+                        "used_pre_fence_dedup": used_pre_fence_dedup,
+                    }
 
-                        # 返回后按内容去重：query_db 相同行多重集合映射到原 E#，search_texts 剔除历史重复新闻/公告/台股备注
-                        row_hash = ""
-                        if not is_err and t_name == "query_db":
-                            q_rows = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
-                            if q_rows:
-                                q_tables = _infer_tables_for_tool(t_name, effective_args, known_tables)
-                                row_hash = _hash_query_result(q_tables, q_rows)
-                                existing_ref = result_fps.get(row_hash)
-                                if existing_ref:
-                                    calls_this_round += 1
-                                    dedup_skipped += 1
-                                    if req_fp:
-                                        tool_fps[req_fp] = existing_ref
+                def _commit_readonly_result(
+                    *,
+                    slot_idx: int,
+                    tc_id: str,
+                    t_name: str,
+                    parsed_args: dict[str, Any],
+                    effective_args: dict[str, Any],
+                    req_fp: str,
+                    skipped_catalog_tables: list[str],
+                    pkg: dict[str, Any],
+                    tool_sp: _lf.SpanHandle | None = None,
+                ) -> str:
+                    nonlocal next_eid_num, calls_this_round, dedup_skipped
+                    raw_res = pkg["raw_res"]
+                    tool_text = pkg["tool_text"]
+                    is_err = pkg["is_err"]
+                    tool_elapsed = pkg["tool_elapsed"]
+                    added_text_keys = list(pkg["added_text_keys"])
+                    text_dup_skipped = int(pkg["text_dup_skipped"])
+                    all_text_dup = bool(pkg["all_text_dup"])
+                    used_pre_fence_dedup = bool(pkg["used_pre_fence_dedup"])
+
+                    # 返回后按内容去重：query_db 相同行多重集合映射到原 E#，search_texts 剔除历史与同批重复条目
+                    row_hash = ""
+                    if not is_err and t_name == "query_db":
+                        q_rows = raw_res.get("rows") if isinstance(raw_res.get("rows"), list) else []
+                        if q_rows:
+                            q_tables = _infer_tables_for_tool(t_name, effective_args, known_tables)
+                            row_hash = _hash_query_result(q_tables, q_rows)
+                            existing_ref = result_fps.get(row_hash)
+                            if existing_ref:
+                                calls_this_round += 1
+                                dedup_skipped += 1
+                                if req_fp:
+                                    tool_fps[req_fp] = existing_ref
+                                if tool_sp is not None:
                                     tool_sp.update(
                                         output={
                                             "ok": True,
@@ -2374,45 +2344,12 @@ def build_research_graph(
                                             "row_count": len(q_rows),
                                         }
                                     )
-                                    dup_reply = json.dumps(
-                                        {
-                                            "ok": True,
-                                            "deduplicated": True,
-                                            "ref": existing_ref,
-                                            "note": "本次查询返回与已有证据完全一致的结果行，已自动去重，请直接复用原证据编号",
-                                        },
-                                        ensure_ascii=False,
-                                    )
-                                    messages.append({
-                                        "role": "tool",
-                                        "tool_call_id": tc_id,
-                                        "name": t_name,
-                                        "content": dup_reply,
-                                    })
-                                    continue
-                        elif not is_err and t_name == "search_texts":
-                            if not used_pre_fence_dedup:
-                                raw_res, added_text_keys, text_dup_skipped, all_text_dup = _dedupe_search_texts_result(
-                                    raw_res, seen_text_set,
-                                )
-                            if all_text_dup:
-                                calls_this_round += 1
-                                dedup_skipped += 1
-                                if req_fp:
-                                    tool_fps[req_fp] = "dedup:search_texts"
-                                tool_sp.update(
-                                    output={
-                                        "ok": True,
-                                        "deduplicated": True,
-                                        "skipped_duplicates": text_dup_skipped,
-                                    }
-                                )
                                 dup_reply = json.dumps(
                                     {
                                         "ok": True,
                                         "deduplicated": True,
-                                        "skipped_duplicates": text_dup_skipped,
-                                        "note": "本次检索命中的全部新闻/公告/备注条目均已在历史证据池中，请直接复用已有 [E#]",
+                                        "ref": existing_ref,
+                                        "note": "本次查询返回与已有证据完全一致的结果行，已自动去重，请直接复用原证据编号",
                                     },
                                     ensure_ascii=False,
                                 )
@@ -2422,35 +2359,89 @@ def build_research_graph(
                                     "name": t_name,
                                     "content": dup_reply,
                                 })
-                                continue
-                            if added_text_keys:
-                                seen_text_set.update(added_text_keys)
-                                new_seen_text_keys.extend(added_text_keys)
-                            if text_dup_skipped > 0 and not used_pre_fence_dedup:
+                                return existing_ref
+                    elif not is_err and t_name == "search_texts":
+                        if not used_pre_fence_dedup:
+                            raw_res, added_text_keys, text_dup_skipped, all_text_dup = _dedupe_search_texts_result(
+                                raw_res, seen_text_set,
+                            )
+                        elif not all_text_dup and added_text_keys and any(k in seen_text_set for k in added_text_keys):
+                            # 并发同批两条 search_texts 命中重叠条目时，在主线程按槽位序补做精确去重
+                            raw_dedup, extra_added, extra_skipped, extra_all_dup = _dedupe_search_texts_result(
+                                raw_res, seen_text_set,
+                            )
+                            if extra_all_dup or extra_skipped > 0:
+                                raw_res = raw_dedup
+                                added_text_keys = extra_added
+                                text_dup_skipped += extra_skipped
+                                all_text_dup = extra_all_dup
                                 tool_text = _serialize_tool_text(raw_res)
-                        elif not is_err and t_name == "get_data_catalog":
-                            extra_ctx = _extract_valid_table_context(raw_res)
-                            if extra_ctx:
-                                for k in ("schemas", "sample_rows", "code_maps"):
-                                    added_table_ctx[k].update(extra_ctx.get(k) or {})
-                                prefetched_schemas.update(extra_ctx.get("schemas") or {})
+                            elif hasattr(tk, "call_search_texts_deduped"):
+                                # 超过 12K 围栏截断导致无法解析 JSON 时回退到围栏前条目级去重
+                                raw_res, added_text_keys, text_dup_skipped, all_text_dup = tk.call_search_texts_deduped(
+                                    effective_args, seen_keys=seen_text_set,
+                                )
+                                tool_text = _serialize_tool_text(raw_res)
+                        if all_text_dup:
+                            calls_this_round += 1
+                            dedup_skipped += 1
+                            if req_fp:
+                                tool_fps[req_fp] = "dedup:search_texts"
+                            if tool_sp is not None:
+                                tool_sp.update(
+                                    output={
+                                        "ok": True,
+                                        "deduplicated": True,
+                                        "skipped_duplicates": text_dup_skipped,
+                                    }
+                                )
+                            dup_reply = json.dumps(
+                                {
+                                    "ok": True,
+                                    "deduplicated": True,
+                                    "skipped_duplicates": text_dup_skipped,
+                                    "note": "本次检索命中的全部新闻/公告/备注条目均已在历史证据池中，请直接复用已有 [E#]",
+                                },
+                                ensure_ascii=False,
+                            )
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "name": t_name,
+                                "content": dup_reply,
+                            })
+                            return "dedup:search_texts"
+                        if added_text_keys:
+                            seen_text_set.update(added_text_keys)
+                            new_seen_text_keys.extend(added_text_keys)
+                        if text_dup_skipped > 0 and not used_pre_fence_dedup:
+                            tool_text = _serialize_tool_text(raw_res)
+                    elif not is_err and t_name == "get_data_catalog":
+                        extra_ctx = _extract_valid_table_context(raw_res)
+                        if extra_ctx:
+                            for k in ("schemas", "sample_rows", "code_maps"):
+                                added_table_ctx[k].update(extra_ctx.get(k) or {})
+                            new_schemas = extra_ctx.get("schemas") or {}
+                            prefetched_schemas.update(new_schemas)
+                            known_tables.update(new_schemas.keys())
 
-                        eid = f"E{next_eid_num}"
-                        next_eid_num += 1
-                        calls_this_round += 1
+                    eid = f"E{next_eid_num}"
+                    next_eid_num += 1
+                    calls_this_round += 1
 
-                        ev = _build_evidence_item(
-                            eid=eid,
-                            round_no=round_no,
-                            tool_name=t_name,
-                            parsed_args=effective_args,
-                            raw_res=raw_res,
-                            tool_text=tool_text,
-                            is_err=is_err,
-                            elapsed_s=tool_elapsed,
-                            known_tables=known_tables,
-                            table_freshness=table_freshness,
-                        )
+                    ev = _build_evidence_item(
+                        eid=eid,
+                        round_no=round_no,
+                        tool_name=t_name,
+                        parsed_args=effective_args,
+                        raw_res=raw_res,
+                        tool_text=tool_text,
+                        is_err=is_err,
+                        elapsed_s=tool_elapsed,
+                        known_tables=known_tables,
+                        table_freshness=table_freshness,
+                    )
+                    if tool_sp is not None:
                         tool_sp.update(
                             output={
                                 "evidence_id": eid,
@@ -2534,6 +2525,494 @@ def build_research_graph(
                         "name": t_name,
                         "content": compact_tool_reply,
                     })
+                    return eid if not is_err else ""
+
+                # Phase 1: 主线程预检、预算裁剪与锁槽位（不提前写死 E# 编号，避免去重/计算失败导致断号）
+                slots: list[dict[str, Any]] = []
+                reserved_budget = calls_this_round
+                reserved_calcs = 0
+                existing_calc_count = code_tasks.count_calc_tasks(tool_fps)
+                batch_fp_owner: dict[str, int] = {}
+
+                for slot_idx, tc in enumerate(tool_calls):
+                    tc_id = str(tc.get("id") or f"r{round_no}_s{step_no}_c{slot_idx}")
+                    fn = tc.get("function") or {}
+                    t_name = str(fn.get("name") or "")
+
+                    if reserved_budget >= round_limit:
+                        slots.append({"kind": "quota_exceeded", "slot_idx": slot_idx, "tc_id": tc_id, "t_name": t_name})
+                        continue
+
+                    if t_name not in _DATA_TOOL_NAMES:
+                        slots.append({"kind": "denied", "slot_idx": slot_idx, "tc_id": tc_id, "t_name": t_name})
+                        continue
+
+                    parsed_args, arg_err = _parse_tool_args(fn.get("arguments"))
+                    if arg_err:
+                        reserved_budget += 1
+                        slots.append({
+                            "kind": "arg_err",
+                            "slot_idx": slot_idx,
+                            "tc_id": tc_id,
+                            "t_name": t_name,
+                            "parsed_args": parsed_args,
+                            "arg_err": arg_err,
+                        })
+                        continue
+
+                    # 调用前 0-Token 指纹拦截：命中同参重调、已预喂元数据或历史失败计算签名时不重跑、不扣配额、不增重复 E#
+                    dedup_ref = _lookup_request_dedup_ref(t_name, parsed_args, tool_fps, prefetched_schemas)
+                    if dedup_ref:
+                        slots.append({
+                            "kind": "pre_dedup",
+                            "slot_idx": slot_idx,
+                            "tc_id": tc_id,
+                            "t_name": t_name,
+                            "parsed_args": parsed_args,
+                            "dedup_ref": dedup_ref,
+                            "skipped_catalog_tables": [],
+                        })
+                        continue
+
+                    effective_args = parsed_args
+                    skipped_catalog_tables: list[str] = []
+                    if t_name == "get_data_catalog":
+                        effective_args, skipped_catalog_tables = _strip_prefetched_catalog_tables(
+                            parsed_args, prefetched_schemas,
+                        )
+                        if skipped_catalog_tables:
+                            dedup_ref_stripped = _lookup_request_dedup_ref(
+                                t_name, effective_args, tool_fps, prefetched_schemas,
+                            )
+                            if dedup_ref_stripped:
+                                slots.append({
+                                    "kind": "pre_dedup",
+                                    "slot_idx": slot_idx,
+                                    "tc_id": tc_id,
+                                    "t_name": t_name,
+                                    "parsed_args": parsed_args,
+                                    "dedup_ref": dedup_ref_stripped,
+                                    "skipped_catalog_tables": skipped_catalog_tables,
+                                })
+                                continue
+
+                    req_fp = _normalize_tool_request(t_name, effective_args)
+                    if req_fp and req_fp in batch_fp_owner:
+                        slots.append({
+                            "kind": "intra_dup",
+                            "slot_idx": slot_idx,
+                            "tc_id": tc_id,
+                            "t_name": t_name,
+                            "parsed_args": parsed_args,
+                            "effective_args": effective_args,
+                            "req_fp": req_fp,
+                            "skipped_catalog_tables": skipped_catalog_tables,
+                            "owner_slot": batch_fp_owner[req_fp],
+                        })
+                        continue
+
+                    if t_name == code_tasks.CALC_TOOL_NAME:
+                        req_inputs = code_tasks._normalize_inputs(effective_args)
+                        inputs_ready = bool(req_inputs) and all(
+                            isinstance(evidence_datasets.get(k), list) and len(evidence_datasets[k]) > 0
+                            for k in req_inputs
+                        )
+                        _, inputs_fail_cnt, _ = code_tasks.get_inputs_failure_count(effective_args, tool_fps)
+                        pre_blocked = (
+                            not str(effective_args.get("goal") or "").strip()
+                            or not inputs_ready
+                            or (existing_calc_count + reserved_calcs >= eff_max_calc_tasks)
+                            or (inputs_fail_cnt >= code_tasks.DEFAULT_INPUTS_FAILURE_COOLDOWN)
+                        )
+                        if not pre_blocked:
+                            reserved_budget += 1
+                            reserved_calcs += 1
+                        if req_fp:
+                            batch_fp_owner[req_fp] = slot_idx
+                        slots.append({
+                            "kind": "calc_parallel" if (inputs_ready and not pre_blocked) else "calc_serial",
+                            "slot_idx": slot_idx,
+                            "tc_id": tc_id,
+                            "t_name": t_name,
+                            "parsed_args": parsed_args,
+                            "effective_args": effective_args,
+                            "req_fp": req_fp,
+                            "skipped_catalog_tables": [],
+                        })
+                        continue
+
+                    reserved_budget += 1
+                    if req_fp:
+                        batch_fp_owner[req_fp] = slot_idx
+                    slots.append({
+                        "kind": "readonly",
+                        "slot_idx": slot_idx,
+                        "tc_id": tc_id,
+                        "t_name": t_name,
+                        "parsed_args": parsed_args,
+                        "effective_args": effective_args,
+                        "req_fp": req_fp,
+                        "skipped_catalog_tables": skipped_catalog_tables,
+                    })
+
+                # Phase 2: 有界并发执行（4 个只读 MCP 工具全并发；run_calc_task 单独走单通道与只读工具重叠，多 calc 间串行防 429 与冷却竞态）
+                readonly_slots = [s for s in slots if s["kind"] == "readonly"]
+                parallel_calc_slots = [s for s in slots if s["kind"] == "calc_parallel"]
+                has_calc_lane = bool(parallel_calc_slots)
+                total_lanes = len(readonly_slots) + (1 if has_calc_lane else 0)
+                readonly_results: dict[int, dict[str, Any]] = {}
+                calc_lane_results: dict[int, code_tasks.ResearchCalcOutcome] = {}
+
+                if total_lanes >= 2:
+                    seen_text_snapshot = frozenset(seen_text_set)
+                    datasets_snapshot = dict(evidence_datasets)
+                    evidences_snapshot = list(existing_evidences) + list(new_evidences)
+                    calc_fps_snapshot = dict(tool_fps)
+
+                    def _run_readonly_worker(slot: dict[str, Any]) -> dict[str, Any]:
+                        t_name = slot["t_name"]
+                        effective_args = slot["effective_args"]
+                        with _lf.span_scope(
+                            f"tool:{t_name}",
+                            input=effective_args,
+                            metadata={"round": round_no, "step": step_no, "slot": slot["slot_idx"], "parallel": True},
+                            observation_type="tool",
+                        ) as tool_sp:
+                            pkg = _exec_readonly_payload(t_name, effective_args, seen_keys=seen_text_snapshot)
+                            res_summary, row_count = _summarize_tool_result(t_name, pkg["tool_text"], pkg["is_err"])
+                            sp_out: dict[str, Any] = {
+                                "ok": not pkg["is_err"],
+                                "tables": _infer_tables_for_tool(t_name, effective_args, known_tables),
+                                "row_count": row_count,
+                                "skipped_duplicates": pkg["text_dup_skipped"] or None,
+                                "summary": config.redact_secrets(res_summary),
+                            }
+                            if pkg["all_text_dup"]:
+                                sp_out["deduplicated"] = True
+                            tool_sp.update(
+                                output=sp_out,
+                                level="ERROR" if pkg["is_err"] else "DEFAULT",
+                                status_message=config.redact_secrets(res_summary) if pkg["is_err"] else None,
+                            )
+                            return pkg
+
+                    def _run_calc_lane_worker(calc_slots: list[dict[str, Any]]) -> dict[int, code_tasks.ResearchCalcOutcome]:
+                        lane_fps = dict(calc_fps_snapshot)
+                        lane_out: dict[int, code_tasks.ResearchCalcOutcome] = {}
+                        for cs in calc_slots:
+                            s_idx = cs["slot_idx"]
+                            parsed_args = cs["effective_args"]
+                            task_id = f"r{round_no}_s{step_no}_slot{s_idx}"
+                            calc_in = {
+                                "node": "gather_evidence",
+                                "round": round_no,
+                                "task_id": task_id,
+                                "goal": parsed_args.get("goal"),
+                                "mode": parsed_args.get("mode", "compute"),
+                                "inputs": parsed_args.get("inputs"),
+                                "expected": parsed_args.get("expected"),
+                                "has_seed_code": bool(str(parsed_args.get("seed_code") or "").strip()),
+                            }
+                            with _lf.span_scope(
+                                f"tool:{code_tasks.CALC_TOOL_NAME}",
+                                input=calc_in,
+                                metadata={
+                                    "create_evidence": True,
+                                    "step_label": f"R{round_no}:gather#{step_no}",
+                                    "slot": s_idx,
+                                    "parallel": True,
+                                },
+                                observation_type="tool",
+                            ) as calc_sp:
+                                calc_out = code_tasks.execute_research_calc_task(
+                                    parsed_args=parsed_args,
+                                    round_no=round_no,
+                                    next_eid="",
+                                    evidence_datasets=datasets_snapshot,
+                                    existing_evidences=evidences_snapshot,
+                                    tool_fps=lane_fps,
+                                    deps=codeagent_deps,
+                                    max_calc_tasks=eff_max_calc_tasks,
+                                    max_inputs_failures=code_tasks.DEFAULT_INPUTS_FAILURE_COOLDOWN,
+                                    calc_budget=calc_budget,
+                                    task_id=task_id,
+                                    create_evidence=True,
+                                    fp_prefix=code_tasks._FP_PREFIX,
+                                )
+                                calc_sp.update(
+                                    output={
+                                        "ok": calc_out.ok,
+                                        "invoked_codeagent": calc_out.invoked_codeagent,
+                                        "attempts": calc_out.attempts,
+                                        "elapsed_s": calc_out.elapsed_s,
+                                        "summary": calc_out.step_summary,
+                                        "final_code": calc_out.final_code or None,
+                                        "tool_reply": dict(calc_out.tool_reply),
+                                    },
+                                    level="DEFAULT" if calc_out.ok else "WARNING",
+                                    status_message=None if calc_out.ok else calc_out.step_summary,
+                                )
+                            if calc_out.fp_key:
+                                lane_fps[calc_out.fp_key] = calc_out.fp_value or f"pending:slot{s_idx}"
+                            if calc_out.extra_fps:
+                                lane_fps.update(calc_out.extra_fps)
+                            lane_out[s_idx] = calc_out
+                        return lane_out
+
+                    workers = min(_GATHER_MAX_TOOL_WORKERS, total_lanes)
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        ro_futs = {}
+                        for rs in readonly_slots:
+                            ctx = contextvars.copy_context()
+                            ro_futs[rs["slot_idx"]] = pool.submit(ctx.run, _run_readonly_worker, rs)
+                        calc_fut = None
+                        if has_calc_lane:
+                            ctx_c = contextvars.copy_context()
+                            calc_fut = pool.submit(ctx_c.run, _run_calc_lane_worker, parallel_calc_slots)
+                        for s_idx, fut in ro_futs.items():
+                            readonly_results[s_idx] = fut.result()
+                        if calc_fut is not None:
+                            calc_lane_results = calc_fut.result()
+
+                # Phase 3: 主线程按原始槽位序确定性收口（内容去重、连续分配 E#、更新状态与回喂 messages）
+                slot_outcome_ref: dict[int, str] = {}
+                for slot in slots:
+                    kind = slot["kind"]
+                    slot_idx = slot["slot_idx"]
+                    tc_id = slot["tc_id"]
+                    t_name = slot["t_name"]
+
+                    if kind == "quota_exceeded":
+                        skip_text = json.dumps(
+                            {
+                                "ok": False,
+                                "error": f"已达本轮查证工具配额({round_limit}次)，该条未执行，请结束本轮查证。",
+                            },
+                            ensure_ascii=False,
+                        )
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": t_name,
+                            "content": skip_text,
+                        })
+                        continue
+
+                    if kind == "denied":
+                        deny_text = json.dumps(
+                            {
+                                "ok": False,
+                                "error": f"gather_evidence 仅允许调用只读数据工具 ({', '.join(sorted(_DATA_TOOL_NAMES))})，不支持 {t_name}",
+                            },
+                            ensure_ascii=False,
+                        )
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": t_name,
+                            "content": deny_text,
+                        })
+                        continue
+
+                    if kind == "pre_dedup":
+                        _append_dedup_message(
+                            tc_id=tc_id,
+                            t_name=t_name,
+                            parsed_args=slot["parsed_args"],
+                            dedup_ref=slot["dedup_ref"],
+                            skipped_catalog_tables=slot["skipped_catalog_tables"],
+                        )
+                        continue
+
+                    if kind == "intra_dup":
+                        owner_ref = slot_outcome_ref.get(slot["owner_slot"], "")
+                        if owner_ref:
+                            _append_dedup_message(
+                                tc_id=tc_id,
+                                t_name=t_name,
+                                parsed_args=slot["parsed_args"],
+                                dedup_ref=owner_ref,
+                                skipped_catalog_tables=slot["skipped_catalog_tables"],
+                            )
+                            continue
+                        # 极少数情况：同批首条失败未注册指纹，则若剩余配额允许则降级同步执行
+                        if calls_this_round >= round_limit:
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "name": t_name,
+                                "content": json.dumps(
+                                    {"ok": False, "error": f"已达本轮查证工具配额({round_limit}次)，该条未执行，请结束本轮查证。"},
+                                    ensure_ascii=False,
+                                ),
+                            })
+                            continue
+                        kind = "calc_serial" if t_name == code_tasks.CALC_TOOL_NAME else "readonly"
+
+                    if kind == "arg_err":
+                        t_tool = time.monotonic()
+                        raw_err_res: dict[str, Any] = {"ok": False, "error": slot["arg_err"]}
+                        err_pkg = {
+                            "raw_res": raw_err_res,
+                            "tool_text": json.dumps(raw_err_res, ensure_ascii=False),
+                            "is_err": True,
+                            "tool_elapsed": round(time.monotonic() - t_tool, 3),
+                            "added_text_keys": [],
+                            "text_dup_skipped": 0,
+                            "all_text_dup": False,
+                            "used_pre_fence_dedup": False,
+                        }
+                        with _lf.span_scope(
+                            f"tool:{t_name}",
+                            input=slot["parsed_args"],
+                            metadata={"round": round_no, "step": step_no},
+                            observation_type="tool",
+                        ) as tool_sp:
+                            _commit_readonly_result(
+                                slot_idx=slot_idx,
+                                tc_id=tc_id,
+                                t_name=t_name,
+                                parsed_args=slot["parsed_args"],
+                                effective_args=slot["parsed_args"],
+                                req_fp="",
+                                skipped_catalog_tables=[],
+                                pkg=err_pkg,
+                                tool_sp=tool_sp,
+                            )
+                        continue
+
+                    if kind in ("calc_parallel", "calc_serial"):
+                        if slot_idx in calc_lane_results:
+                            calc_out = calc_lane_results[slot_idx]
+                            cand_eid = f"E{next_eid_num}"
+                            if calc_out.ok and calc_out.evidence is not None:
+                                calc_out.evidence["id"] = cand_eid
+                                calc_out.tool_reply["evidence_id"] = cand_eid
+                                if calc_out.new_dataset_rows is not None:
+                                    calc_out.tool_reply["dataset_registered_as"] = cand_eid
+                                calc_out.fp_value = cand_eid
+                            merge_usage(node_usage, calc_out.usage)
+                            if calc_out.fp_key and calc_out.fp_value:
+                                tool_fps[calc_out.fp_key] = calc_out.fp_value
+                            if calc_out.extra_fps:
+                                tool_fps.update(calc_out.extra_fps)
+                            calc_reply_json = config.redact_secrets(json.dumps(calc_out.tool_reply, ensure_ascii=False))
+                            step_rec, safe_step_args = code_tasks.build_calc_step_record(
+                                step_label=f"R{round_no}:gather#{step_no}",
+                                round_no=round_no,
+                                node_name="gather_evidence",
+                                calc_out=calc_out,
+                                parsed_args=slot["effective_args"],
+                                reply_chars=len(calc_reply_json),
+                            )
+                            new_steps.append(step_rec)
+                            if calc_out.ok and calc_out.evidence is not None:
+                                new_evidences.append(calc_out.evidence)
+                                if calc_out.new_dataset_rows is not None:
+                                    evidence_datasets[cand_eid] = calc_out.new_dataset_rows
+                                    new_evidence_datasets[cand_eid] = calc_out.new_dataset_rows
+                                next_eid_num += 1
+                                calls_this_round += 1
+                                slot_outcome_ref[slot_idx] = cand_eid
+                            else:
+                                if calc_out.invoked_codeagent:
+                                    calls_this_round += 1
+                                if calc_out.fp_value:
+                                    slot_outcome_ref[slot_idx] = calc_out.fp_value
+                            if on_tool_call:
+                                on_tool_call(
+                                    code_tasks.CALC_TOOL_NAME,
+                                    safe_step_args,
+                                    not (calc_out.ok and calc_out.evidence is not None),
+                                )
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "name": t_name,
+                                "content": calc_reply_json,
+                            })
+                            continue
+
+                        if calls_this_round >= round_limit:
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "name": t_name,
+                                "content": json.dumps(
+                                    {"ok": False, "error": f"已达本轮查证工具配额({round_limit}次)，该条未执行，请结束本轮查证。"},
+                                    ensure_ascii=False,
+                                ),
+                            })
+                            continue
+
+                        # 独立 CodeAgent 子图适配：内部试错严格私有隔离；成功才新增 1 条 E#，失败不污染证据池
+                        cand_eid = f"E{next_eid_num}"
+                        calc_out, calc_reply_json = _run_and_record_calc_call(
+                            parsed_args=slot["effective_args"],
+                            round_no=round_no,
+                            node_name="gather_evidence",
+                            step_label=f"R{round_no}:gather#{step_no}",
+                            task_id=f"r{round_no}_{cand_eid}",
+                            next_eid=cand_eid,
+                            evidence_datasets=evidence_datasets,
+                            existing_evidences=existing_evidences + new_evidences,
+                            tool_fps=tool_fps,
+                            node_usage=node_usage,
+                            steps_out=new_steps,
+                            evidences_out=new_evidences,
+                            new_datasets_out=new_evidence_datasets,
+                        )
+                        if calc_out.ok and calc_out.evidence is not None:
+                            next_eid_num += 1
+                            calls_this_round += 1
+                            slot_outcome_ref[slot_idx] = cand_eid
+                        else:
+                            if calc_out.invoked_codeagent:
+                                calls_this_round += 1
+                            if calc_out.fp_value:
+                                slot_outcome_ref[slot_idx] = calc_out.fp_value
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": t_name,
+                            "content": calc_reply_json,
+                        })
+                        continue
+
+                    # readonly 槽位：并发池回收或单条同步执行
+                    if slot_idx in readonly_results:
+                        outcome_ref = _commit_readonly_result(
+                            slot_idx=slot_idx,
+                            tc_id=tc_id,
+                            t_name=t_name,
+                            parsed_args=slot["parsed_args"],
+                            effective_args=slot["effective_args"],
+                            req_fp=slot["req_fp"],
+                            skipped_catalog_tables=slot["skipped_catalog_tables"],
+                            pkg=readonly_results[slot_idx],
+                            tool_sp=None,
+                        )
+                    else:
+                        with _lf.span_scope(
+                            f"tool:{t_name}",
+                            input=slot["effective_args"],
+                            metadata={"round": round_no, "step": step_no},
+                            observation_type="tool",
+                        ) as tool_sp:
+                            pkg = _exec_readonly_payload(t_name, slot["effective_args"], seen_keys=seen_text_set)
+                            outcome_ref = _commit_readonly_result(
+                                slot_idx=slot_idx,
+                                tc_id=tc_id,
+                                t_name=t_name,
+                                parsed_args=slot["parsed_args"],
+                                effective_args=slot["effective_args"],
+                                req_fp=slot["req_fp"],
+                                skipped_catalog_tables=slot["skipped_catalog_tables"],
+                                pkg=pkg,
+                                tool_sp=tool_sp,
+                            )
+                    if outcome_ref:
+                        slot_outcome_ref[slot_idx] = outcome_ref
         except Exception as e:  # noqa: BLE001
             err_s = config.redact_secrets(f"{type(e).__name__}: {e}", extra=(eff_api_key,))
             elapsed = round(time.monotonic() - t0, 3)
@@ -3413,9 +3892,9 @@ def build_research_graph(
                 if node_name == "plan_and_route":
                     pf_new = sorted(((delta.get("prefetched_table_context") or {}).get("schemas") or {}).keys())
                     out_delta: dict[str, Any] = {
+                        "plan_thinking": delta.get("plan_thinking") or None,
                         "sub_questions": delta.get("sub_questions"),
                         "newly_loaded_skills": delta.get("loaded_skill_order"),
-                        "plan_rationale": delta.get("plan_rationale"),
                         "prefetched_tables_added": pf_new,
                         "stale_alerts_count": len(delta.get("stale_alerts") or ()),
                         "verify_flags_count": len(delta.get("verify_flags") or ()),

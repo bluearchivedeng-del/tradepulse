@@ -132,12 +132,11 @@ flowchart LR
 2. **节点内局部 `messages`（2 条，于 [`provider.py#L614-L617`](../src/llm/provider.py#L614-L617) 创建）**：
    - `[0] system`：`PLAN_SYSTEM_PROMPT`
    - `[1] user`：XML 分节 `<question>` + `<round>1` + `<max_rounds>2` + `<remaining_tool_budget>10` + `<skill_catalog>`（9 条简介）+ `<loaded_skills>[]` + `<table_freshness>` + `<console_extremes>`
-3. **LLM 输出 JSON（经 `validate_research_plan` 校验）**：
+3. **LLM 输出 JSON（经 `validate_research_plan` 校验；不再要求事后 `rationale`，若为思考模型则由 `provider.py` 从 `reasoning_content`/`reasoning`/`<think>` 自动原样捕获至 `plan_thinking` 与 Langfuse，非思考模型则不保存）**：
    ```json
    {
      "sub_questions": ["查韩国 11 月全月出口与半导体规模", "检索最新相关新闻事件"],
-     "selected_skills": ["eastasia-supply-chain"],
-     "rationale": "加载东亚供应链口径查韩国快报并核查新闻"
+     "selected_skills": ["eastasia-supply-chain"]
    }
    ```
 4. **Python 按需去重加载 Skill**：执行 `load_skill("eastasia-supply-chain")` 读出 2,895 字 SOP 正文。

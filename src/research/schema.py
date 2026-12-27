@@ -170,6 +170,7 @@ def merge_usage_totals(
         "total_tokens": 0,
         "calls": 0,
     }
+    cached_total = 0
     for src in (left, right):
         if not src:
             continue
@@ -182,6 +183,9 @@ def merge_usage_totals(
         out["completion_tokens"] += c
         out["total_tokens"] += t
         out["calls"] += int(src.get("calls") or 0)
+        cached_total += max(0, int(src.get("cached_tokens") or 0))
+    if cached_total > 0:
+        out["cached_tokens"] = cached_total
     return out
 
 
@@ -195,10 +199,10 @@ class ResearchState(TypedDict, total=False):
     max_tool_calls: int
     tool_calls_used: int
 
-    # 规划路由与按需去重 Skill 缓存（上下文隔离）
+    # 规划路由与按需去重 Skill 缓存（上下文隔离；plan_thinking 仅原样留档模型真实思考链，无思考则为空串，下游不读取）
     sub_questions: list[str]
     all_sub_questions: Annotated[list[str], merge_unique_str_list]
-    plan_rationale: str
+    plan_thinking: str
     skill_catalog: list[dict[str, Any]]
     loaded_skills: Annotated[dict[str, str], merge_skill_cache]
     loaded_skill_order: Annotated[list[str], merge_unique_str_list]
@@ -242,7 +246,11 @@ class ResearchState(TypedDict, total=False):
 
 
 def validate_research_plan(out: Any, valid_skills: set[str]) -> str:
-    """校验 plan_and_route 输出 JSON：返回空串表示合法，否则返回具体错误供自愈重试。"""
+    """校验 plan_and_route 输出 JSON：返回空串表示合法，否则返回具体错误供自愈重试。
+
+    不要求模型在 JSON 中输出事后 `rationale` 字段；思考模型的真实思考过程由 LLM 层
+    从 `reasoning_content` / `reasoning` / `<think>` 自动原样捕获。
+    """
     if not isinstance(out, dict):
         return "输出不是 JSON 对象"
 
@@ -267,9 +275,6 @@ def validate_research_plan(out: Any, valid_skills: set[str]) -> str:
         if unknown:
             return f"selected_skills 含目录外未知 Skill: {', '.join(unknown)}"
 
-    rationale = out.get("rationale")
-    if not isinstance(rationale, str) or not rationale.strip():
-        return "缺 rationale（须为非空一句话规划理由）"
     return ""
 
 

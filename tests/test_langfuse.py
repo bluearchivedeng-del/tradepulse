@@ -959,3 +959,370 @@ def test_orchestrator_daily_trace_and_cli_check_redacts_langfuse_secrets(
     cli.cmd_check(None)
     out_off = capsys.readouterr().out
     assert "未配置(关闭" in out_off
+
+
+# ==================== 9. 思考/非思考混合模型自适应留存（Langfuse Generation + plan_and_route Span） ====================
+
+
+def test_langfuse_plan_adaptive_thinking_saves_verbatim_think_and_omits_when_absent(
+    monkeypatch, tmp_path, runtime_root, fake_httpx_client, isolated_store,
+):
+    """验证 Langfuse 在思考模型与非思考模型混用时：
+    - R1（思考模型，返回 inline `<think>`）：Generation 的 `content` 不含 `<think>` 与 `rationale`，
+      `reasoning_content` 与 `plan_and_route[R1]` 的 `plan_thinking` 均原封不动保存 `<think>` 原文；
+    - R2（非思考模型，无 `reasoning_content` 且无 `<think>`）：Generation 不写 `reasoning_content`，
+      `plan_and_route[R2]` Span 不写 `plan_thinking`。
+    """
+    harness = _make_capture_harness()
+    db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
+    _init_mini_db(db_path, runtime_root)
+    tk = AtomicToolkit(db_path=db_path, tp_root=tmp_path / "tp", today=date(2026, 12, 21))
+
+    think_r1 = "逐条拆解：\n1. 先查曼德海峡近30天分船型通行量\n2. 再比对 BDI/BDTI"
+    outcomes = [
+        (
+            {
+                "choices": [{
+                    "message": {
+                        "content": (
+                            f"<think>\n{think_r1}\n</think>\n"
+                            + json.dumps({"sub_questions": ["查曼德海峡通行量"], "selected_skills": []}, ensure_ascii=False)
+                        ),
+                    }
+                }],
+                "usage": {"prompt_tokens": 110, "completion_tokens": 45, "total_tokens": 155},
+            },
+            200,
+        ),
+        (
+            {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({"sub_questions": ["补查黑海新闻"], "selected_skills": []}, ensure_ascii=False),
+                    }
+                }],
+                "usage": {"prompt_tokens": 130, "completion_tokens": 20, "total_tokens": 150},
+            },
+            200,
+        ),
+    ]
+    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client(outcomes))
+
+    gather_n = {"n": 0}
+    critic_n = {"n": 0}
+
+    def _gather(msgs, tools, u):
+        gather_n["n"] += 1
+        u["calls"] += 1
+        if gather_n["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql":"SELECT date, n_total FROM chokepoints_daily"}'},
+                }],
+            }
+        return {"role": "assistant", "content": "查证完成 [E1]", "finish_reason": "stop"}
+
+    def _critic(payload, u):
+        critic_n["n"] += 1
+        u["calls"] += 1
+        if critic_n["n"] == 1:
+            return {"verdict": "revise", "feedback": ["请补查黑海新闻"], "summary": "缺新闻"}
+        return {"verdict": "pass", "feedback": [], "summary": "通过"}
+
+    res = run_research_graph(
+        "检查曼德海峡通行量",
+        toolkit=tk,
+        base_url="https://api.example.invalid/v1",
+        api_key="sk-test-mixed-1234567890",
+        model="mixed-think-nonthink",
+        max_rounds=2,
+        stream=False,
+        gather_llm_fn=_gather,
+        synthesize_llm_fn=lambda m, u: {"role": "assistant", "content": "2026-12-20 曼德海峡通行 10 艘 [E1]。", "finish_reason": "stop"},
+        critic_llm_fn=_critic,
+    )
+    assert res.ok is True
+    assert res.rounds == 2
+
+    by_name = {s.name: s for s in harness.spans()}
+
+    # R1（思考模型）：Generation 与 Span 均原样保留 <think> 内容，且 content 中无 rationale / <think>
+    gen_r1_out = json.loads(_attrs(by_name["research_plan_r1"])["langfuse.observation.output"])
+    assert gen_r1_out["reasoning_content"] == think_r1
+    assert "<think>" not in gen_r1_out["content"]
+    assert "rationale" not in json.loads(gen_r1_out["content"])
+
+    span_r1_out = json.loads(_attrs(by_name["plan_and_route[R1]"])["langfuse.observation.output"])
+    assert span_r1_out["plan_thinking"] == think_r1
+    assert "plan_rationale" not in span_r1_out
+
+    # R2（非思考模型）：Generation 无 reasoning_content，Span 无 plan_thinking
+    gen_r2_out = json.loads(_attrs(by_name["research_plan_r2"])["langfuse.observation.output"])
+    assert "reasoning_content" not in gen_r2_out
+    assert "rationale" not in json.loads(gen_r2_out["content"])
+
+    span_r2_out = json.loads(_attrs(by_name["plan_and_route[R2]"])["langfuse.observation.output"])
+    assert "plan_thinking" not in span_r2_out
+    assert "plan_rationale" not in span_r2_out
+
+
+# ==================== 10. Langfuse 工具 Schema 透传、cached_tokens 拆分与并发工具父子归属 ====================
+
+
+def test_langfuse_generation_includes_tools_schema_and_cached_tokens_breakdown(
+    monkeypatch, fake_httpx_client, isolated_store,
+):
+    """验证：
+    1. 带 tools 的 call_openai_tools 在 Langfuse Generation input 上报 {"tools": [...], "messages": [...]}，
+       使 UI 可见完整工具定义与参数 Schema；无 tools 的 call_openai_json 保持纯 messages 列表；
+    2. 同时兼容 OpenAI/GLM `prompt_tokens_details.cached_tokens` 与 DeepSeek `prompt_cache_hit_tokens`，
+       在 Langfuse `usage_details` 按互斥桶拆分 `input`（未命中）与 `input_cached_tokens`（缓存命中）。
+    """
+    harness = _make_capture_harness()
+
+    outcomes = [
+        (
+            {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "tc_1",
+                            "type": "function",
+                            "function": {"name": "query_db", "arguments": '{"sql":"SELECT 1"}'},
+                        }],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 100,
+                    "total_tokens": 1100,
+                    "prompt_tokens_details": {"cached_tokens": 750},
+                },
+            },
+            200,
+        ),
+        (
+            {
+                "choices": [{
+                    "message": {"content": '{"ok": true}'},
+                }],
+                "usage": {
+                    "prompt_tokens": 800,
+                    "completion_tokens": 40,
+                    "total_tokens": 840,
+                    "prompt_cache_hit_tokens": 600,
+                },
+            },
+            200,
+        ),
+    ]
+    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client(outcomes))
+
+    tool_schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": "query_db",
+                "description": "对贸易流 SQLite 执行只读查询",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "sql": {"type": "string", "description": "SELECT 语句"},
+                        "tables": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["sql"],
+                },
+            },
+        }
+    ]
+
+    with lf.trace_scope("test_tools_and_cache"):
+        u1 = provider.new_usage()
+        provider.call_openai_tools(
+            base_url="https://api.example.invalid/v1",
+            api_key="sk-test-tools-1234567890",
+            model="test-cache-model",
+            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "查数"}],
+            tools=tool_schemas,
+            usage=u1,
+            label="gen_with_tools",
+        )
+        assert u1["cached_tokens"] == 750
+
+        u2 = provider.new_usage()
+        provider.call_openai_json(
+            base_url="https://api.example.invalid/v1",
+            api_key="sk-test-tools-1234567890",
+            model="test-cache-model",
+            system_prompt="sys json",
+            user_content="return ok",
+            validator=lambda o: "" if o.get("ok") else "bad",
+            usage=u2,
+            label="gen_json_only",
+        )
+        assert u2["cached_tokens"] == 600
+
+    by_name = {s.name: s for s in harness.spans()}
+
+    # 1. 带 tools 的 Generation：input 为 {"tools": [...], "messages": [...]}，深层参数 Schema 完整保留
+    g1_attrs = _attrs(by_name["gen_with_tools"])
+    g1_in = json.loads(g1_attrs["langfuse.observation.input"])
+    assert isinstance(g1_in, dict)
+    assert g1_in["tools"][0]["function"]["name"] == "query_db"
+    assert g1_in["tools"][0]["function"]["parameters"]["properties"]["tables"]["items"]["type"] == "string"
+    assert g1_in["messages"][1]["content"] == "查数"
+    assert json.loads(g1_attrs["langfuse.observation.usage_details"]) == {
+        "input": 250,
+        "input_cached_tokens": 750,
+        "output": 100,
+        "total": 1100,
+    }
+    assert json.loads(str(g1_attrs["langfuse.observation.metadata.cached_tokens"])) == 750
+    assert json.loads(str(g1_attrs["langfuse.observation.metadata.cache_hit_rate"])) == 0.75
+
+    # 2. 无 tools 的 JSON Generation：input 维持纯 messages 列表，同样正确拆分 DeepSeek prompt_cache_hit_tokens
+    g2_attrs = _attrs(by_name["gen_json_only"])
+    g2_in = json.loads(g2_attrs["langfuse.observation.input"])
+    assert isinstance(g2_in, list) and g2_in[0]["role"] == "system"
+    assert json.loads(g2_attrs["langfuse.observation.usage_details"]) == {
+        "input": 200,
+        "input_cached_tokens": 600,
+        "output": 40,
+        "total": 840,
+    }
+
+
+def test_langfuse_parallel_gather_tools_preserve_parent_span_and_overlap(
+    tmp_path, runtime_root, code_sandbox_backend,
+):
+    """验证 gather_evidence 并发线程池经 contextvars.copy_context() 正确透传 OTel 上下文：
+    - 全部并发 tool:* 与嵌套 codeagent 子 Span 均保持单一 trace_id 与正确父 Span（无孤儿 Trace）；
+    - 同批并发只读工具 Span 在时间轴上真实重叠（min(end_time) > max(start_time)）。
+    """
+    harness = _make_capture_harness()
+    db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
+    _init_mini_db(db_path, runtime_root)
+    tk = AtomicToolkit(db_path=db_path, tp_root=tmp_path / "tp", today=date(2026, 12, 21))
+
+    orig_call = tk.call
+    orig_search = tk.call_search_texts_deduped
+
+    def slow_call(name, arguments=None):
+        if name == "query_db":
+            time.sleep(0.12)
+        return orig_call(name, arguments)
+
+    def slow_search(arguments=None, *, seen_keys):
+        time.sleep(0.12)
+        return orig_search(arguments, seen_keys=seen_keys)
+
+    tk.call = slow_call  # type: ignore[method-assign]
+    tk.call_search_texts_deduped = slow_search  # type: ignore[method-assign]
+
+    g_turn = {"n": 0}
+
+    def _gather(messages, tools, usage):
+        g_turn["n"] += 1
+        usage["calls"] += 1
+        if g_turn["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "p_sql_1",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql":"SELECT date, n_total FROM chokepoints_daily"}'},
+                    },
+                    {
+                        "id": "p_sql_2",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql":"SELECT index_id, value FROM freight_daily"}'},
+                    },
+                    {
+                        "id": "p_txt_1",
+                        "type": "function",
+                        "function": {"name": "search_texts", "arguments": '{"source":"news","query":"Black Sea"}'},
+                    },
+                ],
+            }
+        if g_turn["n"] == 2:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "p_sql_3",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql":"SELECT isin, price FROM bond_daily"}'},
+                    },
+                    {
+                        "id": "p_calc_1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "翻倍 n_total",
+                                "inputs": ["E1"],
+                                "expected": {"doubled": "number"},
+                                "seed_code": "result = {'doubled': E1[0]['n_total'] * 2}",
+                            }),
+                        },
+                    },
+                ],
+            }
+        return {"role": "assistant", "content": "查证完成 [E1][E2][E3][E4][E5]"}
+
+    res = run_research_graph(
+        "检查曼德海峡、运价、乌债与黑海新闻",
+        toolkit=tk,
+        max_rounds=1,
+        calc_backend=code_sandbox_backend,
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["多源并行核查"], "selected_skills": []},
+        gather_llm_fn=_gather,
+        synthesize_llm_fn=lambda m, u: {
+            "role": "assistant",
+            "content": "2026-12-20 曼德海峡 10 艘 [E1]、BDI 1850 [E2]、新闻 [E3]、乌债 64.5 [E4]、翻倍 20 [E5]。",
+            "finish_reason": "stop",
+        },
+        critic_llm_fn=lambda p, u: {"verdict": "pass", "feedback": [], "summary": "通过"},
+        codeagent_llm_fn=lambda *a, **k: {},
+    )
+    assert res.ok is True
+    assert [e["id"] for e in res.evidences] == ["E1", "E2", "E3", "E4", "E5"]
+
+    spans = harness.spans()
+    # 全部 Span 同属唯一 Trace（无子线程脱轨产生的孤儿 Trace）
+    assert len({_tid(s) for s in spans}) == 1
+
+    gather_r1 = next(s for s in spans if s.name == "gather_evidence[R1]")
+    query_spans = [s for s in spans if s.name == "tool:query_db"]
+    search_spans = [s for s in spans if s.name == "tool:search_texts"]
+    calc_spans = [s for s in spans if s.name == "tool:run_calc_task"]
+    ca_root = next(s for s in spans if s.name == "codeagent.run_code_task")
+
+    assert len(query_spans) == 3
+    assert len(search_spans) == 1
+    assert len(calc_spans) == 1
+
+    # 所有并发子 Span 全部准确挂载到 gather_evidence[R1]，且 codeagent 嵌套在 tool:run_calc_task 下
+    for sp in (*query_spans, *search_spans, *calc_spans):
+        assert _pid(sp) == _sid(gather_r1)
+    assert _pid(ca_root) == _sid(calc_spans[0])
+
+    # 验证首步 3 个并发只读工具在时间轴上真实重叠（非串行阶梯）
+    step1_parallel = [
+        s for s in (*query_spans, *search_spans)
+        if str(_attrs(s).get("langfuse.observation.metadata.step")) == "1"
+    ]
+    assert len(step1_parallel) == 3
+    assert min(s.end_time for s in step1_parallel) > max(s.start_time for s in step1_parallel)
+
+

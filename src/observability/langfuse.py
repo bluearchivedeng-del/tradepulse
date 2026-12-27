@@ -104,7 +104,17 @@ def _normalize_usage(usage: dict[str, int] | None) -> dict[str, int] | None:
     p, c, t = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0), int(usage.get("total_tokens") or 0)
     if t == 0 and (p or c):
         t = p + c
-    return {"input": p, "output": c, "total": t} if (p or c or t) else None
+    if not (p or c or t):
+        return None
+    cached = min(p, max(0, int(usage.get("cached_tokens") or 0)))
+    if cached > 0:
+        return {
+            "input": max(0, p - cached),
+            "input_cached_tokens": cached,
+            "output": c,
+            "total": t,
+        }
+    return {"input": p, "output": c, "total": t}
 
 
 def _normalize_model_params(params: dict[str, Any] | None, *, extra: tuple[str, ...]) -> dict[str, Any] | None:
@@ -132,7 +142,7 @@ def sanitize_for_langfuse(
     max_str_chars: int = 8_000,
     max_list_items: int = 60,
     max_dict_items: int = 60,
-    max_depth: int = 8,
+    max_depth: int = 12,
     _depth: int = 0,
 ) -> Any:
     """递归纵深脱敏与体积裁剪（始终先 `redact_secrets` 再截断，防截断边界残留半截密钥）。"""

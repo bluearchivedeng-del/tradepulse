@@ -38,17 +38,20 @@ def test_schema_reducers_and_json_validators():
     )
     assert u == {"prompt_tokens": 150, "completion_tokens": 30, "total_tokens": 180, "calls": 2}
 
+    from src.research.graph import PLAN_SYSTEM_PROMPT
+
     valid_sk = {"maritime-chokepoints", "policy-sovereign-risk"}
+    assert '"rationale"' not in PLAN_SYSTEM_PROMPT
     assert validate_research_plan(
-        {"sub_questions": ["q1", "q2"], "selected_skills": ["maritime-chokepoints"], "rationale": "ok"},
+        {"sub_questions": ["q1", "q2"], "selected_skills": ["maritime-chokepoints"]},
         valid_sk,
     ) == ""
-    assert "非空" in validate_research_plan({"sub_questions": [], "selected_skills": [], "rationale": "ok"}, valid_sk)
+    assert validate_research_plan({"sub_questions": ["q1"], "selected_skills": []}, valid_sk) == ""
+    assert "非空" in validate_research_plan({"sub_questions": [], "selected_skills": []}, valid_sk)
     assert "未知 Skill" in validate_research_plan(
-        {"sub_questions": ["q1"], "selected_skills": ["unknown-skill"], "rationale": "ok"},
+        {"sub_questions": ["q1"], "selected_skills": ["unknown-skill"]},
         valid_sk,
     )
-    assert "rationale" in validate_research_plan({"sub_questions": ["q1"], "selected_skills": []}, valid_sk)
 
     assert validate_critic_output({"verdict": "pass", "feedback": [], "summary": "通过"}) == ""
     assert validate_critic_output({"verdict": "revise", "feedback": ["补查30天同比"], "summary": "需补查"}) == ""
@@ -1790,7 +1793,7 @@ def test_graph_codeagent_isolation_failure_dedup_chained_transform_and_disclosur
     # 1. 守门断言：ResearchState 字段集合零增量
     expected_state_fields = {
         "question", "round", "max_rounds", "max_tool_calls", "tool_calls_used",
-        "sub_questions", "all_sub_questions", "plan_rationale", "skill_catalog",
+        "sub_questions", "all_sub_questions", "plan_thinking", "skill_catalog",
         "loaded_skills", "loaded_skill_order", "table_freshness", "table_freshness_meta",
         "stale_alerts", "verify_flags", "console_extremes", "prefetched_table_context",
         "tool_fingerprints", "result_fingerprints", "seen_text_keys", "evidence_datasets",
@@ -2748,6 +2751,383 @@ def test_gather_preserves_interleaved_reasoning_in_cycle_and_drops_across_nodes(
     # 跨节点后 synthesize 与终稿绝不携带 gather 私有思考链
     assert gather_sentinel not in json.dumps(synth_seen_msgs, ensure_ascii=False)
     assert gather_sentinel not in res.answer
+
+
+def test_plan_and_route_saves_verbatim_model_thinking_and_omits_for_non_thinking(
+    monkeypatch, tmp_path, runtime_root, isolated_store, fake_httpx_client,
+):
+    """验证 plan_and_route 自适应保存真实思考过程：
+    1. 思考模型（inline `<think>` 或 `reasoning_content`）：原封不动保存思考原文（仅脱敏密钥），
+       即使模型在 JSON 中多输出了 `rationale` 字段也绝不采用；
+    2. 非思考模型（无思考字段且无 `<think>`）：`plan_thinking` 置空不留存，跨轮切换时清空上轮思考。
+    """
+    from src.llm import provider
+    from src.research.graph import build_research_graph
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    secret_key = "sk-plan-think-secret-1234567890"
+    real_think = f"R1 真正思考：先核查海峡与运价口径，密钥 {secret_key} 不得泄露"
+    fake_posthoc = "这是事后编造的 JSON rationale，绝不应被当成思考过程保存"
+
+    # R1 模拟思考模型（inline <think> + 故意夹带 JSON rationale 测防回退）；R2 模拟非思考模型（纯 JSON）
+    outcomes = [
+        (
+            {
+                "choices": [{
+                    "message": {
+                        "content": (
+                            f"<think>\n{real_think}\n</think>\n"
+                            + json.dumps({
+                                "sub_questions": ["查海峡通行量"],
+                                "selected_skills": [],
+                                "rationale": fake_posthoc,
+                            }, ensure_ascii=False)
+                        ),
+                    }
+                }],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 40, "total_tokens": 140},
+            },
+            200,
+        ),
+        (
+            {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "sub_questions": ["补查最新新闻"],
+                            "selected_skills": [],
+                        }, ensure_ascii=False),
+                    }
+                }],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 25, "total_tokens": 145},
+            },
+            200,
+        ),
+    ]
+    monkeypatch.setattr(provider.httpx, "Client", fake_httpx_client(outcomes))
+
+    critic_calls = {"n": 0}
+    gather_calls = {"n": 0}
+
+    def fake_gather(msgs, tools, usage):
+        gather_calls["n"] += 1
+        usage["calls"] += 1
+        if gather_calls["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "g1",
+                    "type": "function",
+                    "function": {"name": "query_db", "arguments": '{"sql": "SELECT date, n_total FROM chokepoints_daily"}'},
+                }],
+            }
+        return {"role": "assistant", "content": "查证完成 [E1]", "finish_reason": "stop"}
+
+    def fake_synth(msgs, usage):
+        usage["calls"] += 1
+        return {"role": "assistant", "content": "2026-12-13 海峡通行量结论 [E1]。", "finish_reason": "stop"}
+
+    def fake_critic(payload, usage):
+        critic_calls["n"] += 1
+        usage["calls"] += 1
+        if critic_calls["n"] == 1:
+            return {"verdict": "revise", "feedback": ["补查新闻"], "summary": "首轮需补新闻"}
+        return {"verdict": "pass", "feedback": [], "summary": "通过"}
+
+    graph = build_research_graph(
+        toolkit=tk,
+        base_url="https://api.example.invalid/v1",
+        api_key=secret_key,
+        model="mixed-planner-model",
+        max_rounds=2,
+        stream=False,
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+    )
+    init_state = {
+        "question": "查海峡",
+        "round": 0,
+        "max_rounds": 2,
+        "max_tool_calls": 10,
+        "tool_calls_used": 0,
+        "loaded_skills": {},
+        "loaded_skill_order": [],
+        "all_sub_questions": [],
+        "prefetched_table_context": {},
+        "tool_fingerprints": {},
+        "result_fingerprints": {},
+        "seen_text_keys": [],
+        "evidence_datasets": {},
+        "table_freshness_meta": {},
+        "gather_notes": "",
+        "evidences": [],
+        "steps": [],
+        "node_traces": [],
+        "critic_history": [],
+        "ok": True,
+        "usage": provider.new_usage(),
+    }
+
+    plan_thinking_by_round: list[str] = []
+    for event in graph.stream(init_state, stream_mode="updates"):
+        if "plan_and_route" in event:
+            plan_thinking_by_round.append(event["plan_and_route"]["plan_thinking"])
+
+    assert len(plan_thinking_by_round) == 2
+    # R1 思考模型：原封不动保留 <think> 内容（仅密钥脱敏），绝不采用 JSON rationale
+    assert "R1 真正思考：先核查海峡与运价口径" in plan_thinking_by_round[0]
+    assert secret_key not in plan_thinking_by_round[0]
+    assert "[REDACTED]" in plan_thinking_by_round[0]
+    assert fake_posthoc not in plan_thinking_by_round[0]
+    # R2 非思考模型：清空为空串，不残留 R1 思考
+    assert plan_thinking_by_round[1] == ""
+
+
+def test_gather_parallel_tool_execution_slot_order_no_gaps_and_intra_batch_dedup(
+    tmp_path, runtime_root, isolated_store, code_sandbox_backend,
+):
+    """验证 gather_evidence 单步并发工具执行的核心工程不变式：
+    1. 多个只读 MCP 工具在单步内真实并发执行（max_concurrent >= 2）；
+    2. 即使后发槽位比先发槽位更早完成，E# 仍严格按原 tool_calls 槽位顺序连续分配，永不乱序、永不断号；
+    3. 同批同参重复调用被 0-IO 拦截并映射到首个槽位的 E#；同批两条 search_texts 命中重叠条目在主线程收口阶段精准去重且不留空洞；
+    4. 混合批次中只读工具与 run_calc_task 单通道重叠并行；失败的 run_calc_task 不占 E#，后续成功的 run_calc_task 紧接连续编号。
+    """
+    import threading
+    import time
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    orig_call = tk.call
+    orig_search_deduped = tk.call_search_texts_deduped
+    tracker_lock = threading.Lock()
+    state_track = {
+        "active": 0,
+        "max_active": 0,
+        "sql_calls": 0,
+        "finish_order": [],
+        "calc_overlapped_with_readonly": False,
+        "readonly_active": 0,
+    }
+
+    def wrapped_call(name, arguments=None):
+        args = arguments or {}
+        sql = str(args.get("sql") or "")
+        is_slow = "tw_revenue_monthly" in sql
+        is_fast = "partner_monthly" in sql
+        is_step2_ro = "korea_flash" in sql
+        with tracker_lock:
+            if name == "query_db":
+                state_track["sql_calls"] += 1
+                state_track["readonly_active"] += 1
+            state_track["active"] += 1
+            state_track["max_active"] = max(state_track["max_active"], state_track["active"])
+        try:
+            if is_slow:
+                time.sleep(0.18)
+            elif is_fast:
+                time.sleep(0.02)
+            elif is_step2_ro:
+                time.sleep(0.14)
+            res = orig_call(name, arguments)
+            with tracker_lock:
+                if is_slow:
+                    state_track["finish_order"].append("slow_tw")
+                elif is_fast:
+                    state_track["finish_order"].append("fast_partner")
+            return res
+        finally:
+            with tracker_lock:
+                state_track["active"] -= 1
+                if name == "query_db":
+                    state_track["readonly_active"] -= 1
+
+    def wrapped_search_deduped(arguments=None, *, seen_keys):
+        with tracker_lock:
+            state_track["active"] += 1
+            state_track["max_active"] = max(state_track["max_active"], state_track["active"])
+        try:
+            time.sleep(0.05)
+            return orig_search_deduped(arguments, seen_keys=seen_keys)
+        finally:
+            with tracker_lock:
+                state_track["active"] -= 1
+
+    tk.call = wrapped_call  # type: ignore[method-assign]
+    tk.call_search_texts_deduped = wrapped_search_deduped  # type: ignore[method-assign]
+
+    def fake_codeagent_llm(messages, tools, usage, *, timeout_s=60.0):
+        usage["calls"] += 1
+        with tracker_lock:
+            if state_track["readonly_active"] > 0:
+                state_track["calc_overlapped_with_readonly"] = True
+        time.sleep(0.06)
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "ca_abort",
+                "type": "function",
+                "function": {
+                    "name": "abort_task",
+                    "arguments": json.dumps({"reason": "缺少基期列", "missing_fields": ["base_2024"]}),
+                },
+            }],
+        }
+
+    step_replies: list[list[dict]] = []
+    tool_cb_order: list[tuple[str, bool]] = []
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["calls"] += 1
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    # 槽位 0：慢查询（0.18s），晚于槽位 1 完成但必须锁定为 E1
+                    {
+                        "id": "q_slow",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                    },
+                    # 槽位 1：快查询（0.02s），早于槽位 0 完成但必须排在 E2
+                    {
+                        "id": "q_fast",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT country, exp_total FROM partner_monthly"}'},
+                    },
+                    # 槽位 2：同批同参重复查询（与槽位 0 相同 SQL），0-IO 拦截并指向 E1，不留断号
+                    {
+                        "id": "q_dup_same",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                    },
+                    # 槽位 3：文本检索 1 -> E3
+                    {
+                        "id": "txt_1",
+                        "type": "function",
+                        "function": {"name": "search_texts", "arguments": '{"source": "news", "query": "rice"}'},
+                    },
+                    # 槽位 4：文本检索 2（不同词但命中同一条新闻）-> 并发跑完后在主线程按序去重，不生成 E4
+                    {
+                        "id": "txt_2_overlap",
+                        "type": "function",
+                        "function": {"name": "search_texts", "arguments": '{"source": "news", "query": "India"}'},
+                    },
+                ],
+            }
+        if g_step["n"] == 2:
+            step_replies.append([m for m in messages if m.get("role") == "tool"])
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    # 混合批次：只读 query_db (0.14s) + 失败 calc + 成功 calc（seed_code）
+                    {
+                        "id": "q_mix",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT period, exp_usd FROM korea_flash"}'},
+                    },
+                    {
+                        "id": "c_fail",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "计算 2024 对比",
+                                "inputs": ["E1"],
+                                "expected": {"yoy_2024": "number"},
+                            }),
+                        },
+                    },
+                    {
+                        "id": "c_ok",
+                        "type": "function",
+                        "function": {
+                            "name": "run_calc_task",
+                            "arguments": json.dumps({
+                                "goal": "计算 E1 营收亿 TWD",
+                                "inputs": ["E1"],
+                                "expected": {"rev_yi": "number"},
+                                "seed_code": "result = {'rev_yi': round(E1[0]['rev_current'] / 1e5, 2)}",
+                            }),
+                        },
+                    },
+                ],
+            }
+        step_replies.append([m for m in messages if m.get("role") == "tool"][5:])
+        return {"role": "assistant", "content": "- 并发查证完毕 [E1][E2][E3][E4][E5]。", "finish_reason": "stop"}
+
+    res = run_research_graph(
+        "测试单步工具并发与槽位保序分配 E#",
+        toolkit=tk,
+        max_rounds=1,
+        max_tool_calls=12,
+        calc_backend=code_sandbox_backend,
+        on_tool_call=lambda name, args, is_err: tool_cb_order.append((name, is_err)),
+        planner_llm_fn=lambda p, v, u: {"sub_questions": ["并行查数与计算"], "selected_skills": []},
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=lambda m, u: {
+            "role": "assistant",
+            "content": "2026-11 台股营收 10.5 亿 TWD [E1][E5]，伙伴数据 [E2]，新闻 [E3]，韩国 [E4]（已披露 cross_verify 告警）。",
+            "finish_reason": "stop",
+        },
+        critic_llm_fn=lambda p, u: {"verdict": "pass", "feedback": [], "summary": "通过"},
+        codeagent_llm_fn=fake_codeagent_llm,
+    )
+
+    assert res.ok is True
+    # 1. 确实触发了多线程并发（且慢查询晚于快查询完成，但只读与计算通道重叠）
+    assert state_track["max_active"] >= 2
+    assert state_track["finish_order"] == ["fast_partner", "slow_tw"]
+    assert state_track["calc_overlapped_with_readonly"] is True
+    # 同批同参重复 q_dup_same 未真查库：总计只执行 3 次 SQL（q_slow + q_fast + q_mix）
+    assert state_track["sql_calls"] == 3
+
+    # 2. E# 编号严格按原槽位序连续分配且零断号
+    assert [e["id"] for e in res.evidences] == ["E1", "E2", "E3", "E4", "E5"]
+    assert res.evidences[0]["tables"] == ["tw_revenue_monthly"]
+    assert res.evidences[1]["tables"] == ["partner_monthly"]
+    assert res.evidences[2]["tool"] == "search_texts"
+    assert res.evidences[3]["tables"] == ["korea_flash"]
+    assert res.evidences[4]["tool"] == "run_calc_task"
+    assert '"rev_yi": 10.5' in res.evidences[4]["rows_excerpt"]
+
+    # 3. 回喂给 gather 的 tool 消息严格保持原始 tool_calls 顺序与精准去重
+    assert [m["tool_call_id"] for m in step_replies[0]] == [
+        "q_slow", "q_fast", "q_dup_same", "txt_1", "txt_2_overlap",
+    ]
+    r1_map = {m["tool_call_id"]: json.loads(m["content"]) for m in step_replies[0]}
+    assert r1_map["q_slow"]["evidence_id"] == "E1"
+    assert r1_map["q_fast"]["evidence_id"] == "E2"
+    assert r1_map["q_dup_same"]["deduplicated"] is True and r1_map["q_dup_same"]["ref"] == "E1"
+    assert r1_map["txt_1"]["evidence_id"] == "E3"
+    assert r1_map["txt_2_overlap"]["deduplicated"] is True
+
+    assert [m["tool_call_id"] for m in step_replies[1]] == ["q_mix", "c_fail", "c_ok"]
+    r2_map = {m["tool_call_id"]: json.loads(m["content"]) for m in step_replies[1]}
+    assert r2_map["q_mix"]["evidence_id"] == "E4"
+    assert r2_map["c_fail"]["status"] == "missing_data"
+    assert r2_map["c_ok"]["evidence_id"] == "E5"
+
+    # 4. on_tool_call 回调按主线程确定性槽位顺序触发
+    assert tool_cb_order == [
+        ("query_db", False),
+        ("query_db", False),
+        ("search_texts", False),
+        ("query_db", False),
+        ("run_calc_task", True),
+        ("run_calc_task", False),
+    ]
+
+
 
 
 
