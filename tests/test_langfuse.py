@@ -1,27 +1,32 @@
-"""阶段五 Langfuse v4（原生 OTLP/HTTP JSON）可观测与评测看板 0-Token 确定性回归单测。
+"""阶段五 Langfuse 官方 SDK (v5 / OpenTelemetry 原生) 可观测与评测看板 0-Token 确定性回归单测。
 
 覆盖：
-  1. 默认关闭零开销（未配 3 项环境变量时零 HTTP、零后台线程）；
-  2. 全链路 OTLP v4 嵌套瀑布流（32 位 hex traceId / 16 位 hex spanId / x-langfuse-ingestion-version: 4 /
-     原生 agent·chain·tool 语义类型 / 节点入场切片与 State Delta / CodeAgent 失败脚本仅进子 Span 零泄露）；
-  3. 统一 LLM 层（call_openai_tools）自动上报 generation Span、reasoning_content、usage_details 与 HTTP 400 剥离；
-  4. 边运行边增量异步上报（Trace 尚未结束时已完成节点 Span 即实时推送至 OTLP 端点）；
-  5. 严格 Fail-Open（端口拒连 / 超时 / HTTP 500 绝不拖垮主流程）；
-  6. 纵深密钥脱敏（截断边界前置脱敏，全链路 OTLP 与 Score 载荷零明文密钥泄露）；
-  7. V2 离线评测 Dataset / Dataset-Items / v4 原生 OTLP Experiment 属性 / Scores / Pairwise 与抑制；
-  8. 每日编排 orchestrator_daily Trace 与 cli check Langfuse v4 状态展示（不打印密钥）。
+  1. 默认关闭零开销（未配 3 项环境变量时绝不实例化官方 SDK、零线程、零 HTTP）；
+  2. 全链路官方 SDK OTel 4 层嵌套瀑布流（32 位 hex trace_id / 16 位 hex span_id /
+     原生 agent·chain·tool 语义类型 / 节点入场切片与 State Delta / 动态 Tags / CodeAgent 失败脚本零泄露）；
+  3. 统一 LLM 层（call_openai_tools）经 `generation_scope` 自动上报 generation Span、思考链、usage_details 与 400 剥离；
+  4. 官方 `LangfuseSpanProcessor` 边运行边增量异步上报（Trace 尚未结束时已完成子 Span 即实时导出）；
+  5. 严格 Fail-Open（Exporter 失败 / 连接拒连 / 超时 / HTTP 500 绝不拖垮主流程）；
+  6. 纵深密钥脱敏（`mask` 前置脱敏 + `mask_otel_spans` 导出期 OTel 兜底脱敏，Span 与 Score 载荷零明文泄露）；
+  7. V2 离线评测 Dataset / Dataset-Items / v4·v5 原生 OTLP Experiment 属性 / Scores / Pairwise 与抑制；
+  8. 每日编排 orchestrator_daily Trace 与 cli check Langfuse 状态展示（不打印密钥）。
 """
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass, field
 from datetime import date
 import json
 from pathlib import Path
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
+from langfuse import Langfuse
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 import pytest
 
 from src import cli, config, registry
@@ -45,16 +50,47 @@ def _clean_langfuse_state(monkeypatch):
     lf.reset_client()
 
 
-def _make_capture_client(
-    captured: list[dict[str, Any]],
+class _FailingSpanExporter(SpanExporter):
+    """模拟 OTLP Span 导出网络失败/服务端 500 的测试 Exporter。"""
+
+    def __init__(self, exc: Exception | None = None) -> None:
+        self.exc = exc
+        self.attempts = 0
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        self.attempts += 1
+        if self.exc is not None:
+            raise self.exc
+        return SpanExportResult.FAILURE
+
+    def shutdown(self) -> None:
+        pass
+
+
+@dataclass
+class _CaptureHarness:
+    client: Langfuse
+    exporter: InMemorySpanExporter | _FailingSpanExporter
+    http_reqs: list[dict[str, Any]] = field(default_factory=list)
+    http_client: httpx.Client | None = None
+
+    def spans(self) -> list[ReadableSpan]:
+        if isinstance(self.exporter, InMemorySpanExporter):
+            return list(self.exporter.get_finished_spans())
+        return []
+
+
+def _make_capture_harness(
     *,
-    async_flush: bool = False,
     flush_interval_s: float = 0.05,
     status_code: int = 200,
     exc_to_raise: Exception | None = None,
     public_key: str = "pk-lf-test-pub-123456",
     secret_key: str = "sk-lf-test-sec-9876543210abcdef",
-) -> lf.LangfuseClient:
+) -> _CaptureHarness:
+    captured: list[dict[str, Any]] = []
+    failing = exc_to_raise is not None or status_code >= 400
+
     def _handler(request: httpx.Request) -> httpx.Response:
         if exc_to_raise is not None:
             raise exc_to_raise
@@ -68,26 +104,72 @@ def _make_capture_client(
                 "method": request.method,
                 "path": request.url.path,
                 "auth": request.headers.get("authorization", ""),
-                "ingestion_ver": request.headers.get("x-langfuse-ingestion-version", ""),
                 "raw": raw_body,
                 "json": parsed,
             }
         )
-        if request.url.path == "/api/public/v2/datasets" and status_code == 200:
-            return httpx.Response(200, json={"id": "ds-uuid-v4-001", "name": parsed.get("name", "")})
+        if status_code >= 400:
+            return httpx.Response(status_code, json={"error": "simulated failure"})
+        if request.url.path == "/api/public/v2/datasets":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "ds-uuid-v4-001",
+                    "name": parsed.get("name", ""),
+                    "projectId": "proj-test-001",
+                    "description": parsed.get("description"),
+                    "metadata": parsed.get("metadata"),
+                    "createdAt": "2026-12-27T00:00:00Z",
+                    "updatedAt": "2026-12-27T00:00:00Z",
+                },
+            )
+        if request.url.path == "/api/public/dataset-items":
+            return httpx.Response(
+                200,
+                json={
+                    "id": parsed.get("id", "item-001"),
+                    "status": "ACTIVE",
+                    "datasetId": "ds-uuid-v4-001",
+                    "datasetName": parsed.get("datasetName", ""),
+                    "input": parsed.get("input"),
+                    "expectedOutput": parsed.get("expectedOutput"),
+                    "metadata": parsed.get("metadata"),
+                    "sourceTraceId": None,
+                    "sourceObservationId": None,
+                    "mediaReferences": [],
+                    "createdAt": "2026-12-27T00:00:00Z",
+                    "updatedAt": "2026-12-27T00:00:00Z",
+                },
+            )
+        if request.url.path == "/api/public/scores":
+            count = len(parsed) if isinstance(parsed, list) else 1
+            return httpx.Response(201, json={"ids": [f"sc-{i}" for i in range(count)]})
         return httpx.Response(status_code, json={"status": "ok"})
 
-    client = lf.LangfuseClient(
-        host="http://langfuse.test.local:3000",
+    exporter: InMemorySpanExporter | _FailingSpanExporter = (
+        _FailingSpanExporter(exc=exc_to_raise) if failing else InMemorySpanExporter()
+    )
+    http_client = httpx.Client(transport=httpx.MockTransport(_handler), trust_env=False)
+    lf._register_extra_secrets((secret_key,))
+    client = Langfuse(
         public_key=public_key,
         secret_key=secret_key,
-        async_flush=async_flush,
-        flush_interval_s=flush_interval_s,
-        transport=httpx.MockTransport(_handler),
-        cooldown_s=0.0 if exc_to_raise is None else 30.0,
+        base_url="http://langfuse.test.local:3000",
+        timeout=2,
+        flush_at=10,
+        flush_interval=flush_interval_s,
+        httpx_client=http_client,
+        tracer_provider=TracerProvider(),
+        span_exporter=exporter,
+        mask=lf.build_sdk_mask((secret_key,)),
+        mask_otel_spans=lf.build_mask_otel_spans((secret_key,)),
     )
+    if failing and getattr(client, "_resources", None) is not None:
+        # 避免失败回归用例在 ScoreConsumer 指数退避上白等数秒，仍完整走通真实失败路径
+        for consumer in getattr(client._resources, "_score_consumers", ()):
+            consumer._max_retries = 1
     lf.configure_client(client)
-    return client
+    return _CaptureHarness(client=client, exporter=exporter, http_reqs=captured, http_client=http_client)
 
 
 def _init_mini_db(db_path: Path, runtime_root: Path) -> None:
@@ -114,32 +196,33 @@ def _init_mini_db(db_path: Path, runtime_root: Path) -> None:
     conn.close()
 
 
-def _collect_otel_spans(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    spans: list[dict[str, Any]] = []
-    for req in captured:
-        if req["path"] != "/api/public/otel/v1/traces":
+def _tid(span: ReadableSpan) -> str:
+    return f"{span.context.trace_id:032x}"
+
+
+def _sid(span: ReadableSpan) -> str:
+    return f"{span.context.span_id:016x}"
+
+
+def _pid(span: ReadableSpan) -> str | None:
+    return f"{span.parent.span_id:016x}" if span.parent else None
+
+
+def _attrs(span: ReadableSpan) -> dict[str, Any]:
+    return dict(span.attributes or {})
+
+
+def _collect_posted_scores(http_reqs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """展开官方 SDK ScoreConsumer 批量提交到 /api/public/scores 的分数列表。"""
+    out: list[dict[str, Any]] = []
+    for req in http_reqs:
+        if req["path"] != "/api/public/scores":
             continue
-        for rs in req["json"].get("resourceSpans") or ():
-            for ss in rs.get("scopeSpans") or ():
-                spans.extend(ss.get("spans") or ())
-    return spans
-
-
-def _attrs_dict(span: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for item in span.get("attributes") or ():
-        key = item["key"]
-        val = item["value"]
-        if "stringValue" in val:
-            out[key] = val["stringValue"]
-        elif "intValue" in val:
-            out[key] = int(val["intValue"])
-        elif "doubleValue" in val:
-            out[key] = float(val["doubleValue"])
-        elif "boolValue" in val:
-            out[key] = bool(val["boolValue"])
-        elif "arrayValue" in val:
-            out[key] = [v.get("stringValue") for v in val["arrayValue"].get("values") or ()]
+        payload = req["json"]
+        if isinstance(payload, list):
+            out.extend(payload)
+        elif isinstance(payload, dict):
+            out.append(payload)
     return out
 
 
@@ -147,7 +230,7 @@ def _attrs_dict(span: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_langfuse_disabled_by_default_zero_http_and_zero_threads(monkeypatch, tmp_path, runtime_root):
-    """未配置 LANGFUSE 3 项环境变量时，绝不建 httpx.Client、绝不起线程、主流程正常运行。"""
+    """未配置 LANGFUSE 3 项环境变量时，绝不实例化官方 SDK、绝不建连接、主流程正常运行。"""
     assert config.langfuse_enabled() is False
     assert lf.is_enabled() is False
 
@@ -159,11 +242,10 @@ def test_langfuse_disabled_by_default_zero_http_and_zero_threads(monkeypatch, tm
     monkeypatch.delenv("LANGFUSE_HOST")
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY")
 
-    def _boom_client(*args, **kwargs):
-        raise AssertionError("Langfuse 未启用时禁止构造 httpx.Client")
+    def _boom_sdk(*args, **kwargs):
+        raise AssertionError("Langfuse 未启用时禁止实例化官方 SDK")
 
-    monkeypatch.setattr(lf, "_HTTPX_CLIENT_CLS", _boom_client)
-    monkeypatch.setattr(lf.httpx, "Client", _boom_client)
+    monkeypatch.setattr(lf, "_build_default_sdk_client", _boom_sdk)
 
     db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
     _init_mini_db(db_path, runtime_root)
@@ -204,19 +286,18 @@ def test_langfuse_disabled_by_default_zero_http_and_zero_threads(monkeypatch, tm
         critic_llm_fn=lambda p, u: {"verdict": "pass", "feedback": [], "summary": "通过"},
     )
     assert res.ok is True
-    assert lf.flush() == 0
+    assert lf.flush() is False
 
 
-# ==================== 2. 全链路 OTLP v4 嵌套瀑布流 + State Delta + CodeAgent 隔离 ====================
+# ==================== 2. 全链路官方 SDK OTel 嵌套瀑布流 + State Delta + CodeAgent 隔离 ====================
 
 
 def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
     tmp_path, runtime_root, code_sandbox_backend,
 ):
-    """验证 OTLP v4 全链路父子链、v4 语义类型、节点入场/State Delta，以及 CodeAgent 失败脚本零泄露。"""
-    captured: list[dict[str, Any]] = []
+    """验证官方 SDK 全链路 4 层嵌套父子链、原生语义类型、节点入场/State Delta，以及 CodeAgent 失败脚本零泄露。"""
     pk, sk = "pk-lf-waterfall-pub", "sk-lf-waterfall-sec-1234567890"
-    _make_capture_client(captured, async_flush=False, public_key=pk, secret_key=sk)
+    harness = _make_capture_harness(public_key=pk, secret_key=sk)
 
     db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
     _init_mini_db(db_path, runtime_root)
@@ -386,24 +467,17 @@ def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
     assert res.ok is True
     assert res.rounds == 2
 
-    # 1. 验证全部 OTLP 请求均走 /api/public/otel/v1/traces、Basic Auth 与 x-langfuse-ingestion-version: 4
-    expected_auth = "Basic " + base64.b64encode(f"{pk}:{sk}".encode("utf-8")).decode("ascii")
-    otel_reqs = [r for r in captured if r["path"] == "/api/public/otel/v1/traces"]
-    assert otel_reqs
-    assert all(r["auth"] == expected_auth and r["ingestion_ver"] == "4" for r in otel_reqs)
-
-    # 2. 解析全部 OTLP Span，验证标准 32 位 hex traceId、16 位 hex spanId 与时间戳
-    spans = _collect_otel_spans(captured)
+    spans = harness.spans()
     assert len(spans) >= 20
-    trace_ids = {s["traceId"] for s in spans}
+    trace_ids = {_tid(s) for s in spans}
     assert len(trace_ids) == 1
     root_tid = next(iter(trace_ids))
     assert len(root_tid) == 32 and all(c in "0123456789abcdef" for c in root_tid)
     for sp in spans:
-        assert len(sp["spanId"]) == 16 and all(c in "0123456789abcdef" for c in sp["spanId"])
-        assert int(sp["endTimeUnixNano"]) >= int(sp["startTimeUnixNano"])
+        assert len(_sid(sp)) == 16 and all(c in "0123456789abcdef" for c in _sid(sp))
+        assert sp.end_time >= sp.start_time
 
-    by_name = {s["name"]: s for s in spans}
+    by_name = {s.name: s for s in spans}
     for required_name in (
         "research_graph",
         "plan_and_route[R1]",
@@ -427,49 +501,50 @@ def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
         "critic_audit[R2]",
         "finalize",
     ):
-        assert required_name in by_name, f"缺少预期 OTLP Span: {required_name}"
+        assert required_name in by_name, f"缺少预期 OTel Span: {required_name}"
 
-    # 3. 验证精确父子链路与 v4 原生 observation.type 语义分类
+    # 验证精确 4 层父子链路与官方 SDK 原生 observation.type 语义分类
     root_sp = by_name["research_graph"]
     gather_r1 = by_name["gather_evidence[R1]"]
     calc_tool = by_name["tool:run_calc_task"]
     ca_root = by_name["codeagent.run_code_task"]
     ca_exec1 = by_name["codeagent.execute#1"]
 
-    assert "parentSpanId" not in root_sp
-    assert gather_r1["parentSpanId"] == root_sp["spanId"]
-    assert calc_tool["parentSpanId"] == gather_r1["spanId"]
-    assert ca_root["parentSpanId"] == calc_tool["spanId"]
-    assert ca_exec1["parentSpanId"] == ca_root["spanId"]
+    assert _pid(root_sp) is None
+    assert _pid(gather_r1) == _sid(root_sp)
+    assert _pid(calc_tool) == _sid(gather_r1)
+    assert _pid(ca_root) == _sid(calc_tool)
+    assert _pid(ca_exec1) == _sid(ca_root)
 
-    assert _attrs_dict(root_sp)["langfuse.observation.type"] == "agent"
-    assert _attrs_dict(gather_r1)["langfuse.observation.type"] == "chain"
-    assert _attrs_dict(calc_tool)["langfuse.observation.type"] == "tool"
-    assert _attrs_dict(ca_root)["langfuse.observation.type"] == "agent"
-    assert _attrs_dict(ca_exec1)["langfuse.observation.type"] == "tool"
+    assert _attrs(root_sp)["langfuse.observation.type"] == "agent"
+    assert _attrs(root_sp)["langfuse.internal.is_app_root"] is True
+    assert _attrs(gather_r1)["langfuse.observation.type"] == "chain"
+    assert _attrs(calc_tool)["langfuse.observation.type"] == "tool"
+    assert _attrs(ca_root)["langfuse.observation.type"] == "agent"
+    assert _attrs(ca_exec1)["langfuse.observation.type"] == "tool"
 
-    # 4. 验证入场 State 切片与 State Delta 变动均清晰入账，且 Trace 标签与名称传播至子 Span
-    root_attrs = _attrs_dict(root_sp)
-    root_out = json.loads(root_attrs["langfuse.trace.output"])
+    # 验证入场 State 切片、State Delta 与动态追加 Trace Tags
+    root_attrs = _attrs(root_sp)
+    root_out = json.loads(root_attrs["langfuse.observation.output"])
     assert root_out["ok"] is True and root_out["rounds"] == 2
     assert "research" in root_attrs["langfuse.trace.tags"]
+    assert "skill:maritime-chokepoints" in root_attrs["langfuse.trace.tags"]
 
-    plan_r2_attrs = _attrs_dict(by_name["plan_and_route[R2]"])
-    plan_r2_in = json.loads(plan_r2_attrs["langfuse.observation.input"])
+    plan_r2_in = json.loads(_attrs(by_name["plan_and_route[R2]"])["langfuse.observation.input"])
     assert "请补查黑海相关新闻" in plan_r2_in["critic_feedback"]
     assert "E1" in plan_r2_in["existing_evidence_ids"]
 
-    gather_r1_attrs = _attrs_dict(gather_r1)
+    gather_r1_attrs = _attrs(gather_r1)
     gather_r1_out = json.loads(gather_r1_attrs["langfuse.observation.output"])
     assert [e["id"] for e in gather_r1_out["new_evidences"]] == ["E1", "E2"]
-    assert "evidences" in gather_r1_attrs["langfuse.observation.metadata.state_delta_keys"]
+    assert "evidences" in str(gather_r1_attrs["langfuse.observation.metadata.state_delta_keys"])
     assert gather_r1_attrs["langfuse.trace.name"] == "research_graph"
 
-    critic_r1_out = json.loads(_attrs_dict(by_name["critic_audit[R1]"])["langfuse.observation.output"])
+    critic_r1_out = json.loads(_attrs(by_name["critic_audit[R1]"])["langfuse.observation.output"])
     assert critic_r1_out["critic_verdict"] == "revise"
 
-    # 5. CodeAgent 失败脚本哨兵仅在嵌套子 Span 可见，父图结果与步骤零泄露
-    exec1_attrs = _attrs_dict(ca_exec1)
+    # CodeAgent 失败脚本哨兵仅在嵌套子 Span 可见，父图结果与步骤零泄露
+    exec1_attrs = _attrs(ca_exec1)
     assert failed_sentinel in exec1_attrs["langfuse.observation.input"]
     assert json.loads(exec1_attrs["langfuse.observation.output"])["exec_ok"] is False
     parent_dump = json.dumps(
@@ -479,15 +554,14 @@ def test_full_nested_waterfall_research_tools_codeagent_and_zero_leakage(
     assert failed_sentinel not in parent_dump
 
 
-# ==================== 3. provider.py 自动上报 Generation OTLP Span + 400 剥离 ====================
+# ==================== 3. provider.py 自动上报 Generation OTel Span + 400 剥离 ====================
 
 
 def test_provider_records_generation_with_reasoning_usage_and_400_strip(
     monkeypatch, fake_httpx_client, isolated_store,
 ):
-    """验证统一 LLM 层在活跃 Span 内自动上报 v4 generation OTLP Span（含思考链、usage_details 与 400 剥离）。"""
-    captured: list[dict[str, Any]] = []
-    _make_capture_client(captured, async_flush=False)
+    """验证统一 LLM 层通过 `generation_scope` 自动上报官方 SDK generation Span（含思考链、usage_details 与 400 剥离）。"""
+    harness = _make_capture_harness()
     provider.reset_reasoning_input_cache()
 
     outcomes = [
@@ -538,53 +612,46 @@ def test_provider_records_generation_with_reasoning_usage_and_400_strip(
             assert msg["content"] == "分析完成"
             expected_tid, expected_sid = tr.trace_id, sp.span_id
 
-    spans = _collect_otel_spans(captured)
-    gens = [s for s in spans if _attrs_dict(s).get("langfuse.observation.type") == "generation"]
+    spans = harness.spans()
+    gens = [s for s in spans if _attrs(s).get("langfuse.observation.type") == "generation"]
     assert len(gens) == 1
     g = gens[0]
-    g_attrs = _attrs_dict(g)
-    assert g["traceId"] == expected_tid
-    assert g["parentSpanId"] == expected_sid
-    assert g["name"] == "research_gather_r1_s1"
+    g_attrs = _attrs(g)
+    assert _tid(g) == expected_tid
+    assert _pid(g) == expected_sid
+    assert g.name == "research_gather_r1_s1"
+    assert g.end_time >= g.start_time
     assert g_attrs["langfuse.observation.model.name"] == "test-think-model"
-    assert g_attrs["gen_ai.request.model"] == "test-think-model"
     assert json.loads(g_attrs["langfuse.observation.usage_details"]) == {"input": 210, "output": 65, "total": 275}
-    assert g_attrs["gen_ai.usage.input_tokens"] == 210
-    assert g_attrs["gen_ai.usage.output_tokens"] == 65
     g_out = json.loads(g_attrs["langfuse.observation.output"])
     assert g_out["reasoning_content"] == "逐步推理过程"
     assert g_out["tool_calls"][0]["function"]["name"] == "query_db"
-    assert g_attrs["langfuse.observation.metadata.stripped_reasoning_on_400"] is True
-    assert g_attrs["langfuse.observation.metadata.attempts"] == 2
-    assert "sk-provider-secret" not in json.dumps(g, ensure_ascii=False)
+    assert json.loads(str(g_attrs["langfuse.observation.metadata.stripped_reasoning_on_400"])) is True
+    assert json.loads(str(g_attrs["langfuse.observation.metadata.attempts"])) == 2
+    assert "sk-provider-secret" not in json.dumps(g_attrs, ensure_ascii=False, default=str)
 
 
 # ==================== 4. 边运行边增量异步上报 ====================
 
 
 def test_incremental_async_flush_delivers_spans_before_trace_ends():
-    """验证异步增量模式：Trace 仍在运行中时，已完成子 Span 即被后台线程实时推送到 OTLP 端点。"""
-    captured: list[dict[str, Any]] = []
-    _make_capture_client(captured, async_flush=True, flush_interval_s=0.05)
+    """验证官方 SDK BatchSpanProcessor 边运行边增量导出：Trace 尚未退出时已完成子 Span 即已导出。"""
+    harness = _make_capture_harness(flush_interval_s=0.05)
 
     with lf.trace_scope("live_research_run", input={"question": "live"}):
         with lf.span_scope("plan_and_route[R1]", input={"round": 1}, observation_type="chain") as sp:
             sp.update(output={"sub_questions": ["q1"]})
 
-        # 此时 trace_scope 尚未退出，等待后台线程增量推送已完成子 Span
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            names = [s["name"] for s in _collect_otel_spans(captured)]
+            names = [s.name for s in harness.spans()]
             if "plan_and_route[R1]" in names:
                 break
             time.sleep(0.02)
 
-        mid_names = [s["name"] for s in _collect_otel_spans(captured)]
-        assert "plan_and_route[R1]" in mid_names
+        assert "plan_and_route[R1]" in [s.name for s in harness.spans()]
 
-    # trace_scope 退出后根 Span 也已同步排空到达
-    final_names = [s["name"] for s in _collect_otel_spans(captured)]
-    assert "live_research_run" in final_names
+    assert "live_research_run" in [s.name for s in harness.spans()]
 
 
 # ==================== 5. 严格 Fail-Open 容错 ====================
@@ -601,9 +668,8 @@ def test_incremental_async_flush_delivers_spans_before_trace_ends():
 def test_langfuse_fail_open_never_breaks_research_or_codeagent(
     status_code, exc, tmp_path, runtime_root, code_sandbox_backend,
 ):
-    """Langfuse 不可达、超时或 HTTP 500 时，主图、CodeAgent 与分数上报必须静默吞错且主流程 ok=True。"""
-    captured: list[dict[str, Any]] = []
-    client = _make_capture_client(captured, async_flush=False, status_code=status_code, exc_to_raise=exc)
+    """Langfuse 不可达、超时或 HTTP 500 时，主图、CodeAgent、Dataset 与 Score 上报均必须静默吞错且主流程 ok=True。"""
+    harness = _make_capture_harness(status_code=status_code, exc_to_raise=exc)
 
     db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
     _init_mini_db(db_path, runtime_root)
@@ -645,8 +711,11 @@ def test_langfuse_fail_open_never_breaks_research_or_codeagent(
     )
     assert ca_res.ok is True
     assert ca_res.result == {"total": 10}
-    assert lf.record_score(name="rubric_score", value=0.9, trace_id="0" * 31 + "1") is False
-    assert client.error_count >= 1
+    assert lf.upsert_dataset("fail-open-ds") is None
+    assert lf.upsert_dataset_item(dataset_name="fail-open-ds", item_id="i1", input={"q": "x"}) is False
+    lf.record_score(name="rubric_score", value=0.9, trace_id="0" * 31 + "1")
+    lf.flush()
+    assert isinstance(harness.exporter, _FailingSpanExporter) and harness.exporter.attempts >= 1
 
 
 # ==================== 6. 纵深密钥脱敏 ====================
@@ -655,20 +724,20 @@ def test_langfuse_fail_open_never_breaks_research_or_codeagent(
 def test_langfuse_redacts_all_secrets_across_otel_spans_and_scores(
     monkeypatch, code_sandbox_backend,
 ):
-    """在问题、数据集、报错、环境变量与分数备注中注入多类密钥，捕获到的全部 JSON 载荷绝无明文泄露。"""
+    """验证官方 SDK `mask` + `mask_otel_spans` 与 REST 前置脱敏：全链路 OTel Span 与 Score 载荷零明文泄露。"""
     ds_key = "sk-deepseek-lf-secret-111122223333"
     sb_tok = "tok-sandbox-lf-secret-444455556666"
     lf_sec = "sk-lf-secret-key-7777888899990000"
     basic_hdr = "Authorization: Basic c2VjcmV0OnB3ZA=="
+    inline_sec = "CUSTOM_INLINE_SECRET_XYZ"
     monkeypatch.setenv("DEEPSEEK_API_KEY", ds_key)
     monkeypatch.setenv("TPA_SANDBOX_TOKEN", sb_tok)
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", lf_sec)
 
-    captured: list[dict[str, Any]] = []
-    _make_capture_client(captured, async_flush=False, secret_key=lf_sec)
+    harness = _make_capture_harness(secret_key=lf_sec)
 
     with lf.trace_scope(
-        "secret_check",
+        f"secret_check {ds_key}",
         input={"question": f"泄露测试 {ds_key} {sb_tok} {lf_sec} {basic_hdr}"},
     ) as tr:
         run_code_task(
@@ -683,10 +752,9 @@ def test_langfuse_redacts_all_secrets_across_otel_spans_and_scores(
         lf.record_generation(
             name="gen_secret",
             model="m",
-            start_time=lf.utc_now_ns(),
-            input=[{"role": "user", "content": f"prompt {ds_key} {basic_hdr}"}],
-            output={"content": f"ans {lf_sec} {sb_tok}"},
-            redact_extra=("CUSTOM_INLINE_SECRET_XYZ",),
+            input=[{"role": "user", "content": f"prompt {ds_key} {basic_hdr} {inline_sec}"}],
+            output={"content": f"ans {lf_sec} {sb_tok} {inline_sec}"},
+            redact_extra=(inline_sec,),
         )
         tid = tr.trace_id
 
@@ -696,28 +764,36 @@ def test_langfuse_redacts_all_secrets_across_otel_spans_and_scores(
         trace_id=tid,
         comment=f"comment {ds_key} {lf_sec} {sb_tok}",
     )
+    lf.flush()
 
-    assert len(captured) >= 2
-    all_wire_bodies = "\n".join(req["raw"] for req in captured)
-    for forbidden in (ds_key, sb_tok, lf_sec, "c2VjcmV0OnB3ZA==", "sk-deepseek-lf", "sk-lf-secret-key"):
-        assert forbidden not in all_wire_bodies
-    assert "[REDACTED]" in all_wire_bodies
+    spans = harness.spans()
+    assert len(spans) >= 4
+    assert len(harness.http_reqs) >= 1
+    all_payloads = "\n".join(
+        [
+            *(json.dumps({"name": s.name, "attrs": _attrs(s)}, ensure_ascii=False, default=str) for s in spans),
+            *(req["raw"] for req in harness.http_reqs),
+        ]
+    )
+    for forbidden in (ds_key, sb_tok, lf_sec, inline_sec, "c2VjcmV0OnB3ZA==", "sk-deepseek-lf", "sk-lf-secret-key"):
+        assert forbidden not in all_payloads
+    assert "[REDACTED]" in all_payloads
 
 
-# ==================== 7. V2 离线评测 Dataset / v4 OTLP Experiment / Scores / Pairwise ====================
+# ==================== 7. V2 离线评测 Dataset / v4·v5 OTLP Experiment / Scores / Pairwise ====================
 
 
 def test_eval_runner_syncs_langfuse_v4_dataset_experiment_scores_and_respects_disable(
     tmp_path, runtime_root, monkeypatch,
 ):
-    """验证 V2 评测运行器正确上报 Dataset、Dataset-Items、v4 原生 OTLP Experiment 属性与 Scores，且禁用时零请求。"""
+    """验证 V2 评测运行器经官方 SDK 上报 Dataset、Dataset-Items、v4·v5 OTLP Experiment 属性与 Scores，且禁用时零请求。"""
     monkeypatch.setattr(config, "SCRATCH", tmp_path / "scratch")
     db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
     _init_mini_db(db_path, runtime_root)
     tk = AtomicToolkit(db_path=db_path, tp_root=tmp_path / "tp", today=date(2026, 12, 21))
 
-    captured: list[dict[str, Any]] = []
-    _make_capture_client(captured, async_flush=False)
+    pk, sk = "pk-lf-eval-pub", "sk-lf-eval-sec-9876543210"
+    harness = _make_capture_harness(public_key=pk, secret_key=sk)
 
     def _fake_runner(spec, q, rec_tk):
         return ResearchTurnResult(
@@ -768,36 +844,37 @@ def test_eval_runner_syncs_langfuse_v4_dataset_experiment_scores_and_respects_di
         pairwise_llm_fn=_fake_pw,
     )
 
-    ds_posts = [r["json"] for r in captured if r["path"] == "/api/public/v2/datasets"]
-    item_posts = [r["json"] for r in captured if r["path"] == "/api/public/dataset-items"]
-    score_posts = [r["json"] for r in captured if r["path"] == "/api/public/scores"]
-    legacy_run_posts = [r for r in captured if r["path"] == "/api/public/dataset-run-items"]
+    expected_auth = "Basic " + base64.b64encode(f"{pk}:{sk}".encode("utf-8")).decode("ascii")
+    assert all(r["auth"] == expected_auth for r in harness.http_reqs)
+
+    ds_posts = [r["json"] for r in harness.http_reqs if r["path"] == "/api/public/v2/datasets"]
+    item_posts = [r["json"] for r in harness.http_reqs if r["path"] == "/api/public/dataset-items"]
+    score_posts = _collect_posted_scores(harness.http_reqs)
+    legacy_run_posts = [r for r in harness.http_reqs if r["path"] == "/api/public/dataset-run-items"]
 
     assert len(ds_posts) == 1 and ds_posts[0]["name"] == "tp-eval-test-ds"
     assert len(item_posts) == 1 and item_posts[0]["id"] == "tp-eval-test-ds:Q01"
-    # Langfuse v4 不再调用已弃用的 v3 /api/public/dataset-run-items，改走原生 OTLP langfuse.experiment.* 属性
     assert legacy_run_posts == []
 
     trace_ids_by_cand = {it["candidate"]: it["langfuse_trace_id"] for it in res["items"]}
     assert set(trace_ids_by_cand.keys()) == {"cand_a", "cand_b"}
 
-    # 验证 OTLP Spans 携带完整 v4 Experiment 属性，且 root_observation_id 严格等于根 Span 的 16-hex spanId
-    spans = _collect_otel_spans(captured)
+    spans = harness.spans()
     for cname, tid in trace_ids_by_cand.items():
-        c_spans = [s for s in spans if s["traceId"] == tid]
-        root_candidates = [s for s in c_spans if "parentSpanId" not in s]
+        c_spans = [s for s in spans if _tid(s) == tid]
+        root_candidates = [s for s in c_spans if _pid(s) is None]
         assert len(root_candidates) == 1
         root_s = root_candidates[0]
-        judge_s = next(s for s in c_spans if s["name"] == "eval_judge")
-        assert _attrs_dict(judge_s)["langfuse.observation.type"] == "evaluator"
+        judge_s = next(s for s in c_spans if s.name == "eval_judge")
+        assert _attrs(judge_s)["langfuse.observation.type"] == "evaluator"
         for sp in c_spans:
-            a = _attrs_dict(sp)
+            a = _attrs(sp)
             assert a["langfuse.experiment.dataset.id"] == "ds-uuid-v4-001"
             assert a["langfuse.experiment.item.id"] == "tp-eval-test-ds:Q01"
-            assert a["langfuse.experiment.item.root_observation_id"] == root_s["spanId"]
+            assert a["langfuse.experiment.item.root_observation_id"] == _sid(root_s)
             assert a["langfuse.experiment.name"].endswith(f":{cname}")
-            assert a["langfuse.environment"] == "eval"
-        assert "langfuse.experiment.item.expected_output" in _attrs_dict(root_s)
+            assert a["langfuse.environment"] == "sdk-experiment"
+        assert "langfuse.experiment.item.expected_output" in _attrs(root_s)
 
     score_names_a = {s["name"] for s in score_posts if s["traceId"] == trace_ids_by_cand["cand_a"]}
     for expected_score in (
@@ -819,8 +896,9 @@ def test_eval_runner_syncs_langfuse_v4_dataset_experiment_scores_and_respects_di
     assert pw_scores[trace_ids_by_cand["cand_b"]] == 1.0
     assert pw_scores[trace_ids_by_cand["cand_a"]] == 0.0
 
-    # enable_langfuse=False 必须彻底静默，零请求发出
-    before_cnt = len(captured)
+    # enable_langfuse=False 必须彻底静默，零 Span、零 HTTP 请求发出
+    before_http = len(harness.http_reqs)
+    before_spans = len(harness.spans())
     res_off = run_evaluation(
         candidates=[parse_candidate_spec("cand_a=graph:rounds=1")],
         ids=["Q01"],
@@ -830,7 +908,8 @@ def test_eval_runner_syncs_langfuse_v4_dataset_experiment_scores_and_respects_di
         write_outputs=False,
         runner_fn=_fake_runner,
     )
-    assert len(captured) == before_cnt
+    assert len(harness.http_reqs) == before_http
+    assert len(harness.spans()) == before_spans
     assert "langfuse_trace_id" not in res_off["items"][0]
 
 
@@ -840,10 +919,9 @@ def test_eval_runner_syncs_langfuse_v4_dataset_experiment_scores_and_respects_di
 def test_orchestrator_daily_trace_and_cli_check_redacts_langfuse_secrets(
     monkeypatch, isolated_store, capsys,
 ):
-    """验证每日编排图上报 orchestrator_daily OTLP Trace + 节点 Span，且 cli check 永不打印 Langfuse 密钥。"""
-    captured: list[dict[str, Any]] = []
+    """验证每日编排图经官方 SDK 上报 orchestrator_daily Trace + 节点 Span，且 cli check 永不打印 Langfuse 密钥。"""
     lf_sec = "sk-lf-clicheck-secret-9988776655"
-    _make_capture_client(captured, async_flush=False, secret_key=lf_sec)
+    harness = _make_capture_harness(secret_key=lf_sec)
 
     fmap = {t: "2026-12-20" for t in registry.CADENCE}
     final = run_orchestrator(
@@ -859,8 +937,7 @@ def test_orchestrator_daily_trace_and_cli_check_redacts_langfuse_secrets(
     )
     assert final["plan"]["planner_mode"] == "deterministic"
 
-    spans = _collect_otel_spans(captured)
-    span_names = {s["name"] for s in spans}
+    span_names = {s.name for s in harness.spans()}
     assert {
         "orchestrator_daily",
         "orchestrator.observe_context",

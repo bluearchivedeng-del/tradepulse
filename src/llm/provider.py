@@ -438,7 +438,6 @@ def _run_chat_loop(
     last_partial_content = ""
     last_partial_reasoning = ""
     started_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    lf_start_ns = _lf.utc_now_ns()
     t0_total = time.monotonic()
     call_usage = new_usage()
     turns: list[dict] = []
@@ -459,217 +458,215 @@ def _run_chat_loop(
         entry.update({k: v for k, v in extra.items() if v})
         turns.append(entry)
 
-    try:
-        with httpx.Client(timeout=client_timeout) as client:
-            for attempt in range(max_retries):
-                t_turn = time.monotonic()
-                req_json = build_req()
-                if strip_reasoning and _messages_have_reasoning(req_json.get("messages")):
-                    req_json = dict(req_json)
-                    req_json["messages"] = _strip_reasoning_from_messages(req_json["messages"])
-                sent_reasoning_in_msgs = _messages_have_reasoning(req_json.get("messages"))
-                for ek, ev in active_extra.items():
-                    if ek not in reserved_keys:
-                        req_json[ek] = ev
-                if isinstance(req_json.get("messages"), list):
-                    last_req_messages = list(req_json["messages"])
-                last_req_params = {
-                    "stream": bool(req_json.get("stream", False)),
-                    **({"max_tokens": req_json["max_tokens"]} if "max_tokens" in req_json else {}),
-                    **({"tools_count": len(req_json["tools"])} if isinstance(req_json.get("tools"), list) else {}),
-                    **({"response_format": req_json["response_format"].get("type")} if isinstance(req_json.get("response_format"), dict) else {}),
-                    **({ek: ev for ek, ev in active_extra.items() if ek not in reserved_keys}),
-                }
-
-                try:
-                    done, result, u, raw_content, reasoning, v_err, feedback = send_and_handle(
-                        client, endpoint, headers, req_json, t_turn,
-                    )
-                except httpx.HTTPStatusError as e:
-                    last_err, last_kind = f"{type(e).__name__}: {e}", "http"
-                    try:
-                        resp_body = (e.response.text or "")[:2000]
-                    except Exception:  # noqa: BLE001
-                        resp_body = ""
-                    resp_low = resp_body.lower()
-                    extra_explicitly_rejected = bool(
-                        active_extra and any(str(ek).lower() in resp_low for ek in active_extra)
-                    )
-                    if e.response.status_code == 400 and extra_explicitly_rejected:
-                        active_extra = {}
-                        _log_turn(attempt, t_turn, "HTTP 400(自动剥离扩展参数重试)",
-                                  error=last_err, response_body=resp_body)
-                        continue
-                    if e.response.status_code in (400, 422) and sent_reasoning_in_msgs and not strip_reasoning:
-                        strip_reasoning = True
-                        did_strip_reasoning_on_400 = True
-                        _log_turn(attempt, t_turn, f"HTTP {e.response.status_code}(自动剥离 reasoning_content 重试)",
-                                  error=last_err, response_body=resp_body)
-                        continue
-                    if e.response.status_code == 400 and active_extra:
-                        active_extra = {}
-                        _log_turn(attempt, t_turn, "HTTP 400(自动剥离扩展参数重试)",
-                                  error=last_err, response_body=resp_body)
-                        continue
-                    _log_turn(attempt, t_turn, f"HTTP {e.response.status_code}",
-                              error=last_err, response_body=resp_body)
-                    if attempt + 1 < max_retries:
-                        time.sleep(rate_limit_sleep if e.response.status_code in (401, 429) else 1.5 * (attempt + 1))
-                    continue
-                except httpx.HTTPError as e:
-                    last_err, last_kind = f"{type(e).__name__}: {e}", "network"
-                    partial_usage = getattr(e, "_partial_usage", None) or {}
-                    last_partial_content = str(getattr(e, "_partial_content", "") or "")
-                    last_partial_reasoning = str(getattr(e, "_partial_reasoning", "") or "")
-                    if partial_usage:
-                        _add_usage(usage, partial_usage, track_session=True)
-                        _add_usage(call_usage, partial_usage)
-                    _log_turn(
-                        attempt, t_turn, type(e).__name__,
-                        error=last_err, usage=partial_usage,
-                        reasoning=last_partial_reasoning,
-                        raw_content=last_partial_content,
-                    )
-                    # 读超时或已收块断流立即止损防重复计费；连接类错误保留重试
-                    if isinstance(e, httpx.ReadTimeout) or bool(getattr(e, "_got_any_chunk", False)):
-                        break
-                    if attempt + 1 < max_retries:
-                        time.sleep(1.5 * (attempt + 1))
-                    continue
-                except (KeyError, IndexError, TypeError, ValueError) as e:
-                    last_err, last_kind = f"{type(e).__name__}: {e}", "validation"
-                    partial_usage = getattr(e, "_partial_usage", None) or {}
-                    last_partial_content = str(getattr(e, "_partial_content", "") or "")
-                    last_partial_reasoning = str(getattr(e, "_partial_reasoning", "") or "")
-                    if partial_usage:
-                        _add_usage(usage, partial_usage, add_call=True, track_session=True)
-                        _add_usage(call_usage, partial_usage, add_call=True)
-                    _log_turn(
-                        attempt, t_turn, "校验未通过",
-                        error=last_err, usage=partial_usage,
-                        reasoning=last_partial_reasoning,
-                        raw_content=last_partial_content,
-                    )
-                    continue
-
-                _add_usage(usage, u, add_call=True, track_session=True)
-                _add_usage(call_usage, u, add_call=True)
-                if done:
-                    if did_strip_reasoning_on_400:
-                        with _REASONING_INPUT_LOCK:
-                            _NO_REASONING_INPUT_TARGETS.add(target_key)
-                    _log_turn(attempt, t_turn, "成功", usage=u,
-                              raw_content=raw_content, reasoning=reasoning)
-                    final_ok = True
-                    final_result_obj = result
-                    final_raw_content = raw_content
-                    final_reasoning = reasoning
-                    return result
-
-                last_err, last_kind = v_err, "validation"
-                _log_turn(
-                    attempt, t_turn, "校验未通过", error=last_err, usage=u,
-                    raw_content=raw_content, reasoning=reasoning, retry_feedback=feedback,
-                )
-
-        attempts_done = len(turns)
-        safe_err = config.redact_secrets(last_err, extra=(api_key,))
-        if last_kind == "validation" and attempts_done == max_retries:
-            exc = RuntimeError(f"{label} 连续 {attempts_done} 次输出不合法({safe_err})")
-        else:
-            exc = RuntimeError(f"{label} 第 {attempts_done}/{max_retries} 次调用失败({safe_err})")
-        setattr(exc, "_error_kind", last_kind)
-        if last_partial_content:
-            setattr(exc, "_partial_content", last_partial_content)
-        if last_partial_reasoning:
-            setattr(exc, "_partial_reasoning", last_partial_reasoning)
-        raise exc
-    finally:
-        total_elapsed_s = time.monotonic() - t0_total
-        redact_extra = (api_key,) if api_key else ()
+    redact_extra = (api_key,) if api_key else ()
+    with _lf.generation_scope(name=label, model=model, redact_extra=redact_extra) as lf_gen:
         try:
-            _write_llm_trace(
-                label=label, model=model, endpoint=endpoint,
-                system_prompt=trace_system, user_content=trace_user,
-                turns=turns, ok=final_ok, last_err=last_err, usage=call_usage,
-                total_elapsed_s=total_elapsed_s, max_retries=max_retries,
-                started_at=started_at, stream=stream,
-                redact_extra=redact_extra,
-            )
-        except Exception:  # noqa: BLE001——观测落盘失败绝不拖垮主链路
-            pass
-        try:
-            if _lf.is_tracing_active():
-                gen_input: object = (
-                    last_req_messages
-                    if last_req_messages is not None
-                    else [
-                        {"role": "system", "content": trace_system},
-                        {"role": "user", "content": trace_user},
-                    ]
-                )
-                if final_ok:
-                    if isinstance(final_result_obj, dict) and final_result_obj.get("role") == "assistant":
-                        gen_output: object = {
-                            "role": "assistant",
-                            "content": final_result_obj.get("content", ""),
-                            **(
-                                {"reasoning_content": final_result_obj["reasoning"]}
-                                if final_result_obj.get("reasoning")
-                                else {}
-                            ),
-                            **(
-                                {"tool_calls": final_result_obj["tool_calls"]}
-                                if final_result_obj.get("tool_calls")
-                                else {}
-                            ),
-                            **(
-                                {"finish_reason": final_result_obj["finish_reason"]}
-                                if final_result_obj.get("finish_reason")
-                                else {}
-                            ),
-                        }
-                    else:
-                        gen_output = {
-                            "content": final_raw_content,
-                            **({"reasoning_content": final_reasoning} if final_reasoning else {}),
-                        }
-                else:
-                    gen_output = {
-                        "error": last_err,
-                        **({"partial_content": last_partial_content} if last_partial_content else {}),
-                        **({"partial_reasoning": last_partial_reasoning} if last_partial_reasoning else {}),
+            with httpx.Client(timeout=client_timeout) as client:
+                for attempt in range(max_retries):
+                    t_turn = time.monotonic()
+                    req_json = build_req()
+                    if strip_reasoning and _messages_have_reasoning(req_json.get("messages")):
+                        req_json = dict(req_json)
+                        req_json["messages"] = _strip_reasoning_from_messages(req_json["messages"])
+                    sent_reasoning_in_msgs = _messages_have_reasoning(req_json.get("messages"))
+                    for ek, ev in active_extra.items():
+                        if ek not in reserved_keys:
+                            req_json[ek] = ev
+                    if isinstance(req_json.get("messages"), list):
+                        last_req_messages = list(req_json["messages"])
+                    last_req_params = {
+                        "stream": bool(req_json.get("stream", False)),
+                        **({"max_tokens": req_json["max_tokens"]} if "max_tokens" in req_json else {}),
+                        **({"tools_count": len(req_json["tools"])} if isinstance(req_json.get("tools"), list) else {}),
+                        **({"response_format": req_json["response_format"].get("type")} if isinstance(req_json.get("response_format"), dict) else {}),
+                        **({ek: ev for ek, ev in active_extra.items() if ek not in reserved_keys}),
                     }
-                _lf.record_generation(
-                    name=label,
-                    model=model,
-                    start_time=lf_start_ns,
-                    input=gen_input,
-                    output=gen_output,
-                    usage=call_usage,
-                    model_parameters=last_req_params or None,
-                    metadata={
-                        "endpoint": config.redact_url(endpoint),
-                        "attempts": len(turns),
-                        "max_retries": max_retries,
-                        "stream": stream,
-                        "stripped_reasoning_on_400": did_strip_reasoning_on_400,
-                        "elapsed_s": round(total_elapsed_s, 3),
-                        "turns": [
-                            {
-                                "attempt": t.get("attempt"),
-                                "status": t.get("status"),
-                                "elapsed_s": round(float(t.get("elapsed_s") or 0.0), 3),
-                            }
-                            for t in turns
-                        ],
-                    },
-                    level="DEFAULT" if final_ok else "ERROR",
-                    status_message=last_err if not final_ok else None,
+
+                    try:
+                        done, result, u, raw_content, reasoning, v_err, feedback = send_and_handle(
+                            client, endpoint, headers, req_json, t_turn,
+                        )
+                    except httpx.HTTPStatusError as e:
+                        last_err, last_kind = f"{type(e).__name__}: {e}", "http"
+                        try:
+                            resp_body = (e.response.text or "")[:2000]
+                        except Exception:  # noqa: BLE001
+                            resp_body = ""
+                        resp_low = resp_body.lower()
+                        extra_explicitly_rejected = bool(
+                            active_extra and any(str(ek).lower() in resp_low for ek in active_extra)
+                        )
+                        if e.response.status_code == 400 and extra_explicitly_rejected:
+                            active_extra = {}
+                            _log_turn(attempt, t_turn, "HTTP 400(自动剥离扩展参数重试)",
+                                      error=last_err, response_body=resp_body)
+                            continue
+                        if e.response.status_code in (400, 422) and sent_reasoning_in_msgs and not strip_reasoning:
+                            strip_reasoning = True
+                            did_strip_reasoning_on_400 = True
+                            _log_turn(attempt, t_turn, f"HTTP {e.response.status_code}(自动剥离 reasoning_content 重试)",
+                                      error=last_err, response_body=resp_body)
+                            continue
+                        if e.response.status_code == 400 and active_extra:
+                            active_extra = {}
+                            _log_turn(attempt, t_turn, "HTTP 400(自动剥离扩展参数重试)",
+                                      error=last_err, response_body=resp_body)
+                            continue
+                        _log_turn(attempt, t_turn, f"HTTP {e.response.status_code}",
+                                  error=last_err, response_body=resp_body)
+                        if attempt + 1 < max_retries:
+                            time.sleep(rate_limit_sleep if e.response.status_code in (401, 429) else 1.5 * (attempt + 1))
+                        continue
+                    except httpx.HTTPError as e:
+                        last_err, last_kind = f"{type(e).__name__}: {e}", "network"
+                        partial_usage = getattr(e, "_partial_usage", None) or {}
+                        last_partial_content = str(getattr(e, "_partial_content", "") or "")
+                        last_partial_reasoning = str(getattr(e, "_partial_reasoning", "") or "")
+                        if partial_usage:
+                            _add_usage(usage, partial_usage, track_session=True)
+                            _add_usage(call_usage, partial_usage)
+                        _log_turn(
+                            attempt, t_turn, type(e).__name__,
+                            error=last_err, usage=partial_usage,
+                            reasoning=last_partial_reasoning,
+                            raw_content=last_partial_content,
+                        )
+                        # 读超时或已收块断流立即止损防重复计费；连接类错误保留重试
+                        if isinstance(e, httpx.ReadTimeout) or bool(getattr(e, "_got_any_chunk", False)):
+                            break
+                        if attempt + 1 < max_retries:
+                            time.sleep(1.5 * (attempt + 1))
+                        continue
+                    except (KeyError, IndexError, TypeError, ValueError) as e:
+                        last_err, last_kind = f"{type(e).__name__}: {e}", "validation"
+                        partial_usage = getattr(e, "_partial_usage", None) or {}
+                        last_partial_content = str(getattr(e, "_partial_content", "") or "")
+                        last_partial_reasoning = str(getattr(e, "_partial_reasoning", "") or "")
+                        if partial_usage:
+                            _add_usage(usage, partial_usage, add_call=True, track_session=True)
+                            _add_usage(call_usage, partial_usage, add_call=True)
+                        _log_turn(
+                            attempt, t_turn, "校验未通过",
+                            error=last_err, usage=partial_usage,
+                            reasoning=last_partial_reasoning,
+                            raw_content=last_partial_content,
+                        )
+                        continue
+
+                    _add_usage(usage, u, add_call=True, track_session=True)
+                    _add_usage(call_usage, u, add_call=True)
+                    if done:
+                        if did_strip_reasoning_on_400:
+                            with _REASONING_INPUT_LOCK:
+                                _NO_REASONING_INPUT_TARGETS.add(target_key)
+                        _log_turn(attempt, t_turn, "成功", usage=u,
+                                  raw_content=raw_content, reasoning=reasoning)
+                        final_ok = True
+                        final_result_obj = result
+                        final_raw_content = raw_content
+                        final_reasoning = reasoning
+                        return result
+
+                    last_err, last_kind = v_err, "validation"
+                    _log_turn(
+                        attempt, t_turn, "校验未通过", error=last_err, usage=u,
+                        raw_content=raw_content, reasoning=reasoning, retry_feedback=feedback,
+                    )
+
+            attempts_done = len(turns)
+            safe_err = config.redact_secrets(last_err, extra=(api_key,))
+            if last_kind == "validation" and attempts_done == max_retries:
+                exc = RuntimeError(f"{label} 连续 {attempts_done} 次输出不合法({safe_err})")
+            else:
+                exc = RuntimeError(f"{label} 第 {attempts_done}/{max_retries} 次调用失败({safe_err})")
+            setattr(exc, "_error_kind", last_kind)
+            if last_partial_content:
+                setattr(exc, "_partial_content", last_partial_content)
+            if last_partial_reasoning:
+                setattr(exc, "_partial_reasoning", last_partial_reasoning)
+            raise exc
+        finally:
+            total_elapsed_s = time.monotonic() - t0_total
+            try:
+                _write_llm_trace(
+                    label=label, model=model, endpoint=endpoint,
+                    system_prompt=trace_system, user_content=trace_user,
+                    turns=turns, ok=final_ok, last_err=last_err, usage=call_usage,
+                    total_elapsed_s=total_elapsed_s, max_retries=max_retries,
+                    started_at=started_at, stream=stream,
                     redact_extra=redact_extra,
                 )
-        except Exception:  # noqa: BLE001——Langfuse 上报失败绝不拖垮主链路
-            pass
+            except Exception:  # noqa: BLE001——观测落盘失败绝不拖垮主链路
+                pass
+            try:
+                if lf_gen.active:
+                    gen_input: object = (
+                        last_req_messages
+                        if last_req_messages is not None
+                        else [
+                            {"role": "system", "content": trace_system},
+                            {"role": "user", "content": trace_user},
+                        ]
+                    )
+                    if final_ok:
+                        if isinstance(final_result_obj, dict) and final_result_obj.get("role") == "assistant":
+                            gen_output: object = {
+                                "role": "assistant",
+                                "content": final_result_obj.get("content", ""),
+                                **(
+                                    {"reasoning_content": final_result_obj["reasoning"]}
+                                    if final_result_obj.get("reasoning")
+                                    else {}
+                                ),
+                                **(
+                                    {"tool_calls": final_result_obj["tool_calls"]}
+                                    if final_result_obj.get("tool_calls")
+                                    else {}
+                                ),
+                                **(
+                                    {"finish_reason": final_result_obj["finish_reason"]}
+                                    if final_result_obj.get("finish_reason")
+                                    else {}
+                                ),
+                            }
+                        else:
+                            gen_output = {
+                                "content": final_raw_content,
+                                **({"reasoning_content": final_reasoning} if final_reasoning else {}),
+                            }
+                    else:
+                        gen_output = {
+                            "error": last_err,
+                            **({"partial_content": last_partial_content} if last_partial_content else {}),
+                            **({"partial_reasoning": last_partial_reasoning} if last_partial_reasoning else {}),
+                        }
+                    lf_gen.update(
+                        input=gen_input,
+                        output=gen_output,
+                        model=model,
+                        usage=call_usage,
+                        model_parameters=last_req_params or None,
+                        metadata={
+                            "endpoint": config.redact_url(endpoint),
+                            "attempts": len(turns),
+                            "max_retries": max_retries,
+                            "stream": stream,
+                            "stripped_reasoning_on_400": did_strip_reasoning_on_400,
+                            "elapsed_s": round(total_elapsed_s, 3),
+                            "turns": [
+                                {
+                                    "attempt": t.get("attempt"),
+                                    "status": t.get("status"),
+                                    "elapsed_s": round(float(t.get("elapsed_s") or 0.0), 3),
+                                }
+                                for t in turns
+                            ],
+                        },
+                        level="DEFAULT" if final_ok else "ERROR",
+                        status_message=last_err if not final_ok else None,
+                    )
+            except Exception:  # noqa: BLE001——Langfuse 上报失败绝不拖垮主链路
+                pass
 
 
 def _make_client_timeout(timeout: float, stream: bool) -> float | httpx.Timeout:

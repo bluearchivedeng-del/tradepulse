@@ -131,7 +131,7 @@ flowchart TD
 ### 阶段五（原阶段四，置于后续能力与 RSI 前）：Langfuse 开源自托管可观测与评测可视化看板（进行中，详见 [TODO_LANGFUSE.md](TODO_LANGFUSE.md)）
 
 - [x] 本地开发态部署开源自托管 **Langfuse v4**（可选开启，仅在配置 `LANGFUSE_HOST` / Key 时激活；默认关闭、零开销跳过，不侵入生产主链路与 `runtime/`）。
-- [x] 接入纯 `httpx` 原生 OTLP/HTTP JSON 追踪：全链路可视化追踪主图节点、`run_code_task` 嵌套子图 Span、`State` 增量摘要、工具 SQL、沙盒计算脚本、局部 `messages`（上报前经 `config.redact_secrets()` 全量脱敏）、Token 与耗时瀑布流，并已在本地跑通首条含 CodeAgent 的实盘 Trace。
+- [x] 接入官方 `langfuse` Python SDK（v5 / OpenTelemetry 原生）薄适配层：全链路可视化追踪主图节点、`run_code_task` 嵌套子图 Span、`State` 增量摘要、工具 SQL、沙盒计算脚本、局部 `messages`（经官方 `mask` + `mask_otel_spans` 全量 `config.redact_secrets()` 脱敏）、Token 与耗时瀑布流，并已在本地跑通首条含 CodeAgent 的实盘 Trace。
 - [x] 实现阶段三/四的基准评测集与多版本 A/B 跑分写入 Langfuse Dataset / Scores（待本地实盘界面精读、可选单题 `eval` 体验与文档收口；后续日常真实提问暴露的难例将持续沉淀为阶段八 `Train / Holdout` 题库）。
 
 ---

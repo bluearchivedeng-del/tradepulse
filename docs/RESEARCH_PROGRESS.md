@@ -126,7 +126,7 @@
    - [x] **5.4 唯一计算后端：断网科学计算容器（`code-sandbox` + `DockerSandboxBackend`）与 AST 退役**：落地 `docker/Dockerfile.sandbox`（Python 3.12 + `numpy`/`pandas`/`scipy`/`scikit-learn`/`statsmodels`）、自包含纯标准库 RPC 服务端 `src/codeagent/sandbox_server.py`（Bearer Token fail-closed + 每请求短命 `python3 -I` 零密钥 worker + `RLIMIT_CPU/FSIZE` + 墙钟强杀 + `strict_result`）与客户端 `src/codeagent/docker_backend.py`；`compose.yaml` 演进为四容器物理隔离（`code-sandbox` 仅接 `internal: true` 的 `sandbox-net`、与 `skill-runner` 隔离、零卷/零密钥/`read_only: true`/`cap_drop: ALL`/`pids_limit`/`mem_limit`）；全面删除 `src/research/safe_calc.py`、`AstSubprocessBackend`、`TPA_CALC_BACKEND` / `--calc-backend` 双开关与 `make research-sandbox`，统一由 `make research` / `make eval` 自动拉起并回收 `code-sandbox`，不可用时严格 fail-closed 绝不降级；并取消原 5.2 AST 表格算子计划。
    - [ ] **5.3（后续）**：计算专项评测集（基于 `code-sandbox` 实盘验收与 A/B 对比）。
 3. **阶段五（原里程碑 4，进行中，详见 [TODO_LANGFUSE.md](TODO_LANGFUSE.md)）：Langfuse v4 开源自托管可观测与评测可视化看板**：
-   - 已完成纯 `httpx` 原生 OTLP/HTTP JSON 追踪接入（全量前置 `redact_secrets` 脱敏、默认关闭零开销、strict fail-open）、V2 评测 Dataset/Scores 联动与本地首条含 CodeAgent 的实盘 Trace 跑通；待完成 Step 5 界面精读、可选单题 `eval` 体验与文档收口。
+   - 已迁移至官方 `langfuse` Python SDK（v5 / OpenTelemetry 原生）薄适配层（`mask` + `mask_otel_spans` 纵深 `redact_secrets` 脱敏、默认关闭零开销、strict fail-open）、V2 评测 Dataset/Scores 联动与本地首条含 CodeAgent 的实盘 Trace 跑通；待完成 Step 5 界面精读、可选单题 `eval` 体验与文档收口。
 4. **阶段六（新增，先于 Memory）：Hybrid RAG 混合文本检索与召回评测**：
    - 结构化时序表与 23 份 `SKILL.md` 继续保持确定性 SQL 与词法渐进式披露；针对 `tw_revenue_monthly.remark` 等非结构化长尾文本升级 `search_texts` 为 `SQLite FTS5 BM25 + 向量语义检索 + 元数据过滤 + RRF 重排`，配套 `Recall@K` / `MRR` 离线评测并全程接入 Langfuse 观测。
 5. **阶段七（新增，复用阶段六 RAG 底座）：基于 LangGraph 的分层 Memory 记忆管理体系**：

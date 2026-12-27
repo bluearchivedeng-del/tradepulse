@@ -2067,6 +2067,8 @@ def run_evaluation(
                                 value=cons_val,
                                 trace_id=tid_cur,
                             )
+        if lf_active:
+            _lf.flush()
 
     summary = {c.name: summarize_candidate_items(by_cand[c.name], trials=eff_trials) for c in candidates}
     ab = (

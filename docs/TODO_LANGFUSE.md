@@ -34,12 +34,11 @@
 
 ---
 
-## 2. 技术选型（已定案：方案 A —— 纯 `httpx` 零新增依赖 + Langfuse v4 原生 OTLP/HTTP JSON）
+## 2. 技术选型（工业标准：官方 `langfuse>=5.3.0,<6` Python SDK + 薄适配层）
 
-已落地 **方案 A（`src/observability/langfuse.py`）**：
-- 直连 **Langfuse v4** 原生 OTLP/HTTP JSON 接口（`POST /api/public/otel/v1/traces` + Basic Auth + `x-langfuse-ingestion-version: 4`）与 v4 兼容 REST 接口（`POST /api/public/scores`、`POST /api/public/v2/datasets`、`POST /api/public/dataset-items`）；
-- 采用标准 32 位 hex `traceId`、16 位 hex `spanId`、纳秒时间戳、`langfuse.observation.type` 原生语义类型（`agent` / `chain` / `tool` / `generation` / `evaluator`）与 v4 原生 `langfuse.experiment.*` 实验绑定属性；
-- 零新增第三方依赖（无需安装 OpenTelemetry SDK，无需重建 `tradepulse:latest` 镜像），按需懒启动单条轻量后台 daemon 线程边运行边增量推送（未配置时零线程、零 HTTP），根 Span 退出同步排空，全量前置 `redact_secrets()` 脱敏、`trust_env=False` 与严格 `fail-open`，同时兼容最新自托管 Langfuse v4 与 Langfuse Cloud。
+已迁移至官方 **`langfuse` Python SDK（v5 / OpenTelemetry 原生）**，[src/observability/langfuse.py](../src/observability/langfuse.py) 收敛为薄适配层：
+- 全部 OTLP/HTTP 编码（含 `x-langfuse-ingestion-version: 4`、gzip 压缩、批处理队列、后台导出线程、重试与 OpenTelemetry Context 上下文传播）交由官方 `Langfuse` SDK 接管，同时复用官方 `create_score`、`create_dataset`、`create_dataset_item` 与 `propagate_attributes`；
+- 薄适配层仅维护仓库专属红线：默认关闭零开销短路（未配 3 项环境变量时不导入/不实例化 SDK）、纵深脱敏守门（`sanitize_for_langfuse` 先 `redact_secrets()` 再截断 + 注册官方 `mask` 与导出期 `mask_otel_spans` 双钩子）、`httpx.Client(trust_env=False)` 与严格 `fail-open` 门面。
 
 ---
 

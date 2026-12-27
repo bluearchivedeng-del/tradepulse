@@ -768,6 +768,30 @@ def test_langfuse_security_boundaries_default_off_redaction_and_localhost_only(m
     assert "sk-lf-boundary" not in sanitized
     assert "[REDACTED]" in sanitized
 
+    # 校验官方 SDK 导出期 mask_otel_spans 钩子对任意 OTel Span 属性同样执行兜底脱敏
+    from langfuse.types import MaskOtelSpansParams, OtelSpanData, OtelSpanIdentifier
+
+    tid_hex = "0" * 31 + "1"
+    sid_hex = "0" * 15 + "1"
+    sid_key = OtelSpanIdentifier(trace_id=tid_hex, span_id=sid_hex)
+    span_data = OtelSpanData(
+        trace_id=tid_hex,
+        span_id=sid_hex,
+        parent_span_id=None,
+        name="raw_third_party_span",
+        instrumentation_scope_name="thirdparty.otel",
+        instrumentation_scope_version="1.0.0",
+        attributes={
+            "custom.attr": f"leak {secret}",
+            "custom.tags": (f"tag:{secret}", "safe"),
+        },
+        resource_attributes={},
+    )
+    mask_res = lf.build_mask_otel_spans((secret,))(params=MaskOtelSpansParams(spans={sid_key: span_data}))
+    patched = mask_res.span_patches[sid_key].set_attributes
+    assert secret not in patched["custom.attr"] and "[REDACTED]" in patched["custom.attr"]
+    assert all(secret not in t for t in patched["custom.tags"])
+
     # 校验 compose.langfuse.yaml 全端口强制绑定 127.0.0.1 且无硬编码密钥
     if _COMPOSE_LANGFUSE.exists():
         lf_compose = _COMPOSE_LANGFUSE.read_text(encoding="utf-8")

@@ -1,12 +1,14 @@
-"""可观测性底座：轻量零新增依赖 Langfuse v4 原生 OTLP/HTTP 客户端与嵌套上下文传播。"""
+"""可观测性底座：基于官方 Langfuse Python SDK (v5 / OpenTelemetry 原生) 的薄适配层。"""
 from .langfuse import (
-    LangfuseClient,
     SpanHandle,
     TraceHandle,
+    build_mask_otel_spans,
+    build_sdk_mask,
     configure_client,
     current_observation_id,
     current_trace_id,
     flush,
+    generation_scope,
     is_enabled,
     is_tracing_active,
     record_generation,
@@ -18,18 +20,18 @@ from .langfuse import (
     trace_scope,
     upsert_dataset,
     upsert_dataset_item,
-    utc_now_iso,
-    utc_now_ns,
 )
 
 __all__ = [
-    "LangfuseClient",
     "SpanHandle",
     "TraceHandle",
+    "build_mask_otel_spans",
+    "build_sdk_mask",
     "configure_client",
     "current_observation_id",
     "current_trace_id",
     "flush",
+    "generation_scope",
     "is_enabled",
     "is_tracing_active",
     "record_generation",
@@ -41,6 +43,4 @@ __all__ = [
     "trace_scope",
     "upsert_dataset",
     "upsert_dataset_item",
-    "utc_now_iso",
-    "utc_now_ns",
 ]

@@ -79,7 +79,7 @@ def cmd_check(_args):
         except Exception:  # noqa: BLE001
             lf_ok = False
         lf_state = "✓ 已启用且可达" if lf_ok else "⚠ 已启用但未连通"
-        print(f"  [6/6] Langfuse 可观测     : {lf_state} ({lf_url}, v4 OTLP/HTTP 增量上报 / fail-open)")
+        print(f"  [6/6] Langfuse 可观测     : {lf_state} ({lf_url}, v4 OTLP/HTTP 官方 SDK / fail-open)")
     else:
         print("  [6/6] Langfuse 可观测     : — 未配置(关闭，零开销跳过)")
     return 0 if ok_all else 1
