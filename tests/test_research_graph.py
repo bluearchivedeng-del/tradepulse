@@ -3128,6 +3128,161 @@ def test_gather_parallel_tool_execution_slot_order_no_gaps_and_intra_batch_dedup
     ]
 
 
+def test_gather_parallel_tool_fault_isolation_timeout_retryable_and_same_batch_error_dedup(
+    tmp_path, runtime_root, isolated_store, monkeypatch,
+):
+    """验证并发工具异常容错 4 项加固：
+    1. 单个并发 worker 抛出未捕获异常时单槽隔离并脱敏，绝不丢失同批其他成功槽位；
+    2. 同批重复调用遇到首条失败直接 0-IO 短路，不重复踩坑、不扣配额、不生成重复错误 E#；
+    3. 环境级错误（如生产库不存在）标记 retryable=False + hint，普通 SQL/运行错误标记 retryable=True；
+    4. 单个挂死慢槽位触发单槽墙钟超时隔离且不阻塞整批退出，同批快槽位照常入池。
+    """
+    import threading
+    import time
+    from src.research import graph as research_graph_mod
+
+    monkeypatch.setattr(research_graph_mod, "_GATHER_READONLY_SLOT_TIMEOUT_S", 0.2)
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    orig_call = tk.call
+    leak_secret = "sk-worker-crash-secret-998877665544"
+    lock = threading.Lock()
+    counts = {"crash": 0, "hang_started": 0}
+    release_hang = threading.Event()
+
+    def wrapped_call(name, arguments=None):
+        args = arguments or {}
+        sql = str(args.get("sql") or "")
+        if "TRIGGER_CRASH" in sql:
+            with lock:
+                counts["crash"] += 1
+            raise RuntimeError(f"unexpected driver crash {leak_secret}")
+        if "TRIGGER_MISSING_DB" in sql:
+            return {"ok": False, "error": "生产库不存在: /tmp/missing.db"}
+        if "TRIGGER_HANG" in sql:
+            with lock:
+                counts["hang_started"] += 1
+            release_hang.wait(timeout=2.0)
+            return {"ok": True, "columns": ["x"], "rows": [[1]], "row_count": 1}
+        return orig_call(name, arguments)
+
+    tk.call = wrapped_call  # type: ignore[method-assign]
+
+    step1_replies: dict[str, dict] = {}
+    step2_replies: dict[str, dict] = {}
+    step2_t0 = {"t": 0.0, "elapsed": 0.0}
+    g_step = {"n": 0}
+
+    def fake_gather(messages, tools, usage):
+        g_step["n"] += 1
+        usage["calls"] += 1
+        if g_step["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    # 槽位 0：正常查询 -> E1
+                    {
+                        "id": "ok_1",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT code, rev_current FROM tw_revenue_monthly"}'},
+                    },
+                    # 槽位 1：未捕获 RuntimeError（带密钥）-> E2(ERROR), retryable=True, 不连累槽位 0
+                    {
+                        "id": "crash_1",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT TRIGGER_CRASH FROM tw_revenue_monthly"}'},
+                    },
+                    # 槽位 2：与槽位 1 完全相同 SQL -> 0-IO 短路，不二次执行、不生成 E#
+                    {
+                        "id": "crash_dup",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT TRIGGER_CRASH FROM tw_revenue_monthly"}'},
+                    },
+                    # 槽位 3：环境级不可重试错误 -> E3(ERROR), retryable=False + hint
+                    {
+                        "id": "env_err",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT TRIGGER_MISSING_DB FROM tw_revenue_monthly"}'},
+                    },
+                ],
+            }
+        if g_step["n"] == 2:
+            for m in messages:
+                if m.get("role") == "tool":
+                    step1_replies[m["tool_call_id"]] = json.loads(m["content"])
+            step2_t0["t"] = time.monotonic()
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    # 槽位 0：挂死慢槽位（2s > 0.2s 保护上限）-> E4(ERROR 超时隔离)
+                    {
+                        "id": "hang_1",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT TRIGGER_HANG FROM partner_monthly"}'},
+                    },
+                    # 槽位 1：正常快查询 -> E5(OK)，绝不被槽位 0 拖死或丢弃
+                    {
+                        "id": "fast_ok",
+                        "type": "function",
+                        "function": {"name": "query_db", "arguments": '{"sql": "SELECT country, exp_total FROM partner_monthly"}'},
+                    },
+                ],
+            }
+        step2_t0["elapsed"] = time.monotonic() - step2_t0["t"]
+        for m in messages:
+            if m.get("role") == "tool" and m["tool_call_id"] not in step1_replies:
+                step2_replies[m["tool_call_id"]] = json.loads(m["content"])
+        return {"role": "assistant", "content": "- 查证完成 [E1][E5]。", "finish_reason": "stop"}
+
+    try:
+        res = run_research_graph(
+            "测试并发工具单槽故障隔离与超时兜底",
+            toolkit=tk,
+            max_rounds=1,
+            max_tool_calls=12,
+            planner_llm_fn=lambda p, v, u: {"sub_questions": ["容错测试"], "selected_skills": []},
+            gather_llm_fn=fake_gather,
+            synthesize_llm_fn=lambda m, u: {
+                "role": "assistant",
+                "content": "2026-11 台股营收 [E1] 与伙伴出口 [E5] 正常回收（其余异常已隔离）。",
+                "finish_reason": "stop",
+            },
+            critic_llm_fn=lambda p, u: {"verdict": "pass", "feedback": [], "summary": "通过"},
+        )
+    finally:
+        release_hang.set()
+
+    assert res.ok is True
+    # 1. 同批重复失败 crash_dup 未二次执行（crash 仅执行 1 次），证据编号连续 E1..E5 无断号
+    assert counts["crash"] == 1
+    assert [e["id"] for e in res.evidences] == ["E1", "E2", "E3", "E4", "E5"]
+    assert [bool(e["is_error"]) for e in res.evidences] == [False, True, True, True, False]
+
+    # 2. 单槽异常脱敏零泄露 + retryable 精准标记
+    assert leak_secret not in json.dumps(res.evidences, ensure_ascii=False)
+    assert leak_secret not in json.dumps(step1_replies, ensure_ascii=False)
+    assert step1_replies["ok_1"]["ok"] is True and step1_replies["ok_1"]["evidence_id"] == "E1"
+    assert step1_replies["crash_1"]["ok"] is False and step1_replies["crash_1"]["retryable"] is True
+    assert step1_replies["crash_dup"]["ok"] is False
+    assert step1_replies["crash_dup"]["deduplicated"] is True
+    assert step1_replies["crash_dup"]["skipped_same_batch_error"] is True
+    assert step1_replies["env_err"]["ok"] is False and step1_replies["env_err"]["retryable"] is False
+    assert "环境" in step1_replies["env_err"].get("hint", "")
+
+    # 3. 挂死槽位在 ~0.2s 被单槽超时隔离（未苦等 2.0s），同批 fast_ok 照常拿到 E5
+    assert counts["hang_started"] == 1
+    assert step2_t0["elapsed"] < 1.0
+    assert step2_replies["hang_1"]["ok"] is False
+    assert "墙钟保护上限" in step2_replies["hang_1"]["excerpt"]
+    assert step2_replies["hang_1"]["retryable"] is True
+    assert step2_replies["fast_ok"]["ok"] is True and step2_replies["fast_ok"]["evidence_id"] == "E5"
+
+
+
 
 
 

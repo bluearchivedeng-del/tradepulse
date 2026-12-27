@@ -19,7 +19,7 @@
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import contextvars
 import hashlib
 import inspect
@@ -86,6 +86,30 @@ _PARALLEL_READONLY_TOOLS = frozenset({
     "get_console_snapshot",
 })
 _GATHER_MAX_TOOL_WORKERS = 4
+_GATHER_READONLY_SLOT_TIMEOUT_S = 15.0
+_NON_RETRYABLE_ERROR_MARKERS = (
+    "生产库不存在",
+    "docker 代码沙盒未配置",
+    "docker 代码沙盒不可达",
+    "fail-closed",
+    "未知原子工具",
+)
+_NON_RETRYABLE_HINT = "该错误属于环境或配置级故障，重试相同工具通常无法恢复，请在结论中如实披露数据或计算局限。"
+
+
+def _is_retryable_tool_error(err_text: str) -> bool:
+    low = str(err_text or "").lower()
+    return not any(marker in low for marker in _NON_RETRYABLE_ERROR_MARKERS)
+
+
+def _attach_calc_retryable(tool_reply: dict[str, Any]) -> None:
+    if not isinstance(tool_reply, dict) or tool_reply.get("ok"):
+        return
+    reason = str(tool_reply.get("failure_reason") or tool_reply.get("error") or "")
+    retryable = _is_retryable_tool_error(reason)
+    tool_reply.setdefault("retryable", retryable)
+    if not retryable:
+        tool_reply["hint"] = _NON_RETRYABLE_HINT
 
 _SQL_TABLE_RE = re.compile(r"\b(?:from|join)\s+([`\"']?)([A-Za-z_][A-Za-z0-9_]*)\1", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?)\b")
@@ -1762,6 +1786,8 @@ def build_research_graph(
         if calc_out.extra_fps:
             tool_fps.update(calc_out.extra_fps)
 
+        if not calc_out.ok:
+            _attach_calc_retryable(calc_out.tool_reply)
         reply_json = config.redact_secrets(json.dumps(calc_out.tool_reply, ensure_ascii=False))
         step_rec, safe_step_args = code_tasks.build_calc_step_record(
             step_label=step_label,
@@ -2322,6 +2348,44 @@ def build_research_graph(
                         "content": dedup_reply,
                     })
 
+                def _make_readonly_error_pkg(err_msg: str, elapsed_s: float) -> dict[str, Any]:
+                    safe_err = config.redact_secrets(
+                        str(err_msg or "工具执行异常"),
+                        extra=(eff_api_key,) if eff_api_key else (),
+                    )[:400]
+                    raw_err_obj: dict[str, Any] = {"ok": False, "error": safe_err}
+                    return {
+                        "raw_res": raw_err_obj,
+                        "tool_text": _serialize_tool_text(raw_err_obj),
+                        "is_err": True,
+                        "tool_elapsed": round(max(0.0, elapsed_s), 3),
+                        "added_text_keys": [],
+                        "text_dup_skipped": 0,
+                        "all_text_dup": False,
+                        "used_pre_fence_dedup": False,
+                    }
+
+                def _make_calc_error_outcome(err_msg: str, elapsed_s: float) -> code_tasks.ResearchCalcOutcome:
+                    safe_err = config.redact_secrets(
+                        str(err_msg or "计算任务执行异常"),
+                        extra=(eff_api_key,) if eff_api_key else (),
+                    )[:300]
+                    reply: dict[str, Any] = {
+                        "ok": False,
+                        "status": "execution_failed",
+                        "failure_reason": safe_err,
+                        "hint": "计算任务内部异常中止，已单槽隔离未影响同批其他证据，可缩小范围重试或在结论中如实说明局限。",
+                    }
+                    _attach_calc_retryable(reply)
+                    return code_tasks.ResearchCalcOutcome(
+                        ok=False,
+                        is_error=True,
+                        invoked_codeagent=False,
+                        tool_reply=reply,
+                        step_summary=f"执行异常: {safe_err[:110]}",
+                        elapsed_s=round(max(0.0, elapsed_s), 3),
+                    )
+
                 def _exec_readonly_payload(
                     t_name: str,
                     effective_args: dict[str, Any],
@@ -2366,7 +2430,7 @@ def build_research_graph(
                     skipped_catalog_tables: list[str],
                     pkg: dict[str, Any],
                     tool_sp: _lf.SpanHandle | None = None,
-                ) -> str:
+                ) -> tuple[str, str]:
                     nonlocal next_eid_num, calls_this_round, dedup_skipped
                     raw_res = pkg["raw_res"]
                     tool_text = pkg["tool_text"]
@@ -2415,7 +2479,7 @@ def build_research_graph(
                                     "name": t_name,
                                     "content": dup_reply,
                                 })
-                                return existing_ref
+                                return existing_ref, ""
                     elif not is_err and t_name == "search_texts":
                         if not used_pre_fence_dedup:
                             raw_res, added_text_keys, text_dup_skipped, all_text_dup = _dedupe_search_texts_result(
@@ -2466,7 +2530,7 @@ def build_research_graph(
                                 "name": t_name,
                                 "content": dup_reply,
                             })
-                            return "dedup:search_texts"
+                            return "dedup:search_texts", ""
                         if added_text_keys:
                             seen_text_set.update(added_text_keys)
                             new_seen_text_keys.extend(added_text_keys)
@@ -2574,6 +2638,13 @@ def build_research_graph(
                         reply_obj["skipped_prefetched_tables"] = skipped_catalog_tables
                     if ev.get("is_truncated_profile"):
                         reply_obj["truncated_profile"] = True
+                    err_detail = ""
+                    if is_err:
+                        err_detail = str(ev.get("rows_excerpt") or ev.get("summary") or "工具执行失败").strip()
+                        retryable = _is_retryable_tool_error(err_detail)
+                        reply_obj["retryable"] = retryable
+                        if not retryable:
+                            reply_obj["hint"] = _NON_RETRYABLE_HINT
                     compact_tool_reply = json.dumps(reply_obj, ensure_ascii=False)
                     messages.append({
                         "role": "tool",
@@ -2581,7 +2652,7 @@ def build_research_graph(
                         "name": t_name,
                         "content": compact_tool_reply,
                     })
-                    return eid if not is_err else ""
+                    return (eid, "") if not is_err else ("", err_detail[:180])
 
                 # Phase 1: 主线程预检、预算裁剪与锁槽位（不提前写死 E# 编号，避免去重/计算失败导致断号）
                 slots: list[dict[str, Any]] = []
@@ -2729,43 +2800,57 @@ def build_research_graph(
                     def _run_readonly_worker(slot: dict[str, Any]) -> dict[str, Any]:
                         t_name = slot["t_name"]
                         effective_args = slot["effective_args"]
+                        t_w = time.monotonic()
                         with _lf.span_scope(
                             f"tool:{t_name}",
                             input=effective_args,
                             metadata={"round": round_no, "step": step_no, "slot": slot["slot_idx"], "parallel": True},
                             observation_type="tool",
                         ) as tool_sp:
-                            pkg = _exec_readonly_payload(t_name, effective_args, seen_keys=seen_text_snapshot)
-                            preview_ev = _build_evidence_item(
-                                eid="",
-                                round_no=round_no,
-                                tool_name=t_name,
-                                parsed_args=effective_args,
-                                raw_res=pkg["raw_res"],
-                                tool_text=pkg["tool_text"],
-                                is_err=pkg["is_err"],
-                                elapsed_s=pkg["tool_elapsed"],
-                                known_tables=known_tables_snapshot,
-                                table_freshness=table_freshness,
-                            )
-                            sp_out: dict[str, Any] = {
-                                "ok": not pkg["is_err"],
-                                "tables": preview_ev.get("tables") or [],
-                                "as_of_date": preview_ev.get("as_of_date", ""),
-                                "row_count": preview_ev.get("row_count"),
-                                "is_truncated_profile": bool(preview_ev.get("is_truncated_profile", False)),
-                                "skipped_duplicates": pkg["text_dup_skipped"] or None,
-                                "summary": preview_ev.get("summary", ""),
-                                "excerpt": str(preview_ev.get("rows_excerpt") or "")[:3000],
-                            }
-                            if pkg["all_text_dup"]:
-                                sp_out["deduplicated"] = True
-                            tool_sp.update(
-                                output=sp_out,
-                                level="ERROR" if pkg["is_err"] else "DEFAULT",
-                                status_message=str(preview_ev.get("summary") or "") if pkg["is_err"] else None,
-                            )
-                            return pkg
+                            try:
+                                pkg = _exec_readonly_payload(t_name, effective_args, seen_keys=seen_text_snapshot)
+                                preview_ev = _build_evidence_item(
+                                    eid="",
+                                    round_no=round_no,
+                                    tool_name=t_name,
+                                    parsed_args=effective_args,
+                                    raw_res=pkg["raw_res"],
+                                    tool_text=pkg["tool_text"],
+                                    is_err=pkg["is_err"],
+                                    elapsed_s=pkg["tool_elapsed"],
+                                    known_tables=known_tables_snapshot,
+                                    table_freshness=table_freshness,
+                                )
+                                sp_out: dict[str, Any] = {
+                                    "ok": not pkg["is_err"],
+                                    "tables": preview_ev.get("tables") or [],
+                                    "as_of_date": preview_ev.get("as_of_date", ""),
+                                    "row_count": preview_ev.get("row_count"),
+                                    "is_truncated_profile": bool(preview_ev.get("is_truncated_profile", False)),
+                                    "skipped_duplicates": pkg["text_dup_skipped"] or None,
+                                    "summary": preview_ev.get("summary", ""),
+                                    "excerpt": str(preview_ev.get("rows_excerpt") or "")[:3000],
+                                }
+                                if pkg["all_text_dup"]:
+                                    sp_out["deduplicated"] = True
+                                tool_sp.update(
+                                    output=sp_out,
+                                    level="ERROR" if pkg["is_err"] else "DEFAULT",
+                                    status_message=str(preview_ev.get("summary") or "") if pkg["is_err"] else None,
+                                )
+                                return pkg
+                            except Exception as exc:  # noqa: BLE001 单槽位异常全捕获隔离，绝不连累同批其他并发工具
+                                pkg = _make_readonly_error_pkg(
+                                    f"{type(exc).__name__}: {exc}",
+                                    time.monotonic() - t_w,
+                                )
+                                err_txt = str(pkg["raw_res"].get("error") or "工具执行异常")
+                                tool_sp.update(
+                                    output={"ok": False, "error": err_txt, "retryable": _is_retryable_tool_error(err_txt)},
+                                    level="ERROR",
+                                    status_message=err_txt,
+                                )
+                                return pkg
 
                     def _run_calc_lane_worker(calc_slots: list[dict[str, Any]]) -> dict[int, code_tasks.ResearchCalcOutcome]:
                         lane_fps = dict(calc_fps_snapshot)
@@ -2774,6 +2859,7 @@ def build_research_graph(
                             s_idx = cs["slot_idx"]
                             parsed_args = cs["effective_args"]
                             task_id = f"r{round_no}_s{step_no}_slot{s_idx}"
+                            t_c = time.monotonic()
                             calc_in = {
                                 "node": "gather_evidence",
                                 "round": round_no,
@@ -2795,21 +2881,29 @@ def build_research_graph(
                                 },
                                 observation_type="tool",
                             ) as calc_sp:
-                                calc_out = code_tasks.execute_research_calc_task(
-                                    parsed_args=parsed_args,
-                                    round_no=round_no,
-                                    next_eid="",
-                                    evidence_datasets=datasets_snapshot,
-                                    existing_evidences=evidences_snapshot,
-                                    tool_fps=lane_fps,
-                                    deps=codeagent_deps,
-                                    max_calc_tasks=eff_max_calc_tasks,
-                                    max_inputs_failures=code_tasks.DEFAULT_INPUTS_FAILURE_COOLDOWN,
-                                    calc_budget=calc_budget,
-                                    task_id=task_id,
-                                    create_evidence=True,
-                                    fp_prefix=code_tasks._FP_PREFIX,
-                                )
+                                try:
+                                    calc_out = code_tasks.execute_research_calc_task(
+                                        parsed_args=parsed_args,
+                                        round_no=round_no,
+                                        next_eid="",
+                                        evidence_datasets=datasets_snapshot,
+                                        existing_evidences=evidences_snapshot,
+                                        tool_fps=lane_fps,
+                                        deps=codeagent_deps,
+                                        max_calc_tasks=eff_max_calc_tasks,
+                                        max_inputs_failures=code_tasks.DEFAULT_INPUTS_FAILURE_COOLDOWN,
+                                        calc_budget=calc_budget,
+                                        task_id=task_id,
+                                        create_evidence=True,
+                                        fp_prefix=code_tasks._FP_PREFIX,
+                                    )
+                                except Exception as exc:  # noqa: BLE001 单计算槽位异常隔离，不影响后续计算与同批只读结果
+                                    calc_out = _make_calc_error_outcome(
+                                        f"{type(exc).__name__}: {exc}",
+                                        time.monotonic() - t_c,
+                                    )
+                                if not calc_out.ok:
+                                    _attach_calc_retryable(calc_out.tool_reply)
                                 calc_sp.update(
                                     output={
                                         "ok": calc_out.ok,
@@ -2820,7 +2914,7 @@ def build_research_graph(
                                         "final_code": calc_out.final_code or None,
                                         "tool_reply": dict(calc_out.tool_reply),
                                     },
-                                    level="DEFAULT" if calc_out.ok else "WARNING",
+                                    level="DEFAULT" if calc_out.ok else ("ERROR" if not calc_out.invoked_codeagent else "WARNING"),
                                     status_message=None if calc_out.ok else calc_out.step_summary,
                                 )
                             if calc_out.fp_key:
@@ -2831,7 +2925,9 @@ def build_research_graph(
                         return lane_out
 
                     workers = min(_GATHER_MAX_TOOL_WORKERS, total_lanes)
-                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                    pool = ThreadPoolExecutor(max_workers=workers)
+                    had_timeout = False
+                    try:
                         ro_futs = {}
                         for rs in readonly_slots:
                             ctx = contextvars.copy_context()
@@ -2840,13 +2936,49 @@ def build_research_graph(
                         if has_calc_lane:
                             ctx_c = contextvars.copy_context()
                             calc_fut = pool.submit(ctx_c.run, _run_calc_lane_worker, parallel_calc_slots)
+
+                        ro_timeout_s = max(0.05, float(_GATHER_READONLY_SLOT_TIMEOUT_S))
+                        ro_deadline = time.monotonic() + ro_timeout_s
                         for s_idx, fut in ro_futs.items():
-                            readonly_results[s_idx] = fut.result()
+                            rem = max(0.01, ro_deadline - time.monotonic())
+                            try:
+                                readonly_results[s_idx] = fut.result(timeout=rem)
+                            except (TimeoutError, FutureTimeoutError):
+                                had_timeout = True
+                                readonly_results[s_idx] = _make_readonly_error_pkg(
+                                    f"工具并发执行超出墙钟保护上限 ({ro_timeout_s:.1f}s)，已单槽超时隔离，请缩小查询范围或重试",
+                                    ro_timeout_s,
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                readonly_results[s_idx] = _make_readonly_error_pkg(
+                                    f"{type(exc).__name__}: {exc}",
+                                    0.0,
+                                )
+
                         if calc_fut is not None:
-                            calc_lane_results = calc_fut.result()
+                            calc_wall = float(calc_budget.wall_timeout_s if calc_budget is not None else 60.0)
+                            calc_timeout_s = max(1.0, calc_wall * max(1, len(parallel_calc_slots)) + 15.0)
+                            try:
+                                calc_lane_results = calc_fut.result(timeout=calc_timeout_s)
+                            except (TimeoutError, FutureTimeoutError):
+                                had_timeout = True
+                                for cs in parallel_calc_slots:
+                                    calc_lane_results[cs["slot_idx"]] = _make_calc_error_outcome(
+                                        f"计算通道超出墙钟保护上限 ({calc_timeout_s:.1f}s)，已单槽超时隔离",
+                                        calc_timeout_s,
+                                    )
+                            except Exception as exc:  # noqa: BLE001
+                                for cs in parallel_calc_slots:
+                                    calc_lane_results[cs["slot_idx"]] = _make_calc_error_outcome(
+                                        f"{type(exc).__name__}: {exc}",
+                                        0.0,
+                                    )
+                    finally:
+                        pool.shutdown(wait=not had_timeout, cancel_futures=had_timeout)
 
                 # Phase 3: 主线程按原始槽位序确定性收口（内容去重、连续分配 E#、更新状态与回喂 messages）
                 slot_outcome_ref: dict[int, str] = {}
+                slot_failed_error: dict[int, str] = {}
                 for slot in slots:
                     kind = slot["kind"]
                     slot_idx = slot["slot_idx"]
@@ -2906,7 +3038,42 @@ def build_research_graph(
                                 skipped_catalog_tables=slot["skipped_catalog_tables"],
                             )
                             continue
-                        # 极少数情况：同批首条失败未注册指纹，则若剩余配额允许则降级同步执行
+                        owner_err = slot_failed_error.get(slot["owner_slot"], "")
+                        if owner_err:
+                            # 同批前序完全相同调用已失败：直接 0-IO 短路，不重复触发 5s 超时/报错且不扣配额
+                            dedup_skipped += 1
+                            retryable_dup = _is_retryable_tool_error(owner_err)
+                            with _lf.span_scope(
+                                f"tool:{t_name}[dedup]",
+                                input=slot["parsed_args"],
+                                metadata={"round": round_no, "step": step_no},
+                                observation_type="tool",
+                            ) as dup_err_sp:
+                                dup_err_sp.update(
+                                    output={
+                                        "ok": False,
+                                        "deduplicated": True,
+                                        "skipped_same_batch_error": True,
+                                        "owner_error": owner_err,
+                                    },
+                                    level="WARNING",
+                                )
+                            dup_err_obj: dict[str, Any] = {
+                                "ok": False,
+                                "deduplicated": True,
+                                "skipped_same_batch_error": True,
+                                "retryable": retryable_dup,
+                                "error": f"同批前序完全相同的工具调用已失败（{owner_err}），已跳过重复执行（未扣配额），请修正参数后再试",
+                            }
+                            if not retryable_dup:
+                                dup_err_obj["hint"] = _NON_RETRYABLE_HINT
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "name": t_name,
+                                "content": json.dumps(dup_err_obj, ensure_ascii=False),
+                            })
+                            continue
                         if calls_this_round >= round_limit:
                             messages.append({
                                 "role": "tool",
@@ -2990,6 +3157,10 @@ def build_research_graph(
                                     calls_this_round += 1
                                 if calc_out.fp_value:
                                     slot_outcome_ref[slot_idx] = calc_out.fp_value
+                                else:
+                                    slot_failed_error[slot_idx] = str(
+                                        calc_out.tool_reply.get("failure_reason") or calc_out.step_summary or "计算未完成"
+                                    )[:180]
                             if on_tool_call:
                                 on_tool_call(
                                     code_tasks.CALC_TOOL_NAME,
@@ -3042,6 +3213,10 @@ def build_research_graph(
                                 calls_this_round += 1
                             if calc_out.fp_value:
                                 slot_outcome_ref[slot_idx] = calc_out.fp_value
+                            else:
+                                slot_failed_error[slot_idx] = str(
+                                    calc_out.tool_reply.get("failure_reason") or calc_out.step_summary or "计算未完成"
+                                )[:180]
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc_id,
@@ -3052,7 +3227,7 @@ def build_research_graph(
 
                     # readonly 槽位：并发池回收或单条同步执行
                     if slot_idx in readonly_results:
-                        outcome_ref = _commit_readonly_result(
+                        outcome_ref, err_detail = _commit_readonly_result(
                             slot_idx=slot_idx,
                             tc_id=tc_id,
                             t_name=t_name,
@@ -3070,8 +3245,12 @@ def build_research_graph(
                             metadata={"round": round_no, "step": step_no},
                             observation_type="tool",
                         ) as tool_sp:
-                            pkg = _exec_readonly_payload(t_name, slot["effective_args"], seen_keys=seen_text_set)
-                            outcome_ref = _commit_readonly_result(
+                            t_ro = time.monotonic()
+                            try:
+                                pkg = _exec_readonly_payload(t_name, slot["effective_args"], seen_keys=seen_text_set)
+                            except Exception as exc:  # noqa: BLE001
+                                pkg = _make_readonly_error_pkg(f"{type(exc).__name__}: {exc}", time.monotonic() - t_ro)
+                            outcome_ref, err_detail = _commit_readonly_result(
                                 slot_idx=slot_idx,
                                 tc_id=tc_id,
                                 t_name=t_name,
@@ -3084,6 +3263,8 @@ def build_research_graph(
                             )
                     if outcome_ref:
                         slot_outcome_ref[slot_idx] = outcome_ref
+                    elif err_detail:
+                        slot_failed_error[slot_idx] = err_detail
         except Exception as e:  # noqa: BLE001
             err_s = config.redact_secrets(f"{type(e).__name__}: {e}", extra=(eff_api_key,))
             elapsed = round(time.monotonic() - t0, 3)
