@@ -4,22 +4,17 @@
 
 ---
 
-## 零、开工前人工准备清单（给项目维护者先看）
-
-在把本文档交给本地 Agent 动手之前，请先完成以下 3 项准备：
+## 零、实施前置准备
 
 1. **申请免费的 `EIA_API_KEY`**：
-   - 打开美国能源信息署开放数据注册页：`https://www.eia.gov/opendata/`，填写邮箱即可免费秒领个人 API Key（无需信用卡，限额非常宽裕）。
-   - 将领到的 Key 分别填入：
-     - 本地仓库根目录 `.env` 中：`EIA_API_KEY=<你的Key>`（注意 `.env` 已被 `.gitignore` 忽略，**切勿提交 Git**）；
+   - 在美国能源信息署开放数据注册页（`https://www.eia.gov/opendata/`）注册获取个人 API Key。
+   - 配置位置：
+     - 本地仓库根目录 `.env` 中：`EIA_API_KEY=<Key>`（`.env` 已被 `.gitignore` 忽略，**切勿提交 Git**）；
      - GitHub 仓库 `Settings → Secrets and variables → Actions` 中新增同名 Secret：`EIA_API_KEY`（供线上 `daily.yml` 定时任务使用）。
-   - 安全说明：本文档已强制规定 `EIA_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递、绝不拼入 URL，并照搬 `FAS_API_KEY` 执行三容器物理隔离与日志全量脱敏。
-2. **确认本地测试环境就绪**：
-   - 本地 `git pull` 到最新 `main` 后，确保 Docker 已启动且 `make test` 能正常跑通。
-3. **给本地 Agent 的执行指令约束**：
-   - 要求本地 Agent **严格按「阶段 0 → 阶段 7」逐段推进**，每完成一个阶段就跑通该阶段的验收命令后再进入下一阶段，不要一次性跨阶段大改；
-   - **特别要求**：在进入「阶段 2」编写 `src-eia` 采集代码之前，必须先用已配置的 `EIA_API_KEY` 对 `https://api.eia.gov/v2/` 跑一遍只读序列探针，逐一核实每条 `series` / `seriesId`、路由路径与返回单位准确无误后再落库。
-   - 本地 Agent 做到阶段 7 全部测试通过后，可以交回统一做一轮安全边界、数据口径与页面渲染的最终复审。
+   - 安全说明：`EIA_API_KEY` 仅通过 HTTP `X-Api-Key` 请求头传递、绝不拼入 URL，并参照 `FAS_API_KEY` 执行多容器物理隔离与日志全量脱敏。
+2. **环境与顺序约束**：
+   - 先确认 `make test` 基线全绿，随后严格按「阶段 0 → 阶段 7」逐段推进并完成每阶段验收；
+   - 进入「阶段 2」编写 `src-eia` 采集代码前，须先对 `https://api.eia.gov/v2/` 运行只读序列探针，逐一核实每条 `series` / `seriesId`、路由路径与返回单位后再落库。
 
 ---
 
@@ -194,7 +189,7 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
 
 ---
 
-## 六、分阶段实施步骤（给本地 Agent 逐步执行）
+## 六、分阶段实施步骤
 
 > **执行纪律**：严格按阶段顺序推进；**每个阶段完成后运行该阶段的验收命令**，全绿后再进入下一阶段。
 
@@ -284,12 +279,12 @@ CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date
 
 ---
 
-## 七、交回复审时重点核查的 6 件事
+## 七、合入前复审检查清单
 
-本地 Agent 完成后，交回统一 Review 时会重点核对以下 6 项：
+全阶段完成后合入前须重点核对以下 6 项：
 1. `EIA_API_KEY` 是否 100% 仅走 `X-Api-Key` 请求头、未拼入任何 URL、且在 `orchestrator` / 日志 / 报告中彻底脱敏；
 2. `runtime/` 下是否零第三方依赖导入；
 3. 5 年同周季节性分位与可用天数公式是否准确（千桶 ÷ 千桶/日 = 天，严防量级错 1000 倍）；
 4. `eia_steo_vintage` 双触发是否幂等（连续重跑不产生冗余重复快照）；
 5. `§九` 全字段 HTML 转义、零 `<script>`、空库降级与 SVG 零孤儿；
-6. 现有全部 194+ 单测无弱化且新增测试全绿。
+6. 现有全部单元测试与安全回归无弱化且新增测试全绿。

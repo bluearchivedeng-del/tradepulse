@@ -1,14 +1,13 @@
 # TradePulse · 台股月营收备注 LLM 标注规范（`tw_remark_labels`）
 
-> 2026-12-18 随 tw kit 并入 tradepulse（见 `TW_MERGE_20261218.md`）：渲染端为
-> `runtime/skills/tp-console/sections/eastasia/twrevenue.py`（§八.2 折叠块），
-> 电子细分权威源为 `runtime/skills/tp-console/company_segment_map.json`，本规范继续作为月度增量标注的口径依据。
+> 渲染端为 `runtime/skills/tp-console/sections/eastasia/twrevenue.py`（§八.2 折叠块），
+> 电子细分权威源为 `runtime/skills/tp-console/company_segment_map.json`，本规范作为月度增量标注与存量回填的口径依据。
 
 本规范用于将**全市场 36 个台股行业**的月营收备注一次性结构化标注，同时服务于台湾板块折叠补充（并入位 §八.2）的两个区块：
 - **区块 ①**：涨价 / 缺料 / 紧缺信号（全行业，按近 24 期滚动频次区分电子与非电子持续标的）
 - **区块 ②**：当月中国大陆相关备注（全行业，精确识别大陆实体与正/中/负倾向）
 
-历史 24 期回填（vibe-coding agent）与后续月度增量（双容器 `twse_remarks` 自动化管线，`runtime/skills/tp-extract/twse_labels.py`）**共用同一张 SQLite 表、同一套 JSON Schema 与同一段提示词**；渲染端保持纯 Python 标准库、零 JS、离线读取，不调用任何外部 API。
+历史 24 期离线批量回填与后续月度增量（双容器 `twse_remarks` 自动化管线，`runtime/skills/tp-extract/twse_labels.py`）**共用同一张 SQLite 表、同一套 JSON Schema 与同一段提示词**；渲染端保持纯 Python 标准库、零 JS、离线读取，不调用任何外部 API。
 
 ---
 
@@ -53,7 +52,7 @@ CREATE TABLE tw_remark_labels (
     china_sentiment  TEXT NOT NULL,     -- pos | neu | neg | none
     reason_summary   TEXT NOT NULL,     -- 1句简洁中文摘要或关键原文短语(<=40字)
     needs_review     INTEGER NOT NULL,  -- 1=语意含糊/矛盾/跨期高基期难以确定, 0=明确
-    model_id         TEXT NOT NULL,     -- 标注模型标识（本次回填为 local-agent）
+    model_id         TEXT NOT NULL,     -- 标注模型标识（离线批量回填标识或 API 模型名）
     labeled_at       TEXT NOT NULL      -- UTC ISO 时间戳
 );
 CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
@@ -125,7 +124,7 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
 
 ---
 
-## 四、可复用提示词模板（Vibe-Coding 回填 & API 增量通用）
+## 四、可复用提示词模板（离线回填 & API 增量通用）
 
 ```text
 你是台股月营收备注结构化标注员。请逐条阅读输入 JSON 数组中的公司月营收备注（含公司代码、名称、官方行业与原文），仅基于原文事实输出严格符合 JSON Schema 的数组，不要输出任何额外解释、Markdown 代码块或推断。
@@ -167,7 +166,7 @@ CREATE UNIQUE INDEX idx_rl_pk ON tw_remark_labels(code, remark_hash);
 
 ## 五、回填与增量执行流
 
-1. **历史 24 期回填（vibe-coding agent，已完成 2026-12-17，model_id=local-agent）**：
+1. **历史 24 期离线批量回填（已完成 2026-12-17）**：
    - 从 `tw_revenue_monthly` 读取 `2024-12`–`2026-11` 所有有效非空备注，按 `(code, remark_hash)` 去重导出待标清单（共 **5,569 条**）。
    - 每批 50 条调用上述提示词 → JSON Schema 校验（失败最多重试 2 次）→ 保存中间 JSONL 缓存。
    - 将标签连同公司语境（name/industry/原文）与覆盖统计（`months_count`/`sample_ym`）原子写入去重缓存表

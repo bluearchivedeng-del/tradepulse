@@ -1,16 +1,16 @@
-# 阶段五准备：本地 Langfuse v4 自托管环境配置与安装指引
+# Langfuse v4 本地自托管可观测环境配置指南
 
-本指南面向**本地高配电脑（及本地 AI Agent 自动部署）**，用于独立拉起最新 **Langfuse v4** 开源自托管可观测看板（Observations-first ClickHouse 宽表模型 + 原生 OTLP/HTTP v4 实时上报），与主业务编排 [compose.yaml](../compose.yaml) 物理分离，不影响 GitHub Actions 与 Codespace 日常开发。
+本指南用于在本地独立部署 **Langfuse v4** 开源自托管可观测看板（Observations-first ClickHouse 宽表模型 + 官方 `langfuse` Python SDK v5 原生 OTLP/HTTP 实时上报），与主业务编排 [compose.yaml](../compose.yaml) 物理分离，不影响无配置环境与 GitHub Actions 定时运行。
 
 ---
 
-## 1. 三环境协同分工
+## 1. 运行环境分工
 
 | 环境 | 推荐模式 | 说明 |
 |---|---|---|
-| **本地高配电脑**（建议 ≥ 4 vCPU / 16 GiB RAM / 20 GiB 可用磁盘） | **自托管完整 Langfuse v4**（本指引） | 独立运行 `compose.langfuse.yaml`（`langfuse-web:4`、`langfuse-worker:4`、`postgres:17`、`clickhouse:26.4`、`redis:7`、`minio` 6 容器），完整体验最新 v4 架构与原生 OTLP 瀑布流；用完随时 `make langfuse-down` 释放内存。 |
-| **GitHub Codespace**（2 vCPU / 7.8 GiB） | **默认关闭**（或直连 Langfuse Cloud 免费档） | 不在 Codespace 内拉起 6 容器；日常改代码跑 `make test` 零开销，若需在 Codespace 实时看 Trace 可在 `.env` 填写 Cloud 免费档 URL 与 Key。 |
-| **GitHub Actions**（每日定时采集） | **默认关闭** | 未配置 `LANGFUSE_HOST`/`KEY` 时自动跳过，零网络与耗时开销。 |
+| **本地开发环境**（建议 ≥ 4 vCPU / 16 GiB RAM / 20 GiB 可用磁盘） | **自托管完整 Langfuse v4**（本指南） | 独立运行 `compose.langfuse.yaml`（`langfuse-web:4`、`langfuse-worker:4`、`postgres:17`、`clickhouse:26.4`、`redis:7`、`minio` 6 容器），查看完整 4 层嵌套瀑布流、State Delta 与评测看板；用完随时 `make langfuse-down` 释放内存。 |
+| **轻量云端开发环境** | **默认关闭**（或按需直连外部 Langfuse 实例） | 无需拉起 6 容器；日常跑 `make test` 零开销，如需实时看 Trace 可在 `.env` 配置远端 `LANGFUSE_HOST` 与 Key。 |
+| **GitHub Actions**（每日定时采集） | **默认关闭** | 未配置 `LANGFUSE_HOST` / Key 时自动零开销跳过。 |
 
 ---
 
@@ -64,15 +64,22 @@ curl -fsS http://127.0.0.1:3000/api/public/health
 - `/api/public/health` 返回 `{"status":"OK",...}`；
 - 浏览器打开 `http://127.0.0.1:3000`，使用 `.env.langfuse` 中的 `LANGFUSE_INIT_USER_EMAIL`（默认 `admin@tradepulse.local`）和 `LANGFUSE_INIT_USER_PASSWORD` 登录，即可看到自动创建的 `TradePulse Research Agent` 项目。
 
-### 第 5 步：将客户端连接写入主 `.env`（供后续阶段五上报代码使用）
-在本地仓库根目录 `.env` 中补充以下 3 项（把 `.env.langfuse` 中对应的 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` 和 `LANGFUSE_INIT_PROJECT_SECRET_KEY` 填入，严禁输出或提交）：
+### 第 5 步：将客户端连接写入主 `.env` 并验证连通
+在本地仓库根目录 `.env` 中补充以下 3 项（将 `.env.langfuse` 中对应的 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` 和 `LANGFUSE_INIT_PROJECT_SECRET_KEY` 填入，严禁输出或提交）：
 
 ```dotenv
 LANGFUSE_HOST=http://langfuse-web:3000
 LANGFUSE_PUBLIC_KEY=pk-lf-...
 LANGFUSE_SECRET_KEY=sk-lf-...
 ```
-> 提示：在 `make research` / `make eval` / `make check`（Docker `orchestrator` 容器内）运行时，`Makefile` 会自动检测本地 Langfuse 网络并叠加 `compose.langfuse-bridge.yaml`，使用 `http://langfuse-web:3000` 即可在原生 Linux / macOS / WSL2 上稳定私网直连（且宿主机仍仅监听 `127.0.0.1:3000`）；若在宿主机直接跑 Python 脚本则设为 `http://127.0.0.1:3000`。
+> 提示：执行 `make check` / `make research` / `make eval` / `make daily`（Docker `orchestrator` 容器内）时，`Makefile` 会自动检测本地 `tradepulse-langfuse_default` 网络并叠加 `compose.langfuse-bridge.yaml`，使用 `http://langfuse-web:3000` 即可在原生 Linux / macOS / WSL2 上稳定私网直连（且宿主机仍仅监听 `127.0.0.1:3000`）；若在宿主机直接运行 Python 脚本则设为 `http://127.0.0.1:3000`。
+
+运行自检与实盘验证：
+```bash
+make check                                      # [6/6] 显示 Langfuse 已启用且可达
+make research Q="曼德海峡近期通行量与BDI走势"     # 自动上报主图/CodeAgent/工具与 cached_tokens 瀑布流
+make eval SUITE=seed IDS=Q01                    # 自动同步 Dataset / Experiment / Scores（禁用加 NO_LANGFUSE=1）
+```
 
 ### 第 6 步：日常启停与彻底重置
 - **日常用完关闭（保留历史数据卷）**：`make langfuse-down`
@@ -88,19 +95,4 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 1. **禁止提交或打印密钥**：`.env` 与 `.env.langfuse` 均由 `.gitignore` 隔离，任何 Agent/脚本不得将明文密码或 `sk-lf-*` 打印到日志、控制台或 Git 历史。
 2. **仅本地回环暴露**：`compose.langfuse.yaml` 所有暴露端口强制绑定 `127.0.0.1`，禁止改为 `0.0.0.0` 暴露到局域网/公网。
-3. **脱敏守门已前置**：`src/config.py:redact_secrets()` 已将 `LANGFUSE_SECRET_KEY` 与 `Authorization: Basic` 请求头纳入自动脱敏规则。
-
----
-
-## 5. 可直接发给本地 Agent 的执行指令
-
-回到本地高配电脑后，可直接把下面这段指令贴给本地 Agent 执行安装与验收：
-
-```text
-请阅读本仓库的 docs/LANGFUSE_SETUP_GUIDE.md 并按步骤完成本地 Langfuse v4 自托管环境安装与验收：
-1. 检查 Docker 与 Docker Compose 可用性及 3000/3030/9090 端口占用情况；
-2. 执行 `make langfuse-init` 生成本地强随机 `.env.langfuse`（严禁在回复或日志中打印 `.env.langfuse` 或 `.env` 里的任何明文密码与密钥）；
-3. 执行 `make langfuse-up` 拉起 6 容器栈，等待 4 个存储容器 healthy 后检查 `make langfuse-status` 与 `curl -fsS http://127.0.0.1:3000/api/public/health`；
-4. 用 Python 脚本静默把 `.env.langfuse` 里的 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY` 与 `LANGFUSE_HOST=http://host.docker.internal:3000` 同步写入本地 `.env`（若 `.env` 尚未存在可先从 `.env.example` 复制，不打印密钥明文）；
-5. 用只读 curl 校验 `GET http://127.0.0.1:3000/api/public/projects`（Basic Auth 读取自 `.env.langfuse`，不回显密钥）确认 `TradePulse Research Agent` 项目初始化成功，并汇报各容器状态与访问地址 `http://127.0.0.1:3000`。
-```
+3. **脱敏守门已前置**：`src/config.py:redact_secrets()` 已将 `LANGFUSE_SECRET_KEY` 与 `Authorization: Basic` 请求头纳入自动脱敏规则，且 `src/observability/langfuse.py` 同时挂载官方 `mask`（序列化前）与 `mask_otel_spans`（OTel 导出期）双重脱敏钩子。

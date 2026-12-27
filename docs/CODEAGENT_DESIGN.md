@@ -1,21 +1,19 @@
-# CodeAgent 独立模块设计方案（v2）
+# CodeAgent 独立模块设计规范
 
-- **状态**：5.1a（`src/codeagent/` 独立子图骨架）+ 5.1b（`src/research/code_tasks.py` 多节点共享适配与防接力死磕护栏）+ 5.4（断网科学计算容器 `code-sandbox` 与 `DockerSandboxBackend`）均已落地；**原 AST 沙盒（`safe_calc.py` / `AstSubprocessBackend` / `TPA_CALC_BACKEND` 双开关）与 5.2 AST 算子计划已正式退役删除**，当前统一以 `code-sandbox` 为唯一计算后端；5.3 计算专项评测待推进
-- **日期**：2026-12-24
-- **v2 变更**：吸收外部评审的 5 条落地建议，补充「通用唤醒方式」与「状态生命周期隔离」两节
-- **关联**：[RESEARCH_AGENT_PLAN.md](RESEARCH_AGENT_PLAN.md)（阶段四）｜[RESEARCH_GRAPH_LIFECYCLE.md](RESEARCH_GRAPH_LIFECYCLE.md)｜[AGENTS.md](../AGENTS.md)
+- **状态**：已全量落地生产运行——含 `src/codeagent/` 独立 5 节点私有子图、`src/research/code_tasks.py` 多节点共享适配与防接力死磕护栏、唯一断网科学计算容器 `code-sandbox`（`DockerSandboxBackend`）及 Langfuse SDK v5 嵌套 Span 可观测；后续计算专项基准题归入 [TODO.md](TODO.md)。
+- **关联**：[系统架构全景](ARCHITECTURE.md) ｜ [研究图生命周期](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [AGENTS.md](../AGENTS.md) ｜ [演进路线与 TODO](TODO.md)
 
 ---
 
-## 0. v2 评审意见处理表
+## 0. 核心设计决策摘要
 
-| # | 评审建议 | 处理 | 说明 |
-|---|---|---|---|
-| 1 | 缺数据时优雅退出 | **采纳并加防滥用** | 新增声明式工具 `abort_task`；增加 0-Token 反作弊校验，防模型把它当偷懒出口 |
-| 2 | 唯一结果出口，禁止解析混合 stdout | **采纳** | 强制唯一 `result` 变量出口（`strict_result=True`），`print` 仅进调试 `stdout`，永不参与确定性校验 |
-| 3 | 错误指纹要细 | **采纳并加强** | 指纹含归一化关键名；另加"同一份代码重复提交"检测 |
-| 4 | 失败反馈与防死磕 | **采纳，规格调整** | 失败指纹以 `(mode, inputs, expected)` 为键而非自由文本 `goal`；**复用现有 `tool_fingerprints`，不新增任何 `ResearchState` 字段** |
-| 5 | 墙钟联动、后端 Protocol 前置 | **采纳** | 全链路 `deadline` 传播；5.1a 即定义 `SandboxBackend` 与 `ExecOutcome` |
+| # | 设计要点 | 实现方式 |
+|---|---|---|
+| 1 | 缺数据时优雅退出 | 提供声明式工具 `abort_task` 并叠加 0-Token 反作弊校验，防止模型在所需列已存在时误触发退出 |
+| 2 | 唯一结果出口 | 强制 `result` 变量出口（`strict_result=True`），`print` 仅进入调试 `stdout`，永不参与确定性校验 |
+| 3 | 细粒度错误指纹 | 指纹保留归一化关键标识符与字段名，另增“同一份代码重复提交”拦截 |
+| 4 | 失败防死磕与零 State 膨胀 | 失败签名按 `(mode, sorted(inputs), expected)` 哈希而非自由文本 `goal`，复用现有 `tool_fingerprints`，研究图 `ResearchState` 增量为 0 |
+| 5 | 墙钟联动与后端解耦 | 全链路 `deadline` 传播；通过 `SandboxBackend` / `ExecOutcome` 协议解耦计算引擎与状态图 |
 
 ---
 
@@ -141,7 +139,7 @@ class CodeAgentDeps:
 
 提供 `make_default_llm_fn(...)`，包装 `call_openai_tools`，并把 `timeout_s` 映射为其 `timeout` / `max_stream_seconds`。
 
-## 5. 沙盒后端抽象（5.1a 前置）
+## 5. 沙盒后端抽象
 
 ```python
 @dataclass
@@ -166,7 +164,7 @@ class SandboxBackend(Protocol):
 - `BackendCapabilities`：`name`、`allows_import`、`functions`（可用函数与科学库清单）、`result_channel`（说明结果出口写法）、`limits`。提示词与 `exec_python` 工具描述据此动态渲染。
 - 能力清单与 `sandbox_server` worker 实际预置全局名由单测强校验防漂移。
 
-## 6. 严格结果通道（回应评审第 2 条）
+## 6. 严格结果通道
 
 **方案：**
 1. 约定唯一出口：脚本必须给变量 `result` 赋值。`print` 只进 `stdout`，归调试日志，永不参与校验。
@@ -213,7 +211,7 @@ class SandboxBackend(Protocol):
 4. `transform`：`result["rows"]` 为非空字典列表，行数有上限，列名为字符串。
 5. 校验失败项以结构化形式（规则名、字段名、期望、实际）回灌模型。
 
-## 9. `abort_task` 与反作弊（回应评审第 1 条）
+## 9. `abort_task` 与反作弊
 
 **为什么需要：** 只给 `exec_python` 时，模型发现缺数据只能二选一：不调工具直接吐文字（路由混乱），或硬写必报错的假代码（空耗重试）。
 
@@ -240,12 +238,12 @@ class SandboxBackend(Protocol):
 | 总墙钟 | 150s | `prepare` 记 `deadline` |
 | 单次 LLM `max_tokens` | 4096 | 由 `make_default_llm_fn(max_tokens=4096)` 控制，默认 `reasoning_effort="low"` |
 
-### 10.2 墙钟联动（回应评审第 5 条）
+### 10.2 墙钟联动
 
 - `deadline` 写入私有 State，**每次**调 LLM、**每次**执行沙盒都传 `min(单步上限, deadline - now)`。
 - 设最小可用阈值：LLM 剩余不足 10s、沙盒剩余不足 1s 时不再启动，直接 `budget_exceeded`。杜绝"第 4 轮刚好 115s 又拉起一个 30s 执行"。
 
-### 10.3 错误指纹（回应评审第 3 条）
+### 10.3 错误指纹
 
 指纹 = `(stage, error_type, normalized_key)`：
 
@@ -257,7 +255,7 @@ class SandboxBackend(Protocol):
 
 规则：只有**连续 3 次**命中**完全相同**的指纹才提前熔断；指纹一变，连续计数清零（说明在推进）。5 次总尝试上限仍然兜底，防止"缓慢推进却永远不收敛"。
 
-## 11. 通用性：如何在任意 LangGraph 里按需唤醒（回答你的问题）
+## 11. 通用性：在任意 LangGraph 中按需唤醒
 
 **结论：可以。** 因为 CodeAgent 是一个**带契约的独立可调用单元**，不是任何图的固定节点。它的"唤醒"取决于调用方有没有"决定调用"的机制，有三种接法，任何图都能选用：
 
@@ -276,12 +274,12 @@ class SandboxBackend(Protocol):
 
 其中 `resolver(names) -> dict[str, DatasetRef]` 由调用方提供，决定数据从哪来（图的 State、数据库、用户粘贴的数字、文件）。**CodeAgent 不关心数据来源，这是它能通用的关键。** 同时也意味着：数据由调用方负责取到，CodeAgent 取不到就报 `missing_data`。
 
-## 12. 状态隔离与生命周期（回应你的第三点）
+## 12. 状态隔离与生命周期
 
 **原则：CodeAgent 的任何状态都不得进入调用方的 State。**
 
 1. **私有 State、不共享键**：私有 `StateGraph` 的 schema 与调用方完全无关；以"在调用方工具分发处 `invoke`"的方式使用，**不**把它作为子图节点挂到外层图（后者通常需要共享 State 键，会造成污染）。
-2. **`checkpointer=False`**：LangGraph 的子图在默认 `checkpointer=None` 时会继承父图的检查点。我们将来可能给研究图加检查点（对职业展示有价值），到时若不显式关掉，CodeAgent 的私有 State 会被写入父图检查点。因此私有图**必须**以 `checkpointer=False` 编译。实施时在容器内用当前锁定的 LangGraph 版本（`>=1.3.3,<1.4`）验证该语义。
+2. **`checkpointer=False`**：LangGraph 的子图在默认 `checkpointer=None` 时会继承父图的检查点。当外层研究图启用持久化 `Checkpointer` 以支持多轮会话续研时，若不显式关闭，CodeAgent 的私有 State 会被写入父图检查点。因此私有图**必须**以 `checkpointer=False` 编译，并在 `tests/test_codeagent.py` 中持续回归校验该语义。
 3. **显式 `recursion_limit`**：内层 `invoke` 设置独立上限（建议 40），预算守卫仍是主防线，这只是兜底，防止与外层默认值互相影响。
 4. **生命周期**：私有 State 在 `run_code_task` 内创建，函数返回即销毁。**模块级无可变全局**（编译后的图可复用，因为每次 `invoke` 的 State 独立，可并发）。
 5. **出口白名单**：调用方只会拿到 `CodeResult`（字段见 §4.2）。`output_rows` 只交接一次，是否保留由调用方决定。
@@ -301,7 +299,7 @@ class SandboxBackend(Protocol):
 - **工具 `run_calc_task(goal, inputs, expected, notes?, seed_code?)`**：在 gather 工具列表中替换 `run_python_calc`。旧的 `code` 语义由 `seed_code` 承接，所以模型直接带脚本的老用法仍走快速通道。
 - **输入组装**：`inputs: ["E1","E3"]` → 从 `evidence_datasets` 取行，`provenance` 取证据的 `tables` / `as_of_date`。引用了不存在的 `E#` 时在适配层直接返回短错误，不启动子模块。
 - **成功**：生成 **1 条** `EvidenceItem`：`tool="run_calc_task"`，`query=final_code`，`arguments={goal, inputs}`，`summary=method_note`，`rows_excerpt=JSON(result)`，继承所引用证据的 `tables` 与 `as_of_date`。`transform` 的 `output_rows` 写入 `evidence_datasets[新 E#]`。
-- **失败：不生成 `E#`**，但必须做两件事（回应评审第 4 条）：
+- **失败：不生成 `E#`**，同时执行两项收口：
   1. 回给 gather 模型的 tool 消息是**结构化失败回复**：`{ok:false, status, failure_reason, missing_fields?, attempts, hint}`，其中 `hint` 按状态给出可执行的下一步：
      - `missing_data` → "请先用 `query_db` 补取 `missing_fields` 再换输入重试"；
      - `validation_failed` → "请调整 `expected` 或口径"；
@@ -315,7 +313,7 @@ class SandboxBackend(Protocol):
 
 - `on_event(event)`：五个节点各发一次，含耗时与状态；研究图 CLI 可据此在 `stderr` 打印进度。
 - 私有 trace：`scratch/llm-traces/codeagent-<时间>-<task_id>.md`，含每次尝试的脚本、`ExecOutcome` 摘要、指纹、校验结论、Token，全文脱敏。
-- 阶段四接入 Langfuse 时，`run_code_task` 对应一个嵌套 span，五个节点对应子 span，无需改包内逻辑。
+- Langfuse 可观测（已接入 `src/codeagent/graph.py:_wrap_codeagent_node`）：启用 Langfuse 时，`run_code_task` 自动挂在调用方活跃 Span 之下形成嵌套 `codeagent.run_code_task` Span，5 个私有节点各自上报脱敏子 Span，未启用时零开销跳过。
 
 ## 15. 安全边界
 
@@ -386,23 +384,20 @@ tests/test_codeagent.py           # 0-Token 单测
 
 **评测（后续里程碑）**：计算类题目 6 到 8 道，标准答案在冻结快照上用 Python 确定性算出，度量准确率、总 Token、总耗时，并与旧方案对比。
 
-## 18. 分步实施
+## 18. 实施现状与核心约定
 
-| 步骤 | 内容 | 验收 |
+| 模块 | 当前状态 | 验收状态 |
 |---|---|---|
-| **5.1a** | `src/codeagent/` 骨架：契约、`SandboxBackend` 协议、画像、校验、指纹、反作弊、提示词、私有图、trace、默认 LLM 包装、通用挂载助手 | `tests/test_codeagent.py` 全绿；`test_security_hardening.py` 全绿；`checkpointer=False` 语义验证通过 |
-| **5.1b** | 研究图适配：`code_tasks.py`、`run_calc_task` 替换 `run_python_calc`、失败回复与签名、预算、链式数据集、失败披露 | `make test` 全绿（含 `test_prompt_render.py`）；状态增量为 0 的守门单测通过 |
-| **5.2** | ~~AST 表格算子库~~（**已随 AST 后端退役取消**，统一使用 `code-sandbox` 预装 `pandas`/`numpy`/`scipy`/`scikit-learn`/`statsmodels`） | — |
-| **5.3** | 计算类评测题与 A/B 对比 | 评测报告归档 |
-| **5.4** | **已落地并成为唯一后端**：独立断网科学计算容器 `code-sandbox`（`docker/Dockerfile.sandbox` + `docker/requirements-sandbox.txt` + `src/codeagent/sandbox_server.py` + `src/codeagent/docker_backend.py` + `compose.yaml` `sandbox-net(internal: true)` + `Makefile` `make research` / `make eval` 自动拉起并回收）；已删除 `safe_calc.py`、`AstSubprocessBackend` 与 `TPA_CALC_BACKEND` 双开关 | 端到端 HTTP RPC、鉴权/剥环境/脱敏/超限/DoS、四容器隔离静态守门全部通过；**`src/codeagent/graph.py` 零改动** |
+| `src/codeagent/` 独立私有子图与通用挂载助手 | 已落地 | `tests/test_codeagent.py`、`tests/test_security_hardening.py` 全绿，`checkpointer=False` 语义受单测守门 |
+| `src/research/code_tasks.py` 多节点共享适配 | 已落地 | `gather` / `synthesize` / `critic` 统一接入，`ResearchState` 零新增字段守门通过 |
+| 断网科学计算容器 `code-sandbox`（唯一后端） | 已落地 | 四容器网络/挂载/权限/鉴权/DoS 守门与端到端 HTTP RPC 回归全绿 |
+| 计算专项基准评测集 | 待推进 | 详见 [TODO.md](TODO.md) |
 
-完成 5.1b 后同步更新：`AGENTS.md` 模块边界（新增 `codeagent/`）、`docs/RESEARCH_AGENT_PLAN.md`（阶段四、五顺序）、`docs/RESEARCH_PROGRESS.md`、`docs/RESEARCH_GRAPH_LIFECYCLE.md`。
-
-## 19. 本稿采用的默认决策（可随时推翻）
+### 架构默认约定
 
 1. 包位置 `src/codeagent/`，与 `research/` 平级。
 2. 私有 `StateGraph`，`checkpointer=False`，在调用方工具分发处 `invoke`。
-3. v1 模式：`compute` 与 `transform`；`verify` 仅预留。
+3. 现行模式：`compute` 与 `transform`；`verify` 预留枚举。
 4. CodeAgent 不查库；缺数据返回 `missing_data`，由调用方决定是否补查。
 5. 保留 `seed_code` 快速通道。
 6. 模型配置默认继承研究图，`reasoning_effort="low"`。
