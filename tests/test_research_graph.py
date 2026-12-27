@@ -3282,6 +3282,180 @@ def test_gather_parallel_tool_fault_isolation_timeout_retryable_and_same_batch_e
     assert step2_replies["fast_ok"]["ok"] is True and step2_replies["fast_ok"]["evidence_id"] == "E5"
 
 
+def test_cross_round_static_prefix_front_loaded_for_prompt_cache(tmp_path, runtime_root, isolated_store):
+    """验证 4 个研究 LLM 节点均已将跨轮不变/只增前缀前置，确保 R1→R2 具备字节级稳定前缀以触发 API 前缀缓存：
+    1. plan_and_route：question/max_rounds/skill_catalog/table_freshness(/console_extremes) 在 loaded_skills/round/预算 之前且 R1→R2 字节一致；
+    2. gather_evidence：table_freshness*/loaded_skills_manual/table_schemas_and_samples 在 existing_evidences/round/预算/sub_questions 之前且 R1→R2 字节一致；
+    3. synthesize：question/(stale_alerts/console_extremes_context/)evidences 在 sub_questions/gather_handoff_notes/round/critic_feedback/previous_draft 之前，R2 追加 E2 时 E1 前缀字节一致；
+    4. critic_audit：question/max_rounds/available_tables/evidences 在 loaded_skills/round/预算/deterministic_issues/draft_answer 之前，R2 追加 E2 时 E1 前缀字节一致。
+    """
+    from src.llm.provider import render_sections
+
+    tp_dir = _make_sample_db(tmp_path, runtime_root)
+    tk = AtomicToolkit(db_path=tp_dir / "data" / "trade_pulse.db", tp_root=tp_dir, today=_dt.date(2026, 12, 13))
+
+    plan_users: list[str] = []
+    gather_users: list[str] = []
+    synth_users: list[str] = []
+    critic_users: list[str] = []
+
+    p_round = {"n": 0}
+    g_round_step = {"r": 0, "done_r1": False, "done_r2": False}
+    s_round = {"n": 0}
+    c_round = {"n": 0}
+
+    def fake_plan(payload, valid_skills, usage):
+        p_round["n"] += 1
+        usage["calls"] += 1
+        plan_users.append(render_sections(payload))
+        if p_round["n"] == 1:
+            return {
+                "sub_questions": ["查韩国 11 月出口规模"],
+                "selected_skills": ["eastasia-supply-chain"],
+            }
+        return {
+            "sub_questions": ["补查台湾与越南 11 月出口对照"],
+            "selected_skills": [],
+        }
+
+    def fake_gather(messages, tools, usage):
+        usage["calls"] += 1
+        # 仅记录每轮 s1（初始 2 条消息）的 user prompt
+        if len(messages) == 2:
+            gather_users.append(str(messages[1]["content"]))
+            g_round_step["r"] += 1
+        if g_round_step["r"] == 1:
+            if not g_round_step["done_r1"]:
+                g_round_step["done_r1"] = True
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "g_r1_1",
+                            "type": "function",
+                            "function": {
+                                "name": "query_db",
+                                "arguments": '{"sql": "SELECT period, exp_usd, semis_usd FROM korea_flash WHERE seg=\'M\'"}',
+                            },
+                        }
+                    ],
+                }
+            return {"role": "assistant", "content": "- R1 查得韩国出口 [E1]。", "finish_reason": "stop"}
+        if not g_round_step["done_r2"]:
+            g_round_step["done_r2"] = True
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "g_r2_1",
+                        "type": "function",
+                        "function": {
+                            "name": "query_db",
+                            "arguments": '{"sql": "SELECT country, month, exp_total FROM partner_monthly ORDER BY country"}',
+                        },
+                    }
+                ],
+            }
+        return {"role": "assistant", "content": "- R2 补齐台越对照 [E2]。", "finish_reason": "stop"}
+
+    def fake_synth(messages, usage):
+        s_round["n"] += 1
+        usage["calls"] += 1
+        synth_users.append(str(messages[1]["content"]))
+        if s_round["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": "韩国 2026-11 出口 58,000 M USD [E1]（截止 2026-11-30；存在 cross_verify 校验告警 needs_review 需留意）。",
+                "finish_reason": "stop",
+            }
+        return {
+            "role": "assistant",
+            "content": "韩国 2026-11 出口 58,000 M USD [E1]（2026-11-30），台湾/越南同月对照见 [E2]（2026-11）；已披露 cross_verify 告警。",
+            "finish_reason": "stop",
+        }
+
+    def fake_critic(messages, tools, usage):
+        c_round["n"] += 1
+        usage["calls"] += 1
+        critic_users.append(str(messages[1]["content"]))
+        if c_round["n"] == 1:
+            return {
+                "role": "assistant",
+                "content": json.dumps(
+                    {
+                        "verdict": "revise",
+                        "feedback": ["补查台湾与越南同月出口对照"],
+                        "summary": "缺台越对照腿",
+                    },
+                    ensure_ascii=False,
+                ),
+                "finish_reason": "stop",
+            }
+        return {
+            "role": "assistant",
+            "content": json.dumps(
+                {"verdict": "pass", "feedback": [], "summary": "证据完整通过"},
+                ensure_ascii=False,
+            ),
+            "finish_reason": "stop",
+        }
+
+    res = run_research_graph(
+        "分析东亚出口走势与台越对照",
+        toolkit=tk,
+        max_rounds=2,
+        max_tool_calls=10,
+        planner_llm_fn=fake_plan,
+        gather_llm_fn=fake_gather,
+        synthesize_llm_fn=fake_synth,
+        critic_llm_fn=fake_critic,
+    )
+    assert res.ok is True
+    assert res.rounds == 2
+    assert len(plan_users) == 2
+    assert len(gather_users) == 2
+    assert len(synth_users) == 2
+    assert len(critic_users) == 2
+
+    # 1. plan_and_route：静态段前置且 R1→R2 字节一致
+    p1, p2 = plan_users
+    assert p1.index("<question>") < p1.index("<max_rounds>") < p1.index("<skill_catalog>") < p1.index("<table_freshness>")
+    assert p1.index("<table_freshness>") < p1.index("<loaded_skills>") < p1.index("<round>") < p1.index("<remaining_tool_budget>")
+    p_static_end = p1.index("<loaded_skills>")
+    assert p_static_end > 200
+    assert p2.startswith(p1[:p_static_end])
+
+    # 2. gather_evidence：表新鲜度 + SKILL.md + 预喂表结构前置，且 R2 复用 R1 全部静态前缀字节一致
+    g1, g2 = gather_users
+    assert g1.index("<question>") < g1.index("<table_freshness>") < g1.index("<loaded_skills_manual>")
+    assert g1.index("<loaded_skills_manual>") < g1.index("<table_schemas_and_samples>") < g1.index("<round>")
+    assert g1.index("<round>") < g1.index("<round_tool_budget>") < g1.index("<sub_questions>")
+    g_static_end = g1.index("</table_schemas_and_samples>") + len("</table_schemas_and_samples>")
+    assert g_static_end > 500
+    assert g2.startswith(g1[:g_static_end])
+
+    # 3. synthesize：静态元数据 + 只追加 evidences 前置，R2 追加 E2 时 E1 整段前缀字节一致
+    y1, y2 = synth_users
+    assert y1.index("<question>") < y1.index("<evidences>") < y1.index("<relevant_table_freshness>")
+    assert y1.index("<relevant_verify_flags>") < y1.index("<sub_questions>") < y1.index("<gather_handoff_notes>") < y1.index("<round>")
+    assert y2.index("<round>") < y2.index("<critic_feedback>") < y2.index("<previous_draft>")
+    y_e1_close = y1.index("\n]\n</evidences>")
+    assert y_e1_close > 200
+    assert y2.startswith(y1[:y_e1_close])
+
+    # 4. critic_audit：静态全局目录 + 只追加 evidences 前置，draft_answer/round 后置，R2 共享 E1 整段前缀
+    c1, c2 = critic_users
+    assert c1.index("<question>") < c1.index("<max_rounds>") < c1.index("<available_tables>") < c1.index("<evidences>")
+    assert c1.index("<evidences>") < c1.index("<loaded_skills>") < c1.index("<round>") < c1.index("<remaining_tool_budget>")
+    assert c1.index("<remaining_tool_budget>") < c1.index("<deterministic_issues>") < c1.index("<draft_answer>")
+    c_e1_close = c1.index("\n]\n</evidences>")
+    assert c_e1_close > 200
+    assert c2.startswith(c1[:c_e1_close])
+
+
+
 
 
 

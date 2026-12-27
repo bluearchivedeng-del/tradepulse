@@ -1908,11 +1908,10 @@ def build_research_graph(
         critic_feedback = list(state.get("critic_feedback") or ())
         evidences = list(state.get("evidences") or ())
 
+        # 前缀缓存友好排序：跨轮不变的静态目录与预取元数据前置，每轮变动的已载/已查/round/预算/反馈后置
         plan_payload: dict[str, Any] = {
             "question": question,
-            "round": round_no,
             "max_rounds": max_r,
-            "remaining_tool_budget": max(0, budget - used),
             "skill_catalog": [
                 {
                     "name": s.get("name"),
@@ -1922,15 +1921,17 @@ def build_research_graph(
                 }
                 for s in skill_catalog
             ],
-            "loaded_skills": list(state.get("loaded_skill_order") or loaded_cache.keys()),
             "table_freshness": table_freshness,
         }
         if console_extremes:
             plan_payload["console_extremes"] = console_extremes
-        if round_no > 1 and critic_feedback:
-            plan_payload["critic_feedback"] = critic_feedback
+        plan_payload["loaded_skills"] = list(state.get("loaded_skill_order") or loaded_cache.keys())
         if evidences:
             plan_payload["existing_evidences"] = _compact_evidence_index(evidences)
+        plan_payload["round"] = round_no
+        plan_payload["remaining_tool_budget"] = max(0, budget - used)
+        if round_no > 1 and critic_feedback:
+            plan_payload["critic_feedback"] = critic_feedback
 
         plan_meta: dict[str, Any] = {}
         plan_thinking = ""
@@ -2183,25 +2184,17 @@ def build_research_graph(
         prefetched_schemas = set((prefetched_ctx.get("schemas") or {}).keys())
         known_tables |= prefetched_schemas
 
+        # 前缀缓存友好排序：跨轮不变元数据 + 只增 Skill 正文与预喂表结构前置，每轮变动的 round/预算/子问题/反馈后置
         gather_payload: dict[str, Any] = {
             "question": state.get("question") or "",
-            "round": round_no,
-            "round_tool_budget": round_limit,
-            "sub_questions": list(state.get("sub_questions") or ()),
             "table_freshness": table_freshness,
         }
         if freshness_status:
             gather_payload["table_freshness_status"] = freshness_status
-        if formatted_table_ctx:
-            gather_payload["table_schemas_and_samples"] = formatted_table_ctx
         if state.get("stale_alerts"):
             gather_payload["stale_alerts"] = list(state.get("stale_alerts") or ())[:8]
         if state.get("console_extremes"):
             gather_payload["console_extremes"] = list(state.get("console_extremes") or ())
-        if round_no > 1 and state.get("critic_feedback"):
-            gather_payload["critic_feedback"] = list(state.get("critic_feedback") or ())
-        if existing_evidences:
-            gather_payload["existing_evidences"] = _compact_evidence_index(existing_evidences)
         if skill_order:
             skill_sections = "\n\n---\n\n".join(
                 f"### SKILL: {sk}\n\n{loaded_skills[sk]}"
@@ -2210,6 +2203,15 @@ def build_research_graph(
             )
             if skill_sections:
                 gather_payload["loaded_skills_manual"] = skill_sections
+        if formatted_table_ctx:
+            gather_payload["table_schemas_and_samples"] = formatted_table_ctx
+        if existing_evidences:
+            gather_payload["existing_evidences"] = _compact_evidence_index(existing_evidences)
+        gather_payload["round"] = round_no
+        gather_payload["round_tool_budget"] = round_limit
+        gather_payload["sub_questions"] = list(state.get("sub_questions") or ())
+        if round_no > 1 and state.get("critic_feedback"):
+            gather_payload["critic_feedback"] = list(state.get("critic_feedback") or ())
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": GATHER_SYSTEM_PROMPT},
@@ -3351,28 +3353,29 @@ def build_research_graph(
         )
 
         # 上下文隔离：synthesize 不见 SKILL.md 模板与原始工具历史，只见结构化 evidences + 元数据
+        # 前缀缓存友好排序：跨轮不变元数据 + 只追加 evidences 前置，每轮变动的子问题/便签/round/反馈/旧草稿后置
         synth_payload: dict[str, Any] = {
             "question": state.get("question") or "",
-            "round": round_no,
-            "sub_questions": list(state.get("all_sub_questions") or state.get("sub_questions") or ()),
-            "evidences": _structured_evidences_for_llm(evidences),
-            "relevant_table_freshness": rel_freshness or table_freshness,
-            "relevant_verify_flags": rel_flags,
         }
+        if state.get("stale_alerts"):
+            synth_payload["stale_alerts"] = list(state.get("stale_alerts") or ())[:8]
+        if state.get("console_extremes"):
+            synth_payload["console_extremes_context"] = list(state.get("console_extremes") or ())
+        synth_payload["evidences"] = _structured_evidences_for_llm(evidences)
+        synth_payload["relevant_table_freshness"] = rel_freshness or table_freshness
         if rel_freshness_status:
             synth_payload["table_freshness_status"] = rel_freshness_status
+        synth_payload["relevant_verify_flags"] = rel_flags
         twse_lbl_status = (state.get("prefetched_table_context") or {}).get("twse_label_status")
         if isinstance(twse_lbl_status, dict) and twse_lbl_status and (
             explicit_audit or _has_twse_table(tables_used)
         ):
             synth_payload["twse_label_status"] = twse_lbl_status
-        if state.get("console_extremes"):
-            synth_payload["console_extremes_context"] = list(state.get("console_extremes") or ())
-        if state.get("stale_alerts"):
-            synth_payload["stale_alerts"] = list(state.get("stale_alerts") or ())[:8]
+        synth_payload["sub_questions"] = list(state.get("all_sub_questions") or state.get("sub_questions") or ())
         gather_notes = str(state.get("gather_notes") or "").strip()
         if gather_notes:
             synth_payload["gather_handoff_notes"] = gather_notes
+        synth_payload["round"] = round_no
         if round_no > 1 and state.get("critic_feedback"):
             synth_payload["critic_feedback"] = list(state.get("critic_feedback") or ())
             prev_draft = str(state.get("draft_answer") or "").strip()
@@ -3739,29 +3742,30 @@ def build_research_graph(
             available_tables = sorted(
                 str(t) for t in (state.get("table_freshness") or {}).keys() if str(t).strip()
             )
+            # 前缀缓存友好排序：跨轮不变全局目录 + 只追加 evidences 前置，每轮变动的 round/预算/硬规则/草稿后置
             critic_payload: dict[str, Any] = {
                 "question": state.get("question") or "",
-                "round": round_no,
                 "max_rounds": max_r,
-                "remaining_tool_budget": remaining,
-                "draft_answer": draft_answer,
-                "evidences": _structured_evidences_for_llm(evidences),
-                "relevant_verify_flags": rel_flags,
-                "deterministic_issues": det_issues,
-                "loaded_skills": loaded_skill_names,
             }
-            if unloaded_skills_brief:
-                critic_payload["unloaded_skills"] = unloaded_skills_brief
             if available_tables:
                 critic_payload["available_tables"] = available_tables
-            calc_failures = code_tasks.extract_calc_failures(critic_tool_fps)
-            if calc_failures:
-                critic_payload["calc_failures"] = calc_failures
+            critic_payload["evidences"] = _structured_evidences_for_llm(evidences)
+            critic_payload["loaded_skills"] = loaded_skill_names
+            if unloaded_skills_brief:
+                critic_payload["unloaded_skills"] = unloaded_skills_brief
+            critic_payload["relevant_verify_flags"] = rel_flags
             twse_lbl_status = (state.get("prefetched_table_context") or {}).get("twse_label_status")
             if isinstance(twse_lbl_status, dict) and twse_lbl_status and (
                 explicit_audit or _has_twse_table(tables_used)
             ):
                 critic_payload["twse_label_status"] = twse_lbl_status
+            calc_failures = code_tasks.extract_calc_failures(critic_tool_fps)
+            if calc_failures:
+                critic_payload["calc_failures"] = calc_failures
+            critic_payload["round"] = round_no
+            critic_payload["remaining_tool_budget"] = remaining
+            critic_payload["deterministic_issues"] = det_issues
+            critic_payload["draft_answer"] = draft_answer
             try:
                 critic_tool_mode = (
                     _accepts_three_positional(critic_llm_fn)
