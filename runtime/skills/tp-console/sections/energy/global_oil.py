@@ -1,14 +1,17 @@
-"""§九 子模块：期货期限结构(④) + 亚洲实盘与东亚炼化快源侧写(⑤: PAJ + §八 台湾成品油/LNG + 台塑化/塑化月营收与备注)
-+ 跨境海运油轮与地缘预期交叉印证(⑥: §一海峡/运价 · §二中国油气港 · §七乌债)。
+"""§九 子模块：期货期限结构(②内) + 亚洲实盘、东亚炼化与跨境油运地缘统一印证表(③) — 方案 A 零信息损失版。
 
-全自动、低滞后、零人工投喂：
-  - ④ 期货曲线与月差：T+0 日频全球隐含库存实时代理（按真实合约月历差计算 M1−M2 / M1−M6 与 Brent−WTI）；
-  - ⑤ 亚洲实盘与东亚炼化快源：
-      5.1 日本 PAJ 石連週報（美国之外高频官方周度原油库存/炼厂稼働锚，T+4–5d）；
-      5.2 台湾 MOF 成品油出口(柴油/汽油/燃料油/航煤) + 石脑油/亚洲 LNG 进口（直连 §八.2 tw_item，T+7–8d）；
-      5.3 台股油電燃氣業/塑膠工業月营收 + 6505 台塑化及台塑四宝 + LLM 涨价/顺价/承压备注标签（直连 §八.2 TWSE，T+11d）；
-  - ⑥ 跨境实体、油运与地缘预期：直连 §一 BDTI/BCTI 与霍尔木兹/红海/黑海油轮、§二中国 8 大油气港油轮挂靠、
-      以及 §七 乌克兰 2029 主权债（俄乌和谈与俄油制裁预期晴雨表）。
+紧凑设计原则（主屏大幅瘦身，核心信号零流失）：
+  - ② 期货月差：保留 3 行月差表（布伦特 / WTI / Brent−WTI）；有 ≥2 日数据时主屏直出 M1−M6 月差时序图，
+    单日布伦特 vs WTI 曲线快照收入折叠块（仅有 1 日快照时则直出曲线快照），两张图均满足 1:1 零孤儿；
+  - ③ 亚洲实盘 × 东亚炼化 × 跨境油运地缘：原 4 张表（24 行）收口为 **1 张分组核心印证表（11 行）**：
+      · 日本 PAJ（2 行）：原油周末库存、炼厂実稼働率（副标内嵌周处理量）
+      · 东亚炼化 §八.2（5 行）：台湾成品油出口合计（副标内嵌主力柴油）、石脑油进口、LNG 进口、
+        6505 台塑化（副标内嵌油電燃氣業整体同比）、台湾塑膠工業合计（含偏紧/顺价/承压计数与 1326 台化代表；
+        剔除受 AI 电子材料干扰的 1303 南亞）
+      · 跨境油运与地缘 §一/§二/§七（4 行）：BDTI（副标内嵌 BCTI）、霍尔木兹海峡油轮、中国 8 大油气港挂靠、
+        乌克兰 2029 主权债
+    全部次级细项（PAJ 半制品与处理量、台湾成品油 4 品明细、台股塑化同业备注明细、红海/黑海海峡与 BCTI）
+    收纳于底部 1 个 `<details>` 折叠块，点开即得 100% 完整明细。
 """
 from datetime import date as _date, timedelta as _td
 import hashlib
@@ -24,7 +27,7 @@ from .eia import (
     _signed_price,
 )
 
-# ---- ④ 期货隐含库存:原油期限结构与月差(布伦特 / WTI) ----
+# ---- ② 期货隐含库存:原油期限结构与月差(布伦特 / WTI) ----
 
 
 def _load_curve(c):
@@ -76,7 +79,7 @@ def _curve_points_by_offset(pts):
 
 
 def _render_curve(curve, charts_root):
-    out = ["<h3 id='en-curve'>④ 期货隐含库存:原油期限结构与月差(布伦特 / WTI)</h3>"]
+    out = ["<h4 id='en-curve'>布伦特 / WTI 期货期限结构与月差（T+0 实时全球隐含库存）</h4>"]
     meta = {}
     latest, snaps = _curve_snapshot(curve)
     if not snaps:
@@ -135,15 +138,18 @@ def _render_curve(curve, charts_root):
     charts_root.mkdir(parents=True, exist_ok=True)
     ba = snaps.get("brent") or []
     wa = snaps.get("wti") or []
+    curve_fig = ""
     if len(ba) >= 2 and len(wa) >= 2:
         p = charts.dual_line_chart(ba, wa, ("布伦特", "WTI"),
                                    f"原油期货期限结构(行情日 {latest})",
                                    "连续合约月收盘价;近月高=现货紧(Backwardation)",
                                    charts_root / "curve_brent_wti.svg", unit=" 美元/桶")
         if p is not None:
-            out.append(f"<figure><img src='charts/{_esc(p.name)}' loading='lazy' alt='原油期货期限结构'>"
-                       "<figcaption><b>原油期货期限结构</b><br><span class='note'>蓝=布伦特 紫=WTI;"
-                       "曲线右倾下行=近月升水(现货紧) / 上行=贴水(过剩)</span></figcaption></figure>")
+            curve_fig = (
+                f"<figure><img src='charts/{_esc(p.name)}' loading='lazy' alt='原油期货期限结构'>"
+                "<figcaption><b>原油期货期限结构</b><br><span class='note'>蓝=布伦特 紫=WTI;"
+                "曲线右倾下行=近月升水(现货紧) / 上行=贴水(过剩)</span></figcaption></figure>"
+            )
 
     spread_hist = []
     for d in sorted({d for months in (curve.get("brent") or {}).values() for d in months}):
@@ -152,30 +158,42 @@ def _render_curve(curve, charts_root):
             _m1y, m1v, _m2v, m6v, _m12v = _curve_points_by_offset(pts)
             if m6v is not None:
                 spread_hist.append((d, m1v - m6v))
+
+    spread_fig = ""
     if len(spread_hist) >= 2:
         p = charts.line_chart(spread_hist, "布伦特 M1−M6 月差时序", charts_root / "curve_spread.svg",
                               ma_window=5, unit=" 美元")
         if p is not None:
-            out.append(f"<figure><img src='charts/{_esc(p.name)}' loading='lazy' alt='布伦特月差时序'>"
-                       "<figcaption><b>布伦特 M1−M6 月差时序</b><br><span class='note'>"
-                       "<span class='s6-dt-bull'>正值=升水·现货紧</span> / <span class='s6-dt-bear'>负值=贴水·过剩</span>"
-                       ";周报滞后窗口内最灵敏的全球实时隐含库存代理</span></figcaption></figure>")
+            spread_fig = (
+                f"<figure><img src='charts/{_esc(p.name)}' loading='lazy' alt='布伦特月差时序'>"
+                "<figcaption><b>布伦特 M1−M6 月差时序</b><br><span class='note'>"
+                "<span class='s6-dt-bull'>正值=升水·现货紧</span> / <span class='s6-dt-bear'>负值=贴水·过剩</span>"
+                ";周报滞后窗口内最灵敏的全球实时隐含库存代理</span></figcaption></figure>"
+            )
+
+    # 方案 A 零信息损失：有月差走势图时主屏直出时序图，单日曲线快照收入折叠块；首日无时序图则直出曲线快照
+    if spread_fig:
+        out.append(spread_fig)
+        if curve_fig:
+            out.append(
+                f"<details><summary>📈 展开行情日 {_esc(latest)} 布伦特 vs WTI 期限结构曲线快照</summary>"
+                f"{curve_fig}</details>")
+    elif curve_fig:
+        out.append(curve_fig)
+        out.append("<p class='note'>📈 布伦特 M1−M6 月差时序图：自第 2 个交易日起自动出现。</p>")
     else:
-        out.append("<p class='note'>📈 布伦特 M1−M6 月差时序图:待积累——期货快照日频落库,"
-                   "自第 2 个交易日起自动出现。</p>")
+        out.append("<p class='note'>📈 布伦特 M1−M6 月差时序图：自第 2 个交易日起自动出现。</p>")
+
     out.append(
-        "<p class='note'>新浪财经外盘期货分月合约(直连免 Key,交易日行情;已到期合约自动跳过)。"
-        "月差按真实日历月差(M1+1月 / M1+5月)匹配，缺月留空防错位:"
-        "<span class='s6-dt-bull'>升水(Backwardation)=现货紧俏→隐含去库·利多·绿</span>;"
-        "<span class='s6-dt-bear'>贴水(Contango)=囤油套利→隐含累库·利空·红</span>。"
-        "M1−M2 灵敏反映即期/库欣挤仓，M1−M6 反映中期宏观平衡，Brent−WTI 反映美油出口套利窗口。</p>")
+        "<p class='note'>月差按真实日历月差(M1+1月 / M1+5月)匹配，缺月留空："
+        "<span class='s6-dt-bull'>升水(Backwardation)=现货紧·利多·绿</span> / "
+        "<span class='s6-dt-bear'>贴水(Contango)=过剩·利空·红</span>；M1−M2 测即期挤仓，Brent−WTI 测美油出口窗。</p>")
     meta["curve_as_of"] = latest
     return "".join(out), meta
 
 
-# ---- ⑤ 亚洲实盘与东亚炼化快源侧写（PAJ 日本周报 · §八 台湾成品油/LNG · 台塑化与塑化月营收） ----
+# ---- ③ 亚洲实盘、东亚炼化与跨境油运地缘（统一核心表 + 零信息损失拆解折叠块） ----
 
-# (序列, 名称, kl→展示单位换算, 展示单位, 价格语义 stock/demand, 角标): 1 kl 原油 = 6.2898 桶
 _PAJ_ROWS = (
     ("CRUDE_STOCK_KL", "原油周末库存", 6.2898e-6, "百万桶", "stock", "不含洋上在库"),
     ("SEMI_STOCK_KL", "半制品+装置原料", 6.2898e-6, "百万桶", "stock", "炼厂中间缓冲"),
@@ -184,7 +202,6 @@ _PAJ_ROWS = (
 )
 _KL_BBL = 6.2898
 
-# §八.2 台湾 MOF 品目表（tw_item，滞后 7–8 天）原油下游与亚洲能源锚
 _TW_REFINED_EXPORTS = (
     ("Diesel Fuel", "柴油出口", "亚洲工业/货运裂解主力"),
     ("Gasoline", "汽油出口", "亚太出行成品油需求"),
@@ -192,17 +209,16 @@ _TW_REFINED_EXPORTS = (
     ("Kerosene Type Jet Fuel", "航空煤油出口", "亚太航空景气"),
 )
 _TW_ENERGY_IMPORTS = (
-    ("Naphtha, Mineral", "轻油/石脑油进口", "乙烯裂解与化工原料需求(单月易受船期扰动，看3月均)"),
-    ("Liquefied Natural Gas", "液化天然气(LNG)进口", "真实亚洲 JKM 气价×气量账单(替代北美区域天然气)"),
+    ("Naphtha, Mineral", "轻油/石脑油进口", "乙烯裂解与化工原料需求(单月受船期扰动，看近3月均)"),
+    ("Liquefied Natural Gas", "液化天然气(LNG)进口", "真实亚洲 JKM 气价×气量账单(替代北美区域气)"),
 )
 
-# §八.2 TWSE 月营收（tw_revenue_monthly + tw_remark_labels，滞后 ~11 天）
 _TWSE_OIL_INDUSTRIES = ("油電燃氣業", "塑膠工業")
+# 剔除当前受 AI 电子材料主导的 1303 南亞，聚焦纯炼化/石化核心标的
 _TWSE_SPOTLIGHT = (
     ("6505", "亚洲炼化龙头 · 成品油裂解价差最直接映射"),
     ("1326", "芳烃/PTA/苯乙烯中游顺价风向标"),
     ("1301", "烯烃/PVC 基础石化景气"),
-    ("1303", "聚酯/EG 与电子材料双腿"),
 )
 _REMARK_PLACEHOLDERS = frozenset({"", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0"})
 _PRICE_TYPE_BADGE = {
@@ -210,6 +226,22 @@ _PRICE_TYPE_BADGE = {
     "cost_pass": ("顺价传导", "s6-badge"),
     "hurt": ("成本承压", "s6-ptg s6-ptg-red"),
 }
+
+_OIL_CHOKEPOINTS = (
+    ("Strait of Hormuz", "霍尔木兹海峡", "全球 ~20% 海运原油咽喉"),
+    ("Bab el-Mandeb Strait", "曼德海峡(红海)", "欧亚油品/苏伊士绕行锚"),
+    ("Bosporus Strait", "博斯普鲁斯海峡(黑海)", "俄/哈黑海原油出海口"),
+)
+_CN_OIL_PORTS = (
+    "port824",   # 宁波
+    "port1429",  # 舟山(鱼山石化)
+    "port1069",  # 青岛
+    "port1070",  # 董家口
+    "port273",   # 大连
+    "port484",   # 惠州
+    "port1409",  # 洋浦
+    "port1426",  # 湛江
+)
 
 
 def _remark_hash(text: str) -> str:
@@ -235,49 +267,6 @@ def _load_paj(c):
     return out
 
 
-def _render_paj_block(paj):
-    """5.1 日本 PAJ 石連週報：返回 (html, meta)。"""
-    if not paj:
-        return ("<h4>5.1 日本 PAJ 石連週報（亚洲周度实盘锚）</h4>"
-                "<p class='note'>⏸ PAJ 石連週報尚未采集(paj 采集器经免费公开通道直连,周度)。</p>"), {}
-    rows = ["<table><tr><th>序列(全国口径)</th><th>最新周</th><th>最新值</th><th>周环比</th><th>近 40 周走势</th></tr>"]
-    meta = {"paj_as_of": None, "paj_jp_crude_mmb": None}
-    for sid, name, div, unit, sem, badge in _PAJ_ROWS:
-        s = paj.get(sid)
-        if not s:
-            rows.append(f"<tr><td>{_esc(name)}</td><td class='s6-na' colspan='4'>—</td></tr>")
-            continue
-        wk, cur = s[-1]
-        base = dict(s).get((_date.fromisoformat(wk) - _td(days=7)).isoformat())
-        wow = (cur - base) if base is not None else None
-        spark = (f"<div class='s6-spark'>{_spark_line([v * div for _d, v in s[-40:]], w=100, h=24, stroke='#64748b', dot=True)}</div>"
-                 if len(s) >= 4 else "")
-        digits = 1 if unit == "%" else 2
-        if wow is None:
-            wow_td = "<td class='s6-na'>—</td>"
-        elif sem == "stock":
-            wow_td = f"<td>{_signed(wow * div, digits)}</td>"
-        else:
-            wow_td = f"<td>{_signed_price(wow * div, 'demand', digits)}</td>"
-        rows.append(
-            f"<tr><td>{_esc(name)}<span class='s6-badge'>{_esc(badge)}</span></td>"
-            f"<td class='note'>{_esc(wk)}</td><td><b>{cur * div:,.{digits}f}</b> <span class='s6-unit'>{_esc(unit)}</span></td>"
-            f"{wow_td}<td>{spark}</td></tr>")
-        if sid == "CRUDE_STOCK_KL":
-            meta["paj_as_of"], meta["paj_jp_crude_mmb"] = wk, round(cur * _KL_BBL / 1e6, 1)
-        elif sid == "REFINERY_UTIL_PCT":
-            meta["paj_refinery_util_pct"] = round(cur, 1)
-    rows.append("</table>")
-    html = (
-        "<h4>5.1 日本 PAJ 石連週報（美国之外的周度官方实盘锚 · 滞后 4–5 天）</h4>"
-        + "".join(rows)
-        + "<p class='note'>日本石油连盟(PAJ)週報:対象周至周六截止,下周二发布(免费版次日正午),1 kl=6.2898 桶;"
-        "原油周末库存<b>不含洋上在库</b>;成品油库存 2026 年起源方暂停推估。"
-        "配色按价格含义：库存下降=利多·绿，炼厂处理量/稼働率上升=利多·绿。</p>"
-    )
-    return html, meta
-
-
 def _tw_oil_yoy(smap, lm):
     """优先近 3 月累计同比(平滑船期扰动),样本不足 3 月时退回单月同比;基数过小(<$1M)留空防畸高。"""
     cur3_ms = [_shift_ym(lm, -k) for k in (0, 1, 2)]
@@ -293,8 +282,83 @@ def _tw_oil_yoy(smap, lm):
     return None, ""
 
 
-def _render_tw_mof_oil_block(c):
-    """5.2 台湾 MOF 成品油出口与石脑油/LNG 进口（直连 §八.2 tw_item，零新采集器）。"""
+def _collect_paj_rows(paj):
+    """返回 (main_rows, detail_html, meta)。主表放原油库存 + 炼厂実稼働率(内嵌处理量)；折叠区放全 4 项。"""
+    if not paj:
+        return [], "", {}
+    meta = {"paj_as_of": None, "paj_jp_crude_mmb": None}
+    parsed = {}
+    detail_rows = ["<table><tr><th>PAJ 序列(全国口径)</th><th>最新周</th><th>最新值</th><th>周环比</th><th>近 40 周走势</th></tr>"]
+    for sid, name, div, unit, sem, badge in _PAJ_ROWS:
+        s = paj.get(sid)
+        if not s:
+            detail_rows.append(f"<tr><td>{_esc(name)}</td><td class='s6-na' colspan='4'>—</td></tr>")
+            continue
+        wk, cur = s[-1]
+        base = dict(s).get((_date.fromisoformat(wk) - _td(days=7)).isoformat())
+        wow = (cur - base) if base is not None else None
+        spark = (f"<div class='s6-spark'>{_spark_line([v * div for _d, v in s[-40:]], w=100, h=24, stroke='#64748b', dot=True)}</div>"
+                 if len(s) >= 4 else "")
+        digits = 1 if unit == "%" else 2
+        if wow is None:
+            wow_html = "—"
+        elif sem == "stock":
+            wow_html = _signed(wow * div, digits)
+        else:
+            wow_html = _signed_price(wow * div, "demand", digits)
+        parsed[sid] = {
+            "wk": wk, "val": cur * div, "unit": unit, "digits": digits,
+            "wow_html": wow_html, "spark": spark, "badge": badge,
+        }
+        detail_rows.append(
+            f"<tr><td>{_esc(name)}<span class='s6-badge'>{_esc(badge)}</span></td>"
+            f"<td class='note'>{_esc(wk)}</td>"
+            f"<td><b>{cur * div:,.{digits}f}</b> <span class='s6-unit'>{_esc(unit)}</span></td>"
+            f"<td>{wow_html}</td><td>{spark}</td></tr>")
+        if sid == "CRUDE_STOCK_KL":
+            meta["paj_as_of"], meta["paj_jp_crude_mmb"] = wk, round(cur * _KL_BBL / 1e6, 1)
+        elif sid == "REFINERY_UTIL_PCT":
+            meta["paj_refinery_util_pct"] = round(cur, 1)
+    detail_rows.append("</table>")
+
+    main_rows = []
+    if "CRUDE_STOCK_KL" in parsed:
+        p = parsed["CRUDE_STOCK_KL"]
+        main_rows.append(
+            f"<tr><td>日本原油周末库存<span class='s6-badge'>PAJ 周报</span></td>"
+            f"<td class='note'>{_esc(p['wk'])}</td>"
+            f"<td><b>{p['val']:,.2f}</b> <span class='s6-unit'>百万桶</span></td>"
+            f"<td>周环比 {p['wow_html']}{p['spark']}</td>"
+            "<td class='note'>美国之外高频官方实盘锚(不含洋上在库;降=去库利多绿)</td></tr>")
+    if "REFINERY_UTIL_PCT" in parsed:
+        p = parsed["REFINERY_UTIL_PCT"]
+        runs = parsed.get("CRUDE_RUNS_KL")
+        runs_sub = (f"<div class='note'>周处理量 {runs['val']:,.2f} 百万桶/日（{runs['wow_html']}）</div>"
+                    if runs else "")
+        main_rows.append(
+            f"<tr><td>日本炼厂実稼働率<span class='s6-badge'>PAJ 周报</span></td>"
+            f"<td class='note'>{_esc(p['wk'])}</td>"
+            f"<td><b>{p['val']:,.1f}%</b>{runs_sub}</td>"
+            f"<td>周环比 {p['wow_html']}{p['spark']}</td>"
+            "<td class='note'>&gt;90% 亚洲炼厂高负荷抢货(升=利多绿)</td></tr>")
+    elif "CRUDE_RUNS_KL" in parsed:
+        p = parsed["CRUDE_RUNS_KL"]
+        main_rows.append(
+            f"<tr><td>日本周间原油处理量<span class='s6-badge'>PAJ 周报</span></td>"
+            f"<td class='note'>{_esc(p['wk'])}</td>"
+            f"<td><b>{p['val']:,.2f}</b> <span class='s6-unit'>百万桶/日</span></td>"
+            f"<td>周环比 {p['wow_html']}{p['spark']}</td>"
+            "<td class='note'>亚洲炼厂抢货强度(升=利多绿)</td></tr>")
+
+    detail_html = (
+        "<p class='note'><b>PAJ 石連週報完整 4 项</b>（1 kl=6.2898 桶，含半制品与原油处理量）</p>"
+        + "".join(detail_rows)
+    )
+    return main_rows, detail_html, meta
+
+
+def _collect_tw_mof_rows(c):
+    """返回 (main_rows, detail_html, meta)。主表 3 行（成品油合计+石脑油+LNG）；折叠区放 4 品分项明细。"""
     wanted_x = tuple(it for it, _cn, _n in _TW_REFINED_EXPORTS)
     wanted_m = tuple(it for it, _cn, _n in _TW_ENERGY_IMPORTS)
     wanted_all = wanted_x + wanted_m
@@ -305,10 +369,10 @@ def _render_tw_mof_oil_block(c):
             f"WHERE item IN ({ph}) AND value_usd IS NOT NULL ORDER BY month",
             wanted_all,
         ).fetchall()
-    except Exception:  # noqa: BLE001 旧库缺表时优雅跳过
-        return "", {}
+    except Exception:  # noqa: BLE001
+        return [], "", {}
     if not rows:
-        return "", {}
+        return [], "", {}
 
     by_key = {}
     for flow, item, m, v in rows:
@@ -326,10 +390,9 @@ def _render_tw_mof_oil_block(c):
     for it in wanted_m:
         relevant_months.update(by_key.get(("M", it), ()))
     if not relevant_months:
-        return "", {}
+        return [], "", {}
     lm = max(relevant_months)
 
-    # 聚合 4 品成品油出口合计
     refined_tot = {}
     for m in sorted(relevant_months):
         vals = [by_key.get(("X", it), {}).get(m) for it in wanted_x]
@@ -337,91 +400,107 @@ def _render_tw_mof_oil_block(c):
         if present:
             refined_tot[m] = sum(present)
 
-    def _row_html(label, badge, smap, note, *, bold=False, stroke="#0284c7"):
+    def _stats(smap):
         if not smap or lm not in smap:
-            return None, None, None
+            return None
         cur_v = smap[lm] / 1e8
         m3_vals = [smap[_shift_ym(lm, -k)] for k in (0, 1, 2) if _shift_ym(lm, -k) in smap]
         m3_v = (sum(m3_vals) / len(m3_vals) / 1e8) if m3_vals else None
         yoy, yoy_tag = _tw_oil_yoy(smap, lm)
         pts = [smap[m] / 1e8 for m in sorted(smap)[-36:]]
-        spark = (f"<div class='s6-spark'>{_spark_line(pts, w=100, h=24, stroke=stroke, dot=True)}</div>"
-                 if len(pts) >= 4 else "")
-        yoy_td = (f"<td>{_signed_price(yoy, 'demand', 1, '%')} <span class='note'>{_esc(yoy_tag)}</span></td>"
-                  if yoy is not None else "<td class='s6-na'>—</td>")
-        nm_html = f"<b>{_esc(label)}</b>" if bold else _esc(label)
-        tr_cls = " class='tot-row'" if bold else ""
-        tr = (
-            f"<tr{tr_cls}><td>{nm_html}<span class='s6-badge'>{_esc(badge)}</span></td>"
-            f"<td><b>{cur_v:,.2f}</b></td>"
-            f"<td>{'—' if m3_v is None else f'{m3_v:,.2f}'}</td>"
-            f"{yoy_td}<td>{spark}</td><td class='note'>{_esc(note)}</td></tr>"
-        )
-        return tr, cur_v, yoy
+        return cur_v, m3_v, yoy, yoy_tag, pts
 
-    tbl_rows = [
-        f"<table><tr><th>品目（最新月 {_esc(lm)}，亿美元）</th><th>当月</th><th>近 3 月均</th>"
-        "<th>同比</th><th>近 36 月走势</th><th>炼化/能源读法</th></tr>"
-    ]
+    main_rows = []
     meta = {"tw_oil_as_of": lm}
-    has_row = False
 
-    tr, cur_v, yoy = _row_html(
-        "成品油出口合计(4 品)", "出口总量", refined_tot,
-        "柴油+汽油+燃料油+航煤合计，反映亚太炼厂出口景气与裂解利润", bold=True, stroke="#059669",
-    )
-    if tr:
-        tbl_rows.append(tr)
-        has_row = True
+    # 1. 成品油出口合计(4 品) — 副标带出主力柴油，分项明细入折叠块
+    rt = _stats(refined_tot)
+    if rt:
+        cur_v, m3_v, yoy, yoy_tag, pts = rt
         meta["tw_refined_exp_100m_usd"] = round(cur_v, 2)
         if yoy is not None:
             meta["tw_refined_exp_yoy_pct"] = round(yoy, 1)
+        diesel_cur = by_key.get(("X", "Diesel Fuel"), {}).get(lm)
+        sub_bits = [f"近3月均 {m3_v:,.2f}"] if m3_v is not None else []
+        if diesel_cur is not None:
+            sub_bits.append(f"主力柴油 {diesel_cur / 1e8:,.2f}")
+        spark = (f"<div class='s6-spark'>{_spark_line(pts, w=100, h=24, stroke='#059669', dot=True)}</div>"
+                 if len(pts) >= 4 else "")
+        yoy_s = (f"{_signed_price(yoy, 'demand', 1, '%')} <span class='note'>{_esc(yoy_tag)}同比</span>"
+                 if yoy is not None else "—")
+        main_rows.append(
+            f"<tr><td><b>台湾成品油出口合计(4 品)</b><span class='s6-badge'>§八.2 通关</span></td>"
+            f"<td class='note'>{_esc(lm)}</td>"
+            f"<td><b>{cur_v:,.2f}</b> <span class='s6-unit'>亿$</span>"
+            + (f"<div class='note'>{' · '.join(sub_bits)}</div>" if sub_bits else "")
+            + f"</td><td>{yoy_s}{spark}</td>"
+            "<td class='note'>柴油+汽油+燃料油+航煤合计，反映亚太炼厂出口景气与裂解利润</td></tr>")
 
-    for it, cn, note in _TW_REFINED_EXPORTS:
-        tr, _cv, _yv = _row_html(cn, "成品油出口", by_key.get(("X", it), {}), note, stroke="#64748b")
-        if tr:
-            tbl_rows.append(tr)
-            has_row = True
-
+    # 2 & 3. 轻油/石脑油进口 + 液化天然气(LNG)进口
     for it, cn, note in _TW_ENERGY_IMPORTS:
-        tr, cur_v, yoy = _row_html(
-            cn, "亚洲进口", by_key.get(("M", it), {}), note,
-            bold=(it == "Liquefied Natural Gas"), stroke="#d97706",
-        )
-        if tr:
-            tbl_rows.append(tr)
-            has_row = True
-            if it == "Liquefied Natural Gas":
-                meta["tw_lng_imp_100m_usd"] = round(cur_v, 2)
-                if yoy is not None:
-                    meta["tw_lng_imp_yoy_pct"] = round(yoy, 1)
+        st = _stats(by_key.get(("M", it), {}))
+        if not st:
+            continue
+        cur_v, m3_v, yoy, yoy_tag, pts = st
+        if it == "Liquefied Natural Gas":
+            meta["tw_lng_imp_100m_usd"] = round(cur_v, 2)
+            if yoy is not None:
+                meta["tw_lng_imp_yoy_pct"] = round(yoy, 1)
+        spark = (f"<div class='s6-spark'>{_spark_line(pts, w=100, h=24, stroke='#d97706', dot=True)}</div>"
+                 if len(pts) >= 4 else "")
+        yoy_s = (f"{_signed_price(yoy, 'demand', 1, '%')} <span class='note'>{_esc(yoy_tag)}同比</span>"
+                 if yoy is not None else "—")
+        nm_html = f"<b>{_esc(cn)}</b>" if it == "Liquefied Natural Gas" else _esc(cn)
+        m3_sub = f"<div class='note'>近3月均 {m3_v:,.2f} 亿$</div>" if m3_v is not None else ""
+        main_rows.append(
+            f"<tr><td>{nm_html}<span class='s6-badge'>§八.2 通关</span></td>"
+            f"<td class='note'>{_esc(lm)}</td>"
+            f"<td><b>{cur_v:,.2f}</b> <span class='s6-unit'>亿$</span>{m3_sub}</td>"
+            f"<td>{yoy_s}{spark}</td><td class='note'>{_esc(note)}</td></tr>")
 
-    if not has_row:
-        return "", {}
-    tbl_rows.append("</table>")
-    html = (
-        "<h4>5.2 台湾 MOF 成品油出口与亚洲能源进口（直连 <a href='#ea-tw'>§八.2</a> · 次月 7–8 日发布）</h4>"
-        + "".join(tbl_rows)
-        + "<p class='note'>台湾财政部通关月报(<code>tw_item</code>，滞后仅 7–8 天，金额口径=量×价)："
-        "同比优先取近 3 月累计同比以平滑单月油轮船期噪音（不足 3 月时退回单月同比）。"
-        "成品油出口与石脑油进口反映东亚炼化景气，LNG 进口账单直接映射亚洲 JKM 气价与工业用能压力。</p>"
-    )
-    return html, meta
+    # 折叠区：4 品成品油出口分项明细（零信息损失）
+    sub_rows = [
+        f"<table><tr><th>台湾成品油出口分项（{_esc(lm)}，亿美元）</th><th>当月</th><th>近 3 月均</th>"
+        "<th>同比</th><th>近 36 月走势</th><th>读法</th></tr>"
+    ]
+    has_sub = False
+    for it, cn, note in _TW_REFINED_EXPORTS:
+        st = _stats(by_key.get(("X", it), {}))
+        if not st:
+            continue
+        has_sub = True
+        cur_v, m3_v, yoy, yoy_tag, pts = st
+        spark = (f"<div class='s6-spark'>{_spark_line(pts, w=100, h=24, stroke='#64748b', dot=True)}</div>"
+                 if len(pts) >= 4 else "")
+        yoy_td = (f"<td>{_signed_price(yoy, 'demand', 1, '%')} <span class='note'>{_esc(yoy_tag)}</span></td>"
+                  if yoy is not None else "<td class='s6-na'>—</td>")
+        sub_rows.append(
+            f"<tr><td>{_esc(cn)}</td><td><b>{cur_v:,.2f}</b></td>"
+            f"<td>{'—' if m3_v is None else f'{m3_v:,.2f}'}</td>{yoy_td}<td>{spark}</td>"
+            f"<td class='note'>{_esc(note)}</td></tr>")
+    sub_rows.append("</table>")
+    detail_html = (
+        "<p class='note'><b>台湾 MOF 成品油出口 4 分项明细</b>（<code>tw_item</code>，滞后 7–8 天，金额口径=量×价）</p>"
+        + "".join(sub_rows)
+    ) if has_sub else ""
+    return main_rows, detail_html, meta
 
 
-def _render_twse_oil_block(c):
-    """5.3 台股炼化与塑化月营收及备注定价权信号（直连 §八.2 tw_revenue_monthly + tw_remark_labels）。"""
+def _collect_twse_rows(c):
+    """返回 (main_rows, detail_html, meta)。
+    主表 2 行（6505 台塑化[内嵌油電燃氣業同比] + 塑膠工業合计[内嵌备注计数与 1326 台化]），
+    剔除 AI 电子材料干扰的 1303 南亞；折叠区保留完整行业汇总 + 核心炼化/塑化个股与同业备注明细。"""
     try:
         ph_ind = ",".join("?" * len(_TWSE_OIL_INDUSTRIES))
         lm_row = c.execute(
             f"SELECT MAX(year_month) FROM tw_revenue_monthly WHERE industry IN ({ph_ind})",
             _TWSE_OIL_INDUSTRIES,
         ).fetchone()
-    except Exception:  # noqa: BLE001 旧库缺表时优雅跳过
-        return "", {}
+    except Exception:  # noqa: BLE001
+        return [], "", {}
     lm = _iso_month(lm_row[0]) if (lm_row and lm_row[0]) else None
     if not lm:
-        return "", {}
+        return [], "", {}
 
     raw_rows = c.execute(
         "SELECT code, name, industry, rev_current, rev_prev_year_month, mom_pct, yoy_pct, remark "
@@ -430,11 +509,9 @@ def _render_twse_oil_block(c):
         (lm, *_TWSE_OIL_INDUSTRIES),
     ).fetchall()
     if not raw_rows:
-        return "", {}
+        return [], "", {}
 
-    # 同月跨上市/上柜按 code 去重（保留营收主行，与 twrevenue.py 口径一致）
-    dedup = []
-    seen = set()
+    dedup, seen = [], set()
     for r in raw_rows:
         code = str(r[0]).strip()
         if code in seen:
@@ -442,7 +519,6 @@ def _render_twse_oil_block(c):
         seen.add(code)
         dedup.append((code, str(r[1] or ""), str(r[2] or ""), r[3], r[4], r[5], r[6], str(r[7] or "")))
 
-    # 读取对应备注语义标签（缺表或空表时静默降级，不影响营收表展示）
     label_map = {}
     try:
         codes = tuple(r[0] for r in dedup)
@@ -460,7 +536,6 @@ def _render_twse_oil_block(c):
     except Exception:  # noqa: BLE001
         label_map = {}
 
-    # 行业汇总 + 备注信号计数
     ind_stats = {ind: {"n": 0, "cur": 0.0, "prev": 0.0} for ind in _TWSE_OIL_INDUSTRIES}
     by_code = {}
     tight_hits, pass_hits, hurt_hits = [], [], []
@@ -472,9 +547,7 @@ def _render_twse_oil_block(c):
             if rev_py is not None:
                 st["prev"] += float(rev_py)
         s_rem = rem.strip()
-        lbl = None
-        if s_rem and s_rem not in _REMARK_PLACEHOLDERS:
-            lbl = label_map.get((code, _remark_hash(s_rem)))
+        lbl = label_map.get((code, _remark_hash(s_rem))) if (s_rem and s_rem not in _REMARK_PLACEHOLDERS) else None
         rec = {
             "code": code, "name": name, "industry": ind,
             "rev": float(rev) if rev is not None else None,
@@ -492,147 +565,130 @@ def _render_twse_oil_block(c):
             elif pt == "hurt":
                 hurt_hits.append(rec)
 
+    oil_st, pla_st = ind_stats["油電燃氣業"], ind_stats["塑膠工業"]
+    oil_yoy = (100.0 * (oil_st["cur"] - oil_st["prev"]) / oil_st["prev"]) if oil_st["prev"] > 0 else None
+    pla_yoy = (100.0 * (pla_st["cur"] - pla_st["prev"]) / pla_st["prev"]) if pla_st["prev"] > 0 else None
+
     meta = {
         "twse_oil_ym": lm,
         "twse_oil_tight_cnt": len(tight_hits),
         "twse_oil_cost_pass_cnt": len(pass_hits),
         "twse_oil_hurt_cnt": len(hurt_hits),
     }
+    if oil_yoy is not None:
+        meta["twse_oil_ind_yoy_pct"] = round(oil_yoy, 1)
+    if pla_yoy is not None:
+        meta["twse_plastic_ind_yoy_pct"] = round(pla_yoy, 1)
 
-    rows_html = [
-        f"<table><tr><th>板块 / 核心标的（{_esc(lm)}）</th><th>当月营收(亿NT$)</th>"
-        "<th>环比</th><th>同比</th><th>定价权备注信号 / 读法</th></tr>"
+    def _lbl_html(rec, fallback):
+        lbl = rec["lbl"]
+        if lbl and lbl["price_type"] in _PRICE_TYPE_BADGE:
+            b_txt, b_cls = _PRICE_TYPE_BADGE[lbl["price_type"]]
+            s_txt = f" {_esc(lbl['reason_summary'])}" if lbl["reason_summary"] else ""
+            return f"<span class='{b_cls}'>{_esc(b_txt)}</span>{s_txt}"
+        if lbl and lbl["reason_summary"]:
+            return f"<span class='note'>{_esc(lbl['reason_summary'])}</span>"
+        return f"<span class='note'>{_esc(fallback)}</span>"
+
+    main_rows = []
+    # 主表行 1：6505 台塑化（内嵌油電燃氣業整体同比，消除与行业合计的重复计数）
+    rec_6505 = by_code.get("6505")
+    if rec_6505:
+        if rec_6505["yoy"] is not None:
+            meta["twse_6505_yoy_pct"] = round(rec_6505["yoy"], 1)
+        if rec_6505["rev"] is not None:
+            meta["twse_6505_rev_yi_ntd"] = round(rec_6505["rev"] / 1e5, 1)
+        rev_s = "—" if rec_6505["rev"] is None else f"{rec_6505['rev'] / 1e5:,.1f}"
+        ind_sub = (f"<div class='note'>油電燃氣業({oil_st['n']}家)合计同比 {oil_yoy:+.1f}%</div>"
+                   if oil_yoy is not None else "")
+        yoy_s = "—" if rec_6505["yoy"] is None else _signed_price(rec_6505["yoy"], "demand", 1, "%")
+        mom_s = "" if rec_6505["mom"] is None else f" <span class='note'>(环比 {rec_6505['mom']:+.1f}%)</span>"
+        main_rows.append(
+            f"<tr><td><b>6505 {_esc(rec_6505['name'])}</b><span class='s6-badge'>§八.2 炼化</span></td>"
+            f"<td class='note'>{_esc(lm)}</td>"
+            f"<td><b>{rev_s}</b> <span class='s6-unit'>亿NT$</span>{ind_sub}</td>"
+            f"<td>同比 {yoy_s}{mom_s}</td>"
+            f"<td>{_lbl_html(rec_6505, '亚洲炼化龙头·成品油裂解价差最直接映射')}</td></tr>")
+    elif oil_st["n"] > 0:
+        main_rows.append(
+            f"<tr><td><b>油電燃氣業合计</b><span class='s6-badge'>{oil_st['n']} 家</span></td>"
+            f"<td class='note'>{_esc(lm)}</td>"
+            f"<td><b>{oil_st['cur'] / 1e5:,.1f}</b> <span class='s6-unit'>亿NT$</span></td>"
+            f"<td>同比 {'—' if oil_yoy is None else _signed_price(oil_yoy, 'demand', 1, '%')}</td>"
+            "<td class='note'>台湾炼化与燃气全行业合计</td></tr>")
+
+    # 主表行 2：塑膠工業合计 + 行业备注信号计数 + 1326 台化代表（零噪声、不混入 1303 南亞 AI 电子）
+    if pla_st["n"] > 0:
+        tally = (f"备注信号：偏紧 <b>{len(tight_hits)}</b> · 顺价 <b>{len(pass_hits)}</b> · "
+                 f"承压 <b>{len(hurt_hits)}</b>")
+        rec_1326 = by_code.get("1326")
+        rep_bit = ""
+        if rec_1326 and rec_1326["yoy"] is not None:
+            rep_bit = f"；1326 {_esc(rec_1326['name'])} {rec_1326['yoy']:+.1f}%"
+            if rec_1326["lbl"] and rec_1326["lbl"]["price_type"] in _PRICE_TYPE_BADGE:
+                b_txt, b_cls = _PRICE_TYPE_BADGE[rec_1326["lbl"]["price_type"]]
+                rep_bit += f" <span class='{b_cls}'>{_esc(b_txt)}</span>"
+        main_rows.append(
+            f"<tr><td><b>台湾塑膠工業合计</b><span class='s6-badge'>§八.2 · {pla_st['n']} 家</span></td>"
+            f"<td class='note'>{_esc(lm)}</td>"
+            f"<td><b>{pla_st['cur'] / 1e5:,.1f}</b> <span class='s6-unit'>亿NT$</span></td>"
+            f"<td>同比 {'—' if pla_yoy is None else _signed_price(pla_yoy, 'demand', 1, '%')}</td>"
+            f"<td class='note'>{tally}{rep_bit}（检验油价上涨能否向下游顺价）</td></tr>")
+
+    # 折叠区明细：行业汇总 + 纯石化核心股(6505/1326/1301) + 当月全部命中涨价/顺价/承压同业备注
+    det_rows = [
+        f"<table><tr><th>台股炼化/塑化明细（{_esc(lm)}）</th><th>当月营收(亿NT$)</th>"
+        "<th>环比</th><th>同比</th><th>备注定价权信号</th></tr>"
     ]
-    for ind, meta_key, ind_note in (
-        ("油電燃氣業", "twse_oil_ind_yoy_pct", "台湾炼化与燃气全行业合计(台塑化为核心权重)"),
-        ("塑膠工業", "twse_plastic_ind_yoy_pct", "下游塑化全行业合计(检验油价上涨能否向下游顺价)"),
-    ):
-        st = ind_stats[ind]
+    for ind, st, iyoy in (("油電燃氣業", oil_st, oil_yoy), ("塑膠工業", pla_st, pla_yoy)):
         if st["n"] == 0:
             continue
-        ind_yoy = (100.0 * (st["cur"] - st["prev"]) / st["prev"]) if st["prev"] > 0 else None
-        if ind_yoy is not None:
-            meta[meta_key] = round(ind_yoy, 1)
-        rows_html.append(
+        det_rows.append(
             f"<tr class='tot-row'><td><b>{_esc(ind)}合计</b><span class='s6-badge'>{st['n']} 家</span></td>"
-            f"<td><b>{st['cur'] / 1e5:,.1f}</b></td>"
-            "<td class='s6-na'>—</td>"
-            f"<td>{'—' if ind_yoy is None else _signed_price(ind_yoy, 'demand', 1, '%')}</td>"
-            f"<td class='note'>{_esc(ind_note)}</td></tr>"
-        )
-
-    spotlight_codes = set()
+            f"<td><b>{st['cur'] / 1e5:,.1f}</b></td><td class='s6-na'>—</td>"
+            f"<td>{'—' if iyoy is None else _signed_price(iyoy, 'demand', 1, '%')}</td>"
+            "<td class='note'>行业全口径汇总</td></tr>")
+    shown_codes = set()
     for code, role_note in _TWSE_SPOTLIGHT:
         rec = by_code.get(code)
         if not rec:
             continue
-        spotlight_codes.add(code)
-        if code == "6505":
-            if rec["yoy"] is not None:
-                meta["twse_6505_yoy_pct"] = round(rec["yoy"], 1)
-            if rec["rev"] is not None:
-                meta["twse_6505_rev_yi_ntd"] = round(rec["rev"] / 1e5, 1)
-        lbl = rec["lbl"]
-        sig_html = f"<span class='note'>{_esc(role_note)}</span>"
-        if lbl and lbl["price_type"] in _PRICE_TYPE_BADGE:
-            b_txt, b_cls = _PRICE_TYPE_BADGE[lbl["price_type"]]
-            summary_txt = f" {_esc(lbl['reason_summary'])}" if lbl["reason_summary"] else ""
-            sig_html = f"<span class='{b_cls}'>{_esc(b_txt)}</span>{summary_txt}"
-        elif lbl and lbl["reason_summary"]:
-            sig_html = f"<span class='note'>{_esc(lbl['reason_summary'])}</span>"
-        rev_txt = "—" if rec["rev"] is None else f"{rec['rev'] / 1e5:,.1f}"
+        shown_codes.add(code)
+        rev_s = "—" if rec["rev"] is None else f"{rec['rev'] / 1e5:,.1f}"
         mom_td = "<td>—</td>" if rec["mom"] is None else f"<td>{_signed_price(rec['mom'], 'demand', 1, '%')}</td>"
         yoy_td = "<td>—</td>" if rec["yoy"] is None else f"<td>{_signed_price(rec['yoy'], 'demand', 1, '%')}</td>"
-        rows_html.append(
-            f"<tr><td><b>{_esc(rec['code'])} {_esc(rec['name'])}</b>"
-            f"<span class='s6-badge'>{_esc(rec['industry'])}</span></td>"
-            f"<td><b>{rev_txt}</b></td>{mom_td}{yoy_td}<td>{sig_html}</td></tr>"
-        )
-    rows_html.append("</table>")
-
-    # 行业内其余命中涨价/顺价/承压备注的代表公司（简短一行，避免信息过载）
-    extra_notes = []
+        det_rows.append(
+            f"<tr><td><b>{_esc(rec['code'])} {_esc(rec['name'])}</b><span class='s6-badge'>{_esc(rec['industry'])}</span></td>"
+            f"<td><b>{rev_s}</b></td>{mom_td}{yoy_td}<td>{_lbl_html(rec, role_note)}</td></tr>")
     for bucket in (tight_hits, pass_hits, hurt_hits):
         for rec in bucket:
-            if rec["code"] in spotlight_codes:
+            if rec["code"] in shown_codes:
                 continue
-            b_txt, b_cls = _PRICE_TYPE_BADGE[rec["lbl"]["price_type"]]
-            yoy_s = f" {rec['yoy']:+.1f}%" if rec["yoy"] is not None else ""
-            rs = f"：{rec['lbl']['reason_summary']}" if rec["lbl"]["reason_summary"] else ""
-            extra_notes.append(
-                f"<span class='{b_cls}'>{_esc(b_txt)}</span> "
-                f"<b>{_esc(rec['code'])} {_esc(rec['name'])}</b>{_esc(yoy_s)}{_esc(rs)}"
-            )
-            if len(extra_notes) >= 4:
-                break
-        if len(extra_notes) >= 4:
-            break
-
-    tally_line = (
-        f"<p class='note'>当期炼化+塑化有效备注信号（<code>tw_remark_labels</code>）："
-        f"供需偏紧 <b>{len(tight_hits)}</b> 家 · 顺价/成本传导 <b>{len(pass_hits)}</b> 家 · "
-        f"上游承压 <b>{len(hurt_hits)}</b> 家。"
-        + (" 同业补充：" + "；".join(extra_notes) + "。" if extra_notes else "")
-        + " 读法：台塑化高增且塑化同现「顺价/偏紧」= 成品油与化工需求共振；若仅原油涨而塑化现「承压」= 成本挤压需求。"
-        " 完整全市场侧写见 <a href='#ea-tw-rev'>§八.2 台股月营收侧写</a>。</p>"
+            shown_codes.add(rec["code"])
+            rev_s = "—" if rec["rev"] is None else f"{rec['rev'] / 1e5:,.1f}"
+            mom_td = "<td>—</td>" if rec["mom"] is None else f"<td>{_signed_price(rec['mom'], 'demand', 1, '%')}</td>"
+            yoy_td = "<td>—</td>" if rec["yoy"] is None else f"<td>{_signed_price(rec['yoy'], 'demand', 1, '%')}</td>"
+            det_rows.append(
+                f"<tr><td><b>{_esc(rec['code'])} {_esc(rec['name'])}</b><span class='s6-badge'>{_esc(rec['industry'])}</span></td>"
+                f"<td><b>{rev_s}</b></td>{mom_td}{yoy_td}<td>{_lbl_html(rec, '')}</td></tr>")
+    det_rows.append("</table>")
+    detail_html = (
+        "<p class='note'><b>台股炼化与塑化月营收及备注明细</b>（已排除以电子材料为主的 1303 南亞防误导；"
+        "完整全市场侧写见 <a href='#ea-tw-rev'>§八.2</a>）</p>"
+        + "".join(det_rows)
     )
-    html = (
-        "<h4>5.3 台股炼化与塑化月营收及定价权备注（直连 <a href='#ea-tw-rev'>§八.2</a> · 次月 11 日起可得）</h4>"
-        + "".join(rows_html)
-        + tally_line
-    )
-    return html, meta
+    return main_rows, detail_html, meta
 
 
-def _render_asia_refining(c, paj):
-    """⑤ 亚洲实盘与东亚炼化快源侧写（5.1 PAJ + 5.2 台湾 MOF 成品油/LNG + 5.3 TWSE 台塑化/塑化）。"""
-    parts = ["<h3 id='en-asia'>⑤ 亚洲实盘与东亚炼化快源侧写（PAJ 周报 · §八 台湾成品油/LNG · 台塑化月营收）</h3>"]
+def _collect_maritime_geo_rows(c):
+    """返回 (main_rows, detail_html, meta)。
+    主表 4 行（BDTI[内嵌 BCTI] / 霍尔木兹油轮 / 中国 8 大油气港 / 乌克兰 2029 主权债）；
+    折叠区保留 BCTI + 曼德海峡(红海) + 博斯普鲁斯海峡(黑海) 完整行。"""
+    main_rows, extra_rows = [], []
     meta = {}
 
-    paj_html, paj_meta = _render_paj_block(paj)
-    parts.append(paj_html)
-    meta.update(paj_meta)
-
-    for label, fn in (
-        ("5.2 台湾成品油/LNG", lambda: _render_tw_mof_oil_block(c)),
-        ("5.3 台股炼化/塑化", lambda: _render_twse_oil_block(c)),
-    ):
-        try:
-            blk, bmeta = fn()
-        except Exception as e:  # noqa: BLE001 单子块异常不拖垮 PAJ 与其余章节
-            print(f"[reality-console][WARN] §九⑤ {label} 渲染异常,已跳过: {type(e).__name__}: {e}")
-            blk, bmeta = "", {}
-        if blk:
-            parts.append(blk)
-            meta.update(bmeta)
-    return "".join(parts), meta
-
-
-# ---- ⑥ 跨境海运油轮与地缘预期交叉印证（直连既有 §一 / §二 / §七，零新增外部源） ----
-
-_OIL_CHOKEPOINTS = (
-    ("Strait of Hormuz", "霍尔木兹海峡", "全球 ~20% 海运原油咽喉"),
-    ("Bab el-Mandeb Strait", "曼德海峡(红海)", "欧亚油品/苏伊士绕行锚"),
-    ("Bosporus Strait", "博斯普鲁斯海峡(黑海)", "俄/哈黑海原油出海口"),
-)
-_CN_OIL_PORTS = (
-    "port824",   # 宁波
-    "port1429",  # 舟山(鱼山石化)
-    "port1069",  # 青岛
-    "port1070",  # 董家口
-    "port273",   # 大连
-    "port484",   # 惠州
-    "port1409",  # 洋浦
-    "port1426",  # 湛江
-)
-
-
-def _render_maritime_link(c):
-    """汇总既有 chokepoints_daily / freight_daily / ports_daily / bond_daily 的原油运输与地缘预期脉搏。"""
-    rows = []
-    meta = {}
-
-    # 1. 油轮运价 BDTI / BCTI（日频最灵敏）
+    # 1. 油轮运价 BDTI / BCTI
+    freight_info = {}
     for fid, label, note in (
         ("BDTI", "原油轮运价 BDTI", "VLCC/油轮即期景气(联动美油出口与长航距绕行)"),
         ("BCTI", "成品油轮运价 BCTI", "白油/成品油跨区套利热度"),
@@ -650,18 +706,35 @@ def _render_maritime_link(c):
         base_d = (_date.fromisoformat(last_d) - _td(days=28)).isoformat() if _iso_date(last_d) else ""
         base_cand = [v for d, v in frows if d <= base_d]
         chg4w = (100.0 * (last_v - base_cand[-1]) / base_cand[-1]) if (base_cand and base_cand[-1]) else None
-        pct = st.get("pct")
-        rows.append(
-            f"<tr><td>{_esc(label)}<span class='s6-badge'>§一运价</span></td>"
-            f"<td class='note'>{_esc(last_d)}</td><td><b>{last_v:,.0f} 点</b></td>"
-            f"<td>{'—' if chg4w is None else _signed_price(chg4w, 'demand', 1, '%')}</td>"
-            f"<td>{'—' if pct is None else f'分位 {pct:.0f}%'} {_esc(st.get('status', ''))}</td>"
-            f"<td class='note'>{_esc(note)}</td></tr>")
+        freight_info[fid] = (last_d, last_v, chg4w, st, label, note)
         if fid == "BDTI":
             meta["maritime_bdti"] = round(last_v, 1)
             meta["maritime_bdti_as_of"] = last_d
 
-    # 2. 战略海峡油轮通行（近 14 日均 vs 前 14 日均）
+    if "BDTI" in freight_info:
+        last_d, last_v, chg4w, st, label, note = freight_info["BDTI"]
+        bcti = freight_info.get("BCTI")
+        bcti_sub = f"<div class='note'>成品油轮 BCTI {bcti[1]:,.0f} 点</div>" if bcti else ""
+        pct = st.get("pct")
+        pct_s = "—" if pct is None else f"分位 {pct:.0f}% {_esc(st.get('status', ''))}"
+        main_rows.append(
+            f"<tr><td>{_esc(label)}<span class='s6-badge'>§一运价</span></td>"
+            f"<td class='note'>{_esc(last_d)}</td>"
+            f"<td><b>{last_v:,.0f} 点</b>{bcti_sub}</td>"
+            f"<td>近4周 {'—' if chg4w is None else _signed_price(chg4w, 'demand', 1, '%')} · <span class='note'>{pct_s}</span></td>"
+            f"<td class='note'>{_esc(note)}</td></tr>")
+    if "BCTI" in freight_info:
+        last_d, last_v, chg4w, st, label, note = freight_info["BCTI"]
+        pct = st.get("pct")
+        pct_s = "—" if pct is None else f"分位 {pct:.0f}% {_esc(st.get('status', ''))}"
+        target = extra_rows if "BDTI" in freight_info else main_rows
+        target.append(
+            f"<tr><td>{_esc(label)}<span class='s6-badge'>§一运价</span></td>"
+            f"<td class='note'>{_esc(last_d)}</td><td><b>{last_v:,.0f} 点</b></td>"
+            f"<td>近4周 {'—' if chg4w is None else _signed_price(chg4w, 'demand', 1, '%')} · <span class='note'>{pct_s}</span></td>"
+            f"<td class='note'>{_esc(note)}</td></tr>")
+
+    # 2. 战略海峡油轮通行：霍尔木兹放主表，红海/黑海放折叠区
     for pname, label, note in _OIL_CHOKEPOINTS:
         try:
             crows = c.execute(
@@ -669,11 +742,9 @@ def _render_maritime_link(c):
                 "ORDER BY date", (pname,)).fetchall()
         except Exception:  # noqa: BLE001
             crows = []
-        if not crows:
+        if not crows or _iso_date(crows[-1][0]) is None:
             continue
         last_d = crows[-1][0]
-        if _iso_date(last_d) is None:
-            continue
         cut14 = (_date.fromisoformat(last_d) - _td(days=14)).isoformat()
         cut28 = (_date.fromisoformat(last_d) - _td(days=28)).isoformat()
         r14 = [v for d, v in crows if d > cut14]
@@ -684,16 +755,20 @@ def _render_maritime_link(c):
         chg14 = (100.0 * (avg14 - sum(p14) / len(p14)) / (sum(p14) / len(p14))) if (p14 and sum(p14)) else None
         st = indicators.stats(crows)
         pct = st.get("pct")
-        rows.append(
+        pct_s = "—" if pct is None else f"分位 {pct:.0f}% {_esc(st.get('status', ''))}"
+        row_html = (
             f"<tr><td>{_esc(label)} · 油轮<span class='s6-badge'>§一海峡</span></td>"
-            f"<td class='note'>{_esc(last_d)}</td><td><b>{avg14:.1f} 艘/日</b><span class='note'>(14日均)</span></td>"
-            f"<td>{'—' if chg14 is None else f'{chg14:+.1f}% (较前14日)'}</td>"
-            f"<td>{'—' if pct is None else f'分位 {pct:.0f}%'} {_esc(st.get('status', ''))}</td>"
+            f"<td class='note'>{_esc(last_d)}</td>"
+            f"<td><b>{avg14:.1f} 艘/日</b><span class='note'>(14日均)</span></td>"
+            f"<td>{'—' if chg14 is None else f'{chg14:+.1f}% (较前14日)'} · <span class='note'>{pct_s}</span></td>"
             f"<td class='note'>{_esc(note)}</td></tr>")
         if pname == "Strait of Hormuz":
             meta["maritime_hormuz_tankers_14d"] = round(avg14, 1)
+            main_rows.append(row_html)
+        else:
+            extra_rows.append(row_html)
 
-    # 3. 中国 8 大核心油气港油轮挂靠（近 30 日均 + 同比，滞后仅 8–10 天，直接替代滞后月报追踪中国买盘）
+    # 3. 中国 8 大核心油气港油轮挂靠
     try:
         ph = ",".join("?" * len(_CN_OIL_PORTS))
         prows = c.execute(
@@ -711,15 +786,16 @@ def _render_maritime_link(c):
         st = indicators.stats(prows, seasonal=True)
         pct, yoy = st.get("pct"), st.get("yoy")
         if avg30 is not None:
-            rows.append(
+            pct_s = "—" if pct is None else f"同季分位 {pct:.0f}% {_esc(st.get('status', ''))}"
+            main_rows.append(
                 f"<tr><td>中国 8 大油气港 · 油轮挂靠<span class='s6-badge'>§二港口</span></td>"
-                f"<td class='note'>{_esc(last_d)}</td><td><b>{avg30:.1f} 艘/日</b><span class='note'>(30日均)</span></td>"
-                f"<td>{'—' if yoy is None else _signed_price(yoy, 'demand', 1, '% 同比')}</td>"
-                f"<td>{'—' if pct is None else f'同季分位 {pct:.0f}%'} {_esc(st.get('status', ''))}</td>"
+                f"<td class='note'>{_esc(last_d)}</td>"
+                f"<td><b>{avg30:.1f} 艘/日</b><span class='note'>(30日均)</span></td>"
+                f"<td>{'—' if yoy is None else _signed_price(yoy, 'demand', 1, '% 同比')} · <span class='note'>{pct_s}</span></td>"
                 "<td class='note'>宁波/舟山/青岛/董家口/大连/惠州/洋浦/湛江合计(高频旁证中国原油到港买盘)</td></tr>")
             meta["maritime_cn_oil_ports_30d"] = round(avg30, 1)
 
-    # 4. 乌克兰 2029 主权债（§七地缘预期：俄乌停火 / 俄油制裁放松的真金白银定价代理）
+    # 4. 乌克兰 2029 主权债（§七地缘预期）
     try:
         brows = [
             (str(d), float(p))
@@ -737,25 +813,74 @@ def _render_maritime_link(c):
         cands = [r for r in brows if r[0] <= tgt]
         base = cands[-1][1] if cands else brows[0][1]
         chg4w = (100.0 * (price - base) / base) if base else None
-        rows.append(
+        main_rows.append(
             f"<tr><td>乌克兰 2029 主权债<span class='s6-badge'>§七地缘</span></td>"
             f"<td class='note'>{_esc(last_d)}</td><td><b>{price:.1f} 美分</b></td>"
             f"<td>{'—' if chg4w is None else f'{chg4w:+.1f}% (近4周)'}</td>"
-            "<td class='note'>地缘赔率锚</td>"
-            "<td class='note'>俄乌停火/俄油制裁预期晴雨表(走强=和谈升温·油价风险溢价收敛；走弱=冲突升级)</td></tr>")
+            "<td class='note'>俄乌停火/俄油制裁预期晴雨表(走强=和谈升温·油价风险溢价收敛)</td></tr>")
         meta["geo_ukr_2029_price"] = round(price, 1)
         meta["geo_ukr_2029_as_of"] = last_d
         if chg4w is not None:
             meta["geo_ukr_2029_chg4w_pct"] = round(chg4w, 1)
 
-    if not rows:
-        return "", {}
-    html = (
-        "<h3 id='en-maritime'>⑥ 跨境海运油轮与地缘预期交叉印证（直连 §一海峡/运价 · §二中国油气港 · §七乌债）</h3>"
-        "<table><tr><th>物理通道 / 运价 / 地缘锚</th><th>数据至</th><th>最新水平</th><th>边际变化</th><th>历史分位</th><th>读法</th></tr>"
-        + "".join(rows) + "</table>"
-        "<p class='note'>油轮运价与海峡/港口存在 1–2 周发布差：海峡油轮骤降若伴随 BDTI 飙升=真实断流/绕行；"
-        "中国 8 大油气港挂靠走强+期货升水=亚洲实物买盘落地；乌债急升则提示关注俄油制裁放松风险。"
-        "详细曲线见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a> 与 <a href='#s7'>§七</a>。</p>"
-    )
-    return html, meta
+    detail_html = (
+        "<p class='note'><b>次要海峡与成品油轮明细</b>（完整走势见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>、<a href='#s7'>§七</a>）</p>"
+        "<table><tr><th>通道 / 运价</th><th>数据至</th><th>最新水平</th><th>边际与分位</th><th>读法</th></tr>"
+        + "".join(extra_rows) + "</table>"
+    ) if extra_rows else ""
+    return main_rows, detail_html, meta
+
+
+def _render_asia_and_geo(c, paj):
+    """③ 亚洲实盘、东亚炼化与跨境油运地缘统一交叉印证表 + 底部零信息损失拆解折叠块。"""
+    groups = []
+    details = []
+    meta = {}
+
+    for grp_title, fn in (
+        ("▼ 日本 PAJ 周度实盘锚（滞后 4–5 天）", lambda: _collect_paj_rows(paj)),
+        ("▼ 东亚炼化与亚洲能源快源（直连 <a href='#ea-tw'>§八.2</a> · 滞后 7–11 天）", lambda: _collect_tw_mof_rows(c)),
+        ("__TWSE__", lambda: _collect_twse_rows(c)),
+        ("▼ 跨境海运油轮与地缘预期（直连 <a href='#s1'>§一</a> · <a href='#s2'>§二</a> · <a href='#s7'>§七</a>）",
+         lambda: _collect_maritime_geo_rows(c)),
+    ):
+        try:
+            mrows, dhtml, bmeta = fn()
+        except Exception as e:  # noqa: BLE001 单子块异常只降级自身
+            print(f"[reality-console][WARN] §九③ {grp_title} 渲染异常,已跳过: {type(e).__name__}: {e}")
+            mrows, dhtml, bmeta = [], "", {}
+        meta.update(bmeta)
+        if dhtml:
+            details.append(dhtml)
+        if not mrows:
+            continue
+        if grp_title == "__TWSE__":
+            # 并入东亚炼化分组（若无 MOF 行则单独补分组头）
+            if not any(t.startswith("▼ 东亚炼化") for t, _r in groups):
+                groups.append(("▼ 东亚炼化与亚洲能源快源（直连 <a href='#ea-tw-rev'>§八.2</a> · 滞后 ~11 天）", mrows))
+            else:
+                groups[-1][1].extend(mrows)
+        else:
+            groups.append((grp_title, mrows))
+
+    if not groups:
+        return ("<h3 id='en-asia'>③ 亚洲实盘、东亚炼化与跨境油运地缘</h3>"
+                "<p class='note'>⏸ PAJ 与站内东亚/海运联动数据尚未入库。</p>"), meta
+
+    tbl = ["<table><tr><th>核心指标</th><th>数据至</th><th>最新水平</th><th>边际变化</th><th>核心信号与读法</th></tr>"]
+    for title, mrows in groups:
+        tbl.append(f"<tr class='s6-grp'><td colspan='5'>{title}</td></tr>")
+        tbl.extend(mrows)
+    tbl.append("</table>")
+
+    out = [
+        "<h3 id='en-asia'>③ 亚洲实盘、东亚炼化与跨境油运地缘</h3>",
+        "".join(tbl),
+        "<p class='note'>交叉读法：海峡骤降+BDTI 飙升=真实断流；中国 8 大油气港走强+期货升水=亚洲买盘落地；"
+        "台塑化高增且台湾塑化同现「顺价/偏紧」=成品油与化工需求共振，若仅油价涨而塑化「承压」=成本挤压需求。</p>",
+    ]
+    if details:
+        out.append(
+            "<details><summary>📋 展开完整拆解明细（PAJ 全项 · 台湾成品油 4 分项 · 台股炼化/塑化同业备注 · 红海/黑海海峡与 BCTI）</summary>"
+            + "".join(details) + "</details>")
+    return "".join(out), meta

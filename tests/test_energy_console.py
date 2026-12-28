@@ -515,17 +515,18 @@ def test_flow_yoy_colors_follow_price_implication_not_sign(tmp_path, runtime_roo
         _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
-    sec = html_out[html_out.index("② 炼厂抢货与实体流动晴雨表"):html_out.index("id='s10'")]
+    sec = html_out[html_out.index("id='en-flows'"):html_out.index("id='s10'")]
 
-    def cell(name):
-        m = re.search(rf"<tr><td>{name}</td>.*?<span class='([^']+)'>([^<]+)</span></td>", sec)
+    def span_after(label):
+        m = re.search(rf"{label}.*?<span class='(s6-dt-[^']+)'>([^<]+)</span>", sec)
+        assert m, f"未命中 {label}"
         return m.groups()
 
-    assert cell("美国原油产量") == ("s6-dt-bear", "+10.0%")      # 供给增长 = 利空 → 红
-    assert cell("美国原油出口") == ("s6-dt-bear", "-10.0%")      # 需求(出口)下降 = 利空 → 红
-    assert cell("汽油表观消费") == ("s6-dt-bull", "+10.0%")      # 需求增长 = 利多 → 绿
-    assert cell("馏分油表观消费") == ("s6-dt-bear", "-10.0%")
-    assert "同比配色按<b>价格含义</b>" in sec
+    assert span_after("美国原油产量") == ("s6-dt-bear", "+10.0%")      # 供给增长 = 利空 → 红
+    assert span_after("美国原油出口") == ("s6-dt-bear", "-10.0%")      # 需求(出口)下降 = 利空 → 红
+    assert span_after("汽油同比") == ("s6-dt-bull", "+10.0%")          # 需求增长 = 利多 → 绿
+    assert span_after("柴油同比") == ("s6-dt-bear", "-10.0%")
+    assert "配色按<b>价格含义</b>" in sec
     from sections import energy
     assert energy._flow_cls(None, "demand") == "s6-dt-0" and energy._flow_cls(0.0, "supply") == "s6-dt-0"
     assert energy._flow_cls(-3.0, "supply") == "s6-dt-bull"      # 产量下降 = 利多 → 绿
@@ -607,7 +608,7 @@ def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_conso
         _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
-    sec = html_out[html_out.index("③ EIA STEO"):html_out.index("id='s10'")]
+    sec = html_out[html_out.index("id='en-steo'"):html_out.index("id='s10'")]
     table = re.search(r"<table>(<tr><th>百万桶/日</th>.*?)</table>", sec, re.S).group(1)
     labels = re.findall(r"<th>([^<]+)", table)[1:]            # 首个 th 是行头「百万桶/日」
     bal_row = re.search(r"<tr><td><b>隐含供需差\(产−需\)</b></td>(.*?)</tr>", table).group(1)
@@ -664,13 +665,15 @@ def test_energy_paj_curve_eastasia_oil_and_ukr_bond_links(tmp_path, runtime_root
         cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "M", "Naphtha, Mineral", 2.0e8 * mult))
         cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "M", "Liquefied Natural Gas", 16.0e8 * mult))
 
-    # 4. §八 TWSE 油電燃氣業 & 塑膠工業月营收 + 备注标签（含 XSS 载荷检验转义）
+    # 4. §八 TWSE 油電燃氣業 & 塑膠工業月营收 + 备注标签（含 XSS 载荷检验转义 + 1303 南亞噪音过滤检验）
     rem_6505 = "原油價格上漲帶動產品平均售價調漲"
     rem_1326 = "量價齊升，售價差增加"
     rem_1309 = "油價帶動原料及產品售價上升"
+    rem_1303 = "電子材料產品營運大幅成長"
     for code, name, ind, rev, rev_py, mom, yoy, rem in (
         ("6505", "台塑化", "油電燃氣業", 71800000.0, 46800000.0, -7.4, 53.4, rem_6505),
         ("1326", "台化", "塑膠工業", 33670000.0, 20880000.0, -6.0, 61.2, rem_1326),
+        ("1303", "南亞", "塑膠工業", 38130000.0, 21130000.0, 9.1, 80.5, rem_1303),
         ("1309", "台達化", "塑膠工業", 1412000.0, 909000.0, 9.4, 55.3, rem_1309),
     ):
         cur.execute(
@@ -680,6 +683,7 @@ def test_energy_paj_curve_eastasia_oil_and_ukr_bond_links(tmp_path, runtime_root
     for code, name, ind, rem, pt, rsum in (
         ("6505", "台塑化", "油電燃氣業", rem_6505, "cost_pass", "原油上涨带动售价调涨<script>alert(9)</script>"),
         ("1326", "台化", "塑膠工業", rem_1326, "supply_tight", "量价齐升"),
+        ("1303", "南亞", "塑膠工業", rem_1303, "none", "电子材料产品营运大幅增长"),
         ("1309", "台達化", "塑膠工業", rem_1309, "cost_pass", "油价带动原料及产品售价上升"),
     ):
         rh = hashlib.sha1(rem.strip().encode("utf-8")).hexdigest()[:16]
@@ -718,13 +722,15 @@ def test_energy_paj_curve_eastasia_oil_and_ukr_bond_links(tmp_path, runtime_root
     refs_c = sorted({p.rsplit("/", 1)[1] for p in re.findall(r"charts/curve_[A-Za-z0-9_.-]*\.svg", html_out)})
     assert have_c == refs_c == ["curve_brent_wti.svg", "curve_spread.svg"]
 
-    # §八 台湾 MOF 成品油出口/石脑油/亚洲 LNG 进口 + TWSE 6505 台塑化与塑化备注联动 + §七 乌债
-    assert "成品油出口合计(4 品)" in sec and "12.50" in sec and "+25.0%" in sec
+    # §八 台湾 MOF 成品油出口/石脑油/亚洲 LNG 进口 + TWSE 6505 台塑化与塑化备注联动 + §七 乌债（且剔除 1303 南亞个股行）
+    assert "台湾成品油出口合计(4 品)" in sec and "12.50" in sec and "+25.0%" in sec
     assert "液化天然气(LNG)进口" in sec and "20.00" in sec
     assert "轻油/石脑油进口" in sec
     assert "6505 台塑化" in sec and "718.0" in sec and "+53.4%" in sec
     assert "1326 台化" in sec and "供需偏紧" in sec
     assert "1309 台達化" in sec
+    assert "<b>1303 南亞</b>" not in sec                           # 不把电子材料主导的南亞误作石化个股重点展示
+    assert "展开完整拆解明细" in sec                               # 零信息损失折叠块存在
     assert "台塑化(6505)营收" in sec                              # 顶部 KPI 卡
     assert "乌克兰 2029 主权债" in sec and "66.0 美分" in sec and "+10.0%" in sec
 
@@ -779,9 +785,9 @@ def test_energy_spr_net_imports_steo_opec_spare_and_maritime_link(tmp_path, runt
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert "en-kpi-row" in sec and "原油宏观导航：" in sec
-    assert "美国战略储备(SPR)" in sec and "美国原油净进口(进−出)" in sec
+    assert "美国战略储备(SPR)" in sec and "美国原油净进口(进−出)" in sec and "进 6.50 / 出 4.00" in sec
     assert "OPEC 剩余产能(安全垫)" in sec and "非 OPEC 液态燃料产量" in sec
-    assert "⑥ 跨境海运油轮与地缘预期交叉印证" in sec and "中国 8 大油气港 · 油轮挂靠" in sec
+    assert "③ 亚洲实盘、东亚炼化与跨境油运地缘" in sec and "中国 8 大油气港 · 油轮挂靠" in sec
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
     assert en["spr_mmb"] == pytest.approx(383.5)
     assert en["crude_net_imports_mmbd"] == pytest.approx(2.5)

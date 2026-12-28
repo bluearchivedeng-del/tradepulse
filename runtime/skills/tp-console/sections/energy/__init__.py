@@ -1,11 +1,13 @@
-"""§九：全球能源供需与库存时钟章节包（全自动、低滞后宏观原油核心看板）。
+"""§九：全球能源供需与库存时钟章节包（方案 A：全自动、零信息损失紧凑宏观原油看板）。
 
 对外暴露 render_energy(conn, cfg, charts_dir) 以及全部物理口径/单测辅助函数，
 100% 兼容 `from sections import energy` 与单测 monkeypatch(`energy._date`)。
-内部拆分为：
-  - eia.py       : ① EIA 原油/成品油周度库存时钟、② 炼厂/SPR/进出口实体流、③ STEO 全球平衡/OPEC 剩余产能与修订考古
-  - global_oil.py: ④ 期货期限结构与月差(T+0)、⑤ 亚洲实盘与东亚炼化快源(PAJ + §八 台湾成品油/LNG + 台塑化与塑化月营收/备注)、
-                   ⑥ 跨境海运油轮与地缘预期联动(§一/§二/§七)
+三块紧凑布局（主屏 4 张短表 + 2 张核心图，次要图表与细项拆解全部收入折叠块、零信息损失）：
+  - 顶部一屏：6 卡核心 KPI 仪表条 + 节内导航
+  - ① 美国原油现货库存与实体流向（eia.py：4 行库存时钟 + 原油 5 年季节带主图 + 馏分油图折叠 + 5 行精简流向）
+  - ② 期货期限结构与 STEO 中期平衡（global_oil.py 期货月差 + eia.py STEO 核心 3 行 + 产需拆解/修订考古折叠）
+  - ③ 亚洲实盘、东亚炼化与跨境油运地缘（global_oil.py：1 张分组印证表涵盖 PAJ / §八 台湾成品油·石脑油·LNG·台塑化·塑化备注 /
+       §一 BDTI·霍尔木兹 / §二中国 8 大油气港 / §七乌债 2029 + 1 个完整拆解折叠块）
 """
 from datetime import date as _date
 from pathlib import Path
@@ -58,16 +60,16 @@ from .global_oil import (  # noqa: F401
     _TWSE_SPOTLIGHT,
     _TW_ENERGY_IMPORTS,
     _TW_REFINED_EXPORTS,
+    _collect_maritime_geo_rows,
+    _collect_paj_rows,
+    _collect_tw_mof_rows,
+    _collect_twse_rows,
     _curve_points_by_offset,
     _curve_snapshot,
     _load_curve,
     _load_paj,
-    _render_asia_refining,
+    _render_asia_and_geo,
     _render_curve,
-    _render_maritime_link,
-    _render_paj_block,
-    _render_tw_mof_oil_block,
-    _render_twse_oil_block,
 )
 
 TITLE = "九、全球能源供需与库存时钟"
@@ -171,26 +173,22 @@ def render_energy(conn, cfg, charts_dir=None):
     today = _date.today()
     wk_all = [d for s in weekly.values() for d, _v in s]
     steo_all = [p for s in steo.values() for p in s]
-    has_ext = bool(paj or curve)
-    src_note = ("<p class='note'>数据来源:美国能源信息署(EIA) Open Data API v2(周度石油周报 WPSR + 月度 STEO)"
-                " + 新浪外盘期货分月合约(T+0 期限结构) + 日本 PAJ 石連週報(亚洲周度锚)"
-                " + 站内高频联动(§一/§二油运与油气港 · §七乌债 · §八台湾成品油/LNG 与台塑化月营收)。</p>" if has_ext else
-                "<p class='note'>数据来源:美国能源信息署(EIA) Open Data API v2——周度石油周报 WPSR + 月度短期能源展望 STEO。</p>")
+    win_wk = (_esc(min(wk_all)) + " 至 " + _esc(max(wk_all))) if wk_all else "—"
+    win_st = (_esc(min(steo_all)) + " 至 " + _esc(max(steo_all))) if steo_all else "—"
 
     H = [
         f"<h2 id='energy'>{_esc(TITLE)}</h2>",
-        src_note,
-        "<p class='note'>数据窗口:周报 " + (_esc(min(wk_all)) + " 至 " + _esc(max(wk_all)) if wk_all else "—")
-        + ";STEO " + (_esc(min(steo_all)) + " 至 " + _esc(max(steo_all)) if steo_all else "—") + "(含预测期)。</p>",
+        f"<p class='note'>来源：EIA WPSR/STEO（周报 {win_wk} · STEO {win_st} 含预测）+ 新浪布伦特/WTI 期货 + "
+        "日本 PAJ 周报 + 站内联动（§一/§二油运 · §七乌债 · §八台湾成品油/LNG 与台塑化）。</p>",
     ]
     idx_after_head = len(H)
     meta = {}
     nav_links = []
 
+    # ① 美国原油现货库存与实体流向（原 ① + ②）
     if weekly:
-        nav_links.append("<a href='#en-stocks'>① 原油库存</a>")
-        nav_links.append("<a href='#en-flows'>② 炼厂/SPR/流向</a>")
-        H.append("<h3 id='en-stocks'>① 原油与成品油周度库存时钟</h3>")
+        nav_links.append("<a href='#en-stocks'>① 现货库存与流向</a>")
+        H.append("<h3 id='en-stocks'>① 美国原油现货库存与实体流向</h3>")
         blk_figs, minfo = _render_matrix_and_charts(weekly, charts_root)
         H.extend(blk_figs)
         last_wk = max(wk_all)
@@ -208,23 +206,15 @@ def render_energy(conn, cfg, charts_dir=None):
             meta["spr_mmb"] = fmeta["spr_mmb"]
         if "crude_net_imports_mmbd" in fmeta:
             meta["crude_net_imports_mmbd"] = fmeta["crude_net_imports_mmbd"]
-        H.append(flow_html)
+        if flow_html:
+            H.append(flow_html)
 
-    if steo:
-        nav_links.append("<a href='#en-steo'>③ STEO 全球平衡</a>")
-        steo_html, smeta = _render_steo(c, steo, snaps, today)
-        H.append(steo_html)
-        meta.update(smeta)
-
-    # ④⑤⑥ 独立隔离：任一子源异常只降级自身
-    nav_links.extend([
-        "<a href='#en-curve'>④ 期货月差</a>",
-        "<a href='#en-asia'>⑤ 亚洲/东亚炼化</a>",
-    ])
+    # ② 期货期限结构与 STEO 全球中期平衡（原 ④ + ③）
+    nav_links.append("<a href='#en-balance'>② 期货月差与中期平衡</a>")
+    H.append("<h3 id='en-balance'>② 期货期限结构与全球中期平衡</h3>")
     for label, fn in (
-        ("④ 期货月差", lambda: _render_curve(curve, charts_root)),
-        ("⑤ 亚洲与东亚炼化", lambda: _render_asia_refining(c, paj)),
-        ("⑥ 油运与地缘联动", lambda: _render_maritime_link(c)),
+        ("② 期货月差", lambda: _render_curve(curve, charts_root)),
+        ("② STEO 平衡", lambda: _render_steo(c, steo, snaps, today) if steo else ("", {})),
     ):
         try:
             blk_html, blk_meta = fn()
@@ -232,10 +222,19 @@ def render_energy(conn, cfg, charts_dir=None):
             print(f"[reality-console][WARN] §九{label} 渲染异常,已降级为提示: {type(e).__name__}: {e}")
             blk_html, blk_meta = f"<p class='warnline'>⚠️ {label} 本次渲染失败({type(e).__name__}),其余节不受影响。</p>", {}
         if blk_html:
-            if label == "⑥ 油运与地缘联动":
-                nav_links.append("<a href='#en-maritime'>⑥ 油运/地缘联动</a>")
             H.append(blk_html)
         meta.update(blk_meta)
+
+    # ③ 亚洲实盘、东亚炼化与跨境油运地缘（原 ⑤ + ⑥ 合为一张核心印证表 + 拆解折叠块）
+    nav_links.append("<a href='#en-asia'>③ 亚洲炼化与油运地缘</a>")
+    try:
+        asia_html, asia_meta = _render_asia_and_geo(c, paj)
+    except Exception as e:  # noqa: BLE001
+        print(f"[reality-console][WARN] §九③ 亚洲与地缘联动渲染异常,已降级为提示: {type(e).__name__}: {e}")
+        asia_html, asia_meta = f"<p class='warnline'>⚠️ ③ 亚洲与地缘联动本次渲染失败({type(e).__name__}),其余节不受影响。</p>", {}
+    if asia_html:
+        H.append(asia_html)
+    meta.update(asia_meta)
 
     top_blocks = []
     if nav_links:
