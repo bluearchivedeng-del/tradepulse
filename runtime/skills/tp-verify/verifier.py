@@ -305,13 +305,21 @@ def _det_twse(conn):
 # EIA 周报量级带(下限, 上限):单位千桶(天然气 Bcf、产量千桶/日);史界留宽余量,专防量级错 1000 倍与符号翻转
 _EIA_STOCK_BANDS = (
     ("WCESTUS1", "商业原油库存(剔 SPR)", 300000.0, 700000.0),
+    ("WCSSTUS1", "战略石油储备(SPR)", 100000.0, 800000.0),
     ("W_EPC0_SAX_YCUOK_MBBL", "库欣原油库存", 0.0, 80000.0),
     ("WGTSTUS1", "车用汽油库存", 50000.0, 350000.0),
     ("WDISTUS1", "馏分油库存", 20000.0, 250000.0),
     ("NW2_EPG0_SWO_R48_BCF", "天然气储库(Lower 48)", 500.0, 5000.0),
     ("WCRFPUS2", "美国原油产量", 2000.0, 20000.0),
+    ("WCRIMUS2", "美国原油进口", 1000.0, 15000.0),
 )
-_EIA_STEO_BAND = (50.0, 150.0)          # 全球液态燃料产量/消费(百万桶/日)合理带
+_EIA_STEO_BANDS = (
+    ("PAPR_WORLD", "全球液态燃料产量", 50.0, 150.0),
+    ("PATC_WORLD", "全球液态燃料消费", 50.0, 150.0),
+    ("COPR_OPEC", "OPEC 原油产量", 15.0, 45.0),
+    ("COPS_OPEC", "OPEC 剩余产能", 0.0, 15.0),
+    ("PAPR_NONOPEC", "非 OPEC 液态燃料产量", 40.0, 110.0),
+)
 
 
 def _eia_series(conn, sid):
@@ -385,13 +393,12 @@ def _det_eia(conn):
                 "mirror": None,
             }
         prev_d, prev_v = d, v
-    for sid, name in (("PAPR_WORLD", "全球液态燃料产量"), ("PATC_WORLD", "全球液态燃料消费")):
+    for sid, name, lo, hi in _EIA_STEO_BANDS:
         rows = conn.execute(
             "SELECT period, value FROM eia_steo WHERE series_id=? AND value IS NOT NULL ORDER BY period",
             (sid,)).fetchall()
         if not rows:
             continue
-        lo, hi = _EIA_STEO_BAND
         bad = [f"{p}={v:.1f}" for p, v in rows if not (lo <= v <= hi)]
         last_p, last_v = rows[-1]
         out[f"steo|{sid}"] = {
@@ -519,6 +526,141 @@ def _det_oil_consensus(conn):
     return out
 
 
+def _det_jodi(conn):
+    """JODI-Oil 确定性守门：严防 CONVBBL 密度因子混入、校验 CLOSTLV(KBBL) 与中国隐含流向(KBD)物理带。"""
+    out = {}
+    rows = conn.execute(
+        "SELECT ref_area, flow, period, value, unit FROM jodi_stocks WHERE value IS NOT NULL"
+    ).fetchall()
+    if not rows:
+        return out
+    issues = []
+    latest_p = ""
+    for area, flow, p, v, unit in rows:
+        p = str(p)
+        if _MONTH_KEY_RE.match(p) and p > latest_p:
+            latest_p = p
+        u = str(unit or "")
+        if u == "CONVBBL":
+            issues.append(f"混入密度因子 CONVBBL({area}/{flow}/{p}={v:g})")
+            continue
+        if flow == "CLOSTLV":
+            if u != "KBBL":
+                issues.append(f"库存单位漂移 {area}/{p}: {u}(预期 KBBL)")
+            elif not (0.0 < float(v) <= 3_000_000.0):
+                issues.append(f"库存越带 {area}/{p}={float(v):,.0f} KBBL")
+        elif flow in ("INDPROD", "TOTIMPSB", "REFINOBS"):
+            if u != "KBD":
+                issues.append(f"流向单位漂移 {area}/{flow}/{p}: {u}(预期 KBD)")
+            elif not (0.0 <= float(v) <= 30_000.0):
+                issues.append(f"流向越带 {area}/{flow}/{p}={float(v):,.0f} KBD")
+    out["stocks|latest"] = {
+        "module": "jodi", "item_key": "stocks|latest", "metric": "unit_and_magnitude",
+        "db_value": f"{len(rows)}行@{latest_p or '—'}",
+        "verdict": "mismatch" if issues else "verified",
+        "evidence": "; ".join(issues[:6])[:500] if issues else
+        f"JODI {len(rows)} 行单位口径(KBBL/KBD)与物理量级带全部通过(无 CONVBBL 混入,至 {latest_p or '—'})",
+        "mirror": None,
+    }
+    return out
+
+
+_PAJ_BANDS = (
+    ("CRUDE_STOCK_KL", "原油周末库存", 1_000_000.0, 50_000_000.0),
+    ("SEMI_STOCK_KL", "半制品+装置原料库存", 500_000.0, 30_000_000.0),
+    ("CRUDE_RUNS_KL", "周间原油处理量", 500_000.0, 15_000_000.0),
+)
+
+
+def _det_paj(conn):
+    """PAJ 日本石連週報守门：校验 kl 量级带（防单位错 1000 倍）与常压蒸馏实稼働率 (0,110]。"""
+    out = {}
+    issues = []
+    latest_wk = ""
+    n_seen = 0
+    for sid, name, lo, hi in _PAJ_BANDS:
+        row = conn.execute(
+            "SELECT week_end, value FROM paj_weekly WHERE series_id=? AND value IS NOT NULL "
+            "ORDER BY week_end DESC LIMIT 1", (sid,)
+        ).fetchone()
+        if not row:
+            continue
+        n_seen += 1
+        wk, v = str(row[0]), float(row[1])
+        if wk > latest_wk:
+            latest_wk = wk
+        if not (lo <= v <= hi):
+            issues.append(f"{name} {wk}={v:,.0f} kl 越出 [{lo:,.0f},{hi:,.0f}]")
+    if n_seen:
+        out["stocks|latest"] = {
+            "module": "paj", "item_key": "stocks|latest", "metric": "physical_bands",
+            "db_value": f"{n_seen}序列@{latest_wk}",
+            "verdict": "mismatch" if issues else "verified",
+            "evidence": "; ".join(issues)[:500] if issues else
+            f"PAJ {n_seen} 条 kl 序列最新值在合理物理量级带内(至 {latest_wk})",
+            "mirror": None,
+        }
+    u_row = conn.execute(
+        "SELECT week_end, value FROM paj_weekly WHERE series_id='REFINERY_UTIL_PCT' "
+        "AND value IS NOT NULL ORDER BY week_end DESC LIMIT 1"
+    ).fetchone()
+    if u_row:
+        wk, v = str(u_row[0]), float(u_row[1])
+        verdict = ("mismatch" if not (0.0 < v <= 110.0)
+                   else "needs_review" if v < 40.0 else "verified")
+        out["refinery|latest"] = {
+            "module": "paj", "item_key": "refinery|latest", "metric": "utilization_range",
+            "db_value": f"{v:.1f}%@{wk}", "verdict": verdict,
+            "evidence": (f"日本常压蒸馏实稼働率 {v:.1f}% 在 (0,110] 内" if verdict == "verified"
+                         else f"日本常压蒸馏实稼働率 {v:.1f}% 越出 (0,110]" if verdict == "mismatch"
+                         else f"日本常压蒸馏实稼働率 {v:.1f}% 低于 40%,疑小数/解析错位"),
+            "mirror": None,
+        }
+    return out
+
+
+_OILCURVE_PRICE_BAND = (10.0, 300.0)
+_OILCURVE_ADJ_JUMP = 25.0
+
+
+def _det_oilcurve(conn):
+    """原油期货分月合约守门：校验最新行情日价格带 (10,300) $/桶 与相邻月异常跳变(>25 $/桶)。"""
+    out = {}
+    row_max = conn.execute("SELECT MAX(date) FROM oil_curve_daily WHERE price IS NOT NULL").fetchone()
+    latest = str(row_max[0]) if (row_max and row_max[0]) else ""
+    if not latest:
+        return out
+    rows = conn.execute(
+        "SELECT product, month, price FROM oil_curve_daily WHERE date=? AND price IS NOT NULL "
+        "ORDER BY product, month", (latest,)
+    ).fetchall()
+    if not rows:
+        return out
+    by_prod = {}
+    bad_price, jumps = [], []
+    for prod, m, p in rows:
+        prod, m, p = str(prod), str(m), float(p)
+        by_prod.setdefault(prod, []).append((m, p))
+        if not (_OILCURVE_PRICE_BAND[0] <= p <= _OILCURVE_PRICE_BAND[1]):
+            bad_price.append(f"{prod}/{m}={p:g}")
+    for prod, pts in sorted(by_prod.items()):
+        for (m0, p0), (m1, p1) in zip(pts, pts[1:]):
+            if abs(p1 - p0) > _OILCURVE_ADJ_JUMP:
+                jumps.append(f"{prod} {m0}→{m1} Δ={p1 - p0:+.2f}$")
+    verdict = "mismatch" if bad_price else ("needs_review" if jumps else "verified")
+    ev = (f"期货价格越带 [{_OILCURVE_PRICE_BAND[0]:g},{_OILCURVE_PRICE_BAND[1]:g}]: {'; '.join(bad_price[:5])}"
+          if bad_price else
+          f"相邻合约月价差异常(>{_OILCURVE_ADJ_JUMP:g}$): {'; '.join(jumps[:5])}"
+          if jumps else
+          f"行情日 {latest} 共 {len(rows)} 份布伦特/WTI 合约价格与曲线连续性正常")
+    out["curve|latest"] = {
+        "module": "oilcurve", "item_key": "curve|latest", "metric": "price_and_continuity",
+        "db_value": f"{len(rows)}合约@{latest}", "verdict": verdict,
+        "evidence": ev[:500], "mirror": None,
+    }
+    return out
+
+
 DET_CHECKS = {
     "korea_flash": _det_korea_flash,
     "taiwan": _det_taiwan,
@@ -528,6 +670,9 @@ DET_CHECKS = {
     "twse": _det_twse,
     "eia": _det_eia,
     "oil_consensus": _det_oil_consensus,
+    "jodi": _det_jodi,
+    "paj": _det_paj,
+    "oilcurve": _det_oilcurve,
 }
 
 
@@ -601,7 +746,7 @@ def main():
     ap = argparse.ArgumentParser(description="tp-verify：跨模块确定性数据守门器")
     ap.add_argument("--modules", default="",
                     help="限定守门模块(逗号分隔: korea_flash,taiwan,vietnam,"
-                         "korea_cross,freight,twse,eia,oil_consensus)")
+                         "korea_cross,freight,twse,eia,oil_consensus,jodi,paj,oilcurve)")
     args = ap.parse_args()
 
     mods = [m.strip() for m in args.modules.split(",") if m.strip()] or None

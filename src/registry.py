@@ -236,9 +236,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="jodi",
         endpoint="https://www.jodidata.org",
         skill="src-jodi/collector.py",
-        # JODI 各国上报滞后 1-2 月且回溯修订频繁,当年文件全量覆盖写入;period 按月初计龄,
-        # 「2 个月滞后 + 月长 + 发布窗」需容忍 100 天
-        tables={"jodi_stocks": 100},
+        # JODI 各国上报滞后 1-2 月(约每月 16-22 日集中发版),period 按月初计龄:
+        # 须盖住「3 个月整(92 天) + 月中发版窗(22 天)」取 115 天,防每月 10-15 日发版前误报超期
+        tables={"jodi_stocks": 115},
         cadence="monthly",
         release_hint="月频(JODI-Oil 世界数据库:全球含非 OECD 的月度油品期末库存,各国滞后 1-2 月;"
                      "免注册直下 annual CSV,当年文件全量覆盖幂等吸收回溯修订)",

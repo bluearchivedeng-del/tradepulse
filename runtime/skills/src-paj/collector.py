@@ -87,8 +87,11 @@ def parse_week(lines):
     for l in lines:
         m = _WEEK_RE.search(l)
         if m:
-            y2 = m.group(4) or m.group(1)          # 末段省略年份时沿用起始年
-            wk = f"{int(y2):04d}-{int(m.group(5)):02d}-{int(m.group(6)):02d}"
+            y1, m1 = int(m.group(1)), int(m.group(2))
+            m2, d2 = int(m.group(5)), int(m.group(6))
+            # 末段省略年份时:同月或后月沿用起始年,若出现 12月→1月跨年则自动 +1 年防倒退
+            y2 = int(m.group(4)) if m.group(4) else (y1 + 1 if m2 < m1 else y1)
+            wk = f"{y2:04d}-{m2:02d}-{d2:02d}"
             break
     if not wk:
         return None, {}

@@ -185,13 +185,22 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
                 (day, pid, nm, 110 + (i % 5), 25, tankers, 15, 1, 4, 45,
                  150000.0, 50000.0, 60000.0, 30000.0, 2000.0))
         conn.execute("INSERT INTO freight_daily VALUES('BCTI', ?, ?)", (day, 720.0 + i * 3.0))
-    # 3c. IEA OMR / OPEC MOMR 月报供需快照(合成值;供研究 Skill 模板 ④ 与 §九④ 三机构对照)
+    # 3c. IEA OMR / OPEC MOMR 月报供需快照 + JODI / PAJ / 期货曲线(供研究 Skill 模板 ④–⑥ 与 §九④–⑦)
     for src, s, d, sc, dc in (("iea_omr", 105.2, 104.0, 4.1, 1.8), ("opec_momr", 106.5, 105.4, 1.1, 1.2)):
         conn.execute(
             "INSERT INTO oil_balance_snapshot(source, report_month, period, supply_mmbd, demand_mmbd,"
             " balance_mmbd, supply_chg_yoy_mmbd, demand_chg_yoy_mmbd, evidence_quote, release_date)"
             " VALUES (?,?,?,?,?,?,?,?,?,?)",
             (src, "2026-12", "2027", s, d, round(s - d, 4), sc, dc, "seed evidence", "2026-12-11"))
+    conn.execute("INSERT INTO jodi_stocks VALUES ('SA','CRUDEOIL','CLOSTLV','2026-10',145000.0,'KBBL','2026-12-20')")
+    for fl, val in (("INDPROD", 4200.0), ("TOTIMPSB", 11200.0), ("REFINOBS", 14600.0)):
+        conn.execute("INSERT INTO jodi_stocks VALUES ('CN','CRUDEOIL',?,'2026-10',?,'KBD','2026-12-20')", (fl, val))
+    conn.execute("INSERT INTO paj_weekly VALUES ('CRUDE_STOCK_KL','2026-12-19',10500000.0,'KL','2026-12-23')")
+    conn.execute("INSERT INTO paj_weekly VALUES ('REFINERY_UTIL_PCT','2026-12-19',88.5,'PCT','2026-12-23')")
+    for dt in ("2026-12-25", "2026-12-26"):
+        for prod, base in (("brent", 75.0), ("wti", 71.0)):
+            for m, off in (("2027-02", 0.0), ("2027-03", -0.4), ("2027-07", -1.5)):
+                conn.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", (prod, m, dt, base + off))
 
     # 4. 乌债 + 新闻 + 审计 + 校验 + changelog
     for d, p in (("2026-10-25", 52.5), ("2026-11-30", 56.8)):
@@ -287,6 +296,8 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("eia_weekly eia_steo_vintage WCESTUS1 PAPR_WORLD", "energy-stocks-steo-chain"),
         ("IEA OMR OPEC MOMR 三机构 全球 供需平衡 分歧度", "energy-stocks-steo-chain"),
         ("iea_omr opec_momr oil_balance_snapshot", "energy-stocks-steo-chain"),
+        ("JODI 非OECD 中国隐含补库 PAJ 日本库存 石連週報", "energy-stocks-steo-chain"),
+        ("原油 期货 期限结构 月差 Backwardation Contango oil_curve_daily", "energy-stocks-steo-chain"),
         # twse-revenue-signals
         ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),
         ("TWSE 营收备注 大陆需求 成本传导", "twse-revenue-signals"),

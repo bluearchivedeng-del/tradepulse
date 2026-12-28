@@ -1419,3 +1419,53 @@ def test_deterministic_plan_eia_weekly_and_steo_cadence(runtime_root):
     # 6. 未显式传 STEO 日历时回退 config.json 的 steo_release_dates（与 WASDE 同源加载）
     assert menu_mod.load_steo_release_dates(tp_root=runtime_root)[:2] == ["2026-01-13", "2026-02-10"]
     assert len(menu_mod.load_steo_release_dates(tp_root=runtime_root)) == 24
+
+
+def test_eia_friday_natgas_catchup_and_paj_jodi_dedicated_cadences(tmp_path, runtime_root):
+    """回归：
+    1. eia_weekly 取石油/天然气双腿较早者，确保周四石油入库后、周五晨跑仍选中 eia 补采刚发布的天然气；
+    2. paj 在周四/周五免费版可见窗及时采集，入库后跳过；
+    3. jodi 已达 M-2 月跳过，未达时仅在 16 日起周一/周四巡检（避免平时空下几十 MB CSV）。"""
+    from tp import db
+    from src.tools import freshness as fw
+
+    # 1. 验证 freshness.collect() 对 eia_weekly 取石油与天然气较早者
+    db_file = tmp_path / "eia_split.db"
+    conn = sqlite3.connect(db_file)
+    db.ensure_schema(conn)
+    conn.execute("INSERT INTO eia_weekly VALUES ('WCESTUS1','2026-12-11',420000.0,'MBBL','t')")
+    conn.execute("INSERT INTO eia_weekly VALUES ('NW2_EPG0_SWO_R48_BCF','2026-12-04',3700.0,'BCF','t')")
+    conn.commit()
+    conn.close()
+
+    f_live = fw.collect(db_path=db_file)
+    assert f_live["eia_weekly"] == "2026-12-04"           # 周四石油已到 12-11，天然气仍 12-04 → 取较早者
+
+    # 周五 2026-12-18 晨跑：have=12-04 < exp=12-11 → 精准触发 eia 补采天然气
+    fm = _fresh_mid_dec_map()
+    fm["eia_weekly"] = f_live["eia_weekly"]
+    items_fri = build_skill_menu(
+        today=_dt.date(2026, 12, 18), freshness_map=fm, pending_extracts={},
+        recent_failures=set(), tp_root=runtime_root,
+    )
+    assert "eia" in deterministic_plan(items_fri, _dt.date(2026, 12, 18), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+
+    # 2. PAJ 周四 2026-12-17：免费版可见 2026-12-12；若库内停在 12-05 → 选中，已到 12-12 → 跳过
+    fm_paj = _fresh_mid_dec_map()
+    fm_paj["paj_weekly"] = "2026-12-05"
+    items_paj_miss = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_paj, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
+    assert "paj" in deterministic_plan(items_paj_miss, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+    fm_paj["paj_weekly"] = "2026-12-12"
+    items_paj_ok = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_paj, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
+    assert "paj" not in deterministic_plan(items_paj_ok, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+
+    # 3. JODI：2026-12 期间已到 M-2(2026-10) → 即使周一(12-21)也跳过；若停在 2026-09：14 日(周一)跳过、17 日(周四≥16)选中
+    fm_j = _fresh_mid_dec_map()
+    fm_j["jodi_stocks"] = "2026-10"
+    it_j_ok = build_skill_menu(today=_dt.date(2026, 12, 21), freshness_map=fm_j, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
+    assert "jodi" not in deterministic_plan(it_j_ok, _dt.date(2026, 12, 21), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+    fm_j["jodi_stocks"] = "2026-09"
+    it_j_early = build_skill_menu(today=_dt.date(2026, 12, 14), freshness_map=fm_j, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
+    assert "jodi" not in deterministic_plan(it_j_early, _dt.date(2026, 12, 14), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+    it_j_win = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_j, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
+    assert "jodi" in deterministic_plan(it_j_win, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]

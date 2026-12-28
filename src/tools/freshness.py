@@ -25,6 +25,21 @@ def _load_tp():
     return tp
 
 
+_EIA_NATGAS_SERIES = "NW2_EPG0_SWO_R48_BCF"
+
+
+def _eia_weekly_effective_latest(conn: sqlite3.Connection) -> str | None:
+    """eia_weekly 含石油(周三 ET)与天然气(周四 ET)双腿：两腿并存时取各自 MAX(week_end) 的较早者，
+    避免周四晨跑石油入库把整表 MAX 顶到本周五、导致周五漏采刚发布的天然气周报。"""
+    rows = conn.execute(
+        "SELECT CASE WHEN series_id = ? THEN 'natgas' ELSE 'oil' END AS grp, MAX(week_end) "
+        "FROM eia_weekly WHERE week_end IS NOT NULL GROUP BY grp",
+        (_EIA_NATGAS_SERIES,),
+    ).fetchall()
+    dates = [str(mx) for _, mx in rows if mx]
+    return min(dates) if dates else None
+
+
 def collect_table_stats(
     conn: sqlite3.Connection,
     *,
@@ -48,7 +63,12 @@ def collect_table_stats(
         dcol = date_cols.get(tbl)
         if dcol:
             row = conn.execute(f'SELECT MAX("{dcol}"), COUNT(*) FROM "{tbl}"').fetchone()
-            out[tbl] = {"latest": row[0] or "", "rows": int(row[1] or 0)}
+            latest_val = row[0] or ""
+            if tbl == "eia_weekly" and latest_val:
+                eff = _eia_weekly_effective_latest(conn)
+                if eff:
+                    latest_val = eff
+            out[tbl] = {"latest": latest_val, "rows": int(row[1] or 0)}
         else:
             cnt = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
             out[tbl] = {"latest": "", "rows": int(cnt or 0)}
@@ -76,6 +96,10 @@ def collect(*, db_path: Path | None = None) -> dict[str, str]:
     try:
         tp = _load_tp()
         out = {t: info["latest"] for t, info in tp.db.table_freshness(conn).items()}
+        if out.get("eia_weekly"):
+            eff = _eia_weekly_effective_latest(conn)
+            if eff:
+                out["eia_weekly"] = eff
         for tbl, (key_col, date_col) in TABLE_PARTITION_COLS.items():
             if tbl not in out:
                 continue

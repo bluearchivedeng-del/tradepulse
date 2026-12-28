@@ -269,6 +269,33 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[1] is not None:
                 return f"{latest} 期{rev_tag}（{row[0]} 年隐含平衡 {row[1]:+.1f} 百万桶/日）"
+        elif key == "jodi" and latest:
+            row = cur.execute(
+                "SELECT value FROM jodi_stocks WHERE ref_area='SA' AND energy_product='CRUDEOIL'"
+                " AND flow='CLOSTLV' AND period=? LIMIT 1", (latest,),
+            ).fetchone()
+            if row and row[0] is not None:
+                return f"至 {latest}{rev_tag}（沙特原油库存 {row[0] / 1000.0:,.0f} 百万桶）"
+        elif key == "paj" and latest:
+            row = cur.execute(
+                "SELECT value FROM paj_weekly WHERE series_id='CRUDE_STOCK_KL' AND week_end=? LIMIT 1",
+                (latest,),
+            ).fetchone()
+            if row and row[0] is not None:
+                return f"至 {latest}{rev_tag}（日本原油库存 {row[0] * 6.2898e-6:.1f} 百万桶）"
+        elif key == "oilcurve" and latest:
+            pts = cur.execute(
+                "SELECT month, price FROM oil_curve_daily WHERE product='brent' AND date=? ORDER BY month",
+                (latest,),
+            ).fetchall()
+            if pts:
+                m1_ym, m1 = pts[0]
+                y, m = int(m1_ym[:4]), int(m1_ym[5:7]) + 5
+                m6_ym = f"{y + (m - 1) // 12:04d}-{(m - 1) % 12 + 1:02d}"
+                m6 = dict(pts).get(m6_ym)
+                if m6 is not None:
+                    return f"至 {latest}{rev_tag}（布伦特 M1 {m1:.2f} / M1−M6 {m1 - m6:+.2f} $）"
+                return f"至 {latest}{rev_tag}（布伦特 M1 {m1:.2f} $）"
     except _sq.OperationalError:
         pass
     return f"至 {latest}{rev_tag}" if latest else f"变更 {dn:+d} 行"

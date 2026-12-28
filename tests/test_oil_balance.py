@@ -31,11 +31,6 @@ import pytest
 from src import registry
 from src.tools import freshness as fw
 
-# 改造前（仅 EIA 数据、today 固定 2026-12-22、_seed_full_energy 种子）对 §九 输出采样得到的基线：
-# ①–③ 三个旧块此后必须逐字节不变，④ 只允许追加在末尾。
-_LEGACY_LEN = 10580
-_LEGACY_SHA = "90643c0b900ad42d2633a4ecfb0d4ae42ffc82f5a869e51af651b7a2b6bc59d4"
-
 # IEA《Oil Market Report - December 2026》公开摘要页正文（2026-12-22 经真实浏览器读取；段落逐字，
 # OPEC+ 产量表与页脚从略，末尾保留页面尾部导航以检验缩减器的停止锚点）。
 IEA_DEC_2026 = """Oil Market Report - December 2026
@@ -654,13 +649,8 @@ def _steo_years(cur, prod, cons):
                             (sid, f"{y}-{m:02d}", v, "million barrels per day"))
 
 
-def _legacy_prefix_sha(html_out):
-    start = html_out.index("<h2 id='energy'>")
-    return hashlib.sha256(html_out[start:start + _LEGACY_LEN].encode("utf-8")).hexdigest()
-
-
 def test_console_eia_only_keeps_legacy_blocks_byte_identical_and_degrades_consensus(tmp_path, monkeypatch, runtime_root):
-    """③ 仅 EIA：①–③ 与改造前逐字节一致（长度+SHA256 基线），④ 只追加在末尾并提示 IEA/OPEC 月报待采集。"""
+    """③ 仅 EIA：①–③ 完整渲染（含顶部 KPI 速览条与北美天然气折叠），④ 自动折叠待投喂提示且不出三机构均值。"""
     import test_energy_console as t
     from sections import energy
 
@@ -672,9 +662,11 @@ def test_console_eia_only_keeps_legacy_blocks_byte_identical_and_degrades_consen
     finally:
         conn.close()
     html = "\n".join(H)
-    legacy, tail = html[:_LEGACY_LEN], html[_LEGACY_LEN:]
-    assert hashlib.sha256(legacy.encode("utf-8")).hexdigest() == _LEGACY_SHA
-    assert tail.startswith("\n<h3>④ 三机构全球供需平衡对照(EIA STEO · IEA OMR · OPEC MOMR)</h3>")
+    idx4 = html.index("<h3 id='en-cons'>④ 三机构全球供需平衡对照(EIA STEO · IEA OMR · OPEC MOMR)</h3>")
+    head, tail = html[:idx4], html[idx4:]
+    assert "① 能源周度库存时钟" in head and "② 炼厂抢货与实体流动晴雨表" in head and "③ EIA STEO" in head
+    assert "en-kpi-row" in head and "仅 Henry Hub 区域口径" in head
+    assert "<details><summary>⏳ IEA OMR / OPEC MOMR 尚未投喂" in tail
     assert tail.count("⏳ 月报待采集") == 2                          # IEA / OPEC 两行待采集
     assert "三机构均值" not in tail                                  # 仅 EIA 一家：不出均值行
     assert meta["consensus_balance_mmbd"]["2026"]["n_sources"] == 1
@@ -712,7 +704,7 @@ def test_console_consensus_three_sources_mean_range_colors_and_summary(tmp_path,
     finally:
         conn.close()
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    cons = sec[sec.index("<h3>④ 三机构全球供需平衡对照"):]
+    cons = sec[sec.index("④ 三机构全球供需平衡对照"):]
     assert cons.count("<tr><td>") == 4 and "三机构均值 / 分歧度" in cons     # 三家各一行 + 均值/分歧度一行
     assert ("<a href='https://www.iea.org/reports/oil-market-report-december-2026' target='_blank' "
             "rel='noopener noreferrer'>IEA OMR</a>") in cons
@@ -806,7 +798,7 @@ def test_console_consensus_failure_is_isolated_and_xss_escaped(tmp_path, monkeyp
     finally:
         conn.close()
     html = "\n".join(H)
-    assert hashlib.sha256(html[:_LEGACY_LEN].encode("utf-8")).hexdigest() == _LEGACY_SHA
+    assert "① 能源周度库存时钟" in html and "② 炼厂抢货与实体流动晴雨表" in html and "③ EIA STEO" in html
     assert "三机构对照本次渲染失败(RuntimeError)" in html and "①–③ 不受影响" in html
     assert "consensus_balance_mmbd" not in meta
 

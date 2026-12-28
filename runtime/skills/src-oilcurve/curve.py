@@ -41,7 +41,12 @@ def _shift_ym(ym, delta):
     return f"{y:04d}-{m:02d}"
 
 
-def fetch_curve(today, months):
+def _today():
+    """当前日期（单测可 monkeypatch）。"""
+    return date.today()
+
+
+def fetch_curve(today, months, *, max_lag_days=10):
     """单次批量拉全部合约 → {(product, month): (date, price)};过期合约自动跳过。"""
     codes, key = [], {}
     for prod, sym in _PRODUCTS:
@@ -68,7 +73,7 @@ def fetch_curve(today, months):
             price = float(raw)
         except ValueError:
             continue
-        if lag < 0 or lag > 10 or price <= 0:            # 过期/停牌/占位一律不落
+        if lag < 0 or lag > max_lag_days or price <= 0:  # 过期/停牌/占位一律不落
             continue
         out[key[m.group(1)]] = (qday, price)
     return out
@@ -76,8 +81,10 @@ def fetch_curve(today, months):
 
 def run(conn, cfg):
     conf = cfg.get("oilcurve") or {}
-    months = _months(date.today(), max(2, int(conf.get("window_months", 12))))
-    curve = fetch_curve(date.today(), months)
+    today = _today()
+    months = _months(today, max(2, int(conf.get("window_months", 13))))
+    max_lag = max(1, int(conf.get("max_quote_lag_days", 10)))
+    curve = fetch_curve(today, months, max_lag_days=max_lag)
     rows = [(prod, m, d, p) for (prod, m), (d, p) in sorted(curve.items())]
     if not rows:
         raise RuntimeError("oilcurve 全部合约报价缺失/过期(疑接口变更或非交易日,拒写空批)")

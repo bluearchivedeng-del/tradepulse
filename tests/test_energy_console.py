@@ -618,3 +618,130 @@ def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_conso
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["energy"]["steo_global_balance_mmbd"][f"{y} 年"] is None
 
+
+def test_energy_jodi_paj_curve_colors_cn_implied_and_exact_month_spread(tmp_path, runtime_root, energy_console):
+    """回归：修复 JODI 去库/累库颜色反转、PAJ 炼厂处理量/稼働率颜色反转、期货月差配色打架与图注紫色 WTI、
+    期货 M1−M6 按真实历差匹配（防中间缺月下标漂移）、新增中国隐含补库/非美合计/M1−M2/Brent−WTI，
+    以及清理死字段 jodi_cn_mmb 与冗余 jodi_*.svg 大图。"""
+    db, rc = energy_console
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    cur = conn.cursor()
+    # 1. JODI：SA 同比去库 (-10 百万桶 → 绿 s6-dt-neg)，IN 同比累库 (+15 百万桶 → 红 s6-dt-pos)
+    for area, v_old, v_new in (("SA", 150000.0, 140000.0), ("IN", 80000.0, 95000.0)):
+        cur.execute("INSERT INTO jodi_stocks VALUES (?,?,?,?,?,?,?)",
+                    (area, "CRUDEOIL", "CLOSTLV", "2025-10", v_old, "KBBL", "2026-12-20"))
+        cur.execute("INSERT INTO jodi_stocks VALUES (?,?,?,?,?,?,?)",
+                    (area, "CRUDEOIL", "CLOSTLV", "2026-10", v_new, "KBBL", "2026-12-20"))
+    # 中国隐含补库 = (4200 + 11200 - 14600) / 1000 = +0.80 百万桶/日
+    for fl, val in (("INDPROD", 4200.0), ("TOTIMPSB", 11200.0), ("REFINOBS", 14600.0)):
+        cur.execute("INSERT INTO jodi_stocks VALUES (?,?,?,?,?,?,?)",
+                    ("CN", "CRUDEOIL", fl, "2026-10", val, "KBD", "2026-12-20"))
+
+    # 2. PAJ：原油库存下降(-100万kl → 绿 s6-dt-neg)，处理量与稼働率上升(→ 绿 s6-dt-bull)
+    for sid, v0, v1, u in (
+        ("CRUDE_STOCK_KL", 11000000.0, 10000000.0, "KL"),
+        ("CRUDE_RUNS_KL", 2700000.0, 2900000.0, "KL"),
+        ("REFINERY_UTIL_PCT", 85.0, 91.5, "%"),
+    ):
+        cur.execute("INSERT INTO paj_weekly VALUES (?,?,?,?,?)", (sid, "2026-12-12", v0, u, "t"))
+        cur.execute("INSERT INTO paj_weekly VALUES (?,?,?,?,?)", (sid, "2026-12-19", v1, u, "t"))
+
+    # 3. 期货曲线：故意让 Brent 缺少中间 2027-04 合约，检验 M1−M6 仍精准取 2027-02 − 2027-07(+5月) 而非下标 pts[5](2027-08)
+    for dt, delta in (("2026-12-25", 0.0), ("2026-12-26", 0.5)):
+        for m, p in (("2027-02", 75.0), ("2027-03", 74.2), ("2027-05", 73.6),
+                     ("2027-06", 73.2), ("2027-07", 72.5), ("2027-08", 70.0), ("2028-01", 69.0)):
+            cur.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", ("brent", m, dt, p + delta))
+        for m, p in (("2027-02", 70.5), ("2027-03", 70.1), ("2027-07", 71.5)):  # WTI Contango(-1.0)
+            cur.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", ("wti", m, dt, p + delta))
+    conn.commit()
+    try:
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
+    finally:
+        conn.close()
+
+    sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
+    # JODI 颜色：沙特去库(-10)为绿 s6-dt-neg，印度累库(+15)为红 s6-dt-pos
+    assert "<td>沙特</td><td class='note'>2026-10</td><td><b>140</b></td><td><span class='s6-dt s6-dt-neg'>-10</span></td>" in sec
+    assert "<td>印度</td><td class='note'>2026-10</td><td><b>95</b></td><td><span class='s6-dt s6-dt-pos'>+15</span></td>" in sec
+    assert "中国(隐含估算)" in sec and "+0.80 百万桶/日" in sec
+    assert "非美主要上报国合计(2 国)" in sec
+    # 已去除与 Sparkline 重复的 jodi_*.svg 大图（HTML 顶部 CSV 导出注释仍含 jodi_stocks.csv）
+    assert not list((tmp_path / "charts").glob("jodi_*.svg")) and "charts/jodi_" not in html_out
+
+    # PAJ 颜色：库存降为绿(s6-dt-neg)，处理量与稼働率升为绿(s6-dt-bull)
+    assert re.search(r"原油周末库存.*?<span class='s6-dt s6-dt-neg'>-6\.29</span>", sec)
+    assert re.search(r"周间原油处理量.*?<span class='s6-dt s6-dt-bull'>\+0\.18</span>", sec)
+    assert re.search(r"常压蒸馏实稼働率.*?<span class='s6-dt s6-dt-bull'>\+6\.5</span>", sec)
+    assert "&amp;gt;" not in sec                                 # badge 不双重转义
+
+    # 期货月差：Brent M1(75.5)-M6(73.0)=+2.50(非下标错位 +5.50)，绿字与 Backwardation 绿字同色；
+    # WTI M1(71.0)-M6(72.0)=-1.00，红字与 Contango 红字同色；Brent-WTI=+4.50；图注「紫=WTI」
+    assert "<span class='s6-dt s6-dt-bull'>+2.50 美元</span>" in sec
+    assert "<span class='s6-dt s6-dt-bull'>+0.80 美元</span>" in sec      # Brent M1-M2 = +0.80
+    assert "<span class='s6-dt s6-dt-bear'>-1.00 美元</span>" in sec
+    assert "Brent − WTI 价差" in sec and "+4.50 美元/桶" in sec
+    assert "蓝=布伦特 紫=WTI" in sec and "橙=WTI" not in sec
+    # 零孤儿图：两张期货图 1:1 匹配
+    have_c = sorted(p.name for p in (tmp_path / "charts").glob("curve_*.svg"))
+    refs_c = sorted({p.rsplit("/", 1)[1] for p in re.findall(r"charts/curve_[A-Za-z0-9_.-]*\.svg", html_out)})
+    assert have_c == refs_c == ["curve_brent_wti.svg", "curve_spread.svg"]
+
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
+    assert "jodi_cn_mmb" not in summary                         # 死字段已清理
+    assert summary["jodi_cn_implied_mmbd"] == pytest.approx(0.8)
+    assert summary["curve_brent_m1m6_usd"] == pytest.approx(2.5)
+    assert summary["curve_brent_m1m2_usd"] == pytest.approx(0.8)
+    assert summary["curve_brent_wti_usd"] == pytest.approx(4.5)
+    # CSV 导出覆盖三张新表且无 fetched_at
+    assert (tmp_path / "data" / "jodi_stocks.csv").exists()
+    assert "fetched_at" not in (tmp_path / "data" / "jodi_stocks.csv").read_text(encoding="utf-8")
+    assert (tmp_path / "data" / "paj_weekly.csv").exists()
+    assert (tmp_path / "data" / "oil_curve_daily.csv").exists()
+
+
+def test_energy_spr_net_imports_steo_opec_spare_and_maritime_link(tmp_path, runtime_root, energy_console):
+    """验证新增宏观原油投资信号：SPR 政策阀、原油进口/净进口、STEO OPEC 剩余产能与非 OPEC 产量、
+    顶部 KPI 速览条 + 节内导航 + 北美天然气独立折叠 + 海运油轮交叉印证。"""
+    db, rc = energy_console
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    cur = conn.cursor()
+    _seed_full_energy(cur)
+    fr = _fridays(date(2026, 12, 11), 8)
+    _ins_weekly(cur, "WCSSTUS1", [(d, 380000.0 + i * 500.0) for i, d in enumerate(fr)], unit="MBBL")
+    _ins_weekly(cur, "WCRIMUS2", [(d, 6500.0) for d in fr], unit="MBBL/D")
+    y = date.today().year
+    for m in range(1, 13):
+        p = f"{y}-{m:02d}"
+        cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", ("COPR_OPEC", p, 27.2, "million barrels per day"))
+        cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", ("COPS_OPEC", p, 4.3, "million barrels per day"))
+        cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", ("PAPR_NONOPEC", p, 70.5, "million barrels per day"))
+    # 海运/运价/中国油气港交叉数据
+    for i in range(30):
+        day = (date(2026, 11, 12) + timedelta(days=i)).isoformat()
+        cur.execute("INSERT INTO freight_daily VALUES ('BDTI', ?, ?)", (day, 1020.0 + i))
+        cur.execute("INSERT INTO chokepoints_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (day, "cp3", "Strait of Hormuz", 110, 25, 72, 10, 1, 2, 45, 1e5, 3e4, 5e4, 1e4, 1e3))
+        cur.execute("INSERT INTO ports_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (day, "port824", "Ningbo", "China", 120, 40, 20, 28, 5, 1e5, 1e5, 5e4, 2e4, 1e3, 1e4))
+    conn.commit()
+    try:
+        _, html_out = _build(rc, runtime_root, tmp_path, conn)
+    finally:
+        conn.close()
+
+    sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
+    assert "en-kpi-row" in sec and "原油宏观导航：" in sec
+    assert "仅 Henry Hub 区域口径" in sec                       # 北美天然气独立折叠
+    assert "美国战略储备(SPR)" in sec and "美国原油净进口(进−出)" in sec
+    assert "OPEC 剩余产能(安全垫)" in sec and "非 OPEC 液态燃料产量" in sec
+    assert "⑧ 跨境实体与油运交叉印证" in sec and "中国 8 大油气港 · 油轮挂靠" in sec
+    en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
+    assert en["spr_mmb"] == pytest.approx(383.5)
+    assert en["crude_net_imports_mmbd"] == pytest.approx(2.5)
+    assert en["steo_opec_spare_mmbd"] == pytest.approx(4.3)
+    assert en["maritime_bdti"] == pytest.approx(1049.0)
+    assert en["maritime_hormuz_tankers_14d"] == pytest.approx(72.0)
+    assert en["maritime_cn_oil_ports_30d"] == pytest.approx(28.0)
+
