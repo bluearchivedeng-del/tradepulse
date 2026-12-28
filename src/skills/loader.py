@@ -102,6 +102,16 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "opec": ("energy-stocks-steo-chain", "opec_momr", "oil_balance_snapshot", "MOMR", "三机构"),
     "momr": ("energy-stocks-steo-chain", "opec_momr", "oil_balance_snapshot", "OPEC"),
     "三机构": ("energy-stocks-steo-chain", "oil_balance_snapshot", "consensus_balance_mmbd", "IEA", "OPEC"),
+    # 全球库存拼图与期限结构(JODI/PAJ/期货月差)
+    "jodi": ("energy-stocks-steo-chain", "jodi", "jodi_stocks", "非OECD", "全球库存"),
+    "非oecd": ("energy-stocks-steo-chain", "jodi", "jodi_stocks", "中国库存", "印度库存"),
+    "中国库存": ("energy-stocks-steo-chain", "jodi", "jodi_stocks", "不公布", "盲区"),
+    "paj": ("energy-stocks-steo-chain", "paj", "paj_weekly", "日本库存", "石連週報"),
+    "日本库存": ("energy-stocks-steo-chain", "paj", "paj_weekly", "PAJ", "原油"),
+    "月差": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "期限结构", "Backwardation"),
+    "期限结构": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "月差", "Contango"),
+    "backwardation": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "升贴水", "近月升水"),
+    "contango": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "近月贴水", "过剩"),
 }
 
 

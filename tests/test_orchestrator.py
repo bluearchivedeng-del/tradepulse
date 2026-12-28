@@ -69,6 +69,11 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         # IEA / OPEC 12 月月报约 12 日发布，中旬已投喂留档并提取（期号=发布月）
         "oil_balance_snapshot:iea_omr": "2026-12",
         "oil_balance_snapshot:opec_momr": "2026-12",
+        # JODI 各国滞后 1-2 月,12-16 库内 2026-10 即最新;PAJ 免费版周三正午可见上周六截止期;
+        # 期货分月合约为交易日行情
+        "jodi_stocks": "2026-10",
+        "paj_weekly": "2026-12-12",
+        "oil_curve_daily": "2026-12-15",
     }
 
 
@@ -179,7 +184,7 @@ def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_onl
     )
     plan = deterministic_plan(items, today, wasde_dates=["2026-12-10"])
     assert plan["planner_mode"] == "deterministic"
-    assert set(plan["selected"]) == {"portwatch", "ukrbonds", "freight", "newswatch"}
+    assert set(plan["selected"]) == {"portwatch", "ukrbonds", "freight", "newswatch", "oilcurve"}
     skipped_mods = {s["module"] for s in plan["skipped"]}
     assert {
         "tradenow", "usda", "context", "exportsales", "eia",

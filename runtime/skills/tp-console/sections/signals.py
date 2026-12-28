@@ -181,6 +181,16 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
             return "⏳ 月报待投喂/待采集"
         return "⏳ 本月报待发布/待投喂" if 10 <= today.day <= 20 else "⚠️ 滞后(待投喂月报)"
 
+    def _paj_stat(actual):
+        """PAJ 石連週報:対象周至周六截止,下周二发布、免费版次日(周三)正午开放——
+        预期最新免费可见周 = 距今 ≥4 天的最近一个周六。"""
+        a = _d9(actual)
+        if a is None:
+            return "⚠️ 无数据"
+        d = today - _td(days=4)
+        exp = d - _td(days=(d.weekday() - 5) % 7)      # 周六=5
+        return "✅ 已更新" if a >= exp else ("⏳ 待免费版(发布次日正午)" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
+
     psd_max = snap_dates[-1] if snap_dates else None
     cir_max = cir_all[0][1] if cir_all else None
     nw_max = _mx("SELECT MAX(published) FROM news_event")
@@ -198,6 +208,9 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     eia_steo = _mx("SELECT MAX(snapshot_date) FROM eia_steo_vintage")
     iea_m = _mx("SELECT MAX(report_month) FROM oil_balance_snapshot WHERE source='iea_omr'")
     opec_m = _mx("SELECT MAX(report_month) FROM oil_balance_snapshot WHERE source='opec_momr'")
+    jodi_m = _mx("SELECT MAX(period) FROM jodi_stocks")
+    paj_wk = _mx("SELECT MAX(week_end) FROM paj_weekly")
+    oc_max = _mx("SELECT MAX(date) FROM oil_curve_daily")
 
     src_rows = (
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天", cp_max, _lag(cp_max, 11, 15), "§一"),
@@ -231,6 +244,12 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
          iea_m, _oil_report_stat(iea_m), "§九"),
         ("OPEC · 月度石油市场报告 MOMR 🧠", "月度:约 10-15 日发布,期号=发布月(源站有人机验证:靠投喂箱留档后自动提取)",
          opec_m, _oil_report_stat(opec_m), "§九"),
+        ("JODI-Oil · 全球月度油品库存(含非 OECD)", "月度:各国官方上报,滞后 1-2 月,回溯修订由当年文件全覆盖吸收(免注册直连)",
+         jodi_m, _monthly(jodi_m, 2), "§九"),
+        ("日本 PAJ · 石連週報(原油库存/炼厂)", "周度:対象周至周六截止,下周二发布,免费版次日正午(经免费公开同意通道,直连)",
+         paj_wk, _paj_stat(paj_wk), "§九"),
+        ("新浪财经 · 原油期货分月合约(布伦特/WTI)", "交易日行情,当日可得(直连免 Key;已到期合约自动跳过)",
+         oc_max, _lag(oc_max, 3, 7, "周末/假日窗"), "§九"),
     )
     return [
         "<h2 id='s10'>十、生成时钟与数据源发布状态</h2>"

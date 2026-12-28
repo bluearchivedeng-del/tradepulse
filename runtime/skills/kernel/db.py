@@ -276,6 +276,37 @@ CREATE TABLE IF NOT EXISTS oil_balance_snapshot(
   source_url          TEXT,
   fetched_at          TEXT,
   PRIMARY KEY(source, report_month, period));
+
+-- ===== 全球库存拼图与原油期限结构（src-jodi / src-paj / src-oilcurve，2026-12-27 接入）=====
+-- 1. JODI-Oil 世界数据库:全球(含非 OECD)月度油品期末库存,唯一覆盖中国/印度/中东/俄罗斯
+--    的免费官方库存口径;单位固定 KBBL(千桶)——CONVBBL 是桶/吨密度因子,不是库存值
+CREATE TABLE IF NOT EXISTS jodi_stocks(
+  ref_area       TEXT NOT NULL,        -- ISO2 国家/地区码（CN/IN/SA/AE/RU/JP/...）
+  energy_product TEXT NOT NULL,        -- CRUDEOIL 等
+  flow           TEXT NOT NULL,        -- CLOSTLV=期末库存水平
+  period         TEXT NOT NULL,        -- YYYY-MM（各国上报滞后 1-2 月）
+  value          REAL,                 -- 千桶（KBBL）
+  unit           TEXT,
+  fetched_at     TEXT,
+  PRIMARY KEY(ref_area, energy_product, flow, period));
+
+-- 2. 日本石油连盟石連週報:美国之外唯一高频官方原油库存锚(全国口径,原油不含洋上在库)
+CREATE TABLE IF NOT EXISTS paj_weekly(
+  series_id  TEXT NOT NULL,            -- CRUDE_STOCK_KL / CRUDE_RUNS_KL / REFINERY_UTIL_PCT / SEMI_STOCK_KL
+  week_end   TEXT NOT NULL,            -- YYYY-MM-DD（対象週周末）
+  value      REAL,
+  unit       TEXT,                     -- KL / PCT
+  fetched_at TEXT,
+  PRIMARY KEY(series_id, week_end));
+
+-- 3. 新浪外盘期货分月合约日频快照:布伦特/WTI 下月起连续 12 月,渲染端现算 M1-M6 月差
+CREATE TABLE IF NOT EXISTS oil_curve_daily(
+  product TEXT NOT NULL,               -- brent | wti
+  month   TEXT NOT NULL,               -- YYYY-MM 合约月
+  date    TEXT NOT NULL,               -- 行情日（报价过期即不落库）
+  price   REAL,                        -- 美元/桶
+  PRIMARY KEY(product, month, date));
+CREATE INDEX IF NOT EXISTS idx_oil_curve_date ON oil_curve_daily(date);
 """
 
 _MIGRATIONS = (
@@ -385,6 +416,9 @@ FRESHNESS_TABLES = (
     ("eia_weekly", "week_end"),
     ("eia_steo_vintage", "snapshot_date"),
     ("oil_balance_snapshot", "report_month"),
+    ("jodi_stocks", "period"),
+    ("paj_weekly", "week_end"),
+    ("oil_curve_daily", "date"),
 )
 
 

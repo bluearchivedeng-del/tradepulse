@@ -58,9 +58,12 @@ _WATCH_SPECS = (
     ("eia_steo", "eia_steo_vintage", "snapshot_date", "", "monthly", "九", "energy", "EIA STEO 能源平衡"),
     ("iea_omr", "oil_balance_snapshot", "report_month", "WHERE source='iea_omr'", "monthly", "九", "energy", "IEA 月报 OMR"),
     ("opec_momr", "oil_balance_snapshot", "report_month", "WHERE source='opec_momr'", "monthly", "九", "energy", "OPEC 月报 MOMR"),
+    ("jodi", "jodi_stocks", "period", "", "monthly", "九", "energy", "JODI 全球月度库存"),
+    ("paj", "paj_weekly", "week_end", "", "weekly", "九", "energy", "PAJ 日本石油周报"),
     ("chokepoints", "chokepoints_daily", "date", "", "routine", "一", "s1", "海峡通行"),
     ("ports", "ports_daily", "date", "", "routine", "二", "s2", "中国港口"),
     ("freight", "freight_daily", "date", "", "routine", "一", "s1", "航贸运价"),
+    ("oilcurve", "oil_curve_daily", "date", "", "routine", "九", "energy", "原油期货期限结构"),
     ("ukrbonds", "bond_daily", "date", "", "routine", "七", "s7", "乌主权债"),
     ("news", "news_event", "published", "", "routine", "七", "s7", "新闻事件"),
 )

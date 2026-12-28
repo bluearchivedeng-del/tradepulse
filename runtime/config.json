@@ -230,5 +230,15 @@
   "oil_reports": {
     "inbox_dir": "data/inbox/oil",
     "release_from_day": {"iea_omr": 10, "opec_momr": 10}
-  }
+  },
+  "jodi": {
+    "areas": ["CN", "IN", "SA", "AE", "KW", "IQ", "IR", "OM", "QA", "BH", "LY", "DZ", "EG", "NG",
+              "RU", "KZ", "AZ", "US", "CA", "MX", "BR", "VE", "GB", "NL", "DE", "FR", "IT", "ES",
+              "NO", "TR", "JP", "KR", "SG", "TH", "ID", "MY", "VN", "PH", "AU"],
+    "products": ["CRUDEOIL"],
+    "flows": ["CLOSTLV"],
+    "start_year": 2015
+  },
+  "paj": {},
+  "oilcurve": {"window_months": 12}
 }

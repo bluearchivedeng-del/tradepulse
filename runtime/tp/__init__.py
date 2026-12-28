@@ -44,6 +44,10 @@ _COLLECTORS = {
     # IEA / OPEC 月报原文留档（同一文件两个入口 run_iea_omr / run_opec_momr；产出原文触发 tp-extract）
     "iea_omr":      "src-oil/reports.py",
     "opec_momr":    "src-oil/reports.py",
+    # 全球库存拼图与原油期限结构（2026-12-27 接入）
+    "jodi":         "src-jodi/collector.py",
+    "paj":          "src-paj/collector.py",
+    "oilcurve":     "src-oilcurve/curve.py",
 }
 
 _SOURCES = {**_INTERNAL, **_COLLECTORS}

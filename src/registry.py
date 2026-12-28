@@ -231,6 +231,40 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         extract_source="opec_momr",
         manual_feed=True,
     ),
+    # —— 全球库存拼图与原油期限结构:JODI / PAJ / 期货月差（2026-12-27 接入）——
+    CollectorSpec(
+        module="jodi",
+        endpoint="https://www.jodidata.org",
+        skill="src-jodi/collector.py",
+        # JODI 各国上报滞后 1-2 月且回溯修订频繁,当年文件全量覆盖写入;period 按月初计龄,
+        # 「2 个月滞后 + 月长 + 发布窗」需容忍 100 天
+        tables={"jodi_stocks": 100},
+        cadence="monthly",
+        release_hint="月频(JODI-Oil 世界数据库:全球含非 OECD 的月度油品期末库存,各国滞后 1-2 月;"
+                     "免注册直下 annual CSV,当年文件全量覆盖幂等吸收回溯修订)",
+    ),
+    CollectorSpec(
+        module="paj",
+        endpoint="https://stats.paj.gr.jp",
+        skill="src-paj/collector.py",
+        # 周二发布、免费版次日正午;节假日挪期容忍 2 周
+        tables={"paj_weekly": 14},
+        cadence="weekly",
+        release_hint="周频(日本石油连盟石連週報:対象周至周日截止,下周二发布、免费版次日正午开放——"
+                     "原油周末库存/处理量/炼厂开工,成品油库存源方暂停推估属预期;"
+                     "经免费公开同意通道直连,免费区仅回看最近 3 周)",
+    ),
+    CollectorSpec(
+        module="oilcurve",
+        endpoint="https://hq.sinajs.cn",
+        skill="src-oilcurve/curve.py",
+        # finance.sina.com.cn 仅作为 Referer 身份出现(不实际出站),一并登记通过出站白名单校验
+        extra_hosts=("finance.sina.com.cn",),
+        tables={"oil_curve_daily": 7},
+        cadence="daily",
+        release_hint="日频(新浪外盘期货分月合约:布伦特/WTI 下月起 12 个连续月,报价日期过期即跳过;"
+                     "直连免 Key,须 Referer;M1-M6 月差与升贴水由渲染端现算)",
+    ),
 )
 
 # —— 派生视图(供 freshness / orchestrator / tests 直接引用)——
