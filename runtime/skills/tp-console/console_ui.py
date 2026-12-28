@@ -25,17 +25,9 @@ _CSV_EXPORTS = (
     ("circular_issue", "*", "circular_issue.csv", "", " ORDER BY series, published"),
     ("news_event", "*", "news_events.csv", "", " ORDER BY eventid"),
     ("freight_daily", "*", "freight_daily.csv", "", " ORDER BY index_id, date"),
-    # §九 能源时钟:eia_weekly 剔除 fetched_at(仅采集时间戳,与观测值无关),保证连跑哈希稳定
+    # §九 能源时钟:eia_weekly/paj_weekly 剔除 fetched_at(仅采集时间戳,与观测值无关),保证连跑哈希稳定
     ("eia_weekly", "series_id, week_end, value, unit", "eia_weekly.csv", "", " ORDER BY series_id, week_end"),
     ("eia_steo_vintage", "*", "eia_steo_vintage.csv", "", " ORDER BY snapshot_date, series_id, period"),
-    # §九 ④ 三机构对照:IEA/OPEC 月报供需快照(剔除 source_url/fetched_at 采集痕迹,保证连跑哈希稳定)
-    ("oil_balance_snapshot",
-     "source, report_month, period, supply_mmbd, demand_mmbd, balance_mmbd, demand_chg_yoy_mmbd,"
-     " supply_chg_yoy_mmbd, rev_balance_mmbd, key_note, release_date",
-     "oil_balance_snapshot.csv", "", " ORDER BY source, report_month, period"),
-    # §九 ⑤⑥⑦ 全球库存拼图与期货月差(剔除 fetched_at 保证连跑哈希稳定)
-    ("jodi_stocks", "ref_area, energy_product, flow, period, value, unit",
-     "jodi_stocks.csv", "", " ORDER BY ref_area, energy_product, flow, period"),
     ("paj_weekly", "series_id, week_end, value, unit",
      "paj_weekly.csv", "", " ORDER BY series_id, week_end"),
     ("oil_curve_daily", "product, month, date, price",

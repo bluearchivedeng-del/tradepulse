@@ -12,9 +12,6 @@ from . import menu as menu_mod
 from .menu import format_menu_for_llm
 from .schema import PlanDecision, SkillMenuItem, SkipEntry, validate_plan_output
 
-# 月报类采集器（期号=发布月，约每月 10-15 日发布；源站有人机验证，靠投喂箱留档）
-_OIL_REPORT_MODULES = ("iea_omr", "opec_momr")
-
 _PLANNER_SYSTEM = """你是 tradepulse 贸易流观测平台的每日采集调度规划器。
 你会收到 <current_date>、<weekday>、<wasde_release_dates>、<steo_release_dates> 以及 <skill_menu>（全部 __N__ 个现役采集技能的节律说明、表最新期号、数据龄期与近期报错状态）。
 
@@ -27,10 +24,8 @@ _PLANNER_SYSTEM = """你是 tradepulse 贸易流观测平台的每日采集调�
    - 若上个自然月数据已全部入库（如当前 12 月且最新期号已为 11 月），且不在修订窗口内，可放心放入 skipped，并在 reason 写明已入库期号。
    - 若尚未到官方发布日（例如 taiwan 每月 7-8 日发布、vnfast 每月 5-7 日发布、twse 每月 11 日起可得；usda 的 wasde_release_dates 为美东 12:00 发布日，UTC 晨跑在发布日次日即 +1 天起可见），也可在可见窗前放入 skipped。
    - koreakcs 2-3 月逢周一或 15 日需回刷上年修订，命中时必须纳入 selected。
-   - iea_omr / opec_momr（IEA/OPEC 月报，期号=发布月，约每月 10-15 日发布）：当月期已留档可放入 skipped；尚未到发布日也可 skipped。源站有人机验证、自动抓取被拦属预期（靠投喂箱留档），不算故障。
-   - jodi（JODI-Oil 全球月度库存，各国滞后 1-2 个月，约每月 16-22 日集中发版）：M-2 月已入库可放心跳过；否则仅在每月 16 日起逢周一/周四巡检，避免平时反复下载几十 MB 全年 CSV。
 4. weekly（周频）与 dekad（旬频）源：若当周/当旬最新一期已入库且未到下一次发布窗，可放入 skipped；命中发布窗或距最新期较久时纳入 selected。
-   - eia（EIA 能源周报 + STEO）：石油周报周三/天然气周报周四 10:30 ET 发布上周五截止数据，UTC 晨跑自周四（石油）/周五（天然气）起可见；eia_weekly 新鲜度取石油与天然气两腿较早者，两腿均已到本周五截止期则跳过；命中 steo_release_dates 发布日次日起 0-2 天且 eia_steo_vintage 尚未落新快照时必须纳入 selected。
+   - eia（EIA 石油周报 WPSR + STEO）：周三 10:30 ET 发布上周五截止数据，周四 UTC 晨跑起可见；本周五截止期已入库则跳过；命中 steo_release_dates 发布日次日起 0-2 天且 eia_steo_vintage 尚未落新快照时必须纳入 selected。
    - paj（日本 PAJ 石連週報）：対象周至周六截止，下周二发布、免费版周三正午（JST）开放，UTC 晨跑自周四/周五起可见；本周六截止期已入库则跳过。
 5. 严格互斥划分：全部 __N__ 个菜单模块必须恰好归入 selected 或 skipped 之一（selected ∩ skipped = ∅，不可遗漏、不可重复、不可编造菜单外模块名）。
    - `skipped` 仅存放今日「不运行」的模块；已经放入 `selected` 的模块绝对禁止再写入 `skipped`（选中理由统一写在 `summary` 中，不要借用 `skipped` 写选中理由）。
@@ -128,9 +123,9 @@ def _steo_guardrail_reason(
 
 
 def _expected_eia_week_end(today: _dt.date) -> _dt.date:
-    """最近一期已到 UTC 可见日的 EIA 周报周五截止日。
+    """最近一期已到 UTC 可见日的 EIA 石油周报周五截止日。
 
-    石油周报周三 10:30 ET（周五 f+5）、天然气周报周四 10:30 ET（f+6）发布上周五截止数据，
+    石油周报周三 10:30 ET（周五 f+5）发布上周五截止数据，
     UTC 晨跑自 f+6（周四）起可见；故取满足 f+6 <= today 的最近一个周五。
     """
     d = today - _dt.timedelta(days=6)
@@ -264,14 +259,14 @@ def deterministic_plan(
                 else:
                     skipped.append({"module": mod, "reason": f"周报已较新({latest_str})，跳过非周四/周五空打"})
             elif mod == "eia":
-                # 周五截止期已于周四(石油)/周五(天然气) UTC 晨跑双腿入库则跳过；缺新周(发布窗内)或断流 ≥14 天才运行
+                # EIA 石油周报周三 10:30 ET 发布上周五截止期，周四 UTC 晨跑起可见（周五作补采兜底）；缺新周或断流 ≥14 天运行
                 exp = _expected_eia_week_end(today)
                 have = fw._parse_date((item["latest_by_table"].get("eia_weekly") or "").strip())
                 wk_age = (today - have).days if have else 999
                 if have is None or (have < exp and today.weekday() in (3, 4)) or wk_age >= 14:
                     selected.append(mod)
                 else:
-                    skipped.append({"module": mod, "reason": f"本周 EIA 周报已入库({latest_str})，跳过非发布窗空打"})
+                    skipped.append({"module": mod, "reason": f"本周 EIA 石油周报已入库({latest_str})，跳过非发布窗空打"})
             elif mod == "paj":
                 # PAJ 対象周至周六截止,免费版周三正午开放 → UTC 晨跑周四/周五起可见;已入库则跳过,断流 ≥11 天兜底
                 exp_sat = _expected_paj_week_end(today)
@@ -349,23 +344,6 @@ def deterministic_plan(
                     selected.append(mod)
                 else:
                     skipped.append({"module": mod, "reason": f"尚未到 M+6(5-7 日)发布窗(当前 {today.day} 日)"})
-            elif mod in _OIL_REPORT_MODULES:
-                # 月报期号=发布月：当月期已留档则跳过；到发布日(10 日)后仍未留档才运行(投喂箱/巡检由采集器自决)
-                this_ym = today.strftime("%Y-%m")
-                if latest_ym and latest_ym >= this_ym:
-                    skipped.append({"module": mod, "reason": f"本月刊已留档({latest_str})，跳过当月其余日期空打"})
-                elif today.day >= 10:
-                    selected.append(mod)
-                else:
-                    skipped.append({"module": mod, "reason": f"尚未到月报发布窗(约 10-15 日，当前 {today.day} 日)"})
-            elif mod == "jodi":
-                # JODI 上报滞后 1-2 个月,约每月 16-22 日集中发版:M-2 月已入库则跳过;否则 16 日起逢周一/周四巡检
-                if latest_ym and latest_ym >= two_ago_ym:
-                    skipped.append({"module": mod, "reason": f"JODI 滞后口径已达常态({latest_str} >= {two_ago_ym})，跳过空打"})
-                elif today.day >= 16 and today.weekday() in (0, 3):
-                    selected.append(mod)
-                else:
-                    skipped.append({"module": mod, "reason": f"非 JODI 月中发版巡检窗(16 日起周一/周四，当前 {latest_str})"})
             elif mod == "vietnam":
                 pm_vn = (item["latest_by_table"].get("partner_monthly:VN") or "")[:7]
                 vi_vn = (item["latest_by_table"].get("vn_item_monthly") or "")[:7]

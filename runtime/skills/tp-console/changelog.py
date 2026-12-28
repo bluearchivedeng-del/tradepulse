@@ -54,11 +54,8 @@ _WATCH_SPECS = (
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
-    ("eia_weekly", "eia_weekly", "week_end", "", "weekly", "九", "energy", "EIA 能源周报"),
+    ("eia_weekly", "eia_weekly", "week_end", "", "weekly", "九", "energy", "EIA 原油周报"),
     ("eia_steo", "eia_steo_vintage", "snapshot_date", "", "monthly", "九", "energy", "EIA STEO 能源平衡"),
-    ("iea_omr", "oil_balance_snapshot", "report_month", "WHERE source='iea_omr'", "monthly", "九", "energy", "IEA 月报 OMR"),
-    ("opec_momr", "oil_balance_snapshot", "report_month", "WHERE source='opec_momr'", "monthly", "九", "energy", "OPEC 月报 MOMR"),
-    ("jodi", "jodi_stocks", "period", "", "monthly", "九", "energy", "JODI 全球月度库存"),
     ("paj", "paj_weekly", "week_end", "", "weekly", "九", "energy", "PAJ 日本石油周报"),
     ("chokepoints", "chokepoints_daily", "date", "", "routine", "一", "s1", "海峡通行"),
     ("ports", "ports_daily", "date", "", "routine", "二", "s2", "中国港口"),
@@ -261,21 +258,6 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0] is not None:
                 return f"快照 {latest}{rev_tag}（{latest[:4]} 年隐含供需差 {row[0]:+.2f} 百万桶/日）"
-        elif key in ("iea_omr", "opec_momr") and latest:
-            row = cur.execute(
-                "SELECT period, balance_mmbd FROM oil_balance_snapshot"
-                " WHERE source=? AND report_month=? AND balance_mmbd IS NOT NULL"
-                " ORDER BY period DESC LIMIT 1", (key, latest),
-            ).fetchone()
-            if row and row[1] is not None:
-                return f"{latest} 期{rev_tag}（{row[0]} 年隐含平衡 {row[1]:+.1f} 百万桶/日）"
-        elif key == "jodi" and latest:
-            row = cur.execute(
-                "SELECT value FROM jodi_stocks WHERE ref_area='SA' AND energy_product='CRUDEOIL'"
-                " AND flow='CLOSTLV' AND period=? LIMIT 1", (latest,),
-            ).fetchone()
-            if row and row[0] is not None:
-                return f"至 {latest}{rev_tag}（沙特原油库存 {row[0] / 1000.0:,.0f} 百万桶）"
         elif key == "paj" and latest:
             row = cur.execute(
                 "SELECT value FROM paj_weekly WHERE series_id='CRUDE_STOCK_KL' AND week_end=? LIMIT 1",

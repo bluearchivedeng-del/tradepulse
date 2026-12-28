@@ -1,8 +1,8 @@
 # 采集器速查表
 
-全部 21 个现役采集器按业务域组织于 `skills/src-*/`（14 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 4 条公告文本腿（`koreacustoms`、`vnfast`、`iea_omr`、`opec_momr`）仅负责把网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
+全部 18 个现役采集器按业务域组织于 `skills/src-*/`（12 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 2 条公告文本腿（`koreacustoms`、`vnfast`）仅负责把网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
 
-## 现役采集器（21 个）
+## 现役采集器（18 个）
 
 | 源技能(装载名) | 源·端点(主机) | 落表 | 关键约束与注意事项 |
 |---|---|---|---|
@@ -21,10 +21,7 @@
 | src-vietnam(vietnam) | 越南统计总局 (`www.nso.gov.vn`, E01/E02/E04-E07 `.xls`) | `partner_monthly`, `vn_item_monthly` | 月末当天发布初步值；BIFF8 `.xls` 走 `tp.biffread` 纯标准库解析；跳过零消费 E03，品目表仅落 `WORLD`/`China, PR`/`United States`；动态发现年度帖，4–12 月跳过已定稿上年 |
 | src-vietnam(vnfast) | 越南统计总局越语站 (`www.nso.gov.vn`, 社会经济快报) | `text_archive`（→ `tp-extract` 写 `vn_fast_monthly`, `partner_monthly`） | M+6 天快报原文留档（含老帖按库内 URL 自愈补档）；增量仅拉缺月+近 2 月且原文未变时保留已缩减 MD；1–2 月发布的 12 月/四季度报自动回退上年；提取与 `basis='fast'` 补位由 `tp-extract` 完成 |
 | src-twse(twse) | 台湾证交所公开资讯观测站 (`mopsov.twse.com.tw`, 旧版静态入口 t21sc03 月营收表 4 页) | `tw_revenue_monthly`（→ `tp-extract` 增量标注 `tw_remark_labels`） | 直连可用；法定次月 10 日前申报、11 日起可得；上市/上柜 × 本国/外国企业 4 页整月原子落库(任一页失败或『查無資料』空页即整月跳过)；增量=最近 6 个月窗口内缺月+近 3 个月回刷吸收迟到申报/修订(2026-12-18 全量历史已随库迁移就位)；cp950 解码；落库后自动触发 `twse_remarks` 增量标注未命中缓存的新备注 |
-| src-eia(eia) | 美国 EIA Open Data API v2 (`api.eia.gov/v2/`，Key 仅经 `X-Api-Key` 请求头传递、绝不拼入 URL) | `eia_weekly`, `eia_steo`, `eia_steo_vintage` | 周报周五截止、石油周三/天然气周四 10:30 ET 发布(UTC 次日晨跑可见)；STEO 月度 7–13 日 12:00 ET 发布；增量=最近 16 周/36 个月，`backfill` 自 2016-01-01/2021-01 起全史；**UA 须为 `Python-urllib/` 前缀**(Akamai 仅放行已知 HTTP 库前缀 UA 的带有效 Key 请求)；须显式 `sort[0][column]=period` 升序(默认排序非时间序)+`data[]=value`；周报 `units`/STEO `unit` 与 `config.json` 预期不符即拒写；`eia_steo_vintage` 双触发(月首基线+数值变更)不可中断；未配 Key 打印中性日志跳过 |
-| src-oil(iea_omr) | IEA《Oil Market Report》月报 (`www.iea.org/reports/oil-market-report-<月份>-<年>`) | `text_archive`（→ `tp-extract` 写 `oil_balance_snapshot`） | 月度约 10–15 日发布，期号=发布月；**源站在 Cloudflare 人机验证后**：首选投喂箱 `runtime/data/inbox/oil/iea_omr-YYYY-MM.txt`（人工存页面正文，按原文 sha256 去重）；到了发布日且该期未留档时逢周一/周四以如实 UA 单次请求，被拦即中性跳过（不伪装浏览器/不点验证控件/不走代理绕过）；文件名不合规一律忽略不猜期号 |
-| src-oil(opec_momr) | OPEC《Monthly Oil Market Report》月报 (`www.opec.org/monthly-oil-market-report.html`，与 `iea_omr` 共用 `src-oil/reports.py`，另一入口 `run_opec_momr`) | `text_archive`（→ `tp-extract` 写 `oil_balance_snapshot`） | 月度约 10–15 日发布，期号=发布月；取数通道、投喂箱命名与降级口径同 `iea_omr`；两源各占独立主机组，互不影响 |
-| src-jodi(jodi) | JODI-Oil 世界数据库 (`www.jodidata.org/_resources/files/downloads/oil-data/annual-csv/primary/`，免注册直连) | `jodi_stocks` | 月度，各国上报滞后 1–2 月；39 观察国原油期末库存（`CLOSTLV`，只认 `KBBL`）+ 中国隐含平衡流向（`INDPROD`/`TOTIMPSB`/`REFINOBS`，只认 `KBD`，供现算中国隐含补库）；**严禁采集 `CONVBBL`**（桶/吨密度因子）；`..`/`-`/`x` 缺失标记不落库；增量 1–4 月覆写 `[上年, 当年]`（年初当年文件未上线优雅跳过），`backfill` 自 2015 年起 |
+| src-eia(eia) | 美国 EIA Open Data API v2 (`api.eia.gov/v2/`，Key 仅经 `X-Api-Key` 请求头传递、绝不拼入 URL) | `eia_weekly`, `eia_steo`, `eia_steo_vintage` | 周报周五截止、周三 10:30 ET 石油周报 WPSR 发布(周四 UTC 晨跑可见)；STEO 月度 7–13 日 12:00 ET 发布；增量=最近 16 周/36 个月，`backfill` 自 2016-01-01/2021-01 起全史；**UA 须为 `Python-urllib/` 前缀**(Akamai 仅放行已知 HTTP 库前缀 UA 的带有效 Key 请求)；须显式 `sort[0][column]=period` 升序(默认排序非时间序)+`data[]=value`；周报 `units`/STEO `unit` 与 `config.json` 预期不符即拒写；`eia_steo_vintage` 双触发(月首基线+数值变更)不可中断；未配 Key 打印中性日志跳过 |
 | src-paj(paj) | 日本石油连盟石連週報 (`stats.paj.gr.jp`，免费公开同意通道：GET 同意页取 token → POST `accept_guidelines` → `/jp/pub`) | `paj_weekly` | 周度：対象周周日至周六截止、下周二发布、免费版次日正午；原油周末库存（kl，不含洋上在库）/处理量/常压蒸馏实稼働率/半制品+装置原料计；成品油库存 2026 年起源方暂停推估（n.a.）属预期；免费区仅回看最近 3 周；页面 Shift-JIS（跨年周省略年份自动 +1 年防倒退）；0 行写入即抛错 |
 | src-oilcurve(oilcurve) | 新浪外盘期货分月合约 (`hq.sinajs.cn/list=hf_OIL{YYMM},hf_CL{YYMM}`，免 Key 须 `Referer: finance.sina.com.cn`) | `oil_curve_daily` | 交易日行情：布伦特（OIL）/WTI（CL）自下月起连续 13 个合约月（保底过滤刚到期合约后仍有 M1–M12）；**过期防护**——已到期合约仍返回过期收盘，报价日期距今 >`max_quote_lag_days`（默认 10 天）即跳过；GBK 解码；月差（M1−M2/M1−M6 按真实历差）与 Brent−WTI 由渲染端现算不落库；与 `freight` 同为新浪源但主机不同，独立主机组 |
 

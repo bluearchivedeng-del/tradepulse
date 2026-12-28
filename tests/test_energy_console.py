@@ -87,10 +87,9 @@ def _seed_steo(cur, snaps, *, prod_by_snap, cons_by_snap, year=None):
 
 
 def _seed_full_energy(cur, end="2026-12-11"):
-    """11 条周报序列 + STEO 两份跨月快照(本期供需差较上期收紧 0.4 → ⚠️ 缺口收紧)。"""
+    """纯原油/成品油周报序列 + STEO 两份跨月快照(本期供需差较上期收紧 0.4 → ⚠️ 缺口收紧)。"""
     _seed_seasonal(cur, "WCESTUS1", end, 420000.0, 500000.0)       # 低于 5 年同周全部历史 → 0% 红格
     _seed_seasonal(cur, "WDISTUS1", end, 113340.0, 150000.0)       # 0% 红格
-    _seed_seasonal(cur, "NW2_EPG0_SWO_R48_BCF", end, 3756.0, 3000.0)  # 100% 浅绿
     _seed_seasonal(cur, "WGTSTUS1", end, 226000.0, 150000.0)       # 100% 浅绿
     _seed_seasonal(cur, "W_EPC0_SAX_YCUOK_MBBL", end, 23600.0, 100000.0)
     fr = _fridays(date.fromisoformat(end), 60)
@@ -173,15 +172,15 @@ def test_energy_section_charts_summary_and_steo_archaeology(tmp_path, runtime_ro
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert "九、全球能源供需与库存时钟" in sec
     assert "<a href='#energy'>九、能源库存</a>" in html_out and "<a href='#s10'>十、发布状态</a>" in html_out
-    # 零孤儿 / 零缺失:磁盘上的 eia_*.svg 与页面引用完全一致
+    # 零孤儿 / 零缺失:磁盘上的 eia_*.svg 与页面引用完全一致（已移除北美天然气）
     have = sorted(p.name for p in (tmp_path / "charts").glob("eia_*.svg"))
     refs = sorted({p.rsplit("/", 1)[1] for p in re.findall(r"charts/eia_[A-Za-z0-9_.-]*\.svg", html_out)})
-    assert have == refs == ["eia_crude_5y.svg", "eia_distillate_5y.svg", "eia_natgas_5y.svg"]
+    assert have == refs == ["eia_crude_5y.svg", "eia_distillate_5y.svg"]
     for name in have:
         svg = (tmp_path / "charts" / name).read_text(encoding="utf-8")
         assert svg.startswith("<svg") and "<script" not in svg and "onload=" not in svg
     assert "4.20亿桶" in (tmp_path / "charts" / "eia_crude_5y.svg").read_text(encoding="utf-8")
-    # 分位告警:原油/馏分油 0% 红格,汽油/天然气 100% 浅绿格
+    # 分位告警:原油/馏分油 0% 红格,汽油 100% 浅绿格
     assert "s6-cell-red" in sec and "s6-cell-grn" in sec and "s6-ptg-grn" in sec
     assert "🔴 极低·紧平衡" in sec and "🟢 宽松" in sec
     assert "分位 0%" in sec and "分位 100%" in sec
@@ -196,10 +195,11 @@ def test_energy_section_charts_summary_and_steo_archaeology(tmp_path, runtime_ro
     assert summary["sections_status"]["energy_rendered"] is True
     en = summary["energy"]
     assert set(en) >= {"weekly_as_of", "crude_ex_spr_days", "crude_pct_5y", "distillate_pct_5y",
-                       "natgas_pct_5y", "refinery_util_pct", "steo_latest_snapshot", "steo_global_balance_mmbd"}
+                       "refinery_util_pct", "steo_latest_snapshot", "steo_global_balance_mmbd"}
+    assert "natgas_pct_5y" not in en
     assert en["weekly_as_of"] == "2026-12-11" and en["steo_latest_snapshot"] == _snaps()[1]
     assert en["crude_ex_spr_days"] == pytest.approx(26.25)
-    assert en["crude_pct_5y"] == 0.0 and en["natgas_pct_5y"] == 100.0
+    assert en["crude_pct_5y"] == 0.0 and en["distillate_pct_5y"] == 0.0
     assert en["steo_global_balance_mmbd"]["2026 年"] == pytest.approx(-1.4)
     assert "<" not in json.dumps(en, ensure_ascii=False)    # summary 零 HTML
 
@@ -238,16 +238,20 @@ def test_steo_single_snapshot_shows_standby_note(tmp_path, runtime_root, energy_
 
 
 def test_energy_empty_db_renders_compact_hint_without_charts(tmp_path, runtime_root, energy_console):
-    """空库:仅标题 + 紧凑待采集提示,不产任何 SVG,summary 标记未渲染且无 energy 块。"""
+    """核心能源表全空（即使 §八/§七 表有数据）:仅标题 + 紧凑待采集提示,不产任何 SVG,summary 标记未渲染且无 energy 块。"""
     db, rc = energy_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
+    # 故意放入 §八/§七 行，确认不会绕过核心能源空库早退守卫
+    conn.execute("INSERT INTO tw_item VALUES ('2026-11','X','Diesel Fuel',8.2e8)")
+    conn.execute("INSERT INTO bond_daily VALUES ('UKRBOND_2029D','2026-12-18',66.0,NULL)")
+    conn.commit()
     try:
         _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    assert "⏳ EIA 能源周报与 STEO 尚未采集" in sec
+    assert "⏳ EIA 原油周报与 STEO 尚未采集" in sec
     assert "<table" not in sec and "<img" not in sec and "<figure" not in sec
     assert not list((tmp_path / "charts").glob("eia_*.svg"))
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
@@ -358,7 +362,7 @@ def test_freshness_clock_eia_weekly_and_steo_status_rules():
         return {m.group(1): (m.group(2), m.group(3)) for m in re.finditer(
             r"<td>(EIA [^<]+)</td><td class='note'>[^<]*</td><td class='note'>([^<]*)</td><td>([^<]*)</td>", h)}
 
-    WK, ST = "EIA · 石油周报 WPSR / 天然气储存周报", "EIA · 短期能源展望 STEO(月度)"
+    WK, ST = "EIA · 石油周报 WPSR", "EIA · 短期能源展望 STEO(月度)"
     r = rows(_render(mon, "2026-12-04", "2026-12-09", cfg_dates))
     assert r[WK] == ("2026-12-04", "✅ 已更新")
     assert r[ST] == ("2026-12-09", "✅ 已更新")
@@ -619,26 +623,21 @@ def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_conso
     assert summary["energy"]["steo_global_balance_mmbd"][f"{y} 年"] is None
 
 
-def test_energy_jodi_paj_curve_colors_cn_implied_and_exact_month_spread(tmp_path, runtime_root, energy_console):
-    """回归：修复 JODI 去库/累库颜色反转、PAJ 炼厂处理量/稼働率颜色反转、期货月差配色打架与图注紫色 WTI、
-    期货 M1−M6 按真实历差匹配（防中间缺月下标漂移）、新增中国隐含补库/非美合计/M1−M2/Brent−WTI，
-    以及清理死字段 jodi_cn_mmb 与冗余 jodi_*.svg 大图。"""
+def test_energy_paj_curve_eastasia_oil_and_ukr_bond_links(tmp_path, runtime_root, energy_console):
+    """验证 §九④⑤⑥ 核心联动：
+    - ④ 期货月差按真实历差匹配 M1−M2/M1−M6 与 Brent−WTI、配色一致、图注紫=WTI、零孤儿 SVG；
+    - ⑤ 亚洲实盘与东亚炼化快源：PAJ 颜色正确 + §八 台湾 MOF 成品油出口/石脑油/亚洲 LNG 进口
+      + §八 TWSE 油電燃氣業/塑膠工業月营收、6505 台塑化/1326 台化 与 tw_remark_labels 备注信号(含 XSS 转义)；
+    - ⑥ 乌克兰 2029 主权债地缘预期联动；
+    - 顶部 KPI 条展示台塑化营收卡；已移除 jodi_stocks.csv 与 oil_balance_snapshot.csv。"""
+    import hashlib
+
     db, rc = energy_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     cur = conn.cursor()
-    # 1. JODI：SA 同比去库 (-10 百万桶 → 绿 s6-dt-neg)，IN 同比累库 (+15 百万桶 → 红 s6-dt-pos)
-    for area, v_old, v_new in (("SA", 150000.0, 140000.0), ("IN", 80000.0, 95000.0)):
-        cur.execute("INSERT INTO jodi_stocks VALUES (?,?,?,?,?,?,?)",
-                    (area, "CRUDEOIL", "CLOSTLV", "2025-10", v_old, "KBBL", "2026-12-20"))
-        cur.execute("INSERT INTO jodi_stocks VALUES (?,?,?,?,?,?,?)",
-                    (area, "CRUDEOIL", "CLOSTLV", "2026-10", v_new, "KBBL", "2026-12-20"))
-    # 中国隐含补库 = (4200 + 11200 - 14600) / 1000 = +0.80 百万桶/日
-    for fl, val in (("INDPROD", 4200.0), ("TOTIMPSB", 11200.0), ("REFINOBS", 14600.0)):
-        cur.execute("INSERT INTO jodi_stocks VALUES (?,?,?,?,?,?,?)",
-                    ("CN", "CRUDEOIL", fl, "2026-10", val, "KBD", "2026-12-20"))
 
-    # 2. PAJ：原油库存下降(-100万kl → 绿 s6-dt-neg)，处理量与稼働率上升(→ 绿 s6-dt-bull)
+    # 1. PAJ：原油库存下降(-100万kl → 绿 s6-dt-neg)，处理量与稼働率上升(→ 绿 s6-dt-bull)
     for sid, v0, v1, u in (
         ("CRUDE_STOCK_KL", 11000000.0, 10000000.0, "KL"),
         ("CRUDE_RUNS_KL", 2700000.0, 2900000.0, "KL"),
@@ -647,13 +646,52 @@ def test_energy_jodi_paj_curve_colors_cn_implied_and_exact_month_spread(tmp_path
         cur.execute("INSERT INTO paj_weekly VALUES (?,?,?,?,?)", (sid, "2026-12-12", v0, u, "t"))
         cur.execute("INSERT INTO paj_weekly VALUES (?,?,?,?,?)", (sid, "2026-12-19", v1, u, "t"))
 
-    # 3. 期货曲线：故意让 Brent 缺少中间 2027-04 合约，检验 M1−M6 仍精准取 2027-02 − 2027-07(+5月) 而非下标 pts[5](2027-08)
+    # 2. 期货曲线：故意让 Brent 缺少中间 2027-04 合约，检验 M1−M6 精准取 +5 月而非下标 pts[5]
     for dt, delta in (("2026-12-25", 0.0), ("2026-12-26", 0.5)):
         for m, p in (("2027-02", 75.0), ("2027-03", 74.2), ("2027-05", 73.6),
                      ("2027-06", 73.2), ("2027-07", 72.5), ("2027-08", 70.0), ("2028-01", 69.0)):
             cur.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", ("brent", m, dt, p + delta))
-        for m, p in (("2027-02", 70.5), ("2027-03", 70.1), ("2027-07", 71.5)):  # WTI Contango(-1.0)
+        for m, p in (("2027-02", 70.5), ("2027-03", 70.1), ("2027-07", 71.5)):
             cur.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", ("wti", m, dt, p + delta))
+
+    # 3. §八 台湾 MOF 成品油出口与石脑油/LNG 进口（去年同期与今年，测试近 3 月累计同比）
+    for m, mult in (("2025-09", 1.0), ("2025-10", 1.0), ("2025-11", 1.0),
+                    ("2026-09", 1.25), ("2026-10", 1.25), ("2026-11", 1.25)):
+        cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "X", "Diesel Fuel", 6.0e8 * mult))
+        cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "X", "Gasoline", 2.0e8 * mult))
+        cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "X", "Fuel Oil", 1.0e8 * mult))
+        cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "X", "Kerosene Type Jet Fuel", 1.0e8 * mult))
+        cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "M", "Naphtha, Mineral", 2.0e8 * mult))
+        cur.execute("INSERT INTO tw_item VALUES (?,?,?,?)", (m, "M", "Liquefied Natural Gas", 16.0e8 * mult))
+
+    # 4. §八 TWSE 油電燃氣業 & 塑膠工業月营收 + 备注标签（含 XSS 载荷检验转义）
+    rem_6505 = "原油價格上漲帶動產品平均售價調漲"
+    rem_1326 = "量價齊升，售價差增加"
+    rem_1309 = "油價帶動原料及產品售價上升"
+    for code, name, ind, rev, rev_py, mom, yoy, rem in (
+        ("6505", "台塑化", "油電燃氣業", 71800000.0, 46800000.0, -7.4, 53.4, rem_6505),
+        ("1326", "台化", "塑膠工業", 33670000.0, 20880000.0, -6.0, 61.2, rem_1326),
+        ("1309", "台達化", "塑膠工業", 1412000.0, 909000.0, 9.4, 55.3, rem_1309),
+    ):
+        cur.execute(
+            "INSERT INTO tw_revenue_monthly VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("2026-11", "TWSE", "domestic", code, name, ind, rev, rev, rev_py, mom, yoy, None, None, None, rem, 1, "2026-12-11"),
+        )
+    for code, name, ind, rem, pt, rsum in (
+        ("6505", "台塑化", "油電燃氣業", rem_6505, "cost_pass", "原油上涨带动售价调涨<script>alert(9)</script>"),
+        ("1326", "台化", "塑膠工業", rem_1326, "supply_tight", "量价齐升"),
+        ("1309", "台達化", "塑膠工業", rem_1309, "cost_pass", "油价带动原料及产品售价上升"),
+    ):
+        rh = hashlib.sha1(rem.strip().encode("utf-8")).hexdigest()[:16]
+        cur.execute(
+            "INSERT INTO tw_remark_labels VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"{code}_{rh}", code, name, ind, 0, rh, 1, "2026-11", rem,
+             0, pt, "", 0, "none", rsum, 0, "test", "2026-12-11"),
+        )
+
+    # 5. §七 乌克兰 2029 主权债（近 4 周 60 -> 66 = +10.0%）
+    cur.execute("INSERT INTO bond_daily VALUES ('UKRBOND_2029D','2026-11-18',60.0,NULL)")
+    cur.execute("INSERT INTO bond_daily VALUES ('UKRBOND_2029D','2026-12-18',66.0,NULL)")
     conn.commit()
     try:
         _, html_out = _build(rc, runtime_root, tmp_path, conn)
@@ -661,48 +699,56 @@ def test_energy_jodi_paj_curve_colors_cn_implied_and_exact_month_spread(tmp_path
         conn.close()
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    # JODI 颜色：沙特去库(-10)为绿 s6-dt-neg，印度累库(+15)为红 s6-dt-pos
-    assert "<td>沙特</td><td class='note'>2026-10</td><td><b>140</b></td><td><span class='s6-dt s6-dt-neg'>-10</span></td>" in sec
-    assert "<td>印度</td><td class='note'>2026-10</td><td><b>95</b></td><td><span class='s6-dt s6-dt-pos'>+15</span></td>" in sec
-    assert "中国(隐含估算)" in sec and "+0.80 百万桶/日" in sec
-    assert "非美主要上报国合计(2 国)" in sec
-    # 已去除与 Sparkline 重复的 jodi_*.svg 大图（HTML 顶部 CSV 导出注释仍含 jodi_stocks.csv）
-    assert not list((tmp_path / "charts").glob("jodi_*.svg")) and "charts/jodi_" not in html_out
+    assert "<script>alert(9)</script>" not in html_out
+    assert "&lt;script&gt;alert(9)&lt;/script&gt;" in sec
 
     # PAJ 颜色：库存降为绿(s6-dt-neg)，处理量与稼働率升为绿(s6-dt-bull)
     assert re.search(r"原油周末库存.*?<span class='s6-dt s6-dt-neg'>-6\.29</span>", sec)
     assert re.search(r"周间原油处理量.*?<span class='s6-dt s6-dt-bull'>\+0\.18</span>", sec)
     assert re.search(r"常压蒸馏实稼働率.*?<span class='s6-dt s6-dt-bull'>\+6\.5</span>", sec)
-    assert "&amp;gt;" not in sec                                 # badge 不双重转义
+    assert "&amp;gt;" not in sec
 
-    # 期货月差：Brent M1(75.5)-M6(73.0)=+2.50(非下标错位 +5.50)，绿字与 Backwardation 绿字同色；
-    # WTI M1(71.0)-M6(72.0)=-1.00，红字与 Contango 红字同色；Brent-WTI=+4.50；图注「紫=WTI」
+    # 期货月差：Brent M1(75.5)-M6(73.0)=+2.50，M1-M2=+0.80；WTI M1-M6=-1.00；Brent-WTI=+4.50；图注「紫=WTI」
     assert "<span class='s6-dt s6-dt-bull'>+2.50 美元</span>" in sec
-    assert "<span class='s6-dt s6-dt-bull'>+0.80 美元</span>" in sec      # Brent M1-M2 = +0.80
+    assert "<span class='s6-dt s6-dt-bull'>+0.80 美元</span>" in sec
     assert "<span class='s6-dt s6-dt-bear'>-1.00 美元</span>" in sec
     assert "Brent − WTI 价差" in sec and "+4.50 美元/桶" in sec
     assert "蓝=布伦特 紫=WTI" in sec and "橙=WTI" not in sec
-    # 零孤儿图：两张期货图 1:1 匹配
     have_c = sorted(p.name for p in (tmp_path / "charts").glob("curve_*.svg"))
     refs_c = sorted({p.rsplit("/", 1)[1] for p in re.findall(r"charts/curve_[A-Za-z0-9_.-]*\.svg", html_out)})
     assert have_c == refs_c == ["curve_brent_wti.svg", "curve_spread.svg"]
 
+    # §八 台湾 MOF 成品油出口/石脑油/亚洲 LNG 进口 + TWSE 6505 台塑化与塑化备注联动 + §七 乌债
+    assert "成品油出口合计(4 品)" in sec and "12.50" in sec and "+25.0%" in sec
+    assert "液化天然气(LNG)进口" in sec and "20.00" in sec
+    assert "轻油/石脑油进口" in sec
+    assert "6505 台塑化" in sec and "718.0" in sec and "+53.4%" in sec
+    assert "1326 台化" in sec and "供需偏紧" in sec
+    assert "1309 台達化" in sec
+    assert "台塑化(6505)营收" in sec                              # 顶部 KPI 卡
+    assert "乌克兰 2029 主权债" in sec and "66.0 美分" in sec and "+10.0%" in sec
+
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
-    assert "jodi_cn_mmb" not in summary                         # 死字段已清理
-    assert summary["jodi_cn_implied_mmbd"] == pytest.approx(0.8)
     assert summary["curve_brent_m1m6_usd"] == pytest.approx(2.5)
     assert summary["curve_brent_m1m2_usd"] == pytest.approx(0.8)
     assert summary["curve_brent_wti_usd"] == pytest.approx(4.5)
-    # CSV 导出覆盖三张新表且无 fetched_at
-    assert (tmp_path / "data" / "jodi_stocks.csv").exists()
-    assert "fetched_at" not in (tmp_path / "data" / "jodi_stocks.csv").read_text(encoding="utf-8")
+    assert summary["tw_refined_exp_100m_usd"] == pytest.approx(12.5)
+    assert summary["tw_refined_exp_yoy_pct"] == pytest.approx(25.0)
+    assert summary["tw_lng_imp_100m_usd"] == pytest.approx(20.0)
+    assert summary["twse_6505_yoy_pct"] == pytest.approx(53.4)
+    assert summary["twse_oil_tight_cnt"] == 1 and summary["twse_oil_cost_pass_cnt"] == 2
+    assert summary["geo_ukr_2029_price"] == pytest.approx(66.0)
+    assert summary["geo_ukr_2029_chg4w_pct"] == pytest.approx(10.0)
+    assert not (tmp_path / "data" / "jodi_stocks.csv").exists()
+    assert not (tmp_path / "data" / "oil_balance_snapshot.csv").exists()
     assert (tmp_path / "data" / "paj_weekly.csv").exists()
+    assert "fetched_at" not in (tmp_path / "data" / "paj_weekly.csv").read_text(encoding="utf-8")
     assert (tmp_path / "data" / "oil_curve_daily.csv").exists()
 
 
 def test_energy_spr_net_imports_steo_opec_spare_and_maritime_link(tmp_path, runtime_root, energy_console):
     """验证新增宏观原油投资信号：SPR 政策阀、原油进口/净进口、STEO OPEC 剩余产能与非 OPEC 产量、
-    顶部 KPI 速览条 + 节内导航 + 北美天然气独立折叠 + 海运油轮交叉印证。"""
+    顶部 KPI 速览条 + 节内导航 + 海运油轮交叉印证。"""
     db, rc = energy_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
@@ -733,10 +779,9 @@ def test_energy_spr_net_imports_steo_opec_spare_and_maritime_link(tmp_path, runt
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert "en-kpi-row" in sec and "原油宏观导航：" in sec
-    assert "仅 Henry Hub 区域口径" in sec                       # 北美天然气独立折叠
     assert "美国战略储备(SPR)" in sec and "美国原油净进口(进−出)" in sec
     assert "OPEC 剩余产能(安全垫)" in sec and "非 OPEC 液态燃料产量" in sec
-    assert "⑧ 跨境实体与油运交叉印证" in sec and "中国 8 大油气港 · 油轮挂靠" in sec
+    assert "⑥ 跨境海运油轮与地缘预期交叉印证" in sec and "中国 8 大油气港 · 油轮挂靠" in sec
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
     assert en["spr_mmb"] == pytest.approx(383.5)
     assert en["crude_net_imports_mmbd"] == pytest.approx(2.5)

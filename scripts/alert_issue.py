@@ -5,8 +5,6 @@
   1. 扫描 scratch/recent_failures.json 与当日 ERRORS-YYYYMMDD.md；
   2. 仅当存在「连续失败 >= min_streak 次的采集器」「表龄期超期」或「关键步骤失败」时，
      创建或原地更新唯一一条置顶告警 Issue（避免每日重复刷屏）；
-     例外：注册表标记 manual_feed（源站有人机验证、靠投喂箱留档）且从未出数的空表只在正文留痕、
-     不触发告警——线上无可执行的补救动作，挂永久告警只会淹没真实故障；曾出数后断更照常告警；
   3. 一旦全部恢复健康且存在未关闭的告警 Issue，自动附恢复说明并关闭。
 
 安全边界：
@@ -17,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,7 +24,6 @@ import sys
 from typing import Any, Callable
 
 ISSUE_TITLE = "[tradepulse-alert] 采集器连续故障或数据表超期告警"
-_NO_DATA = "(空/缺表)"   # 与 src/tools/freshness.evaluate 的空表措辞一致
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&]api_key=)[^&\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
@@ -95,47 +91,12 @@ def parse_stale_rows(errors_md: str) -> list[dict[str, str]]:
     return rows
 
 
-def load_manual_feed_modules(script_file: str = "") -> frozenset[str]:
-    """只读加载注册表 src/registry.py 的人工投喂源（CollectorSpec.manual_feed → MANUAL_FEED）。
-
-    按脚本自身位置定位仓库，不经 sys.path、不导入 src 包；任何加载失败都返回空集，
-    即退回「全部超期表都告警」的既有行为，绝不因加载失败而静默压制告警。
-    """
-    try:
-        root = Path(script_file or __file__).resolve().parents[1]
-        spec = importlib.util.spec_from_file_location("tp_registry_for_alert", root / "src" / "registry.py")
-        if spec is None or spec.loader is None:
-            return frozenset()
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return frozenset(str(m) for m in getattr(mod, "MANUAL_FEED", ()))
-    except Exception:  # noqa: BLE001
-        return frozenset()
-
-
-def split_stale_rows(
-    stale: list[dict[str, str]],
-    manual_feed: frozenset[str] | set[str] | None = None,
-) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """把超期表拆成 (计入告警, 待投喂留痕)：仅「人工投喂源 + 从未出数(空/缺表)」留痕不告警。"""
-    feed = load_manual_feed_modules() if manual_feed is None else frozenset(manual_feed)
-    alerting: list[dict[str, str]] = []
-    pending: list[dict[str, str]] = []
-    for row in stale:
-        if row["module"] in feed and row["latest"] == _NO_DATA:
-            pending.append(row)
-        else:
-            alerting.append(row)
-    return alerting, pending
-
-
 def collect_alert_state(
     failures_path: Path,
     errors_path: Path | None = None,
     *,
     min_streak: int = 3,
     step_errors: list[str] | None = None,
-    manual_feed_modules: frozenset[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """汇总当前是否满足告警阈值（纯本地只读逻辑，便于单测）。"""
     threshold = max(1, int(min_streak))
@@ -171,7 +132,6 @@ def collect_alert_state(
             stale = parse_stale_rows(errors_path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             stale = []
-    stale, pending_feed = split_stale_rows(stale, manual_feed_modules)
 
     steps_clean = [
         redact_secrets(str(s)).replace("\n", " ").strip()[:240]
@@ -185,7 +145,6 @@ def collect_alert_state(
         "persistent_failures": persistent,
         "stale_tables": stale,
         "step_errors": steps_clean,
-        "pending_feed_tables": pending_feed,
     }
 
 
@@ -247,17 +206,6 @@ def render_issue_body(
                 f"| `{row['module']}` | `{row['table']}` | `{row['latest']}` "
                 f"| {row['age']} | {row['max_age']} |"
             )
-
-    if pending := state.get("pending_feed_tables") or []:
-        lines += [
-            "",
-            f"### 待投喂源（从未出数，不计入告警，共 {len(pending)} 项）",
-            "",
-            *[
-                f"- `{row['module']}` · `{row['table']}`：源站有人机验证、不绕过，月报正文经投喂箱留档后自动消失"
-                for row in pending
-            ],
-        ]
 
     lines += [
         "",

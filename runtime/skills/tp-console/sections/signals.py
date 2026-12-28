@@ -143,23 +143,17 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         exp = _last_dow(0) - _td(days=4)
         return "✅ 已更新" if a >= exp else ("⏳ 待周一覆盖更新" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
 
-    def _eia_weekly_stat(actual_oil, actual_ng=None):
-        """周报以周五为数据截止日:石油周三/天然气周四 10:30 ET 发布,UTC 次日晨跑起可见——
-        预期截止周 = 最新一个「周五 + 6 天 ≤ 今日」;若两腿并存且周五后天然气仍落后石油,显式提示待补采。"""
+    def _eia_weekly_stat(actual_oil):
+        """EIA 石油周报以周五为数据截止日:周三 10:30 ET 发布,周四 UTC 晨跑起可见——
+        预期截止周 = 最新一个「周五 + 6 天 ≤ 今日」。"""
         a = _d9(actual_oil)
         if a is None:
             return "⚠️ 无数据"
         d = today - _td(days=6)
         exp = d - _td(days=(d.weekday() - 4) % 7)
         if a < exp:
-            return ("⏳ 待发布/待采集(石油周四、天然气周五 UTC 晨跑可见)"
+            return ("⏳ 待发布/待采集(周三 ET 发布,周四 UTC 晨跑可见)"
                     if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
-        ng = _d9(actual_ng) if actual_ng else None
-        if ng is not None and ng < exp:
-            # 周四晨跑刚入石油、天然气美东周四 10:30 才发 → 周四等待,周五及以后仍缺则待补/滞后
-            if today.weekday() == 3:
-                return "⏳ 石油已更·待天然气周报(周四 ET 发布)"
-            return "⏳ 待天然气周报补采" if ng >= exp - _td(days=7) else "⚠️ 天然气腿滞后(查采集)"
         return "✅ 已更新"
 
     def _steo_stat(actual):
@@ -177,17 +171,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         if avail is None or a >= avail:
             return "✅ 已更新"
         return "⏳ STEO 发布窗,待采集" if (today - avail).days <= 2 else "⚠️ 滞后(查采集)"
-
-    def _oil_report_stat(actual):
-        """IEA/OPEC 月报(期号=发布月,约 10-15 日发布;源站有人机验证,靠投喂箱留档后自动提取):
-        理应已发布的最近一期 = 当月(10 日起)否则上月；到期未留档先提示待投喂，过了月底仍缺才记滞后。"""
-        actual = actual if (actual and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", actual)) else None
-        exp = today.strftime("%Y-%m") if today.day >= 10 else _month_floor(today, 1).strftime("%Y-%m")
-        if actual and actual >= exp:
-            return "✅ 已更新"
-        if not actual:
-            return "⏳ 月报待投喂/待采集"
-        return "⏳ 本月报待发布/待投喂" if 10 <= today.day <= 20 else "⚠️ 滞后(待投喂月报)"
 
     def _paj_stat(actual):
         """PAJ 石連週報:対象周至周六截止,下周二发布、免费版次日(周三)正午开放——
@@ -212,13 +195,8 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     vn_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
     vnf_max = _mx("SELECT MAX(month) FROM vn_fast_monthly")
     vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
-    eia_wk = _mx("SELECT MAX(week_end) FROM eia_weekly WHERE series_id <> 'NW2_EPG0_SWO_R48_BCF'") or _mx(
-        "SELECT MAX(week_end) FROM eia_weekly")
-    eia_ng = _mx("SELECT MAX(week_end) FROM eia_weekly WHERE series_id = 'NW2_EPG0_SWO_R48_BCF'")
+    eia_wk = _mx("SELECT MAX(week_end) FROM eia_weekly")
     eia_steo = _mx("SELECT MAX(snapshot_date) FROM eia_steo_vintage")
-    iea_m = _mx("SELECT MAX(report_month) FROM oil_balance_snapshot WHERE source='iea_omr'")
-    opec_m = _mx("SELECT MAX(report_month) FROM oil_balance_snapshot WHERE source='opec_momr'")
-    jodi_m = _mx("SELECT MAX(period) FROM jodi_stocks")
     paj_wk = _mx("SELECT MAX(week_end) FROM paj_weekly")
     oc_max = _mx("SELECT MAX(date) FROM oil_curve_daily")
 
@@ -246,16 +224,10 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
         ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
-        ("EIA · 石油周报 WPSR / 天然气储存周报", "周度:数据周五截止;石油周三、天然气周四 10:30 ET 发布(UTC 次日晨跑可见;需 EIA_API_KEY)",
-         eia_wk, _eia_weekly_stat(eia_wk, eia_ng), "§九"),
+        ("EIA · 石油周报 WPSR", "周度:数据周五截止,周三 10:30 ET 发布(周四 UTC 晨跑可见;需 EIA_API_KEY)",
+         eia_wk, _eia_weekly_stat(eia_wk), "§九"),
         ("EIA · 短期能源展望 STEO(月度)", "月度:每月 6-13 日 12:00 ET 发布(日历 steo_release_dates),发布次日 0-2 天窗落快照",
          eia_steo, _steo_stat(eia_steo), "§九"),
-        ("IEA · 月度石油市场报告 OMR 🧠", "月度:约 10-15 日发布,期号=发布月(源站有人机验证:靠投喂箱留档后自动提取)",
-         iea_m, _oil_report_stat(iea_m), "§九"),
-        ("OPEC · 月度石油市场报告 MOMR 🧠", "月度:约 10-15 日发布,期号=发布月(源站有人机验证:靠投喂箱留档后自动提取)",
-         opec_m, _oil_report_stat(opec_m), "§九"),
-        ("JODI-Oil · 全球月度油品库存(含非 OECD)", "月度:各国官方上报,滞后 1-2 月,回溯修订由当年文件全覆盖吸收(免注册直连)",
-         jodi_m, _monthly(jodi_m, 2), "§九"),
         ("日本 PAJ · 石連週報(原油库存/炼厂)", "周度:対象周至周六截止,下周二发布,免费版次日正午(经免费公开同意通道,直连)",
          paj_wk, _paj_stat(paj_wk), "§九"),
         ("新浪财经 · 原油期货分月合约(布伦特/WTI)", "交易日行情,当日可得(直连免 Key;已到期合约自动跳过)",
@@ -305,8 +277,6 @@ def _llm_extract_leg_status(c, cfg=None):
     legs = (
         ("korea_flash", "韩国关税厅 旬/月报公告"),
         ("vnfast", "越南 NSO 越语快报公告"),
-        ("iea_omr", "IEA 月度石油市场报告 OMR"),
-        ("opec_momr", "OPEC 月度石油市场报告 MOMR"),
     )
     has_log = _q("SELECT COUNT(*) FROM llm_extract_log") is not None
     rows = []

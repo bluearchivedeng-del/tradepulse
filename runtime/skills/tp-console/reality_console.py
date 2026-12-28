@@ -176,7 +176,7 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
         energy_html, energy_meta = _render_energy(conn, cfg, CHARTS)
         html.extend(energy_html)
     except Exception as e:  # noqa: BLE001 §九 为独立大板块：半份数据/上游改版不得拖垮其余九节
-        for pat in ("eia_*.svg", "jodi_*.svg", "curve_*.svg"):  # 失败即清全节图表，杜绝孤儿 SVG
+        for pat in ("eia_*.svg", "curve_*.svg"):  # 失败即清全节图表，杜绝孤儿 SVG
             for stale in CHARTS.glob(pat):
                 stale.unlink(missing_ok=True)
         print(f"[reality-console][WARN] §九 能源板块渲染异常,已降级为提示: {type(e).__name__}: {e}")

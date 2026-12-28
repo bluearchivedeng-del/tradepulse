@@ -39,13 +39,9 @@ _COLLECTORS = {
     "vnfast":       "src-vietnam/fast.py",
     # 台湾证交所月营收（主机 mopsov.twse.com.tw，与财政部腿 taiwan/taiwanitem 不同组）
     "twse":         "src-twse/collector.py",
-    # 美国能源信息署 EIA Open Data API v2（周度石油/天然气库存 + STEO；仅 eia 子进程注入 EIA_API_KEY）
+    # 美国能源信息署 EIA Open Data API v2（周度石油周报 WPSR + STEO；仅 eia 子进程注入 EIA_API_KEY）
     "eia":          "src-eia/collector.py",
-    # IEA / OPEC 月报原文留档（同一文件两个入口 run_iea_omr / run_opec_momr；产出原文触发 tp-extract）
-    "iea_omr":      "src-oil/reports.py",
-    "opec_momr":    "src-oil/reports.py",
-    # 全球库存拼图与原油期限结构（2026-12-27 接入）
-    "jodi":         "src-jodi/collector.py",
+    # 日本周度实盘锚与原油期货期限结构
     "paj":          "src-paj/collector.py",
     "oilcurve":     "src-oilcurve/curve.py",
 }

@@ -42,7 +42,7 @@ import twse_labels as _twse_labels  # noqa: E402
 _MAX_BODY_BYTES = 256 * 1024
 _EXTRACT_SOURCES = frozenset(_extract_specs.SPECS) | {_twse_labels.SOURCE_NAME}
 _ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "LANGUAGE", "TZ", "PYTHONIOENCODING", "PYTHONUTF8", "TMPDIR")
-_ENTRIES = {"ukrbonds": ("run_onvista",), "iea_omr": ("run_iea_omr",), "opec_momr": ("run_opec_momr",)}
+_ENTRIES = {"ukrbonds": ("run_onvista",)}
 _NEED_PROXY = frozenset({"newswatch", "ukrbonds", "taiwan", "taiwanitem"})
 _NEED_FAS_KEY = frozenset({"exportsales"})
 _NEED_EIA_KEY = frozenset({"eia"})

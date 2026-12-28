@@ -13,8 +13,6 @@
  10. extract_source  产出公告原文后立即触发 tp-extract 的源名(空=无)
  11. need_fas_key    是否需要注入 FAS_API_KEY(仅 exportsales=True)
  12. need_eia_key    是否需要注入 EIA_API_KEY(仅 eia=True;经 X-Api-Key 请求头,绝不拼入 URL)
- 13. manual_feed     源站有人机验证、线上无法自动取数,靠投喂箱留档(仅 iea_omr/opec_momr=True;
-                   从未出数前其空表只留痕不触发告警 Issue,曾出数后断更照常告警)
 
 另内置 RETIRED(停采档案快照,源:runtime/skills/tp-collect/collectors.md),
 挂载在场时由 tests/test_registry.py 校验两侧同步。
@@ -41,8 +39,6 @@ class CollectorSpec:
     extract_source: str = ""        # 产出 text_archive 后立即触发 tp-extract 的源名
     need_fas_key: bool = False
     need_eia_key: bool = False
-    # 源站有人机验证、不得绕过:线上只做如实 UA 单次探测,正文靠投喂箱留档(见 src-oil/SKILL.md)
-    manual_feed: bool = False
 
 
 COLLECTORS: tuple[CollectorSpec, ...] = (
@@ -194,55 +190,15 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="eia",
         endpoint="https://api.eia.gov",
         skill="src-eia/collector.py",
-        # 周五截止、石油周三/天然气周四 10:30 ET 发布(UTC 次日晨跑可见);节假日跳期容忍 2 周
+        # 周五截止、周三 10:30 ET 石油周报 WPSR 发布(周四 UTC 晨跑可见);节假日跳期容忍 2 周
         # eia_steo_vintage: 每月首采必落基线快照,容忍 40 天(镜像 psd_vintage)
         tables={"eia_weekly": 14, "eia_steo_vintage": 40},
         cadence="weekly",
-        release_hint="周频(EIA 周报:石油周三/天然气周四 10:30 ET 发布上周五截止数据,UTC 次日晨跑起可见);"
+        release_hint="周频(EIA 石油周报 WPSR:周三 10:30 ET 发布上周五截止数据,周四 UTC 晨跑起可见);"
                      "命中 steo_release_dates 次日 0-2 天窗且未落快照时必跑;需 EIA_API_KEY(仅注入 eia 子进程)",
         need_eia_key=True,
     ),
-    # —— 三机构全球石油供需平衡对照：IEA / OPEC 月报（2026-12-22 接入）——
-    # 两源共用 oil_balance_snapshot,新鲜度按 source 分片(同 partner_monthly 之 TW/VN);
-    # 月度键(YYYY-MM)以月首日起算,须盖住「月首→中旬发布」,取 45 天
-    CollectorSpec(
-        module="iea_omr",
-        endpoint="https://www.iea.org",
-        skill="src-oil/reports.py",
-        tables={"oil_balance_snapshot": 45},
-        cadence="monthly",
-        release_hint="月频(IEA《Oil Market Report》约每月 10-15 日发布;报告期号=发布月)。源站有 Cloudflare "
-                     "人机验证:到了发布日且该期未留档时逢周一/周四单次请求,被拦即中性跳过——"
-                     "请把页面正文存入 runtime/data/inbox/oil/iea_omr-YYYY-MM.txt 投喂箱,下次运行自动留档;"
-                     "产出原文立即触发 tp-extract",
-        extract_source="iea_omr",
-        manual_feed=True,
-    ),
-    CollectorSpec(
-        module="opec_momr",
-        endpoint="https://www.opec.org",
-        skill="src-oil/reports.py",
-        tables={"oil_balance_snapshot": 45},
-        cadence="monthly",
-        release_hint="月频(OPEC《Monthly Oil Market Report》约每月 10-15 日发布;报告期号=发布月)。源站有 "
-                     "Cloudflare 人机验证:到了发布日且该期未留档时逢周一/周四单次请求,被拦即中性跳过——"
-                     "请把页面正文存入 runtime/data/inbox/oil/opec_momr-YYYY-MM.txt 投喂箱,下次运行自动留档;"
-                     "产出原文立即触发 tp-extract",
-        extract_source="opec_momr",
-        manual_feed=True,
-    ),
-    # —— 全球库存拼图与原油期限结构:JODI / PAJ / 期货月差（2026-12-27 接入）——
-    CollectorSpec(
-        module="jodi",
-        endpoint="https://www.jodidata.org",
-        skill="src-jodi/collector.py",
-        # JODI 各国上报滞后 1-2 月(约每月 16-22 日集中发版),period 按月初计龄:
-        # 须盖住「3 个月整(92 天) + 月中发版窗(22 天)」取 115 天,防每月 10-15 日发版前误报超期
-        tables={"jodi_stocks": 115},
-        cadence="monthly",
-        release_hint="月频(JODI-Oil 世界数据库:全球含非 OECD 的月度油品期末库存,各国滞后 1-2 月;"
-                     "免注册直下 annual CSV,当年文件全量覆盖幂等吸收回溯修订)",
-    ),
+    # —— 亚洲周度实盘锚与原油期限结构:PAJ / 期货月差 ——
     CollectorSpec(
         module="paj",
         endpoint="https://stats.paj.gr.jp",
@@ -250,7 +206,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         # 周二发布、免费版次日正午;节假日挪期容忍 2 周
         tables={"paj_weekly": 14},
         cadence="weekly",
-        release_hint="周频(日本石油连盟石連週報:対象周至周日截止,下周二发布、免费版次日正午开放——"
+        release_hint="周频(日本石油连盟石連週報:対象周至周六截止,下周二发布、免费版次日正午开放——"
                      "原油周末库存/处理量/炼厂开工,成品油库存源方暂停推估属预期;"
                      "经免费公开同意通道直连,免费区仅回看最近 3 周)",
     ),
@@ -262,8 +218,8 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         extra_hosts=("finance.sina.com.cn",),
         tables={"oil_curve_daily": 7},
         cadence="daily",
-        release_hint="日频(新浪外盘期货分月合约:布伦特/WTI 下月起 12 个连续月,报价日期过期即跳过;"
-                     "直连免 Key,须 Referer;M1-M6 月差与升贴水由渲染端现算)",
+        release_hint="日频(新浪外盘期货分月合约:布伦特/WTI 下月起 13 个连续月,报价日期过期即跳过;"
+                     "直连免 Key,须 Referer;M1-M2/M1-M6 月差与 Brent-WTI 由渲染端现算)",
     ),
 )
 
@@ -275,7 +231,6 @@ EXTRACT_SOURCES: dict[str, str] = {
 }
 NEED_FAS_KEY: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.need_fas_key)
 NEED_EIA_KEY: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.need_eia_key)
-MANUAL_FEED: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.manual_feed)
 
 
 def _build_host_groups() -> dict[str, tuple[str, ...]]:
@@ -309,15 +264,10 @@ TABLE_PARTITIONS: dict[str, tuple[tuple[str, str, int], ...]] = {
         ("partner_monthly:TW", "taiwan", 90),
         ("partner_monthly:VN", "vietnam", 90),
     ),
-    "oil_balance_snapshot": (
-        ("oil_balance_snapshot:iea_omr", "iea_omr", 45),
-        ("oil_balance_snapshot:opec_momr", "opec_momr", 45),
-    ),
 }
 # 共用表的分片键列与期号列(分片键 = 表名:列值;白名单标识符,仅供只读新鲜度查询拼 SQL)
 TABLE_PARTITION_COLS: dict[str, tuple[str, str]] = {
     "partner_monthly": ("country", "date"),
-    "oil_balance_snapshot": ("source", "report_month"),
 }
 SKILL_FILE: dict[str, str] = {
     c.module: (c.skill or f"src-{c.module}/collector.py") for c in COLLECTORS

@@ -1,12 +1,11 @@
-"""§九 子模块：EIA 周度石油/天然气库存时钟、炼厂与实体流动、STEO 全球供需平衡与修订考古。
+"""§九 子模块：EIA 周度原油/成品油库存时钟、炼厂与实体流动、STEO 全球供需平衡与修订考古。
 
 纯物理范式复刻 §六：可用天数（千桶 ÷ 千桶/日，渲染时现算不落库）+ 剔除政策储备池（商业原油剔 SPR）
 + 5 年同周季节分位 + eia_steo_vintage 修订考古。
-增强项：
-  - 主矩阵聚焦原油与成品油（商业原油剔 SPR / 汽油 / 馏分油 / 库欣），Lower 48 天然气独立折叠并注明
-    「仅北美 Henry Hub 区域口径」，避免与全球统一原油定价混淆；
-  - ② 实体流动表补充 SPR 战略储备（收储/抛储政策阀）与美国原油进口/净进口（防单周船期噪音骗线）；
-  - ③ STEO 全球平衡表补充供给结构拆解（OPEC 原油产量 / OPEC 剩余产能 / 非 OPEC 液态产量）。
+  - ① 库存时钟聚焦全球统一定价的原油与成品油（商业原油剔 SPR / 汽油 / 馏分油 / 库欣），
+    不再混入仅北美区域定价的 Lower 48 天然气（亚洲 LNG 侧写见 ⑤.2 台湾 MOF LNG 进口）；
+  - ② 实体流动表包含 SPR 战略储备（收储/抛储政策阀）与美国原油进口/净进口（防单周船期噪音骗线）；
+  - ③ STEO 全球平衡表包含供给结构拆解（OPEC 原油产量 / OPEC 剩余产能 / 非 OPEC 液态产量）。
 """
 from datetime import date as _date, timedelta as _td
 import re
@@ -17,26 +16,19 @@ from tp import charts, indicators
 _MIN_CHART_WEEKS = 52
 _YEARS = 5
 
-# 石油主图（直接展示）与北美天然气附注图（随折叠块展示，均满足 1:1 零孤儿）
-_OIL_CHARTS = (
+# 石油 5 年季节带图（均满足 1:1 零孤儿）
+_CHARTS = (
     ("WCESTUS1", "eia_crude_5y.svg", "美国商业原油库存(剔 SPR)· 5 年季节带", "亿桶", 1e5),
     ("WDISTUS1", "eia_distillate_5y.svg", "美国馏分油(柴油)库存 · 5 年季节带", "亿桶", 1e5),
 )
-_NATGAS_CHART = (
-    "NW2_EPG0_SWO_R48_BCF", "eia_natgas_5y.svg",
-    "Lower 48 地下工作天然气库存 · 5 年季节带(仅北美 Henry Hub 口径)", "Bcf", 1.0,
-)
-_CHARTS = _OIL_CHARTS + (_NATGAS_CHART,)
 
-# (库存序列, 名称, 可用天数分母序列(None=不适用), oil/gas, 角标)
-_OIL_STOCK_ROWS = (
+# (库存序列, 名称, 可用天数分母序列(None=不适用), oil, 角标)
+_STOCK_ROWS = (
     ("WCESTUS1", "商业原油(剔 SPR)", "WCRRIUS2", "oil", "可贸易缓冲"),
     ("WGTSTUS1", "车用汽油", "WGFUPUS2", "oil", "出行消费"),
     ("WDISTUS1", "馏分油(柴油)", "WDIUPUS2", "oil", "工业货运景气"),
     ("W_EPC0_SAX_YCUOK_MBBL", "库欣(WTI 交割地)", None, "oil", "交割逼仓前瞻"),
 )
-_NATGAS_ROW = ("NW2_EPG0_SWO_R48_BCF", "天然气储库(Lower 48)", None, "gas", "仅北美区域口径")
-_STOCK_ROWS = _OIL_STOCK_ROWS + (_NATGAS_ROW,)
 
 _ISO_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -339,12 +331,12 @@ def _render_chart_fig(weekly, charts_root, spec):
 
 
 def _render_matrix_and_charts(weekly, charts_root):
-    """渲染原油/成品油主矩阵 + 2 张石油季节带主图 + 折叠的北美天然气附注块。"""
+    """渲染原油/成品油主矩阵 + 2 张石油季节带主图。"""
     hdr = ("<div class='s6-wrap'><table class='s6'><tr><th style='width:155px'>品种</th><th>最新库存</th>"
            "<th>可用天数</th><th>5 年同周分位</th><th>本周 Δ</th><th>近 4 周累计 Δ</th><th>状态</th></tr>")
     rows = [hdr]
     meta = {}
-    for sid, name, flow_sid, kind, badge in _OIL_STOCK_ROWS:
+    for sid, name, flow_sid, kind, badge in _STOCK_ROWS:
         tr, info = _render_stock_row(weekly, sid, name, flow_sid, kind, badge)
         rows.append(tr)
         meta[sid] = info
@@ -358,23 +350,8 @@ def _render_matrix_and_charts(weekly, charts_root):
         "「分母滞后 n 周」=该品种的流量序列未覆盖到库存周,可用天数按更早的 4 周均流量估算。</p>",
     ]
     charts_root.mkdir(parents=True, exist_ok=True)
-    for spec in _OIL_CHARTS:
+    for spec in _CHARTS:
         out.append(_render_chart_fig(weekly, charts_root, spec))
-
-    # 北美天然气单独折叠：区域定价与欧亚割裂，不与全球原油主矩阵混排
-    ng_sid, ng_name, ng_flow, ng_kind, ng_badge = _NATGAS_ROW
-    ng_tr, ng_info = _render_stock_row(weekly, ng_sid, ng_name, ng_flow, ng_kind, ng_badge)
-    meta[ng_sid] = ng_info
-    if weekly.get(ng_sid):
-        ng_pct = ng_info.get("pct")
-        ng_sum = (f"Lower 48 地下储气库 {ng_info['level']:,.0f} Bcf"
-                  + (f" ｜ 分位 {ng_pct:.0f}% {_status_text(ng_pct)}" if ng_pct is not None else ""))
-        ng_fig = _render_chart_fig(weekly, charts_root, _NATGAS_CHART)
-        out.append(
-            f"<details><summary>🔥 附：北美天然气库存参考（{_esc(ng_sum)} · 仅 Henry Hub 区域口径，点开展开）</summary>"
-            "<p class='note'>美国天然气呈强区域定价（Henry Hub 与欧洲 TTF、亚洲 JKM 及中国国内气价高度割裂），"
-            "此处单列折叠仅作北美能源侧参考，勿直接外推欧亚气价。</p>"
-            f"{hdr}{ng_tr}</table></div>{ng_fig}</details>")
     return out, meta
 
 

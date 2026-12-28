@@ -7,12 +7,12 @@
 
 ## 核心功能
 
-- **Agent 驱动的智能编排与分发（`src/orchestrator/`）**：基于 LangGraph 先只读观测 21 个采集器的表新鲜度、分片龄期、待提/待标数与近期失败记忆，由 LLM 菜单自选当日需要运行的采集模块（叠加确定性安全护栏与无 Key 自动降级），按 18 个主机组并行派发至隔离沙箱执行，并预留跨 Skill 局部早触发 `PostHook` 供内容整合扩展；支持 `make only ONLY=<采集器>` 定向模式（跳过规划器与护栏，仅跑指定模块及其关联提取）。
+- **Agent 驱动的智能编排与分发（`src/orchestrator/`）**：基于 LangGraph 先只读观测 18 个采集器的表新鲜度、分片龄期、待提/待标数与近期失败记忆，由 LLM 菜单自选当日需要运行的采集模块（叠加确定性安全护栏与无 Key 自动降级），按 15 个主机组并行派发至隔离沙箱执行，并预留跨 Skill 局部早触发 `PostHook` 供内容整合扩展；支持 `make only ONLY=<采集器>` 定向模式（跳过规划器与护栏，仅跑指定模块及其关联提取）。
 - **如实错误留档与自动告警**：采集/提取/Hook 任意环节失败时，全量脱敏落盘原始输出与 traceback 至 `scratch/reports/ERRORS-YYYYMMDD.md`（并写入固定序串行留档 `orchestrate-trace-*.md` 与未恢复失败记忆 `recent_failures.json`），附带零 token 确定性表龄期超期提醒；在 Actions 中由 `scripts/alert_issue.py` 对连续失败 ≥ 3 次、表超期或关键步骤异常自动维护唯一置顶告警 Issue，恢复后自动关闭。
-- **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 18 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，韩/台/越东亚外贸快源，台股 TWSE 月营收，美国 EIA 石油/天然气周度库存与 STEO 全球供需，以及 IEA OMR / OPEC MOMR 月度石油市场报告），写入 SQLite 并生成移动端适配的 10 节静态 HTML 观测台（`runtime/reality_console/index.html`，`§〇 近期更新动态` 按日持久化展示 AI 跨源盘面速读、Action 汇总 Token 消耗及近 14 日纯 SVG 趋势图）与 `summary.json`。
-- **通用公告语义提取与台股备注增量标注（`tp-extract`）**：对 4 条非结构化公告源（韩关税厅旬/月报、越 NSO 快报、IEA OMR 与 OPEC MOMR 月报 → `oil_balance_snapshot` 三机构供需快照）及台股月营收备注（`twse_remarks` → `tw_remark_labels`）执行双容器两阶段物理隔离提取/标注（沙箱缩减或去重筛新 → 主控围栏调用统一 LLM → 沙箱确定性硬守门落库），公告源留痕 `llm_extract_log`、台股按 `(code, remark_hash)` 去重缓存。
+- **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 18 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，韩/台/越东亚外贸快源，台股 TWSE 月营收，美国 EIA 石油周报 WPSR 与 STEO 全球供需、日本 PAJ 周度原油库存与新浪布伦特/WTI 期货期限结构），写入 SQLite 并生成移动端适配的 10 节静态 HTML 观测台（`runtime/reality_console/index.html`，`§〇 近期更新动态` 按日持久化展示 AI 跨源盘面速读、Action 汇总 Token 消耗及近 14 日纯 SVG 趋势图）与 `summary.json`。
+- **通用公告语义提取与台股备注增量标注（`tp-extract`）**：对 2 条非结构化公告源（韩关税厅旬/月报、越 NSO 快报）及台股月营收备注（`twse_remarks` → `tw_remark_labels`）执行双容器两阶段物理隔离提取/标注（沙箱缩减或去重筛新 → 主控围栏调用统一 LLM → 沙箱确定性硬守门落库），公告源留痕 `llm_extract_log`、台股按 `(code, remark_hash)` 去重缓存。
 - **动态 Skill 检索与只读原子 MCP 底座（`src/skills/`、`src/mcp/`、`src/research/`）**：采用「动态按需加载 Skill（`search_skills` / `load_skill`，内置 10 个跨源研究专题 Skill）+ 固定 6 个粗粒度只读原子 MCP 工具」架构，初始化工具 Schema 保持常数 `O(1)`；支持通过标准 MCP `stdio` 接入外部客户端（Cursor / Claude Desktop）或 `make research` 开展交互式跨源研究，并可选在每日编排收口按需开启 `--with-brief` 生成 `daily-brief.json` 供控制台 `§〇` 展示（默认关闭以节省每日 Token）。
-- **跨模块确定性守门（`tp-verify`）**：无网络、无密钥执行表内不变式与跨表对账（含 EIA 库存量级带、库欣 < 商业原油、炼厂开工率、STEO 产需带与原油库存单周 |>15%| 跳变留痕，以及 IEA/OPEC 月报快照量级带、平衡恒等式、证据句命中与三机构平衡分歧度），刷新控制台徽章并收口生成最终控制台与快照。
+- **跨模块确定性守门（`tp-verify`）**：无网络、无密钥执行表内不变式与跨表对账（含 EIA 原油/成品油/SPR 库存量级带、库欣 < 商业原油、炼厂开工率、STEO 产需与 OPEC 剩余产能带、PAJ 日本周报量级带、原油期货价格带与连续性等 9 项守门），刷新控制台徽章并收口生成最终控制台与快照。
 
 ## 项目结构
 
@@ -25,10 +25,10 @@
 │   ├── research/               # 只读贸易研究 Agent、每日 AI 盘面速读（brief.py）与 10 个专题研究 Skill
 │   ├── tools/                  # 确定性只读观测与轻量失败记忆（freshness / query_db / failure_store）
 │   ├── llm/                    # 统一 OpenAI 兼容调用（JSON / Tool Calling）、外部文本围栏（fencing.py）与脱敏留档
-│   ├── registry.py             # 21 个现役采集器元数据、节律、主机组与共用表分片单一事实源
+│   ├── registry.py             # 18 个现役采集器元数据、节律、主机组与共用表分片单一事实源
 │   └── config.py & cli.py      # 配置脱敏与命令行入口（check / orchestrate / mcp / research）
 ├── runtime/                    # 贸易流观测与采集执行面（纯标准库，支持持续扩展新数据源与技能）
-│   ├── skills/                 # 11 个数据源域技能 + 5 个支撑技能（总览见 runtime/skills/README.md）
+│   ├── skills/                 # 12 个数据源域技能 + 5 个支撑技能（总览见 runtime/skills/README.md）
 │   ├── tp/__init__.py          # 技能懒加载装载器（tp.<模块名>）
 │   ├── main.py                 # 运维 CLI（backfill / collect / run / backup / status）
 │   ├── config.json             # 监控海峡、港口、品种、国别与新闻关键词配置

@@ -1,439 +1,31 @@
-"""§九 子模块：三机构平衡对照(④) + JODI 全球库存与中国隐含平衡(⑤) + PAJ 日本周度锚(⑥)
-+ 期货期限结构与月差(⑦) + 跨境海运油轮联动(⑧)。
+"""§九 子模块：期货期限结构(④) + 亚洲实盘与东亚炼化快源侧写(⑤: PAJ + §八 台湾成品油/LNG + 台塑化/塑化月营收与备注)
++ 跨境海运油轮与地缘预期交叉印证(⑥: §一海峡/运价 · §二中国油气港 · §七乌债)。
 
-已修复与增强：
-  - 修复 JODI 同比配色反转（去库=利多·绿 / 累库=利空·红）；删除死字段 jodi_cn_mmb；
-  - 新增 JODI 中国隐含原油补库/去库（产量 + 进口 − 炼厂加工量，百万桶/日）与主要上报国(非美)合计；
-  - 去掉与表内 36 月 Sparkline 重复的 jodi_in.svg / jodi_sa.svg 大图，JODI 分国详表折叠收拢；
-  - 修复 PAJ 炼厂处理量与稼働率上升被染红的 Bug，统一转义 badge；
-  - 修复期货月差数值列颜色与期限结构列打架、WTI 图注写错颜色（紫非橙）、以及按数组下标取 M6 的漂移 Bug；
-  - 新增期货 M1−M2（即期挤仓）与 Brent−WTI（美油出口套利窗口）；
-  - 新增海运/油轮交叉印证（直连既有 chokepoints_daily / freight_daily / ports_daily）。
+全自动、低滞后、零人工投喂：
+  - ④ 期货曲线与月差：T+0 日频全球隐含库存实时代理（按真实合约月历差计算 M1−M2 / M1−M6 与 Brent−WTI）；
+  - ⑤ 亚洲实盘与东亚炼化快源：
+      5.1 日本 PAJ 石連週報（美国之外高频官方周度原油库存/炼厂稼働锚，T+4–5d）；
+      5.2 台湾 MOF 成品油出口(柴油/汽油/燃料油/航煤) + 石脑油/亚洲 LNG 进口（直连 §八.2 tw_item，T+7–8d）；
+      5.3 台股油電燃氣業/塑膠工業月营收 + 6505 台塑化及台塑四宝 + LLM 涨价/顺价/承压备注标签（直连 §八.2 TWSE，T+11d）；
+  - ⑥ 跨境实体、油运与地缘预期：直连 §一 BDTI/BCTI 与霍尔木兹/红海/黑海油轮、§二中国 8 大油气港油轮挂靠、
+      以及 §七 乌克兰 2029 主权债（俄乌和谈与俄油制裁预期晴雨表）。
 """
 from datetime import date as _date, timedelta as _td
-import re
+import hashlib
 
-from console_ui import _esc, _safe_url, _spark_line
+from console_ui import _esc, _spark_line
 from tp import charts, indicators
 
 from .eia import (
-    _avg_over,
-    _diff,
-    _flow_cls,
-    _fmt_rev,
     _iso_date,
     _iso_month,
-    _num,
     _shift_ym,
     _signed,
-    _signed_cls,
     _signed_price,
 )
 
-# ---- ④ 三机构全球供需平衡对照(EIA STEO / IEA OMR / OPEC MOMR) ----
+# ---- ④ 期货隐含库存:原油期限结构与月差(布伦特 / WTI) ----
 
-_OIL_SOURCES = (("iea_omr", "IEA OMR", "国际能源署"), ("opec_momr", "OPEC MOMR", "石油输出国组织"))
-_OIL_PERIOD_RE = re.compile(r"^\d{4}$")
-
-
-def _f(v):
-    """数值化：None/非数/NaN → None。"""
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return f if f == f else None
-
-
-def _load_oil(c):
-    """oil_balance_snapshot → {source: {report_month, release_date, source_url, periods: {YYYY: {字段: 值}}}}。"""
-    try:
-        rows = c.execute(
-            "SELECT source, report_month, period, supply_mmbd, demand_mmbd, balance_mmbd,"
-            " demand_chg_yoy_mmbd, supply_chg_yoy_mmbd, rev_balance_mmbd, key_note,"
-            " evidence_quote, release_date, source_url FROM oil_balance_snapshot").fetchall()
-    except Exception:  # noqa: BLE001 旧库缺表时降级为空
-        return {}
-    by_src = {}
-    for r in rows:
-        src, month, period = str(r[0]), _iso_month(r[1]), str(r[2])
-        if src not in {s for s, _n, _o in _OIL_SOURCES} or month is None or not _OIL_PERIOD_RE.match(period):
-            continue
-        by_src.setdefault(src, {})[(month, period)] = r
-    out = {}
-    for src, d in by_src.items():
-        latest = max(m for m, _p in d)
-        rec = {"report_month": latest, "release_date": None, "source_url": None, "periods": {}}
-        for (m, p), r in d.items():
-            if m != latest:
-                continue
-            rec["release_date"] = rec["release_date"] or _iso_date(r[11])
-            rec["source_url"] = rec["source_url"] or (str(r[12]) if r[12] else None)
-            rec["periods"][p] = {
-                "supply": _f(r[3]), "demand": _f(r[4]), "balance": _f(r[5]),
-                "supply_chg": _f(r[7]), "demand_chg": _f(r[6]), "rev": _f(r[8]),
-                "key_note": (str(r[9]) if r[9] else None),
-            }
-        out[src] = rec
-    return out
-
-
-def _eia_annual(steo, year):
-    """EIA STEO 年度口径：某年 12 个月齐全才出年均；同比变化 = 本年均 − 上年均(两年都齐才出)。"""
-    def _mean(sid, y):
-        return _avg_over(steo.get(sid, {}), [f"{y:04d}-{i:02d}" for i in range(1, 13)])
-
-    p, c_ = _mean("PAPR_WORLD", year), _mean("PATC_WORLD", year)
-    pp, cc = _mean("PAPR_WORLD", year - 1), _mean("PATC_WORLD", year - 1)
-    return {"supply": p, "demand": c_,
-            "balance": (p - c_) if (p is not None and c_ is not None) else None,
-            "supply_chg": _diff(p, pp), "demand_chg": _diff(c_, cc), "rev": None, "key_note": None}
-
-
-def consensus_table(c, steo, snaps, today):
-    """三机构对照纯数据(不产 HTML)：rows=机构行，by_year=各年平衡的来源数/均值/极差(≥2 家才出均值)。"""
-    oil = _load_oil(c)
-    years = (today.year, today.year + 1)
-    rows = [{
-        "key": "eia", "name": "EIA STEO", "report": snaps[-1] if snaps else None,
-        "url": None, "cells": {y: _eia_annual(steo, y) for y in years},
-    }]
-    for key, name, _org in _OIL_SOURCES:
-        rec = oil.get(key)
-        rows.append({
-            "key": key, "name": name,
-            "report": rec["report_month"] if rec else None,
-            "url": rec["source_url"] if rec else None,
-            "cells": ({y: rec["periods"].get(str(y)) for y in years} if rec else {y: None for y in years}),
-        })
-    by_year = {}
-    for y in years:
-        have = [v for v in ((r["cells"][y] or {}).get("balance") for r in rows) if v is not None]
-        by_year[y] = {
-            **{r["key"]: (round(r["cells"][y]["balance"], 4) if (r["cells"][y] or {}).get("balance") is not None else None)
-               for r in rows},
-            "n_sources": len(have),
-            "mean": round(sum(have) / len(have), 4) if len(have) >= 2 else None,
-            "range": round(max(have) - min(have), 4) if len(have) >= 2 else None,
-        }
-    return rows, by_year
-
-
-def _render_consensus(c, steo, snaps, today):
-    rows, by_year = consensus_table(c, steo, snaps, today)
-    years = sorted(by_year)
-    has_manual = any(r["report"] is not None for r in rows if r["key"] != "eia")
-
-    def _cell(v, side):
-        if not v or (v[side] is None and v[f"{side}_chg"] is None):
-            return "<td>—</td>"
-        chg = v[f"{side}_chg"]
-        sub = (f"<div class='s6-dt {_flow_cls(chg, side)}' style='text-align:left'>同比 {_num(chg, 1)}</div>"
-               if chg is not None else "")
-        return f"<td><span class='s6-val'>{'—' if v[side] is None else f'{v[side]:,.1f}'}</span>{sub}</td>"
-
-    def _bal(v):
-        if not v or v["balance"] is None:
-            return "<td>—</td>"
-        rev = (f"<div class='s6-dt' style='text-align:left'>较上期 {_fmt_rev(v['rev'], 1)}</div>"
-               if v["rev"] is not None else "")
-        return f"<td>{_signed(v['balance'], 1)}{rev}</td>"
-
-    head = ("<tr><th rowspan='2'>机构(最新报告期)</th>"
-            + "".join(f"<th colspan='3'>{y} 年</th>" for y in years) + "</tr>"
-            + "<tr>" + "<th>供给</th><th>需求</th><th>隐含平衡</th>" * len(years) + "</tr>")
-    body = []
-    for r in rows:
-        if r["report"] is None:
-            tag = "—" if r["key"] == "eia" else "⏳ 月报待采集"
-            body.append(f"<tr><td>{_esc(r['name'])}<br><span class='note'>{tag}</span></td>"
-                        f"<td class='s6-na' colspan='{3 * len(years)}'>—</td></tr>")
-            continue
-        label = (f"<a href='{_esc(_safe_url(r['url']))}' target='_blank' rel='noopener noreferrer'>{_esc(r['name'])}</a>"
-                 if r["url"] else _esc(r["name"]))
-        stamp = (f"快照 {_esc(r['report'])}" if r["key"] == "eia" else f"{_esc(r['report'])} 期")
-        note = next((r["cells"][y]["key_note"] for y in years
-                     if r["cells"][y] and r["cells"][y]["key_note"]), None)
-        note_html = f"<div class='note' style='max-width:280px'>{_esc(note)}</div>" if note else ""
-        cells = "".join(_cell(r["cells"][y], "supply") + _cell(r["cells"][y], "demand") + _bal(r["cells"][y])
-                        for y in years)
-        body.append(f"<tr><td>{label}<br><span class='note'>{stamp}</span>{note_html}</td>{cells}</tr>")
-    if any(by_year[y]["n_sources"] >= 2 for y in years):
-        agg = "".join(
-            (f"<td colspan='3'>均值 <b>{by_year[y]['mean']:+.2f}</b> ｜ 极差 {by_year[y]['range']:.2f}"
-             f"({by_year[y]['n_sources']} 家)</td>") if by_year[y]["n_sources"] >= 2
-            else "<td colspan='3'>—</td>" for y in years)
-        body.append(f"<tr><td><b>三机构均值 / 分歧度</b><br><span class='note'>仅 ≥2 家有平衡值的年份出数</span></td>"
-                    f"{agg}</tr>")
-    tbl_and_note = (
-        f"<table>{head}{''.join(body)}</table>"
-        "<p class='note'>单位:百万桶/日。三家口径不同——EIA STEO 为「全球液态燃料」产量−消费的月度年均(须 12 个月齐全);"
-        "IEA OMR、OPEC MOMR 为各机构「世界石油」供需年均(仅取最新一期月报公开摘要,原文未给出的年份留空,不由代码倒推)。"
-        "统计边界、定义与发布时点各异,只看方向与量级,不可视作同一口径。"
-        "<span class='s6-dt-neg'>隐含平衡为负=去库·利多</span> / <span class='s6-dt-pos'>为正=累库·利空</span>;"
-        "同比配色按价格含义(需求增长=利多·绿,供给增长=利空·红)。"
-        "IEA/OPEC 源站有人机验证,月报正文靠投喂箱留档后自动提取。</p>"
-    )
-    out = ["<h3 id='en-cons'>④ 三机构全球供需平衡对照(EIA STEO · IEA OMR · OPEC MOMR)</h3>"]
-    if has_manual:
-        out.append(tbl_and_note)
-    else:
-        # IEA/OPEC 尚未投喂时折叠收拢，保持主屏聚焦全自动实盘数据
-        out.append(
-            "<details><summary>⏳ IEA OMR / OPEC MOMR 尚未投喂（当前仅 EIA STEO 单腿，点开查看对照表）</summary>"
-            + tbl_and_note + "</details>")
-    return "".join(out), {"consensus_balance_mmbd": {str(y): by_year[y] for y in years}}
-
-
-# ---- ⑤ JODI 全球库存拼图（非 OECD + 中国隐含补库） / ⑥ PAJ 日本周度锚 ----
-
-# 精简实报国清单：剔除永久不披露库存的 CN/RU 空行（CN 改由隐含流向测算、RU 放注脚说明）
-_JODI_ROWS = (
-    ("IN", "印度"), ("SA", "沙特"), ("AE", "阿联酋"), ("IQ", "伊拉克"),
-    ("JP", "日本"), ("KR", "韩国"), ("NL", "荷兰(ARA 枢纽)"), ("US", "美国(JODI 全口径)"),
-)
-_JODI_NON_US = ("IN", "SA", "AE", "IQ", "JP", "KR", "NL")
-# (序列, 名称, kl→展示单位换算, 展示单位, 价格语义 stock/demand, 角标): 1 kl 原油 = 6.2898 桶
-_PAJ_ROWS = (
-    ("CRUDE_STOCK_KL", "原油周末库存", 6.2898e-6, "百万桶", "stock", "不含洋上在库"),
-    ("SEMI_STOCK_KL", "半制品+装置原料", 6.2898e-6, "百万桶", "stock", "炼厂中间缓冲"),
-    ("CRUDE_RUNS_KL", "周间原油处理量", 6.2898 / 7e6, "百万桶/日", "demand", "炼厂抢货强度"),
-    ("REFINERY_UTIL_PCT", "常压蒸馏实稼働率", 1.0, "%", "demand", ">90% 高负荷"),
-)
-_KL_BBL = 6.2898
-
-
-def _load_jodi(c):
-    """jodi_stocks(CRUDEOIL×CLOSTLV, KBBL) → {ref_area: [(YYYY-MM, 千桶)] 升序}。"""
-    out = {}
-    try:
-        rows = c.execute(
-            "SELECT ref_area, period, value FROM jodi_stocks "
-            "WHERE energy_product='CRUDEOIL' AND flow='CLOSTLV' AND (unit='KBBL' OR unit IS NULL) "
-            "AND value IS NOT NULL ORDER BY ref_area, period").fetchall()
-    except Exception:  # noqa: BLE001 旧库缺表时降级为空
-        return {}
-    for area, p, v in rows:
-        p = _iso_month(p)
-        if p is None:
-            continue
-        try:
-            out.setdefault(str(area), []).append((p, float(v)))
-        except (TypeError, ValueError):
-            continue
-    return out
-
-
-def _load_jodi_cn_implied(c):
-    """中国隐含原油补库/去库（百万桶/日）= (INDPROD + TOTIMPSB − REFINOBS) / 1000（KBD 口径）。
-
-    仅在同月三项流向齐全时出数，返回 [(YYYY-MM, implied_mmbd, prod_mmbd, imp_mmbd, ref_mmbd)] 升序。
-    """
-    try:
-        rows = c.execute(
-            "SELECT flow, period, value FROM jodi_stocks "
-            "WHERE ref_area='CN' AND energy_product='CRUDEOIL' "
-            "AND flow IN ('INDPROD','TOTIMPSB','REFINOBS') AND unit='KBD' "
-            "AND value IS NOT NULL ORDER BY period").fetchall()
-    except Exception:  # noqa: BLE001
-        return []
-    by_p = {}
-    for fl, p, v in rows:
-        p = _iso_month(p)
-        if p is None:
-            continue
-        try:
-            by_p.setdefault(p, {})[str(fl)] = float(v)
-        except (TypeError, ValueError):
-            continue
-    out = []
-    for p in sorted(by_p):
-        d = by_p[p]
-        if all(k in d for k in ("INDPROD", "TOTIMPSB", "REFINOBS")):
-            prod, imp, ref = d["INDPROD"] / 1000.0, d["TOTIMPSB"] / 1000.0, d["REFINOBS"] / 1000.0
-            out.append((p, prod + imp - ref, prod, imp, ref))
-    return out
-
-
-def _jodi_yoy(series, cur_p):
-    """最新期 vs 去年同月(±2 月内就近取;千桶差与 % 一起返回)。"""
-    smap = dict(series)
-
-    def _near(ym):
-        if ym in smap:
-            return smap[ym]
-        vals = {p: v for p, v in series if abs((int(p[:4]) * 12 + int(p[5:7]))
-                                               - (int(ym[:4]) * 12 + int(ym[5:7]))) <= 2}
-        return vals.get(max(vals)) if vals else None
-
-    y, m = int(cur_p[:4]), int(cur_p[5:7])
-    base_ym = f"{y - 1:04d}-{m:02d}"
-    cur, base = smap.get(cur_p), _near(base_ym)
-    if cur is None or base is None:
-        return None, None
-    return cur - base, (100.0 * (cur - base) / base if base else None)
-
-
-def _render_jodi(jodi, charts_root, *, cn_implied=None):
-    out = ["<h3 id='en-global'>⑤ JODI 全球库存拼图:非 OECD 月度库存与中国隐含补库</h3>"]
-    cn_imp = list(cn_implied or ())
-    if not jodi and not cn_imp:
-        out.append("<p class='note'>⏸ JODI 世界数据库尚未采集(jodi 采集器免 Key 直连,月度)。</p>")
-        return "".join(out), {}
-
-    meta = {"jodi_as_of": None}
-    summary_bits = []
-
-    # 1. 中国隐含原油补库/去库（破解中国不向 JODI 报库存的盲区）
-    cn_block = ""
-    if cn_imp:
-        p_cn, imp_val, prod_v, import_v, ref_v = cn_imp[-1]
-        m3 = sum(x[1] for x in cn_imp[-3:]) / min(len(cn_imp), 3)
-        spark_cn = (f"<div class='s6-spark'>{_spark_line([x[1] for x in cn_imp[-36:]], w=100, h=24, stroke='#0284c7', dot=True)}</div>"
-                    if len(cn_imp) >= 4 else "")
-        # 隐含补库为正=净吸纳/累库（短期买货托底，中期库存变厚），颜色保持与全局库存语义一致：去库绿 / 补库红
-        cn_block = (
-            "<table><tr><th>中国原油隐含平衡(JODI KBD)</th><th>数据至</th><th>产量</th><th>进口</th>"
-            "<th>炼厂加工</th><th>隐含补库(产+进−加工)</th><th>近 3 月均</th><th>近 36 月走势</th></tr>"
-            f"<tr><td><b>中国(隐含估算)</b><span class='s6-badge'>补盲口径</span></td>"
-            f"<td class='note'>{_esc(p_cn)}</td><td>{prod_v:,.2f}</td><td>{import_v:,.2f}</td>"
-            f"<td>{ref_v:,.2f}</td><td>{_signed(imp_val, 2, ' 百万桶/日')}</td>"
-            f"<td>{_signed(m3, 2, ' 百万桶/日')}</td><td>{spark_cn}</td></tr></table>"
-        )
-        meta["jodi_cn_implied_as_of"] = p_cn
-        meta["jodi_cn_implied_mmbd"] = round(imp_val, 2)
-        summary_bits.append(f"中国隐含补库 {imp_val:+.2f} 百万桶/日({p_cn})")
-
-    # 2. 非美上报国合计 + 分国明细（修复去库=绿/累库=红配色，去掉重复大图，保留 36 月 Sparkline）
-    rows = ["<table><tr><th>国家/地区</th><th>数据至</th><th>期末库存(百万桶)</th>"
-            "<th>同比 Δ(百万桶)</th><th>同比</th><th>近 36 月走势</th></tr>"]
-    non_us_cur = non_us_diff = 0.0
-    non_us_n = 0
-    latest_non_us_p = None
-    for area, name in _JODI_ROWS:
-        s = jodi.get(area)
-        if not s:
-            rows.append(f"<tr><td>{_esc(name)}</td><td class='s6-na' colspan='5'>—</td></tr>")
-            continue
-        cur_p, cur_v = s[-1]
-        diff, pct = _jodi_yoy(s, cur_p)
-        spark = (f"<div class='s6-spark'>{_spark_line([v / 1000.0 for _p, v in s[-36:]], w=100, h=24, stroke='#64748b', dot=True)}</div>"
-                 if len(s) >= 4 else "")
-        # 修复配色 Bug：_signed_cls 本身即「负=去库·利多·绿 / 正=累库·利空·红」，不可再对 diff 取负
-        cls = _signed_cls(diff)
-        d_txt = "—" if diff is None else f"<span class='s6-dt {cls}'>{diff / 1000.0:+,.0f}</span>"
-        p_txt = "—" if pct is None else f"<span class='s6-dt {cls}'>{pct:+.1f}%</span>"
-        rows.append(
-            f"<tr><td>{_esc(name)}</td><td class='note'>{_esc(cur_p)}</td>"
-            f"<td><b>{cur_v / 1000.0:,.0f}</b></td><td>{d_txt}</td><td>{p_txt}</td><td>{spark}</td></tr>")
-        if area == "SA":
-            meta["jodi_as_of"], meta["jodi_sa_mmb"] = cur_p, round(cur_v / 1000.0, 1)
-        if area in _JODI_NON_US:
-            non_us_cur += cur_v
-            if diff is not None:
-                non_us_diff += diff
-                non_us_n += 1
-            if latest_non_us_p is None or cur_p > latest_non_us_p:
-                latest_non_us_p = cur_p
-
-    if non_us_n >= 2:
-        agg_cls = _signed_cls(non_us_diff)
-        agg_base = non_us_cur - non_us_diff
-        agg_pct = (100.0 * non_us_diff / agg_base) if agg_base > 0 else None
-        rows.insert(
-            1,
-            f"<tr class='tot-row'><td><b>非美主要上报国合计({non_us_n} 国)</b></td>"
-            f"<td class='note'>{_esc(latest_non_us_p or '—')}</td>"
-            f"<td><b>{non_us_cur / 1000.0:,.0f}</b></td>"
-            f"<td><span class='s6-dt {agg_cls}'>{non_us_diff / 1000.0:+,.0f}</span></td>"
-            f"<td>{'—' if agg_pct is None else f'<span class=\"s6-dt {agg_cls}\">{agg_pct:+.1f}%</span>'}</td>"
-            "<td class='note'>印/沙/阿/伊/日/韩/荷加总</td></tr>",
-        )
-        meta["jodi_non_us_yoy_mmb"] = round(non_us_diff / 1000.0, 1)
-        if not meta["jodi_as_of"]:
-            meta["jodi_as_of"] = latest_non_us_p
-        summary_bits.append(f"非美 {non_us_n} 国同比 {non_us_diff / 1000.0:+.0f} 百万桶")
-    rows.append("</table>")
-
-    if cn_block:
-        out.append(cn_block)
-    sum_lbl = " ｜ ".join(summary_bits) if summary_bits else "已入库"
-    out.append(
-        f"<details><summary>📊 JODI 分国原油库存明细与 36 月走势（{_esc(sum_lbl)}，点开查看 8 国明细）</summary>"
-        + "".join(rows)
-        + "<p class='note'>JODI-Oil 世界数据库(IEF/IEA/OPEC 等联合维护,各国官方上报,免注册):库存单位千桶→百万桶;"
-        "同比配色按价格含义(<span class='s6-dt-neg'>去库·利多·绿</span>/<span class='s6-dt-pos'>累库·利空·红</span>)。"
-        "口径提醒:各国库存含政府/战略储备(如日本 JODI≈3.4 亿桶 vs PAJ 商业口径 0.66 亿桶),"
-        "美国行为跨口径对照(JODI 全口径 vs ① 商业剔 SPR)。"
-        "<b>中国与俄罗斯不向 JODI 披露库存水平</b>(俄罗斯已停报;中国通过同源 KBD 产量+进口−炼厂加工量测算隐含补库)。</p>"
-        "</details>")
-    return "".join(out), meta
-
-
-def _load_paj(c):
-    out = {}
-    try:
-        rows = c.execute(
-            "SELECT series_id, week_end, value FROM paj_weekly "
-            "WHERE value IS NOT NULL ORDER BY series_id, week_end").fetchall()
-    except Exception:  # noqa: BLE001
-        return {}
-    for sid, d, v in rows:
-        d = _iso_date(d)
-        if d is None:
-            continue
-        try:
-            out.setdefault(str(sid), []).append((d, float(v)))
-        except (TypeError, ValueError):
-            continue
-    return out
-
-
-def _render_paj(paj):
-    out = ["<h3>⑥ 亚洲周度锚:日本 PAJ 石連週報</h3>"]
-    if not paj:
-        out.append("<p class='note'>⏸ PAJ 石連週報尚未采集(paj 采集器经免费公开通道直连,周度)。</p>")
-        return "".join(out), {}
-    rows = ["<table><tr><th>序列(全国口径)</th><th>最新周</th><th>最新值</th><th>周环比</th><th>近 40 周走势</th></tr>"]
-    meta = {"paj_as_of": None, "paj_jp_crude_mmb": None}
-    for sid, name, div, unit, sem, badge in _PAJ_ROWS:
-        s = paj.get(sid)
-        if not s:
-            rows.append(f"<tr><td>{_esc(name)}</td><td class='s6-na' colspan='4'>—</td></tr>")
-            continue
-        wk, cur = s[-1]
-        base = dict(s).get((_date.fromisoformat(wk) - _td(days=7)).isoformat())
-        wow = (cur - base) if base is not None else None
-        spark = (f"<div class='s6-spark'>{_spark_line([v * div for _d, v in s[-40:]], w=100, h=24, stroke='#64748b', dot=True)}</div>"
-                 if len(s) >= 4 else "")
-        digits = 1 if unit == "%" else 2
-        if wow is None:
-            wow_td = "<td class='s6-na'>—</td>"
-        elif sem == "stock":
-            wow_td = f"<td>{_signed(wow * div, digits)}</td>"
-        else:
-            # 炼厂处理量与稼働率属需求侧：上升=炼厂抢货·利多·绿，下降=利空·红
-            wow_td = f"<td>{_signed_price(wow * div, 'demand', digits)}</td>"
-        rows.append(
-            f"<tr><td>{_esc(name)}<span class='s6-badge'>{_esc(badge)}</span></td>"
-            f"<td class='note'>{_esc(wk)}</td><td><b>{cur * div:,.{digits}f}</b> <span class='s6-unit'>{_esc(unit)}</span></td>"
-            f"{wow_td}<td>{spark}</td></tr>")
-        if sid == "CRUDE_STOCK_KL":
-            meta["paj_as_of"], meta["paj_jp_crude_mmb"] = wk, round(cur * _KL_BBL / 1e6, 1)
-    rows.append("</table>")
-    sum_txt = (f"日本原油库存 {meta['paj_jp_crude_mmb']:.1f} 百万桶({meta['paj_as_of']})"
-               if meta.get("paj_jp_crude_mmb") is not None else "已入库")
-    out.append(
-        f"<details><summary>🇯🇵 PAJ 周度原油库存与炼厂稼働率（{_esc(sum_txt)}，点开查看明细）</summary>"
-        + "".join(rows)
-        + "<p class='note'>日本石油连盟(PAJ)原油・石油製品供給統計週報:対象周周日至周六截止,下周二发布(免费版次日正午)。"
-        "单位 kl,展示按 1 kl=6.2898 桶换算;原油周末库存<b>不含洋上在库</b>,与 JODI 日本行(含国家储备)口径不同;"
-        "成品油库存 2026 年起源方暂停推估(国际局势致推计精度不保)。"
-        "配色按价格含义：库存下降=利多·绿，炼厂处理量/稼働率上升=利多·绿。</p></details>")
-    return "".join(out), meta
-
-
-# ---- ⑦ 期货隐含库存:原油期限结构与月差(布伦特 / WTI) ----
 
 def _load_curve(c):
     """oil_curve_daily → {product: {month: {date: price}}}。"""
@@ -484,7 +76,7 @@ def _curve_points_by_offset(pts):
 
 
 def _render_curve(curve, charts_root):
-    out = ["<h3 id='en-curve'>⑦ 期货隐含库存:原油期限结构与月差(布伦特 / WTI)</h3>"]
+    out = ["<h3 id='en-curve'>④ 期货隐含库存:原油期限结构与月差(布伦特 / WTI)</h3>"]
     meta = {}
     latest, snaps = _curve_snapshot(curve)
     if not snaps:
@@ -511,7 +103,6 @@ def _render_curve(curve, charts_root):
             state, cls = "Contango · 近月贴水(过剩)", "s6-dt-bear"
         else:
             state, cls = "扁平", "s6-dt-0"
-        # 修复配色打架：月差正值=升水(现货紧·利多·绿)，负值=贴水(过剩·利空·红)，与右侧状态列语义完全一致
         rows.append(
             f"<tr><td>{_esc(names.get(prod, prod))}<span class='s6-badge'>{_esc(m1_ym)}</span></td>"
             f"<td><b>{m1:,.2f}</b></td>"
@@ -528,7 +119,6 @@ def _render_curve(curve, charts_root):
             meta["curve_wti_m1_usd"] = round(m1, 2)
             meta["curve_wti_m1m6_usd"] = round(spread, 2) if spread is not None else None
 
-    # Brent − WTI M1 价差（美油出口套利窗口，联动 ② 美国原油出口与 §一 BDTI 吨海里）
     if "brent" in m1_prices and "wti" in m1_prices:
         bw = m1_prices["brent"][1] - m1_prices["wti"][1]
         meta["curve_brent_wti_usd"] = round(bw, 2)
@@ -542,7 +132,6 @@ def _render_curve(curve, charts_root):
     rows.append("</table>")
     out.append("".join(rows))
 
-    # 双曲线图:布伦特 vs WTI(最新行情日,自下月起;dual_line_chart 配色为 蓝=#2563eb / 紫=#7c3aed)
     charts_root.mkdir(parents=True, exist_ok=True)
     ba = snaps.get("brent") or []
     wa = snaps.get("wti") or []
@@ -556,7 +145,6 @@ def _render_curve(curve, charts_root):
                        "<figcaption><b>原油期货期限结构</b><br><span class='note'>蓝=布伦特 紫=WTI;"
                        "曲线右倾下行=近月升水(现货紧) / 上行=贴水(过剩)</span></figcaption></figure>")
 
-    # 月差时序：同样按真实月份差(+5 月)计算历史 M1−M6，防缺月错位
     spread_hist = []
     for d in sorted({d for months in (curve.get("brent") or {}).values() for d in months}):
         pts = sorted((m, ds[d]) for m, ds in (curve.get("brent") or {}).items() if d in ds)
@@ -571,9 +159,9 @@ def _render_curve(curve, charts_root):
             out.append(f"<figure><img src='charts/{_esc(p.name)}' loading='lazy' alt='布伦特月差时序'>"
                        "<figcaption><b>布伦特 M1−M6 月差时序</b><br><span class='note'>"
                        "<span class='s6-dt-bull'>正值=升水·现货紧</span> / <span class='s6-dt-bear'>负值=贴水·过剩</span>"
-                       ";免费库存数据的滞后窗口内,这是最灵敏的实时隐含库存代理</span></figcaption></figure>")
+                       ";周报滞后窗口内最灵敏的全球实时隐含库存代理</span></figcaption></figure>")
     else:
-        out.append("<p class='note'>📈 布伦特 M1−M6 月差时序图:待积累——期货快照自本轮起日频落库,"
+        out.append("<p class='note'>📈 布伦特 M1−M6 月差时序图:待积累——期货快照日频落库,"
                    "自第 2 个交易日起自动出现。</p>")
     out.append(
         "<p class='note'>新浪财经外盘期货分月合约(直连免 Key,交易日行情;已到期合约自动跳过)。"
@@ -585,7 +173,442 @@ def _render_curve(curve, charts_root):
     return "".join(out), meta
 
 
-# ---- ⑧ 跨境海运油轮与油运交叉印证（直连既有 §一 / §二 物理数据，零新增外部源） ----
+# ---- ⑤ 亚洲实盘与东亚炼化快源侧写（PAJ 日本周报 · §八 台湾成品油/LNG · 台塑化与塑化月营收） ----
+
+# (序列, 名称, kl→展示单位换算, 展示单位, 价格语义 stock/demand, 角标): 1 kl 原油 = 6.2898 桶
+_PAJ_ROWS = (
+    ("CRUDE_STOCK_KL", "原油周末库存", 6.2898e-6, "百万桶", "stock", "不含洋上在库"),
+    ("SEMI_STOCK_KL", "半制品+装置原料", 6.2898e-6, "百万桶", "stock", "炼厂中间缓冲"),
+    ("CRUDE_RUNS_KL", "周间原油处理量", 6.2898 / 7e6, "百万桶/日", "demand", "炼厂抢货强度"),
+    ("REFINERY_UTIL_PCT", "常压蒸馏实稼働率", 1.0, "%", "demand", ">90% 高负荷"),
+)
+_KL_BBL = 6.2898
+
+# §八.2 台湾 MOF 品目表（tw_item，滞后 7–8 天）原油下游与亚洲能源锚
+_TW_REFINED_EXPORTS = (
+    ("Diesel Fuel", "柴油出口", "亚洲工业/货运裂解主力"),
+    ("Gasoline", "汽油出口", "亚太出行成品油需求"),
+    ("Fuel Oil", "燃料油出口", "船燃/重质油需求"),
+    ("Kerosene Type Jet Fuel", "航空煤油出口", "亚太航空景气"),
+)
+_TW_ENERGY_IMPORTS = (
+    ("Naphtha, Mineral", "轻油/石脑油进口", "乙烯裂解与化工原料需求(单月易受船期扰动，看3月均)"),
+    ("Liquefied Natural Gas", "液化天然气(LNG)进口", "真实亚洲 JKM 气价×气量账单(替代北美区域天然气)"),
+)
+
+# §八.2 TWSE 月营收（tw_revenue_monthly + tw_remark_labels，滞后 ~11 天）
+_TWSE_OIL_INDUSTRIES = ("油電燃氣業", "塑膠工業")
+_TWSE_SPOTLIGHT = (
+    ("6505", "亚洲炼化龙头 · 成品油裂解价差最直接映射"),
+    ("1326", "芳烃/PTA/苯乙烯中游顺价风向标"),
+    ("1301", "烯烃/PVC 基础石化景气"),
+    ("1303", "聚酯/EG 与电子材料双腿"),
+)
+_REMARK_PLACEHOLDERS = frozenset({"", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0"})
+_PRICE_TYPE_BADGE = {
+    "supply_tight": ("供需偏紧", "s6-ptg s6-ptg-org"),
+    "cost_pass": ("顺价传导", "s6-badge"),
+    "hurt": ("成本承压", "s6-ptg s6-ptg-red"),
+}
+
+
+def _remark_hash(text: str) -> str:
+    return hashlib.sha1(text.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _load_paj(c):
+    out = {}
+    try:
+        rows = c.execute(
+            "SELECT series_id, week_end, value FROM paj_weekly "
+            "WHERE value IS NOT NULL ORDER BY series_id, week_end").fetchall()
+    except Exception:  # noqa: BLE001
+        return {}
+    for sid, d, v in rows:
+        d = _iso_date(d)
+        if d is None:
+            continue
+        try:
+            out.setdefault(str(sid), []).append((d, float(v)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _render_paj_block(paj):
+    """5.1 日本 PAJ 石連週報：返回 (html, meta)。"""
+    if not paj:
+        return ("<h4>5.1 日本 PAJ 石連週報（亚洲周度实盘锚）</h4>"
+                "<p class='note'>⏸ PAJ 石連週報尚未采集(paj 采集器经免费公开通道直连,周度)。</p>"), {}
+    rows = ["<table><tr><th>序列(全国口径)</th><th>最新周</th><th>最新值</th><th>周环比</th><th>近 40 周走势</th></tr>"]
+    meta = {"paj_as_of": None, "paj_jp_crude_mmb": None}
+    for sid, name, div, unit, sem, badge in _PAJ_ROWS:
+        s = paj.get(sid)
+        if not s:
+            rows.append(f"<tr><td>{_esc(name)}</td><td class='s6-na' colspan='4'>—</td></tr>")
+            continue
+        wk, cur = s[-1]
+        base = dict(s).get((_date.fromisoformat(wk) - _td(days=7)).isoformat())
+        wow = (cur - base) if base is not None else None
+        spark = (f"<div class='s6-spark'>{_spark_line([v * div for _d, v in s[-40:]], w=100, h=24, stroke='#64748b', dot=True)}</div>"
+                 if len(s) >= 4 else "")
+        digits = 1 if unit == "%" else 2
+        if wow is None:
+            wow_td = "<td class='s6-na'>—</td>"
+        elif sem == "stock":
+            wow_td = f"<td>{_signed(wow * div, digits)}</td>"
+        else:
+            wow_td = f"<td>{_signed_price(wow * div, 'demand', digits)}</td>"
+        rows.append(
+            f"<tr><td>{_esc(name)}<span class='s6-badge'>{_esc(badge)}</span></td>"
+            f"<td class='note'>{_esc(wk)}</td><td><b>{cur * div:,.{digits}f}</b> <span class='s6-unit'>{_esc(unit)}</span></td>"
+            f"{wow_td}<td>{spark}</td></tr>")
+        if sid == "CRUDE_STOCK_KL":
+            meta["paj_as_of"], meta["paj_jp_crude_mmb"] = wk, round(cur * _KL_BBL / 1e6, 1)
+        elif sid == "REFINERY_UTIL_PCT":
+            meta["paj_refinery_util_pct"] = round(cur, 1)
+    rows.append("</table>")
+    html = (
+        "<h4>5.1 日本 PAJ 石連週報（美国之外的周度官方实盘锚 · 滞后 4–5 天）</h4>"
+        + "".join(rows)
+        + "<p class='note'>日本石油连盟(PAJ)週報:対象周至周六截止,下周二发布(免费版次日正午),1 kl=6.2898 桶;"
+        "原油周末库存<b>不含洋上在库</b>;成品油库存 2026 年起源方暂停推估。"
+        "配色按价格含义：库存下降=利多·绿，炼厂处理量/稼働率上升=利多·绿。</p>"
+    )
+    return html, meta
+
+
+def _tw_oil_yoy(smap, lm):
+    """优先近 3 月累计同比(平滑船期扰动),样本不足 3 月时退回单月同比;基数过小(<$1M)留空防畸高。"""
+    cur3_ms = [_shift_ym(lm, -k) for k in (0, 1, 2)]
+    prev3_ms = [_shift_ym(lm, -12 - k) for k in (0, 1, 2)]
+    if all(m in smap for m in cur3_ms) and all(m in smap for m in prev3_ms):
+        cur_s = sum(smap[m] for m in cur3_ms)
+        prev_s = sum(smap[m] for m in prev3_ms)
+        if prev_s >= 1e6:
+            return 100.0 * (cur_s - prev_s) / prev_s, "3月"
+    prev1 = _shift_ym(lm, -12)
+    if lm in smap and prev1 in smap and smap[prev1] >= 1e6:
+        return 100.0 * (smap[lm] - smap[prev1]) / smap[prev1], "单月"
+    return None, ""
+
+
+def _render_tw_mof_oil_block(c):
+    """5.2 台湾 MOF 成品油出口与石脑油/LNG 进口（直连 §八.2 tw_item，零新采集器）。"""
+    wanted_x = tuple(it for it, _cn, _n in _TW_REFINED_EXPORTS)
+    wanted_m = tuple(it for it, _cn, _n in _TW_ENERGY_IMPORTS)
+    wanted_all = wanted_x + wanted_m
+    try:
+        ph = ",".join("?" * len(wanted_all))
+        rows = c.execute(
+            f"SELECT flow, item, month, value_usd FROM tw_item "
+            f"WHERE item IN ({ph}) AND value_usd IS NOT NULL ORDER BY month",
+            wanted_all,
+        ).fetchall()
+    except Exception:  # noqa: BLE001 旧库缺表时优雅跳过
+        return "", {}
+    if not rows:
+        return "", {}
+
+    by_key = {}
+    for flow, item, m, v in rows:
+        m = _iso_month(m)
+        if m is None:
+            continue
+        try:
+            by_key.setdefault((str(flow), str(item)), {})[m] = float(v)
+        except (TypeError, ValueError):
+            continue
+
+    relevant_months = set()
+    for it in wanted_x:
+        relevant_months.update(by_key.get(("X", it), ()))
+    for it in wanted_m:
+        relevant_months.update(by_key.get(("M", it), ()))
+    if not relevant_months:
+        return "", {}
+    lm = max(relevant_months)
+
+    # 聚合 4 品成品油出口合计
+    refined_tot = {}
+    for m in sorted(relevant_months):
+        vals = [by_key.get(("X", it), {}).get(m) for it in wanted_x]
+        present = [v for v in vals if v is not None]
+        if present:
+            refined_tot[m] = sum(present)
+
+    def _row_html(label, badge, smap, note, *, bold=False, stroke="#0284c7"):
+        if not smap or lm not in smap:
+            return None, None, None
+        cur_v = smap[lm] / 1e8
+        m3_vals = [smap[_shift_ym(lm, -k)] for k in (0, 1, 2) if _shift_ym(lm, -k) in smap]
+        m3_v = (sum(m3_vals) / len(m3_vals) / 1e8) if m3_vals else None
+        yoy, yoy_tag = _tw_oil_yoy(smap, lm)
+        pts = [smap[m] / 1e8 for m in sorted(smap)[-36:]]
+        spark = (f"<div class='s6-spark'>{_spark_line(pts, w=100, h=24, stroke=stroke, dot=True)}</div>"
+                 if len(pts) >= 4 else "")
+        yoy_td = (f"<td>{_signed_price(yoy, 'demand', 1, '%')} <span class='note'>{_esc(yoy_tag)}</span></td>"
+                  if yoy is not None else "<td class='s6-na'>—</td>")
+        nm_html = f"<b>{_esc(label)}</b>" if bold else _esc(label)
+        tr_cls = " class='tot-row'" if bold else ""
+        tr = (
+            f"<tr{tr_cls}><td>{nm_html}<span class='s6-badge'>{_esc(badge)}</span></td>"
+            f"<td><b>{cur_v:,.2f}</b></td>"
+            f"<td>{'—' if m3_v is None else f'{m3_v:,.2f}'}</td>"
+            f"{yoy_td}<td>{spark}</td><td class='note'>{_esc(note)}</td></tr>"
+        )
+        return tr, cur_v, yoy
+
+    tbl_rows = [
+        f"<table><tr><th>品目（最新月 {_esc(lm)}，亿美元）</th><th>当月</th><th>近 3 月均</th>"
+        "<th>同比</th><th>近 36 月走势</th><th>炼化/能源读法</th></tr>"
+    ]
+    meta = {"tw_oil_as_of": lm}
+    has_row = False
+
+    tr, cur_v, yoy = _row_html(
+        "成品油出口合计(4 品)", "出口总量", refined_tot,
+        "柴油+汽油+燃料油+航煤合计，反映亚太炼厂出口景气与裂解利润", bold=True, stroke="#059669",
+    )
+    if tr:
+        tbl_rows.append(tr)
+        has_row = True
+        meta["tw_refined_exp_100m_usd"] = round(cur_v, 2)
+        if yoy is not None:
+            meta["tw_refined_exp_yoy_pct"] = round(yoy, 1)
+
+    for it, cn, note in _TW_REFINED_EXPORTS:
+        tr, _cv, _yv = _row_html(cn, "成品油出口", by_key.get(("X", it), {}), note, stroke="#64748b")
+        if tr:
+            tbl_rows.append(tr)
+            has_row = True
+
+    for it, cn, note in _TW_ENERGY_IMPORTS:
+        tr, cur_v, yoy = _row_html(
+            cn, "亚洲进口", by_key.get(("M", it), {}), note,
+            bold=(it == "Liquefied Natural Gas"), stroke="#d97706",
+        )
+        if tr:
+            tbl_rows.append(tr)
+            has_row = True
+            if it == "Liquefied Natural Gas":
+                meta["tw_lng_imp_100m_usd"] = round(cur_v, 2)
+                if yoy is not None:
+                    meta["tw_lng_imp_yoy_pct"] = round(yoy, 1)
+
+    if not has_row:
+        return "", {}
+    tbl_rows.append("</table>")
+    html = (
+        "<h4>5.2 台湾 MOF 成品油出口与亚洲能源进口（直连 <a href='#ea-tw'>§八.2</a> · 次月 7–8 日发布）</h4>"
+        + "".join(tbl_rows)
+        + "<p class='note'>台湾财政部通关月报(<code>tw_item</code>，滞后仅 7–8 天，金额口径=量×价)："
+        "同比优先取近 3 月累计同比以平滑单月油轮船期噪音（不足 3 月时退回单月同比）。"
+        "成品油出口与石脑油进口反映东亚炼化景气，LNG 进口账单直接映射亚洲 JKM 气价与工业用能压力。</p>"
+    )
+    return html, meta
+
+
+def _render_twse_oil_block(c):
+    """5.3 台股炼化与塑化月营收及备注定价权信号（直连 §八.2 tw_revenue_monthly + tw_remark_labels）。"""
+    try:
+        ph_ind = ",".join("?" * len(_TWSE_OIL_INDUSTRIES))
+        lm_row = c.execute(
+            f"SELECT MAX(year_month) FROM tw_revenue_monthly WHERE industry IN ({ph_ind})",
+            _TWSE_OIL_INDUSTRIES,
+        ).fetchone()
+    except Exception:  # noqa: BLE001 旧库缺表时优雅跳过
+        return "", {}
+    lm = _iso_month(lm_row[0]) if (lm_row and lm_row[0]) else None
+    if not lm:
+        return "", {}
+
+    raw_rows = c.execute(
+        "SELECT code, name, industry, rev_current, rev_prev_year_month, mom_pct, yoy_pct, remark "
+        f"FROM tw_revenue_monthly WHERE year_month=? AND industry IN ({ph_ind}) "
+        "ORDER BY COALESCE(rev_current, 0) DESC",
+        (lm, *_TWSE_OIL_INDUSTRIES),
+    ).fetchall()
+    if not raw_rows:
+        return "", {}
+
+    # 同月跨上市/上柜按 code 去重（保留营收主行，与 twrevenue.py 口径一致）
+    dedup = []
+    seen = set()
+    for r in raw_rows:
+        code = str(r[0]).strip()
+        if code in seen:
+            continue
+        seen.add(code)
+        dedup.append((code, str(r[1] or ""), str(r[2] or ""), r[3], r[4], r[5], r[6], str(r[7] or "")))
+
+    # 读取对应备注语义标签（缺表或空表时静默降级，不影响营收表展示）
+    label_map = {}
+    try:
+        codes = tuple(r[0] for r in dedup)
+        ph_c = ",".join("?" * len(codes))
+        for code, rh, is_noise, pt, rsum in c.execute(
+            f"SELECT code, remark_hash, is_noise, price_type, reason_summary "
+            f"FROM tw_remark_labels WHERE code IN ({ph_c})",
+            codes,
+        ).fetchall():
+            label_map[(str(code).strip(), str(rh))] = {
+                "is_noise": int(is_noise or 0),
+                "price_type": str(pt or "none"),
+                "reason_summary": str(rsum or ""),
+            }
+    except Exception:  # noqa: BLE001
+        label_map = {}
+
+    # 行业汇总 + 备注信号计数
+    ind_stats = {ind: {"n": 0, "cur": 0.0, "prev": 0.0} for ind in _TWSE_OIL_INDUSTRIES}
+    by_code = {}
+    tight_hits, pass_hits, hurt_hits = [], [], []
+    for code, name, ind, rev, rev_py, mom, yoy, rem in dedup:
+        st = ind_stats[ind]
+        st["n"] += 1
+        if rev is not None:
+            st["cur"] += float(rev)
+            if rev_py is not None:
+                st["prev"] += float(rev_py)
+        s_rem = rem.strip()
+        lbl = None
+        if s_rem and s_rem not in _REMARK_PLACEHOLDERS:
+            lbl = label_map.get((code, _remark_hash(s_rem)))
+        rec = {
+            "code": code, "name": name, "industry": ind,
+            "rev": float(rev) if rev is not None else None,
+            "mom": float(mom) if mom is not None else None,
+            "yoy": float(yoy) if yoy is not None else None,
+            "lbl": lbl if (lbl and not lbl["is_noise"]) else None,
+        }
+        by_code[code] = rec
+        if rec["lbl"]:
+            pt = rec["lbl"]["price_type"]
+            if pt == "supply_tight":
+                tight_hits.append(rec)
+            elif pt == "cost_pass":
+                pass_hits.append(rec)
+            elif pt == "hurt":
+                hurt_hits.append(rec)
+
+    meta = {
+        "twse_oil_ym": lm,
+        "twse_oil_tight_cnt": len(tight_hits),
+        "twse_oil_cost_pass_cnt": len(pass_hits),
+        "twse_oil_hurt_cnt": len(hurt_hits),
+    }
+
+    rows_html = [
+        f"<table><tr><th>板块 / 核心标的（{_esc(lm)}）</th><th>当月营收(亿NT$)</th>"
+        "<th>环比</th><th>同比</th><th>定价权备注信号 / 读法</th></tr>"
+    ]
+    for ind, meta_key, ind_note in (
+        ("油電燃氣業", "twse_oil_ind_yoy_pct", "台湾炼化与燃气全行业合计(台塑化为核心权重)"),
+        ("塑膠工業", "twse_plastic_ind_yoy_pct", "下游塑化全行业合计(检验油价上涨能否向下游顺价)"),
+    ):
+        st = ind_stats[ind]
+        if st["n"] == 0:
+            continue
+        ind_yoy = (100.0 * (st["cur"] - st["prev"]) / st["prev"]) if st["prev"] > 0 else None
+        if ind_yoy is not None:
+            meta[meta_key] = round(ind_yoy, 1)
+        rows_html.append(
+            f"<tr class='tot-row'><td><b>{_esc(ind)}合计</b><span class='s6-badge'>{st['n']} 家</span></td>"
+            f"<td><b>{st['cur'] / 1e5:,.1f}</b></td>"
+            "<td class='s6-na'>—</td>"
+            f"<td>{'—' if ind_yoy is None else _signed_price(ind_yoy, 'demand', 1, '%')}</td>"
+            f"<td class='note'>{_esc(ind_note)}</td></tr>"
+        )
+
+    spotlight_codes = set()
+    for code, role_note in _TWSE_SPOTLIGHT:
+        rec = by_code.get(code)
+        if not rec:
+            continue
+        spotlight_codes.add(code)
+        if code == "6505":
+            if rec["yoy"] is not None:
+                meta["twse_6505_yoy_pct"] = round(rec["yoy"], 1)
+            if rec["rev"] is not None:
+                meta["twse_6505_rev_yi_ntd"] = round(rec["rev"] / 1e5, 1)
+        lbl = rec["lbl"]
+        sig_html = f"<span class='note'>{_esc(role_note)}</span>"
+        if lbl and lbl["price_type"] in _PRICE_TYPE_BADGE:
+            b_txt, b_cls = _PRICE_TYPE_BADGE[lbl["price_type"]]
+            summary_txt = f" {_esc(lbl['reason_summary'])}" if lbl["reason_summary"] else ""
+            sig_html = f"<span class='{b_cls}'>{_esc(b_txt)}</span>{summary_txt}"
+        elif lbl and lbl["reason_summary"]:
+            sig_html = f"<span class='note'>{_esc(lbl['reason_summary'])}</span>"
+        rev_txt = "—" if rec["rev"] is None else f"{rec['rev'] / 1e5:,.1f}"
+        mom_td = "<td>—</td>" if rec["mom"] is None else f"<td>{_signed_price(rec['mom'], 'demand', 1, '%')}</td>"
+        yoy_td = "<td>—</td>" if rec["yoy"] is None else f"<td>{_signed_price(rec['yoy'], 'demand', 1, '%')}</td>"
+        rows_html.append(
+            f"<tr><td><b>{_esc(rec['code'])} {_esc(rec['name'])}</b>"
+            f"<span class='s6-badge'>{_esc(rec['industry'])}</span></td>"
+            f"<td><b>{rev_txt}</b></td>{mom_td}{yoy_td}<td>{sig_html}</td></tr>"
+        )
+    rows_html.append("</table>")
+
+    # 行业内其余命中涨价/顺价/承压备注的代表公司（简短一行，避免信息过载）
+    extra_notes = []
+    for bucket in (tight_hits, pass_hits, hurt_hits):
+        for rec in bucket:
+            if rec["code"] in spotlight_codes:
+                continue
+            b_txt, b_cls = _PRICE_TYPE_BADGE[rec["lbl"]["price_type"]]
+            yoy_s = f" {rec['yoy']:+.1f}%" if rec["yoy"] is not None else ""
+            rs = f"：{rec['lbl']['reason_summary']}" if rec["lbl"]["reason_summary"] else ""
+            extra_notes.append(
+                f"<span class='{b_cls}'>{_esc(b_txt)}</span> "
+                f"<b>{_esc(rec['code'])} {_esc(rec['name'])}</b>{_esc(yoy_s)}{_esc(rs)}"
+            )
+            if len(extra_notes) >= 4:
+                break
+        if len(extra_notes) >= 4:
+            break
+
+    tally_line = (
+        f"<p class='note'>当期炼化+塑化有效备注信号（<code>tw_remark_labels</code>）："
+        f"供需偏紧 <b>{len(tight_hits)}</b> 家 · 顺价/成本传导 <b>{len(pass_hits)}</b> 家 · "
+        f"上游承压 <b>{len(hurt_hits)}</b> 家。"
+        + (" 同业补充：" + "；".join(extra_notes) + "。" if extra_notes else "")
+        + " 读法：台塑化高增且塑化同现「顺价/偏紧」= 成品油与化工需求共振；若仅原油涨而塑化现「承压」= 成本挤压需求。"
+        " 完整全市场侧写见 <a href='#ea-tw-rev'>§八.2 台股月营收侧写</a>。</p>"
+    )
+    html = (
+        "<h4>5.3 台股炼化与塑化月营收及定价权备注（直连 <a href='#ea-tw-rev'>§八.2</a> · 次月 11 日起可得）</h4>"
+        + "".join(rows_html)
+        + tally_line
+    )
+    return html, meta
+
+
+def _render_asia_refining(c, paj):
+    """⑤ 亚洲实盘与东亚炼化快源侧写（5.1 PAJ + 5.2 台湾 MOF 成品油/LNG + 5.3 TWSE 台塑化/塑化）。"""
+    parts = ["<h3 id='en-asia'>⑤ 亚洲实盘与东亚炼化快源侧写（PAJ 周报 · §八 台湾成品油/LNG · 台塑化月营收）</h3>"]
+    meta = {}
+
+    paj_html, paj_meta = _render_paj_block(paj)
+    parts.append(paj_html)
+    meta.update(paj_meta)
+
+    for label, fn in (
+        ("5.2 台湾成品油/LNG", lambda: _render_tw_mof_oil_block(c)),
+        ("5.3 台股炼化/塑化", lambda: _render_twse_oil_block(c)),
+    ):
+        try:
+            blk, bmeta = fn()
+        except Exception as e:  # noqa: BLE001 单子块异常不拖垮 PAJ 与其余章节
+            print(f"[reality-console][WARN] §九⑤ {label} 渲染异常,已跳过: {type(e).__name__}: {e}")
+            blk, bmeta = "", {}
+        if blk:
+            parts.append(blk)
+            meta.update(bmeta)
+    return "".join(parts), meta
+
+
+# ---- ⑥ 跨境海运油轮与地缘预期交叉印证（直连既有 §一 / §二 / §七，零新增外部源） ----
 
 _OIL_CHOKEPOINTS = (
     ("Strait of Hormuz", "霍尔木兹海峡", "全球 ~20% 海运原油咽喉"),
@@ -605,7 +628,7 @@ _CN_OIL_PORTS = (
 
 
 def _render_maritime_link(c):
-    """汇总既有 chokepoints_daily / freight_daily / ports_daily 的原油物理运输脉搏；三表均空则静默跳过。"""
+    """汇总既有 chokepoints_daily / freight_daily / ports_daily / bond_daily 的原油运输与地缘预期脉搏。"""
     rows = []
     meta = {}
 
@@ -670,7 +693,7 @@ def _render_maritime_link(c):
         if pname == "Strait of Hormuz":
             meta["maritime_hormuz_tankers_14d"] = round(avg14, 1)
 
-    # 3. 中国 8 大核心油气港油轮挂靠（近 30 日均 + 同比，直接旁证中国原油到港节奏）
+    # 3. 中国 8 大核心油气港油轮挂靠（近 30 日均 + 同比，滞后仅 8–10 天，直接替代滞后月报追踪中国买盘）
     try:
         ph = ",".join("?" * len(_CN_OIL_PORTS))
         prows = c.execute(
@@ -693,16 +716,46 @@ def _render_maritime_link(c):
                 f"<td class='note'>{_esc(last_d)}</td><td><b>{avg30:.1f} 艘/日</b><span class='note'>(30日均)</span></td>"
                 f"<td>{'—' if yoy is None else _signed_price(yoy, 'demand', 1, '% 同比')}</td>"
                 f"<td>{'—' if pct is None else f'同季分位 {pct:.0f}%'} {_esc(st.get('status', ''))}</td>"
-                "<td class='note'>宁波/舟山/青岛/董家口/大连/惠州/洋浦/湛江合计(旁证中国原油到港需求)</td></tr>")
+                "<td class='note'>宁波/舟山/青岛/董家口/大连/惠州/洋浦/湛江合计(高频旁证中国原油到港买盘)</td></tr>")
             meta["maritime_cn_oil_ports_30d"] = round(avg30, 1)
+
+    # 4. 乌克兰 2029 主权债（§七地缘预期：俄乌停火 / 俄油制裁放松的真金白银定价代理）
+    try:
+        brows = [
+            (str(d), float(p))
+            for d, p in c.execute(
+                "SELECT date, price FROM bond_daily WHERE series_id='UKRBOND_2029D' "
+                "AND price IS NOT NULL ORDER BY date"
+            ).fetchall()
+            if _iso_date(d) is not None
+        ]
+    except Exception:  # noqa: BLE001
+        brows = []
+    if len(brows) >= 2:
+        last_d, price = brows[-1]
+        tgt = (_date.fromisoformat(last_d) - _td(days=28)).isoformat()
+        cands = [r for r in brows if r[0] <= tgt]
+        base = cands[-1][1] if cands else brows[0][1]
+        chg4w = (100.0 * (price - base) / base) if base else None
+        rows.append(
+            f"<tr><td>乌克兰 2029 主权债<span class='s6-badge'>§七地缘</span></td>"
+            f"<td class='note'>{_esc(last_d)}</td><td><b>{price:.1f} 美分</b></td>"
+            f"<td>{'—' if chg4w is None else f'{chg4w:+.1f}% (近4周)'}</td>"
+            "<td class='note'>地缘赔率锚</td>"
+            "<td class='note'>俄乌停火/俄油制裁预期晴雨表(走强=和谈升温·油价风险溢价收敛；走弱=冲突升级)</td></tr>")
+        meta["geo_ukr_2029_price"] = round(price, 1)
+        meta["geo_ukr_2029_as_of"] = last_d
+        if chg4w is not None:
+            meta["geo_ukr_2029_chg4w_pct"] = round(chg4w, 1)
 
     if not rows:
         return "", {}
     html = (
-        "<h3 id='en-maritime'>⑧ 跨境实体与油运交叉印证（直连 §一海峡/运价 · §二中国油气港）</h3>"
-        "<table><tr><th>物理通道 / 运价</th><th>数据至</th><th>最新水平</th><th>边际变化</th><th>历史分位</th><th>读法</th></tr>"
+        "<h3 id='en-maritime'>⑥ 跨境海运油轮与地缘预期交叉印证（直连 §一海峡/运价 · §二中国油气港 · §七乌债）</h3>"
+        "<table><tr><th>物理通道 / 运价 / 地缘锚</th><th>数据至</th><th>最新水平</th><th>边际变化</th><th>历史分位</th><th>读法</th></tr>"
         + "".join(rows) + "</table>"
         "<p class='note'>油轮运价与海峡/港口存在 1–2 周发布差：海峡油轮骤降若伴随 BDTI 飙升=真实断流/绕行；"
-        "中国油气港挂靠走强+JODI 隐含补库为正=亚洲实物买盘落地。详细曲线见 <a href='#s1'>§一</a> 与 <a href='#s2'>§二</a>。</p>"
+        "中国 8 大油气港挂靠走强+期货升水=亚洲实物买盘落地；乌债急升则提示关注俄油制裁放松风险。"
+        "详细曲线见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a> 与 <a href='#s7'>§七</a>。</p>"
     )
     return html, meta

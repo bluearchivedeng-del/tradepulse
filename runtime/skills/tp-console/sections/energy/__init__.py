@@ -1,10 +1,11 @@
-"""§九：全球能源供需与库存时钟章节包（宏观原油核心看板）。
+"""§九：全球能源供需与库存时钟章节包（全自动、低滞后宏观原油核心看板）。
 
 对外暴露 render_energy(conn, cfg, charts_dir) 以及全部物理口径/单测辅助函数，
-100% 兼容原有 `from sections import energy` 与单测 monkeypatch(`energy._date` / `energy._render_consensus`)。
+100% 兼容 `from sections import energy` 与单测 monkeypatch(`energy._date`)。
 内部拆分为：
-  - eia.py       : ① EIA 原油库存时钟(+北美天然气独立折叠)、② 炼厂/SPR/进出口实体流、③ STEO 全球平衡/OPEC 剩余产能与修订考古
-  - global_oil.py: ④ 三机构对照(待投喂时折叠)、⑤ JODI 全球库存+中国隐含补库、⑥ PAJ 日本周度锚、⑦ 期货曲线与月差、⑧ 海运/油轮联动
+  - eia.py       : ① EIA 原油/成品油周度库存时钟、② 炼厂/SPR/进出口实体流、③ STEO 全球平衡/OPEC 剩余产能与修订考古
+  - global_oil.py: ④ 期货期限结构与月差(T+0)、⑤ 亚洲实盘与东亚炼化快源(PAJ + §八 台湾成品油/LNG + 台塑化与塑化月营收/备注)、
+                   ⑥ 跨境海运油轮与地缘预期联动(§一/§二/§七)
 """
 from datetime import date as _date
 from pathlib import Path
@@ -15,8 +16,6 @@ from tp import charts
 from .eia import (  # noqa: F401
     _CHARTS,
     _MIN_CHART_WEEKS,
-    _NATGAS_ROW,
-    _OIL_STOCK_ROWS,
     _STOCK_ROWS,
     _YEARS,
     _avg_over,
@@ -53,29 +52,26 @@ from .eia import (  # noqa: F401
     seasonal_pct,
 )
 from .global_oil import (  # noqa: F401
-    _JODI_ROWS,
     _KL_BBL,
-    _OIL_SOURCES,
     _PAJ_ROWS,
+    _TWSE_OIL_INDUSTRIES,
+    _TWSE_SPOTLIGHT,
+    _TW_ENERGY_IMPORTS,
+    _TW_REFINED_EXPORTS,
     _curve_points_by_offset,
     _curve_snapshot,
-    _eia_annual,
-    _jodi_yoy,
     _load_curve,
-    _load_jodi,
-    _load_jodi_cn_implied,
-    _load_oil,
     _load_paj,
-    _render_consensus,
+    _render_asia_refining,
     _render_curve,
-    _render_jodi,
     _render_maritime_link,
-    _render_paj,
-    consensus_table,
+    _render_paj_block,
+    _render_tw_mof_oil_block,
+    _render_twse_oil_block,
 )
 
 TITLE = "九、全球能源供需与库存时钟"
-CHART_PATTERNS = ("eia_*.svg", "jodi_*.svg", "curve_*.svg")
+CHART_PATTERNS = ("eia_*.svg", "curve_*.svg")
 
 
 def _cleanup_charts(charts_root):
@@ -128,26 +124,35 @@ def _render_kpi_bar(meta, today):
         cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>美国炼厂开工</div>"
                      f"<div class='en-kpi-v'>{util:.1f}%</div>"
                      f"<div class='en-kpi-s'>{'高负荷抢货' if util >= 90 else '常规负荷'}</div></div>")
-    # 5. 海运油轮/中国隐含补库
+    # 5. 海运油轮 BDTI
     bdti = meta.get("maritime_bdti")
-    cn_imp = meta.get("jodi_cn_implied_mmbd")
     if bdti is not None:
         hmz = meta.get("maritime_hormuz_tankers_14d")
         sub = (f"霍尔木兹 {hmz:.0f} 艘/日" if hmz is not None else "原油轮运价 §一")
         cards.append(f"<div class='en-kpi'><div class='en-kpi-k'>原油轮运价 BDTI</div>"
                      f"<div class='en-kpi-v'>{bdti:,.0f} 点</div><div class='en-kpi-s'>{_esc(sub)}</div></div>")
-    elif cn_imp is not None:
-        tone = "en-kpi--bull" if cn_imp < 0 else ("en-kpi--bear" if cn_imp > 0 else "")
-        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>中国隐含原油补库</div>"
-                     f"<div class='en-kpi-v'>{cn_imp:+.2f}</div>"
-                     f"<div class='en-kpi-s'>百万桶/日 · {_esc(meta.get('jodi_cn_implied_as_of') or '')}</div></div>")
+    # 6. 东亚炼化快源（优先 6505 台塑化月营收同比，否则回退台湾成品油出口同比）
+    fpc_yoy = meta.get("twse_6505_yoy_pct")
+    tw_ref_yoy = meta.get("tw_refined_exp_yoy_pct")
+    if fpc_yoy is not None:
+        tone = "en-kpi--bull" if fpc_yoy > 5 else ("en-kpi--bear" if fpc_yoy < -5 else "")
+        ym = meta.get("twse_oil_ym") or ""
+        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>台塑化(6505)营收</div>"
+                     f"<div class='en-kpi-v'>{fpc_yoy:+.1f}%</div>"
+                     f"<div class='en-kpi-s'>{_esc(ym)} 同比 · §八炼化</div></div>")
+    elif tw_ref_yoy is not None:
+        tone = "en-kpi--bull" if tw_ref_yoy > 5 else ("en-kpi--bear" if tw_ref_yoy < -5 else "")
+        ym = meta.get("tw_oil_as_of") or ""
+        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>台湾成品油出口</div>"
+                     f"<div class='en-kpi-v'>{tw_ref_yoy:+.1f}%</div>"
+                     f"<div class='en-kpi-s'>{_esc(ym)} 同比 · §八快源</div></div>")
     if not cards:
         return ""
     return "<div class='en-kpi-row'>" + "".join(cards) + "</div>"
 
 
 def render_energy(conn, cfg, charts_dir=None):
-    """§九 入口：返回 (html_fragments, meta)。空表时返回紧凑待采集提示且不产任何 SVG。"""
+    """§九 入口：返回 (html_fragments, meta)。核心能源表全空时返回紧凑待采集提示且不产任何 SVG。"""
     c = conn.cursor()
     charts_root = Path(charts_dir) if charts_dir is not None else charts.CHARTS_DIR
     _cleanup_charts(charts_root)
@@ -155,24 +160,22 @@ def render_energy(conn, cfg, charts_dir=None):
     weekly = _load_weekly(c)
     steo = _load_steo(c)
     snaps = _snapshot_dates(c)
-    jodi = _load_jodi(c)
-    cn_implied = _load_jodi_cn_implied(c)
     paj = _load_paj(c)
     curve = _load_curve(c)
 
-    if not weekly and not steo and not jodi and not cn_implied and not paj and not curve:
+    if not weekly and not steo and not paj and not curve:
         return [f"<h2 id='energy'>{_esc(TITLE)}</h2>",
-                "<p class='note'>⏳ EIA 能源周报与 STEO 尚未采集:配置 EIA_API_KEY 后由 eia 采集器回填"
+                "<p class='note'>⏳ EIA 原油周报与 STEO 尚未采集:配置 EIA_API_KEY 后由 eia 采集器回填"
                 "(docker compose run --rm --no-deps skill-runner python3 main.py run eia --backfill)。</p>"], {}
 
     today = _date.today()
     wk_all = [d for s in weekly.values() for d, _v in s]
     steo_all = [p for s in steo.values() for p in s]
-    has_ext = bool(jodi or cn_implied or paj or curve)
-    src_note = ("<p class='note'>数据来源:美国能源信息署(EIA) Open Data API v2(周度 WPSR/天然气周报 + 月度 STEO)"
-                " + JODI-Oil 世界数据库(非 OECD 月度库存与中国隐含平衡) + 日本 PAJ 石連週報(亚洲周度锚)"
-                " + 新浪外盘期货分月合约(期限结构)。</p>" if has_ext else
-                "<p class='note'>数据来源:美国能源信息署(EIA) Open Data API v2——周度石油周报 WPSR / 天然气储存周报 + 月度短期能源展望 STEO。</p>")
+    has_ext = bool(paj or curve)
+    src_note = ("<p class='note'>数据来源:美国能源信息署(EIA) Open Data API v2(周度石油周报 WPSR + 月度 STEO)"
+                " + 新浪外盘期货分月合约(T+0 期限结构) + 日本 PAJ 石連週報(亚洲周度锚)"
+                " + 站内高频联动(§一/§二油运与油气港 · §七乌债 · §八台湾成品油/LNG 与台塑化月营收)。</p>" if has_ext else
+                "<p class='note'>数据来源:美国能源信息署(EIA) Open Data API v2——周度石油周报 WPSR + 月度短期能源展望 STEO。</p>")
 
     H = [
         f"<h2 id='energy'>{_esc(TITLE)}</h2>",
@@ -187,7 +190,7 @@ def render_energy(conn, cfg, charts_dir=None):
     if weekly:
         nav_links.append("<a href='#en-stocks'>① 原油库存</a>")
         nav_links.append("<a href='#en-flows'>② 炼厂/SPR/流向</a>")
-        H.append("<h3 id='en-stocks'>① 能源周度库存时钟</h3>")
+        H.append("<h3 id='en-stocks'>① 原油与成品油周度库存时钟</h3>")
         blk_figs, minfo = _render_matrix_and_charts(weekly, charts_root)
         H.extend(blk_figs)
         last_wk = max(wk_all)
@@ -197,7 +200,6 @@ def render_energy(conn, cfg, charts_dir=None):
             "crude_ex_spr_flow_as_of": minfo["WCESTUS1"].get("flow_as_of"),
             "crude_pct_5y": minfo["WCESTUS1"].get("pct"),
             "distillate_pct_5y": minfo["WDISTUS1"].get("pct"),
-            "natgas_pct_5y": minfo["NW2_EPG0_SWO_R48_BCF"].get("pct"),
         })
         flow_html, fmeta = _render_flows(weekly)
         meta["refinery_util_pct"] = fmeta.get("refinery_util_pct")
@@ -214,25 +216,15 @@ def render_energy(conn, cfg, charts_dir=None):
         H.append(steo_html)
         meta.update(smeta)
 
-    # ④ 三机构对照独立隔离：IEA/OPEC 月报快照的任何异常都不得拖垮 ①–③
-    nav_links.append("<a href='#en-cons'>④ 三机构对照</a>")
-    try:
-        cons_html, cons_meta = _render_consensus(c, steo, snaps, today)
-    except Exception as e:  # noqa: BLE001
-        print(f"[reality-console][WARN] §九④ 三机构对照渲染异常,已降级为提示: {type(e).__name__}: {e}")
-        cons_html = ("<h3 id='en-cons'>④ 三机构全球供需平衡对照(EIA STEO · IEA OMR · OPEC MOMR)</h3>"
-                     f"<p class='warnline'>⚠️ 三机构对照本次渲染失败({type(e).__name__}),①–③ 不受影响。</p>")
-        cons_meta = {}
-    H.append(cons_html)
-    meta.update(cons_meta)
-
-    # ⑤⑥⑦⑧ 独立隔离：任一子源异常只降级自身
-    nav_links.extend(["<a href='#en-global'>⑤⑥ JODI/PAJ</a>", "<a href='#en-curve'>⑦ 期货月差</a>"])
+    # ④⑤⑥ 独立隔离：任一子源异常只降级自身
+    nav_links.extend([
+        "<a href='#en-curve'>④ 期货月差</a>",
+        "<a href='#en-asia'>⑤ 亚洲/东亚炼化</a>",
+    ])
     for label, fn in (
-        ("⑤ JODI", lambda: _render_jodi(jodi, charts_root, cn_implied=cn_implied)),
-        ("⑥ PAJ", lambda: _render_paj(paj)),
-        ("⑦ 期货月差", lambda: _render_curve(curve, charts_root)),
-        ("⑧ 海运油轮联动", lambda: _render_maritime_link(c)),
+        ("④ 期货月差", lambda: _render_curve(curve, charts_root)),
+        ("⑤ 亚洲与东亚炼化", lambda: _render_asia_refining(c, paj)),
+        ("⑥ 油运与地缘联动", lambda: _render_maritime_link(c)),
     ):
         try:
             blk_html, blk_meta = fn()
@@ -240,12 +232,11 @@ def render_energy(conn, cfg, charts_dir=None):
             print(f"[reality-console][WARN] §九{label} 渲染异常,已降级为提示: {type(e).__name__}: {e}")
             blk_html, blk_meta = f"<p class='warnline'>⚠️ {label} 本次渲染失败({type(e).__name__}),其余节不受影响。</p>", {}
         if blk_html:
-            if label == "⑧ 海运油轮联动":
-                nav_links.append("<a href='#en-maritime'>⑧ 油轮/油运联动</a>")
+            if label == "⑥ 油运与地缘联动":
+                nav_links.append("<a href='#en-maritime'>⑥ 油运/地缘联动</a>")
             H.append(blk_html)
         meta.update(blk_meta)
 
-    # 将节内导航与一屏核心 KPI 仪表条插在章节头部之下
     top_blocks = []
     if nav_links:
         top_blocks.append("<nav class='ea-nav'><b>原油宏观导航：</b>" + "".join(nav_links) + "</nav>")

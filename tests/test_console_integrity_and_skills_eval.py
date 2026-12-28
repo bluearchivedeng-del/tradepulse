@@ -118,17 +118,21 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
     conn.execute("INSERT INTO partner_monthly VALUES('TW','2026-11',42000.0,34000.0,13000.0,7000.0,'{}')")
     conn.execute("INSERT INTO partner_monthly VALUES('VN','2026-11',35000.0,32000.0,5800.0,12100.0,'{}')")
     conn.execute("INSERT INTO tw_item VALUES('2026-11','X','Electronic Parts',16000000000.0)")
+    conn.execute("INSERT INTO tw_item VALUES('2026-11','X','Diesel Fuel',820000000.0)")
+    conn.execute("INSERT INTO tw_item VALUES('2026-11','M','Liquefied Natural Gas',1980000000.0)")
     conn.execute("INSERT INTO tw_item_partner VALUES('2026-11','X','Electronic Parts','USA',5500000000.0)")
     conn.execute("INSERT INTO tw_item_partner VALUES('2026-11','X','Electronic Parts','CHN',4200000000.0)")
     conn.execute("INSERT INTO vn_fast_monthly VALUES('2026-11',35.2,31.9,110.5,120.3,'https://example.com/vn','2026-12-06')")
     conn.execute("INSERT INTO vn_item_monthly VALUES('X','Computers','USA','2026-10',2400.0,0.0)")
-    # 台股 TWSE 月营收与标注样本（覆盖涨价/紧缺、上游承压与大陆关联三类查询）
+    # 台股 TWSE 月营收与标注样本（覆盖涨价/紧缺、上游承压、大陆关联与炼化/塑化油价传导查询）
     tw_rev_samples = (
         ("2026-09", "5289", "宜鼎", "電腦及週邊設備業", 950000, 900000, 700000, 5.5, 35.7, "工控記憶體需求強勁且售價上漲"),
         ("2026-10", "5289", "宜鼎", "電腦及週邊設備業", 980000, 950000, 720000, 3.2, 36.1, "工控記憶體需求強勁且售價上漲"),
         ("2026-11", "5289", "宜鼎", "電腦及週邊設備業", 1050000, 980000, 750000, 7.1, 40.0, "工控記憶體需求強勁且售價上漲"),
         ("2026-11", "2603", "長榮", "航運業", 32000000, 30000000, 26000000, 6.7, 23.1, "大陸雙十一拉貨帶動貨量與運價回升"),
         ("2026-11", "1101", "台泥", "水泥工業", 11000000, 11500000, 12000000, -4.3, -8.3, "上游原料漲價壓抑接單動能"),
+        ("2026-11", "6505", "台塑化", "油電燃氣業", 71800000, 77500000, 46800000, -7.4, 53.4, "原油價格上漲帶動產品平均售價調漲"),
+        ("2026-11", "1326", "台化", "塑膠工業", 33670000, 35800000, 20880000, -6.0, 61.2, "量價齊升，售價差增加"),
     )
     for ym, code, nm, ind, rv, rv_pm, rv_py, mom, yoy, rem in tw_rev_samples:
         conn.execute(
@@ -139,6 +143,8 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
         ("5289", "宜鼎", "電腦及週邊設備業", 1, 3, "2026-11", "工控記憶體需求強勁且售價上漲", 0, "supply_tight", 0, "none", "工控存储需求强劲且涨价"),
         ("2603", "長榮", "航運業", 0, 1, "2026-11", "大陸雙十一拉貨帶動貨量與運價回升", 0, "cost_pass", 1, "pos", "大陆双十一拉货运价回升"),
         ("1101", "台泥", "水泥工業", 0, 1, "2026-11", "上游原料漲價壓抑接單動能", 0, "hurt", 0, "none", "上游原料涨价承压"),
+        ("6505", "台塑化", "油電燃氣業", 0, 1, "2026-11", "原油價格上漲帶動產品平均售價調漲", 0, "cost_pass", 0, "none", "原油涨价带动售价调涨"),
+        ("1326", "台化", "塑膠工業", 0, 1, "2026-11", "量價齊升，售價差增加", 0, "supply_tight", 0, "none", "量价齐升"),
     )
     for code, nm, ind, is_el, mcnt, sym, rem, noise, pt, cn_rel, cn_sent, rsum in tw_lbl_samples:
         rh = hashlib.sha1(rem.strip().encode("utf-8")).hexdigest()[:16]
@@ -148,14 +154,15 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
              noise, pt, "", cn_rel, cn_sent, rsum, 0, "test-seed", "2026-12-11T00:00:00+00:00"),
         )
 
-    # 3b. EIA 能源周报(60 周,11 序列) + STEO 两份跨月快照 + 霍尔木兹/博斯普鲁斯油轮 + BCTI(供研究 Skill 模板 ③ 对齐)
+    # 3b. EIA 原油/成品油周报(60 周,12 序列) + STEO 两份跨月快照 + 霍尔木兹/博斯普鲁斯油轮 + BCTI(供研究 Skill 模板 ③ 对齐)
     eia_vals = {
-        "WCESTUS1": ("MBBL", 420000.0, 1000.0), "W_EPC0_SAX_YCUOK_MBBL": ("MBBL", 23600.0, 50.0),
+        "WCESTUS1": ("MBBL", 420000.0, 1000.0), "WCSSTUS1": ("MBBL", 385000.0, 100.0),
+        "W_EPC0_SAX_YCUOK_MBBL": ("MBBL", 23600.0, 50.0),
         "WGTSTUS1": ("MBBL", 226000.0, 300.0), "WDISTUS1": ("MBBL", 113340.0, 200.0),
-        "NW2_EPG0_SWO_R48_BCF": ("BCF", 3756.0, 20.0), "WPULEUS3": ("%", 96.9, 0.1),
+        "WPULEUS3": ("%", 96.9, 0.1),
         "WCRRIUS2": ("MBBL/D", 16400.0, 5.0), "WCRFPUS2": ("MBBL/D", 14200.0, 4.0),
-        "WCREXUS2": ("MBBL/D", 4280.0, 10.0), "WGFUPUS2": ("MBBL/D", 8460.0, 8.0),
-        "WDIUPUS2": ("MBBL/D", 3810.0, 3.0),
+        "WCRIMUS2": ("MBBL/D", 6500.0, 5.0), "WCREXUS2": ("MBBL/D", 4280.0, 10.0),
+        "WGFUPUS2": ("MBBL/D", 8460.0, 8.0), "WDIUPUS2": ("MBBL/D", 3810.0, 3.0),
     }
     eia_end = date(2026, 12, 11)
     for k in range(60):
@@ -185,16 +192,7 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
                 (day, pid, nm, 110 + (i % 5), 25, tankers, 15, 1, 4, 45,
                  150000.0, 50000.0, 60000.0, 30000.0, 2000.0))
         conn.execute("INSERT INTO freight_daily VALUES('BCTI', ?, ?)", (day, 720.0 + i * 3.0))
-    # 3c. IEA OMR / OPEC MOMR 月报供需快照 + JODI / PAJ / 期货曲线(供研究 Skill 模板 ④–⑥ 与 §九④–⑦)
-    for src, s, d, sc, dc in (("iea_omr", 105.2, 104.0, 4.1, 1.8), ("opec_momr", 106.5, 105.4, 1.1, 1.2)):
-        conn.execute(
-            "INSERT INTO oil_balance_snapshot(source, report_month, period, supply_mmbd, demand_mmbd,"
-            " balance_mmbd, supply_chg_yoy_mmbd, demand_chg_yoy_mmbd, evidence_quote, release_date)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (src, "2026-12", "2027", s, d, round(s - d, 4), sc, dc, "seed evidence", "2026-12-11"))
-    conn.execute("INSERT INTO jodi_stocks VALUES ('SA','CRUDEOIL','CLOSTLV','2026-10',145000.0,'KBBL','2026-12-20')")
-    for fl, val in (("INDPROD", 4200.0), ("TOTIMPSB", 11200.0), ("REFINOBS", 14600.0)):
-        conn.execute("INSERT INTO jodi_stocks VALUES ('CN','CRUDEOIL',?,'2026-10',?,'KBD','2026-12-20')", (fl, val))
+    # 3c. PAJ 日本周度锚 + 期货曲线(供研究 Skill 模板 ④ 与 §九④⑤)
     conn.execute("INSERT INTO paj_weekly VALUES ('CRUDE_STOCK_KL','2026-12-19',10500000.0,'KL','2026-12-23')")
     conn.execute("INSERT INTO paj_weekly VALUES ('REFINERY_UTIL_PCT','2026-12-19',88.5,'PCT','2026-12-23')")
     for dt in ("2026-12-25", "2026-12-26"):
@@ -291,12 +289,11 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("llm_extract_log console_changelog health-audit", "data-quality-health-audit"),
         ("数据 新鲜度 超期 公告提取 复核 消耗", "data-quality-health-audit"),
         # energy-stocks-steo-chain
-        ("美国 原油 库存 可用天数 炼厂 开工率 天然气 储库", "energy-stocks-steo-chain"),
+        ("美国 原油 库存 可用天数 炼厂 开工率 SPR 战略储备", "energy-stocks-steo-chain"),
         ("EIA STEO 全球 供需差 修订 柴油 库欣 紧平衡", "energy-stocks-steo-chain"),
         ("eia_weekly eia_steo_vintage WCESTUS1 PAPR_WORLD", "energy-stocks-steo-chain"),
-        ("IEA OMR OPEC MOMR 三机构 全球 供需平衡 分歧度", "energy-stocks-steo-chain"),
-        ("iea_omr opec_momr oil_balance_snapshot", "energy-stocks-steo-chain"),
-        ("JODI 非OECD 中国隐含补库 PAJ 日本库存 石連週報", "energy-stocks-steo-chain"),
+        ("OPEC 剩余产能 COPS_OPEC 非OPEC 产量 供需平衡", "energy-stocks-steo-chain"),
+        ("PAJ 日本库存 石連週報 台塑化 成品油 炼化 LNG", "energy-stocks-steo-chain"),
         ("原油 期货 期限结构 月差 Backwardation Contango oil_curve_daily", "energy-stocks-steo-chain"),
         # twse-revenue-signals
         ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),

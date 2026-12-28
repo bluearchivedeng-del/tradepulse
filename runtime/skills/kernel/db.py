@@ -254,43 +254,8 @@ CREATE TABLE IF NOT EXISTS eia_steo_vintage(
   PRIMARY KEY(snapshot_date, series_id, period));
 CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date);
 
--- ===== 三机构全球石油供需平衡对照：IEA OMR / OPEC MOMR 月报（src-oil/reports）=====
--- 原文留档复用 text_archive(source='iea_omr'|'opec_momr', item_key=报告期号 YYYY-MM)，
--- 防重复提取与审计沿用 llm_extract_log（按缩减后正文 content_hash 去重）。
--- 每行=一份月报对一个日历年(period)的供需快照，由 tp-extract 两阶段提取 + 硬守门产出：
--- 供需水平与同比变化为原文逐字数值（原文未给则 NULL，禁止心算补出）；balance = supply − demand
--- 由确定性代码现算，LLM 不做任何加减。
-CREATE TABLE IF NOT EXISTS oil_balance_snapshot(
-  source              TEXT NOT NULL,   -- iea_omr | opec_momr
-  report_month        TEXT NOT NULL,   -- YYYY-MM（报告期号=发布月）
-  period              TEXT NOT NULL,   -- YYYY（报告给出当年与下一年；1 月刊为上年与当年）
-  supply_mmbd         REAL,            -- 全球石油供给（百万桶/日）
-  demand_mmbd         REAL,            -- 全球石油需求（百万桶/日）
-  balance_mmbd        REAL,            -- supply − demand（任一缺失则 NULL）
-  demand_chg_yoy_mmbd REAL,            -- 同比变化（百万桶/日，可负）
-  supply_chg_yoy_mmbd REAL,
-  rev_balance_mmbd    REAL,            -- 本期平衡较上一期报告同 period 平衡的修订
-  key_note            TEXT,            -- ≤80 字原文连续片段
-  evidence_quote      TEXT NOT NULL,   -- 逐字证据句（空白归一化后须命中原文）
-  release_date        TEXT,            -- YYYY-MM-DD
-  source_url          TEXT,
-  fetched_at          TEXT,
-  PRIMARY KEY(source, report_month, period));
-
--- ===== 全球库存拼图与原油期限结构（src-jodi / src-paj / src-oilcurve，2026-12-27 接入）=====
--- 1. JODI-Oil 世界数据库:全球(含非 OECD)月度油品期末库存,唯一覆盖中国/印度/中东/俄罗斯
---    的免费官方库存口径;单位固定 KBBL(千桶)——CONVBBL 是桶/吨密度因子,不是库存值
-CREATE TABLE IF NOT EXISTS jodi_stocks(
-  ref_area       TEXT NOT NULL,        -- ISO2 国家/地区码（CN/IN/SA/AE/RU/JP/...）
-  energy_product TEXT NOT NULL,        -- CRUDEOIL 等
-  flow           TEXT NOT NULL,        -- CLOSTLV=期末库存水平
-  period         TEXT NOT NULL,        -- YYYY-MM（各国上报滞后 1-2 月）
-  value          REAL,                 -- 千桶（KBBL）
-  unit           TEXT,
-  fetched_at     TEXT,
-  PRIMARY KEY(ref_area, energy_product, flow, period));
-
--- 2. 日本石油连盟石連週報:美国之外唯一高频官方原油库存锚(全国口径,原油不含洋上在库)
+-- ===== 亚洲周度锚与原油期限结构（src-paj / src-oilcurve）=====
+-- 1. 日本石油连盟石連週報:美国之外的高频官方原油库存与炼厂开工锚(全国口径,原油不含洋上在库)
 CREATE TABLE IF NOT EXISTS paj_weekly(
   series_id  TEXT NOT NULL,            -- CRUDE_STOCK_KL / CRUDE_RUNS_KL / REFINERY_UTIL_PCT / SEMI_STOCK_KL
   week_end   TEXT NOT NULL,            -- YYYY-MM-DD（対象週周末）
@@ -299,7 +264,7 @@ CREATE TABLE IF NOT EXISTS paj_weekly(
   fetched_at TEXT,
   PRIMARY KEY(series_id, week_end));
 
--- 3. 新浪外盘期货分月合约日频快照:布伦特/WTI 下月起连续 12 月,渲染端现算 M1-M6 月差
+-- 2. 新浪外盘期货分月合约日频快照:布伦特/WTI 下月起连续 13 月,渲染端现算 M1-M2/M1-M6 月差与 Brent-WTI
 CREATE TABLE IF NOT EXISTS oil_curve_daily(
   product TEXT NOT NULL,               -- brent | wti
   month   TEXT NOT NULL,               -- YYYY-MM 合约月
@@ -415,8 +380,6 @@ FRESHNESS_TABLES = (
     ("tw_revenue_monthly", "year_month"),
     ("eia_weekly", "week_end"),
     ("eia_steo_vintage", "snapshot_date"),
-    ("oil_balance_snapshot", "report_month"),
-    ("jodi_stocks", "period"),
     ("paj_weekly", "week_end"),
     ("oil_curve_daily", "date"),
 )

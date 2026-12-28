@@ -66,12 +66,7 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         # STEO 12-08 发布 → 12-09 UTC 晨跑落快照
         "eia_weekly": "2026-12-04",
         "eia_steo_vintage": "2026-12-09",
-        # IEA / OPEC 12 月月报约 12 日发布，中旬已投喂留档并提取（期号=发布月）
-        "oil_balance_snapshot:iea_omr": "2026-12",
-        "oil_balance_snapshot:opec_momr": "2026-12",
-        # JODI 各国滞后 1-2 月,12-16 库内 2026-10 即最新;PAJ 免费版周三正午可见上周六截止期;
-        # 期货分月合约为交易日行情
-        "jodi_stocks": "2026-10",
+        # PAJ 免费版周三正午可见上周六截止期; 期货分月合约为交易日行情
         "paj_weekly": "2026-12-12",
         "oil_curve_daily": "2026-12-15",
     }
@@ -94,16 +89,12 @@ def test_registry_host_groups_sync_with_runtime_main(runtime_root):
         "koreacustoms": "korea_flash",
         "vnfast": "vnfast",
         "twse": "twse_remarks",
-        "iea_omr": "iea_omr",
-        "opec_momr": "opec_momr",
     }
     assert registry.NEED_FAS_KEY == frozenset({"exportsales"})
     assert registry.NEED_EIA_KEY == frozenset({"eia"})
-    # IEA/OPEC 月报：源站有人机验证，不得经代理绕过，也不注入任何 Key
-    assert not ({"iea_omr", "opec_momr"} & registry.NEED_PROXY)
-    assert registry.HOSTS["iea_omr"] == "www.iea.org"
-    assert registry.HOSTS["opec_momr"] == "www.opec.org"
-    assert registry.HOST_GROUPS["iea_omr"] == ("iea_omr",) and registry.HOST_GROUPS["opec_momr"] == ("opec_momr",)
+    assert len(registry.COLLECTORS) == 18
+    assert {"eia", "paj", "oilcurve"} <= set(registry.COLLECTOR_BY_MODULE)
+    assert not ({"iea_omr", "opec_momr", "jodi"} & set(registry.COLLECTOR_BY_MODULE))
 
 
 def test_skill_menu_reads_skill_md_partitions_and_pending_extracts(tmp_path, runtime_root):
@@ -1421,34 +1412,24 @@ def test_deterministic_plan_eia_weekly_and_steo_cadence(runtime_root):
     assert len(menu_mod.load_steo_release_dates(tp_root=runtime_root)) == 24
 
 
-def test_eia_friday_natgas_catchup_and_paj_jodi_dedicated_cadences(tmp_path, runtime_root):
+def test_eia_and_paj_dedicated_weekly_cadences(tmp_path, runtime_root):
     """回归：
-    1. eia_weekly 取石油/天然气双腿较早者，确保周四石油入库后、周五晨跑仍选中 eia 补采刚发布的天然气；
-    2. paj 在周四/周五免费版可见窗及时采集，入库后跳过；
-    3. jodi 已达 M-2 月跳过，未达时仅在 16 日起周一/周四巡检（避免平时空下几十 MB CSV）。"""
-    from tp import db
-    from src.tools import freshness as fw
-
-    # 1. 验证 freshness.collect() 对 eia_weekly 取石油与天然气较早者
-    db_file = tmp_path / "eia_split.db"
-    conn = sqlite3.connect(db_file)
-    db.ensure_schema(conn)
-    conn.execute("INSERT INTO eia_weekly VALUES ('WCESTUS1','2026-12-11',420000.0,'MBBL','t')")
-    conn.execute("INSERT INTO eia_weekly VALUES ('NW2_EPG0_SWO_R48_BCF','2026-12-04',3700.0,'BCF','t')")
-    conn.commit()
-    conn.close()
-
-    f_live = fw.collect(db_path=db_file)
-    assert f_live["eia_weekly"] == "2026-12-04"           # 周四石油已到 12-11，天然气仍 12-04 → 取较早者
-
-    # 周五 2026-12-18 晨跑：have=12-04 < exp=12-11 → 精准触发 eia 补采天然气
-    fm = _fresh_mid_dec_map()
-    fm["eia_weekly"] = f_live["eia_weekly"]
-    items_fri = build_skill_menu(
-        today=_dt.date(2026, 12, 18), freshness_map=fm, pending_extracts={},
+    1. eia 石油周报在周四 UTC 可见窗未入库时选中，已入库则周五跳过；
+    2. paj 在周四/周五免费版可见窗及时采集，入库后跳过。"""
+    # 1. EIA 周四 2026-12-17：应到 2026-12-11；库内停在 12-04 → 选中，已到 12-11 → 跳过
+    fm_eia = _fresh_mid_dec_map()
+    fm_eia["eia_weekly"] = "2026-12-04"
+    items_eia_miss = build_skill_menu(
+        today=_dt.date(2026, 12, 17), freshness_map=fm_eia, pending_extracts={},
         recent_failures=set(), tp_root=runtime_root,
     )
-    assert "eia" in deterministic_plan(items_fri, _dt.date(2026, 12, 18), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+    assert "eia" in deterministic_plan(items_eia_miss, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
+    fm_eia["eia_weekly"] = "2026-12-11"
+    items_eia_ok = build_skill_menu(
+        today=_dt.date(2026, 12, 18), freshness_map=fm_eia, pending_extracts={},
+        recent_failures=set(), tp_root=runtime_root,
+    )
+    assert "eia" not in deterministic_plan(items_eia_ok, _dt.date(2026, 12, 18), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
 
     # 2. PAJ 周四 2026-12-17：免费版可见 2026-12-12；若库内停在 12-05 → 选中，已到 12-12 → 跳过
     fm_paj = _fresh_mid_dec_map()
@@ -1458,14 +1439,3 @@ def test_eia_friday_natgas_catchup_and_paj_jodi_dedicated_cadences(tmp_path, run
     fm_paj["paj_weekly"] = "2026-12-12"
     items_paj_ok = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_paj, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
     assert "paj" not in deterministic_plan(items_paj_ok, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
-
-    # 3. JODI：2026-12 期间已到 M-2(2026-10) → 即使周一(12-21)也跳过；若停在 2026-09：14 日(周一)跳过、17 日(周四≥16)选中
-    fm_j = _fresh_mid_dec_map()
-    fm_j["jodi_stocks"] = "2026-10"
-    it_j_ok = build_skill_menu(today=_dt.date(2026, 12, 21), freshness_map=fm_j, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
-    assert "jodi" not in deterministic_plan(it_j_ok, _dt.date(2026, 12, 21), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
-    fm_j["jodi_stocks"] = "2026-09"
-    it_j_early = build_skill_menu(today=_dt.date(2026, 12, 14), freshness_map=fm_j, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
-    assert "jodi" not in deterministic_plan(it_j_early, _dt.date(2026, 12, 14), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
-    it_j_win = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_j, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
-    assert "jodi" in deterministic_plan(it_j_win, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]

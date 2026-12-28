@@ -214,7 +214,7 @@ def test_eia_det_gate_passes_sane_data_and_persists_cross_verify(tmp_path, runti
         "WCESTUS1": [(fr[0], 410000.0), (fr[1], 420000.0), (fr[2], 460000.0)],   # 周环比恰 +9.5%/<15%
         "W_EPC0_SAX_YCUOK_MBBL": [(fr[2], 23600.0)],
         "WGTSTUS1": [(fr[2], 226000.0)], "WDISTUS1": [(fr[2], 113340.0)],
-        "NW2_EPG0_SWO_R48_BCF": [(fr[2], 3756.0)], "WCRFPUS2": [(fr[2], 14200.0)],
+        "WCSSTUS1": [(fr[2], 385000.0)], "WCRFPUS2": [(fr[2], 14200.0)],
         "WPULEUS3": [(fr[2], 96.9)],
     }, steo=[("PAPR_WORLD", "2026-12", 104.85), ("PATC_WORLD", "2026-12", 104.75),
              ("PATC_WORLD", "2027-06", 105.31)])
@@ -241,7 +241,7 @@ def test_eia_det_gate_flags_magnitude_cushing_refinery_and_steo_breaches(tmp_pat
         "WCESTUS1": [("2026-12-11", 422481.0)],
         "WGTSTUS1": [("2026-12-11", 226000000.0)],                 # 量级错 1000 倍
         "W_EPC0_SAX_YCUOK_MBBL": [("2026-12-11", 500000.0)],       # 库欣 ≥ 同周商业原油(且越出自身量级带)
-        "NW2_EPG0_SWO_R48_BCF": [("2026-12-11", -5.0)],            # 负值
+        "WCRIMUS2": [("2026-12-11", -5.0)],                        # 负值
         "WPULEUS3": [("2026-12-11", 0.969)],                       # 小数错位:0.969% 低于 40% 史界
     }, steo=[("PAPR_WORLD", "2026-12", 160.0), ("PATC_WORLD", "2026-12", 103.0), ("PATC_WORLD", "2027-01", 102.0)])
     out = ver.run(conn, modules=["eia"], report_dir=tmp_path)
@@ -249,7 +249,7 @@ def test_eia_det_gate_flags_magnitude_cushing_refinery_and_steo_breaches(tmp_pat
     assert by_k["stocks|latest"]["verdict"] == "mismatch"
     ev = by_k["stocks|latest"]["evidence"]
     for probe in ("车用汽油库存 2026-12-11=226,000,000 越出 [50,000,350,000]", "库欣 ≥ 同周商业原油 共 1 周(如 2026-12-11)",
-                  "天然气储库(Lower 48) 2026-12-11=-5"):
+                  "美国原油进口 2026-12-11=-5"):
         assert probe in ev, probe
     assert "商业原油库存(剔 SPR) 2026-12-11" not in ev                # 商业原油自身在带内,不误报
     assert by_k["refinery|latest"]["verdict"] == "needs_review"
@@ -266,7 +266,7 @@ def test_eia_det_gate_flags_magnitude_cushing_refinery_and_steo_breaches(tmp_pat
     _seed_eia(conn, {
         "WCESTUS1": [("2026-12-11", 422481.0)], "W_EPC0_SAX_YCUOK_MBBL": [("2026-12-11", 23600.0)],
         "WGTSTUS1": [("2026-12-11", 226000.0)],
-        "NW2_EPG0_SWO_R48_BCF": [("2026-12-11", 3756.0)], "WPULEUS3": [("2026-12-11", 96.9)],
+        "WCRIMUS2": [("2026-12-11", 6500.0)], "WPULEUS3": [("2026-12-11", 96.9)],
     }, steo=[("PAPR_WORLD", "2026-12", 104.85)])
     ver.run(conn, modules=["eia"], report_dir=tmp_path)
     persisted = dict(conn.execute("SELECT item_key, verdict FROM cross_verify WHERE module='eia'"))
@@ -303,33 +303,29 @@ def test_eia_det_gate_marks_crude_weekly_jump_over_15_percent(tmp_path, runtime_
     conn.close()
 
 
-def test_jodi_paj_oilcurve_det_gates_cover_sane_and_breach_cases(tmp_path, runtime_root):
-    """tp-verify 新增 jodi / paj / oilcurve 守门：正常数据 verified，异常单位/量级/跳变精确拦截。"""
+def test_paj_oilcurve_det_gates_cover_sane_and_breach_cases(tmp_path, runtime_root):
+    """tp-verify 新增 paj / oilcurve 守门：正常数据 verified，异常量级/跳变精确拦截。"""
     ver = _load_verifier(runtime_root)
-    assert {"jodi", "paj", "oilcurve"} <= set(ver.DET_CHECKS)
+    assert {"paj", "oilcurve"} <= set(ver.DET_CHECKS)
+    assert "jodi" not in ver.DET_CHECKS and "oil_consensus" not in ver.DET_CHECKS
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
-    assert ver.run(conn, modules=["jodi", "paj", "oilcurve"], report_dir=tmp_path) == []
+    assert ver.run(conn, modules=["paj", "oilcurve"], report_dir=tmp_path) == []
 
     # 1. 正常数据全部 verified
-    conn.execute("INSERT INTO jodi_stocks VALUES ('SA','CRUDEOIL','CLOSTLV','2026-10',145000.0,'KBBL','t')")
-    conn.execute("INSERT INTO jodi_stocks VALUES ('CN','CRUDEOIL','INDPROD','2026-10',4200.0,'KBD','t')")
     conn.execute("INSERT INTO paj_weekly VALUES ('CRUDE_STOCK_KL','2026-12-19',10500000.0,'KL','t')")
     conn.execute("INSERT INTO paj_weekly VALUES ('REFINERY_UTIL_PCT','2026-12-19',88.5,'PCT','t')")
     conn.execute("INSERT INTO oil_curve_daily VALUES ('brent','2027-02','2026-12-26',74.5)")
     conn.execute("INSERT INTO oil_curve_daily VALUES ('brent','2027-03','2026-12-26',73.8)")
     conn.commit()
-    ok_res = ver.run(conn, modules=["jodi", "paj", "oilcurve"], report_dir=tmp_path)
-    assert len(ok_res) == 4 and all(r["verdict"] == "verified" for r in ok_res)
+    ok_res = ver.run(conn, modules=["paj", "oilcurve"], report_dir=tmp_path)
+    assert len(ok_res) == 3 and all(r["verdict"] == "verified" for r in ok_res)
 
-    # 2. 注入异常：CONVBBL 混入、PAJ 稼働率小数错位、期货相邻月跳变与越带
-    conn.execute("INSERT INTO jodi_stocks VALUES ('US','CRUDEOIL','CLOSTLV','2026-10',7400.0,'CONVBBL','t')")
+    # 2. 注入异常：PAJ 稼働率小数错位、期货相邻月跳变与越带
     conn.execute("INSERT INTO paj_weekly VALUES ('REFINERY_UTIL_PCT','2026-12-26',0.885,'PCT','t')")
     conn.execute("INSERT INTO oil_curve_daily VALUES ('brent','2027-04','2026-12-26',110.0)")  # 距 73.8 跳变 +36.2
     conn.commit()
-    bad1 = {(r["module"], r["item_key"]): r for r in ver.run(conn, modules=["jodi", "paj", "oilcurve"], report_dir=tmp_path)}
-    assert bad1[("jodi", "stocks|latest")]["verdict"] == "mismatch"
-    assert "CONVBBL" in bad1[("jodi", "stocks|latest")]["evidence"]
+    bad1 = {(r["module"], r["item_key"]): r for r in ver.run(conn, modules=["paj", "oilcurve"], report_dir=tmp_path)}
     assert bad1[("paj", "refinery|latest")]["verdict"] == "needs_review"
     assert bad1[("oilcurve", "curve|latest")]["verdict"] == "needs_review"
 

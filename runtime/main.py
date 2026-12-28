@@ -43,9 +43,6 @@ _GROUPS = (
     )),
     ("twse", (("twse", "twse", "run"),)),
     ("eia", (("eia", "eia", "run"),)),
-    ("iea", (("iea_omr", "iea_omr", "run_iea_omr"),)),
-    ("opec", (("opec_momr", "opec_momr", "run_opec_momr"),)),
-    ("jodi", (("jodi", "jodi", "run"),)),
     ("paj", (("paj", "paj", "run"),)),
     ("oilcurve", (("oilcurve", "oilcurve", "run"),)),
 )
