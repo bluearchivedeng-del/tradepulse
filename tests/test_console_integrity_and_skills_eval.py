@@ -192,13 +192,6 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
                 (day, pid, nm, 110 + (i % 5), 25, tankers, 15, 1, 4, 45,
                  150000.0, 50000.0, 60000.0, 30000.0, 2000.0))
         conn.execute("INSERT INTO freight_daily VALUES('BCTI', ?, ?)", (day, 720.0 + i * 3.0))
-    # 3c. PAJ 日本周度锚 + 期货曲线(供研究 Skill 模板 ④ 与 §九④⑤)
-    conn.execute("INSERT INTO paj_weekly VALUES ('CRUDE_STOCK_KL','2026-12-19',10500000.0,'KL','2026-12-23')")
-    conn.execute("INSERT INTO paj_weekly VALUES ('REFINERY_UTIL_PCT','2026-12-19',88.5,'PCT','2026-12-23')")
-    for dt in ("2026-12-25", "2026-12-26"):
-        for prod, base in (("brent", 75.0), ("wti", 71.0)):
-            for m, off in (("2027-02", 0.0), ("2027-03", -0.4), ("2027-07", -1.5)):
-                conn.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", (prod, m, dt, base + off))
 
     # 4. 乌债 + 新闻 + 审计 + 校验 + changelog
     for d, p in (("2026-10-25", 52.5), ("2026-11-30", 56.8)):
@@ -293,8 +286,8 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("EIA STEO 全球 供需差 修订 柴油 库欣 紧平衡", "energy-stocks-steo-chain"),
         ("eia_weekly eia_steo_vintage WCESTUS1 PAPR_WORLD", "energy-stocks-steo-chain"),
         ("OPEC 剩余产能 COPS_OPEC 非OPEC 产量 供需平衡", "energy-stocks-steo-chain"),
-        ("PAJ 日本库存 石連週報 台塑化 成品油 炼化 LNG", "energy-stocks-steo-chain"),
-        ("原油 期货 期限结构 月差 Backwardation Contango oil_curve_daily", "energy-stocks-steo-chain"),
+        ("台塑化 成品油 炼化 LNG 石脑油 原油", "energy-stocks-steo-chain"),
+        ("EIA STEO 全球 原油 供需差 跨月 修订 预测", "energy-stocks-steo-chain"),
         # twse-revenue-signals
         ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),
         ("TWSE 营收备注 大陆需求 成本传导", "twse-revenue-signals"),

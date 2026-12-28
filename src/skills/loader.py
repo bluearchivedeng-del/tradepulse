@@ -82,14 +82,12 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "数据质量": ("data-quality-health-audit", "cross_verify", "llm_extract_log", "体检"),
     "token": ("data-quality-health-audit", "console_changelog", "token_usage", "开销"),
     "开销": ("data-quality-health-audit", "console_changelog", "token_usage"),
-    # 能源/原油库存 × STEO 供需 × 期限结构 × 东亚炼化联动链(通用词「库存」不作键,避免把粮食库存类查询拉偏)
-    "能源": ("energy-stocks-steo-chain", "eia", "eia_weekly", "原油", "energy"),
-    "原油": ("energy-stocks-steo-chain", "eia", "eia_weekly", "crude", "石油"),
-    "石油": ("energy-stocks-steo-chain", "eia", "eia_weekly", "crude", "oil"),
+    # 能源/原油 STEO 供需预测与修订 × 纯物理高频流向 × 东亚炼化联动链(通用词「库存」不作键,避免把粮食库存类查询拉偏)
+    "能源": ("energy-stocks-steo-chain", "eia", "eia_steo", "原油", "energy"),
+    "原油": ("energy-stocks-steo-chain", "eia", "eia_steo", "crude", "石油"),
+    "石油": ("energy-stocks-steo-chain", "eia", "eia_steo", "crude", "oil"),
     "炼厂": ("energy-stocks-steo-chain", "eia", "开工率", "refinery", "台塑化"),
-    "炼化": ("energy-stocks-steo-chain", "eia", "paj", "台塑化", "tw_item", "成品油"),
-    "裂解价差": ("energy-stocks-steo-chain", "eia", "crack", "RWTC", "炼油利润"),
-    "crack": ("energy-stocks-steo-chain", "eia", "裂解价差", "RWTC"),
+    "炼化": ("energy-stocks-steo-chain", "eia", "台塑化", "tw_item", "成品油"),
     "开工率": ("energy-stocks-steo-chain", "eia", "WPULEUS3", "炼厂", "refinery"),
     "库欣": ("energy-stocks-steo-chain", "eia", "cushing", "原油"),
     "柴油": ("energy-stocks-steo-chain", "eia", "馏分油", "distillate", "Diesel Fuel"),
@@ -101,17 +99,11 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "液化天然气": ("energy-stocks-steo-chain", "tw_item", "Liquefied Natural Gas", "lng"),
     "台塑化": ("energy-stocks-steo-chain", "tw_revenue_monthly", "6505", "油電燃氣業", "炼化"),
     "spr": ("energy-stocks-steo-chain", "eia", "WCSSTUS1", "战略储备"),
-    "eia": ("energy-stocks-steo-chain", "eia_weekly", "eia_steo", "eia_steo_vintage", "能源"),
+    "eia": ("energy-stocks-steo-chain", "eia_steo", "eia_steo_vintage", "eia_weekly", "能源"),
     "steo": ("energy-stocks-steo-chain", "eia_steo", "eia_steo_vintage", "供需", "能源"),
     "供需差": ("energy-stocks-steo-chain", "eia_steo", "steo", "供需平衡"),
     "opec": ("energy-stocks-steo-chain", "eia_steo", "COPR_OPEC", "COPS_OPEC", "剩余产能"),
     "剩余产能": ("energy-stocks-steo-chain", "eia_steo", "COPS_OPEC", "OPEC"),
-    "paj": ("energy-stocks-steo-chain", "paj", "paj_weekly", "日本库存", "石連週報"),
-    "日本库存": ("energy-stocks-steo-chain", "paj", "paj_weekly", "PAJ", "原油"),
-    "月差": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "期限结构", "Backwardation"),
-    "期限结构": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "月差", "Contango"),
-    "backwardation": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "升贴水", "近月升水"),
-    "contango": ("energy-stocks-steo-chain", "oilcurve", "oil_curve_daily", "近月贴水", "过剩"),
 }
 
 

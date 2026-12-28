@@ -43,8 +43,6 @@ _GROUPS = (
     )),
     ("twse", (("twse", "twse", "run"),)),
     ("eia", (("eia", "eia", "run"),)),
-    ("paj", (("paj", "paj", "run"),)),
-    ("oilcurve", (("oilcurve", "oilcurve", "run"),)),
 )
 _DEFAULT_ENTRY = {mod: entry for _, legs in _GROUPS for _, mod, entry in legs if entry != "run"}
 

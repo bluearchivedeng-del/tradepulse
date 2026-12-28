@@ -25,13 +25,9 @@ _CSV_EXPORTS = (
     ("circular_issue", "*", "circular_issue.csv", "", " ORDER BY series, published"),
     ("news_event", "*", "news_events.csv", "", " ORDER BY eventid"),
     ("freight_daily", "*", "freight_daily.csv", "", " ORDER BY index_id, date"),
-    # §九 能源时钟:eia_weekly/paj_weekly 剔除 fetched_at(仅采集时间戳,与观测值无关),保证连跑哈希稳定
+    # §九 能源时钟:eia_weekly 剔除 fetched_at(仅采集时间戳,与观测值无关),保证连跑哈希稳定
     ("eia_weekly", "series_id, week_end, value, unit", "eia_weekly.csv", "", " ORDER BY series_id, week_end"),
     ("eia_steo_vintage", "*", "eia_steo_vintage.csv", "", " ORDER BY snapshot_date, series_id, period"),
-    ("paj_weekly", "series_id, week_end, value, unit",
-     "paj_weekly.csv", "", " ORDER BY series_id, week_end"),
-    ("oil_curve_daily", "product, month, date, price",
-     "oil_curve_daily.csv", "", " ORDER BY product, date, month"),
 )
 
 CONSOLE_CSS = (

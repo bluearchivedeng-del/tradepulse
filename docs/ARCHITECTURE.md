@@ -9,7 +9,7 @@
 tradepulse 由**两大业务面**（贸易流观测执行面 `runtime/` 与 AI 编排控制面 `src/`）组成，通过 **3 个最小权限 Docker 容器**实现代码执行、密钥权限、数据库写权与网络访问的物理隔离：
 
 1. **控制面与执行面物理隔离（零 `docker.sock`）**：持模型密钥（`DEEPSEEK_API_KEY`）的容器绝不直接执行采集脚本、绝不写生产库；执行采集脚本和写库的容器绝不接触模型密钥与 GitHub Token，也不暴露宿主机端口。
-2. **菜单驱动的智能节律调度 + 确定性护栏兜底**：不再每天盲跑全部 18 个采集器，而是由 LangGraph 先读取实时表新鲜度与发布节律构造菜单，让模型跳过刚更新完的月频/周频政府源；同时叠加不可绕过的确定性护栏与无 Key 自动降级。
+2. **菜单驱动的智能节律调度 + 确定性护栏兜底**：不再每天盲跑全部 16 个采集器，而是由 LangGraph 先读取实时表新鲜度与发布节律构造菜单，让模型跳过刚更新完的月频/周频政府源；同时叠加不可绕过的确定性护栏与无 Key 自动降级。
 3. **两阶段物理隔离语义提取 + 统一外部文本围栏**：公告原文缩减与三道硬守门落库留在无密钥沙箱内，LLM 盲提收敛到主控容器统一经 `src/llm/fencing.py` + `src/llm/provider.py` 调用，防止公告网页脏文本劫持提示词或套取密钥。
 4. **局部完成早触发 + 内存缓冲固定序串行落盘 + 如实错误记录**：跨 Skill 联动（`PostHook`）不等 `vietnam` / `koreakcs` 等慢源，所需子集一齐即并发启动；所有并行日志先写入线程安全内存缓存，收口按固定顺序一次性串行落盘完整留档；失败时直接落盘脱敏原始输出至 `ERRORS-YYYYMMDD.md` 供直接排查。
 5. **`runtime/` 零第三方依赖 + 下游断网守门**：`runtime/` 严格仅用 Python 标准库；跨模块对账守门与静态控制台生成在完全断网无密钥容器中完成。
@@ -51,7 +51,7 @@ flowchart TD
 
     subgraph External["外部网络与发布目标"]
         LLMAPI["OpenAI 兼容 LLM API\n(DeepSeek 等)"]
-        SOURCES["18 个公开贸易/海运/公告/能源官方源"]
+        SOURCES["16 个公开贸易/海运/公告/能源官方源"]
         GHREL["GitHub Release (snapshots) & Pages"]
     end
 
@@ -112,11 +112,11 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    START(("START")) --> OBS["1. observe_context\n只读查库新鲜度/分片/待提数/未恢复失败\n读 SKILL.md 与 WASDE/STEO 日历\n构造 18 项 SkillMenuItem"]
+    START(("START")) --> OBS["1. observe_context\n只读查库新鲜度/分片/待提数/未恢复失败\n读 SKILL.md 与 WASDE/STEO 日历\n构造 16 项 SkillMenuItem"]
     OBS --> SEL["2. select_skills\nLLM 菜单自选 (fencing.py 消毒)\n+ JSON 校验重试\n+ 确定性安全护栏 apply_guardrails\n(无 Key/故障自动降级 deterministic_plan)"]
 
     SEL -->|"--dry-run 或空选集"| SUM["6. step_summarize\n更新 recent_failures.json + 检查表龄期超期\n内存缓存按固定序串行落盘\norchestrate-YYYYMMDD.md / ERRORS-YYYYMMDD.md\norchestrate-trace-YYYYMMDD-HHMMSS.md"]
-    SEL -->|"LangGraph Send 按主机组并发扇出\n(最多 15 采集通道 + N 个存量补提通道)"| LANE["3. run_lane (并发多实例)\n· 同主机组内串行调 skill-runner /run\n· 公告源成功即触发两阶段 tp-extract\n· 每完成 1 个模块立即 notify 协调器"]
+    SEL -->|"LangGraph Send 按主机组并发扇出\n(最多 13 采集通道 + N 个存量补提通道)"| LANE["3. run_lane (并发多实例)\n· 同主机组内串行调 skill-runner /run\n· 公告源成功即触发两阶段 tp-extract\n· 每完成 1 个模块立即 notify 协调器"]
 
     LANE -.->|"子集一齐即后台并发启动\n⚡ 不等待慢源 (vietnam/koreakcs)"| EARLY["4. 局部早触发 PostHook\n(_ReactiveHookCoordinator)\n用 SKILL_OUTPUT_FENCE 隔离输出"]
     LANE --> HOOKS["5. run_post_hooks\n等待全部已早触发 Hook 完成\n未满足依赖者记 SKIP"]
@@ -185,7 +185,7 @@ sequenceDiagram
 - `Makefile` 设置 `trap 'docker compose stop skill-runner ...; docker compose rm -f skill-runner ...' EXIT`，配合 `skill_runner.py` 的 `SIGTERM` 优雅关闭处理器，运行结束或中断后沙箱容器秒级销毁。
 
 #### 阶段 1：`observe_context` —— 构造实时 Skill 菜单（`src/orchestrator/menu.py`）
-读取 4 类纯只读上下文，为 `src/registry.py` 中声明的 **18 个现役采集器**逐一构造 `SkillMenuItem`：
+读取 4 类纯只读上下文，为 `src/registry.py` 中声明的 **16 个现役采集器**逐一构造 `SkillMenuItem`：
 1. **表新鲜度与分片龄期**：调用 `freshness.collect()`，并按 `TABLE_PARTITIONS` / `TABLE_PARTITION_COLS` 解析共用物理表（`partner_monthly:TW` 归属 `taiwan`、`partner_monthly:VN` 归属 `vietnam`），避免同表多源互遮，计算每模块 `age_days` 与是否 `overdue`。
 2. **存量待提/待标数**：以各公告源规约的 `list_keys`（提取条目的单一事实源，经只读加载 `tp-extract/specs.py`）逐条对照 `llm_extract_log`，统计未提取、或上次为 `needs_review` 且尚未在当前提示词/规约指纹（`llm_extract_log.spec_fp`）下重提的条数（与 `/extract/prepare` 同口径：指纹变更才自动重提一次，指纹未变留待人工/强模型复核），以及扫描近 `twse_label.window_months` 期 `tw_revenue_monthly` 与 `tw_remark_labels` 统计尚未缓存的唯一台股月营收新备注条数（`pending_extract`）。
 3. **近期未恢复失败**：读取近 3 天 `scratch/recent_failures.json` 中尚未跑通的模块（`failed_recently`）。
@@ -193,7 +193,7 @@ sequenceDiagram
 
 #### 阶段 2：`select_skills` —— 菜单自选、确定性护栏与零 Key 降级（`src/orchestrator/planner.py`）
 调度决策采用**「LLM 灵活规划 + 确定性铁律兜底」**双保险：
-- **LLM 规划路径**：把紧凑菜单交给 `src/llm/provider.py:call_openai_json`（走 `FAST_MODEL` / `FAST_REASONING_EFFORT`），输入自动经 `render_sections()` + `fencing.py` 消毒；输出经 `validate_plan_output` 校验（要求 18 个模块**不重不漏**全部归入 `selected` 或 `skipped`，且不可编造未知模块），校验失败自动携带错误反馈重试。
+- **LLM 规划路径**：把紧凑菜单交给 `src/llm/provider.py:call_openai_json`（走 `FAST_MODEL` / `FAST_REASONING_EFFORT`），输入自动经 `render_sections()` + `fencing.py` 消毒；输出经 `validate_plan_output` 校验（要求 16 个模块**不重不漏**全部归入 `selected` 或 `skipped`，且不可编造未知模块），校验失败自动携带错误反馈重试。
 - **确定性安全护栏（`apply_guardrails`）**：即便模型误跳过以下任一模块，护栏会强制拉回并记录覆写原因：
   - 所有 `cadence == "daily"` 的日频核心源（`portwatch`、`ukrbonds`、`freight`、`newswatch`）；
   - `overdue == True`（空表或超新鲜度上限）的源；
@@ -202,11 +202,11 @@ sequenceDiagram
   - `koreakcs` 在每年 2–3 月逢周一或 15 日的年度修订回刷窗；
   - `eia` 命中 STEO 发布窗（`steo_release_dates` 次日 UTC 起 0–2 天内且 `eia_steo_vintage` 最新快照早于可见日）。
 - **定向模式（`--only`，`make only ONLY=<模块,…>`）**：跳过 LLM 规划与护栏（`only_plan`），仅执行经 `resolve_only_modules` 白名单校验后的指定模块（未知名称在 CLI 层直接报错退出 2），关联的两阶段提取照常即时触发，收口后自动 `make verify`。
-- **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源；`eia` 以「最新一个周五截止周 + 6 天 ≤ 今日」为应到周，周四/周五发布窗内未到或龄期 ≥14 天才选；`paj` 以「最新一个周六截止周 + 5 天 ≤ 今日」为应到周），绝不阻塞采集。
+- **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源；`eia` 以「最新一个周五截止周 + 6 天 ≤ 今日」为应到周，周四/周五发布窗内未到或龄期 ≥14 天才选），绝不阻塞采集。
 - **存量待提补跑（`extract_only`）**：若某语义提取/标注源（`koreacustoms`、`vnfast` 或 `twse`）当期被跳过采集，但库里仍有未提取公告或近 6 期未标注台股新备注（`pending_extract > 0`），自动生成独立的 `extract:<source>` 通道仅补跑增量提取/标注。
 
-#### 阶段 3：`Send("run_lane")` —— 15 个主机组并发调度（`src/registry.py`）
-为防止同站点并发触发限流（如 ArcGIS 429、台/越政府站封禁），18 个采集器按源站归并为 **15 个主机组**——**组间全并发，组内严格串行**（且 `skill-runner` 服务端也按主机组加 `threading.Lock` 二次兜底）：
+#### 阶段 3：`Send("run_lane")` —— 13 个主机组并发调度（`src/registry.py`）
+为防止同站点并发触发限流（如 ArcGIS 429、台/越政府站封禁），16 个采集器按源站归并为 **13 个主机组**——**组间全并发，组内严格串行**（且 `skill-runner` 服务端也按主机组加 `threading.Lock` 二次兜底）：
 
 | 主机组 (`host_group`) | 包含模块（组内串行） | 节律 | 特殊能力 / 隔离策略 |
 |---|---|---|---|
@@ -222,9 +222,7 @@ sequenceDiagram
 | `taiwan` | `taiwan` → `taiwanitem` | 月频 / 月频 | 共享 `mof.gov.tw`；直连失败自动走代理补跑 |
 | `vietnam` | `vietnam` → `vnfast` | 月频 / 月频 | 共享 `nso.gov.vn`（重采集器超时 600s）；`vnfast` 成功即触发 `tp-extract(vnfast)` |
 | `twse` | `twse` | 月频 | 台湾证交所 `mopsov.twse.com.tw`（直连，超时 600s，次月 11 日起可得）；落库后即触发 `tp-extract(twse_remarks)` 增量备注标注 |
-| `eia` | `eia` | 周频 / 月频 | EIA Open Data API v2 `api.eia.gov`；**唯一在沙箱子进程注入 `EIA_API_KEY` 的模块**（仅经 `X-Api-Key` 请求头，绝不入 URL；`User-Agent` 须为 `Python-urllib/` 前缀否则被边缘风控 403）；未配置 Key 时中性措辞跳过（不触发静默失败标记）；石油周报 WPSR 12 序列 + STEO 6 序列 |
-| `paj` | `paj` | 周频 | 日本石油连盟石連週報 `stats.paj.gr.jp`（免费公开同意通道直连；原油周末库存/处理量/炼厂稼働率，Shift-JIS） |
-| `oilcurve` | `oilcurve` | 日频 | 新浪外盘期货分月合约 `hq.sinajs.cn`（布伦特/WTI 下月起 13 连月，过期报价跳过；直连免 Key 须 Referer） |
+| `eia` | `eia` | 周频 / 月频 | EIA Open Data API v2 `api.eia.gov`；**唯一在沙箱子进程注入 `EIA_API_KEY` 的模块**（仅经 `X-Api-Key` 请求头，绝不入 URL；`User-Agent` 须为 `Python-urllib/` 前缀否则被边缘风控 403）；未配置 Key 时中性措辞跳过（不触发静默失败标记）；石油周报 WPSR 12 条纯物理序列 + STEO 11 条全球与分国别产需预测序列 |
 
 #### 阶段 4：沙箱执行 `/run`（`runtime/tools/skill_runner.py`）
 - 仅放行 `tp._COLLECTORS` 白名单中的模块名；入口函数名由服务端 `_ENTRIES` 硬编码，绝不接受客户端传入任意函数或命令。
@@ -265,13 +263,11 @@ sequenceDiagram
    - `korea_cross`：对账 `korea_flash(M, final)` ↔ `Σkcs_item lvl3` 比率中位带（±2pp）及半导体 ↔ `44300`（±5%）；
    - `freight`：标记 BDI 单日环比 `|>15%|` 异常跳变；
    - `twse`：校验近 6 期月营收 4 分片完整度与行数下限（≥1000）及 `tw_remark_labels` 枚举与跨字段不变式；
-   - `eia`：校验周报原油/成品油/SPR/进口/产量正值与量级带（防量级错 1000 倍）、库欣 < 同周商业原油、炼厂开工率 `(0,105]`（`<40%` 记 `needs_review`）、STEO 全球产需 `[50,150]` 与 OPEC 剩余产能等量级带，并对商业原油库存单周环比 `|>15%|` 标 `needs_review` 留痕；
-   - `paj`：校验日本 PAJ 原油库存/处理量 `kl` 带与常压蒸馏实稼働率 `(0,110]`；
-   - `oilcurve`：校验布伦特/WTI 合约价 `(10,300)` $/桶与相邻月跳变 `|>25|` $；
+   - `eia`：校验周报原油/成品油/SPR/进口/产量正值与量级带（防量级错 1000 倍）、库欣 < 同周商业原油、炼厂开工率 `(0,105]`（`<40%` 记 `needs_review`）、STEO 全球与美/俄/OPEC/非OPEC/中/印产需及 OPEC 剩余产能共 10 条量级带，并对商业原油库存单周环比 `|>15%|` 标 `needs_review` 留痕；
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 10 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
-   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，零信息损失紧凑决策面板）：顶部纯规则周期共振/背离诊断条 + 6 卡 KPI 速览条 + ① 美国原油/成品油周度库存时钟（原油 5 年季节带主图 + 馏分油图折叠 + 美湾 3-2-1 裂解价差/Brent 现货 5 年分位/精简实体流向含 SPR 与进出净进口同格）、② 期货期限结构与 STEO 全球中期平衡（布伦特/WTI 真实历差月差主出时序图，STEO 最硬 2 行[供需差+OPEC 余能] + 合并折叠块含曲线快照/OECD/产需/修订考古）、③ 10 行带日/周/月频度角标的亚洲实盘×东亚炼化×跨境油运地缘统一印证表（PAJ + §八 台湾成品油/LNG/6505 台塑化/塑化备注[剔除 1303 南亞、石脑油入折叠] + §一/§二/§七 BDTI/霍尔木兹/中国 8 大油气港/乌债 2029，次级细项全收底部折叠块）；§九 整节与各子块独立 `try/except` 隔离（失败即清 `eia_*.svg`/`curve_*.svg`），数据不足 52 周不产图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
+   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，纯物理 STEO 主角版，零金融价格噪音与零多余 SVG）：顶部纯规则物理诊断条 + 5 卡纯物理 KPI 速览条 + ① EIA STEO 全球 5 行总平衡主表（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）+ 跨月修订考古表直出 + 重点国家/阵营（美/俄/OPEC/非OPEC 产量、美/中/印 消费）年度增量与跨月修订拆解表（分国别逐季明细入折叠）+ ② 高频纯物理流向统一验证表（美国 EIA 周报 5 核心物理行 + §一/§二霍尔木兹与中国 8 大油气港纯船数 + §八台湾成品油/LNG/6505 台塑化/塑化备注[剔除 1303 南亞]，其余物理细项全收底部折叠块）；§九 整节与各子块独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
    - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json` 与 `daily-brief.json`，按日期持久化至 `console_changelog.token_usage` / `daily_brief`，在每日条目下展示 AI 跨源盘面速读与独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、锚点白名单校验、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。
@@ -288,14 +284,14 @@ sequenceDiagram
 | `src/llm/provider.py` | 统一 OpenAI 兼容 JSON / Tool Calling 调用引擎（SSE 流式保活、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`call_openai_json`：`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`call_openai_json`：`tp-extract` 公告提取盲提与 `twse_remarks` 台股备注增量标注）；<br>3. `src/research/agent.py`（`call_openai_tools`：交互式只读贸易研究与 `brief.py` 每日跨源盘面速读）。 |
 | `src/llm/trace.py` | 线程安全追加脱敏的每次 LLM 调用完整 Prompt/Response 到 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | 由 `src/llm/provider.py:call_openai_json()` 自动调用（`TPA_LLM_TRACE=1` 时生效）；默认标签由 `src/config.py:default_trace_tag()` 设定。 |
 | `src/config.py` | 路径、模型/代理配置、统一密钥脱敏 `redact_secrets()`、Markdown 动态围栏 `md_fence()` | 全仓库 `src/` 共用（`cli.py`、`orchestrator/*`、`llm/*`、`tools/*`）。 |
-| `src/registry.py` | **18 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、共用表分片 `TABLE_PARTITIONS` / `TABLE_PARTITION_COLS`、主机组、节律、发布提示、提取源、FAS/EIA Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
+| `src/registry.py` | **16 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、共用表分片 `TABLE_PARTITIONS` / `TABLE_PARTITION_COLS`、主机组、节律、发布提示、提取源、FAS/EIA Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
 
 ### 5.2 LangGraph 编排层（`src/orchestrator/`）
 
 | 模块 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
 | `src/orchestrator/schema.py` | `SkillMenuItem`、`PlanDecision`、`SkillRunResult`、`PostHook`、`OrchestratorState` 数据契约与 `validate_plan_output` | `orchestrator/` 内其余 5 个模块共用。 |
-| `src/orchestrator/menu.py` | 只读采集 18 项菜单上下文（新鲜度、分片表、待提公告、近期未恢复失败、`SKILL.md`、WASDE/STEO 日历） | 由 `graph.py:node_observe` 调用；`format_menu_for_llm` 由 `planner.py` 调用。 |
+| `src/orchestrator/menu.py` | 只读采集 16 项菜单上下文（新鲜度、分片表、待提公告、近期未恢复失败、`SKILL.md`、WASDE/STEO 日历） | 由 `graph.py:node_observe` 调用；`format_menu_for_llm` 由 `planner.py` 调用。 |
 | `src/orchestrator/planner.py` | LLM 菜单规划 + `apply_guardrails` 确定性护栏 + `deterministic_plan` 降级 | 由 `graph.py:node_select` 调用。 |
 | `src/orchestrator/executor.py` | `RemoteSkillRunner` 内网 RPC 客户端（`/run`、两阶段 `extract_source`） | 由 `graph.py:_resolve_backend` 自动实例化并在 `run_lane` 中调用。 |
 | `src/orchestrator/runlog.py` | `RunRecorder` 内存缓冲器、固定序排序 `canonical_lane_order`、摘要/错误报告与完整留档渲染器 | 由 `graph.py` 在所有节点及 `_ReactiveHookCoordinator` 中写入，收口 `step_summarize` 一次性落盘。 |
@@ -306,11 +302,11 @@ sequenceDiagram
 | 模块 / 目录 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
 | `runtime/tools/skill_runner.py` | 隔离沙箱 HTTP RPC 服务端（纯标准库、fail-closed Bearer 鉴权、白名单最小子进程采集、同主机锁、两阶段提取 prepare/commit） | 运行在 `skill-runner` 容器中，仅接受 `orchestrator` 容器的 `RemoteSkillRunner` 内网调用。 |
-| `runtime/tp/__init__.py` | 懒加载桥接层，把 12 个 `src-*` 目录下的 18 个采集器统一暴露为 `tp.<装载名>` 及 `tp._COLLECTORS` 白名单 | 被 `skill_runner.py`、`runtime/main.py`、`tp-collect/scripts/run_one.py` 统一加载。 |
+| `runtime/tp/__init__.py` | 懒加载桥接层，把 10 个 `src-*` 目录下的 16 个采集器统一暴露为 `tp.<装载名>` 及 `tp._COLLECTORS` 白名单 | 被 `skill_runner.py`、`runtime/main.py`、`tp-collect/scripts/run_one.py` 统一加载。 |
 | `runtime/skills/kernel/` | `db.py`（SQLite 建表/连接）、`net.py`（纯标准库 HTTP）、`parse.py` & `biffread.py`（HTML/ODS/BIFF8 解析） | 所有 `src-*` 采集器、`skill_runner.py`、`tp-extract`、`tp-verify`、`tp-console` 共用。 |
-| `runtime/skills/src-*`（12 目录 / 18 采集器） | 具体官方数据源拉取与增量落库，每目录含 `SKILL.md` | 由 `skill-runner` 的 `_COLLECT_ADAPTER` 子进程按需调用；人工 debug 时可用 `runtime/skills/tp-collect/scripts/run_one.py` 单跑。 |
+| `runtime/skills/src-*`（10 目录 / 16 采集器） | 具体官方数据源拉取与增量落库，每目录含 `SKILL.md` | 由 `skill-runner` 的 `_COLLECT_ADAPTER` 子进程按需调用；人工 debug 时可用 `runtime/skills/tp-collect/scripts/run_one.py` 单跑。 |
 | `runtime/skills/tp-extract/` | `reduce.py`（HTML→MD 缩减）、`specs.py`（声明式 `SourceSpec`）、`engine.py`（围栏 Prompt 编译 + 三道硬守门）、`runner.py`（写审计/徽章镜像与离线导出 `--export-audit`）；现役公告源 2 个：`korea_flash` / `vnfast`、`twse_labels.py`（台股月营收备注增量去重标注与硬守门落库） | 在双容器模式下协同工作：`skill-runner` 调 `reduce.py` / `specs.py` / `engine.py`（守门） / `runner.py`（留痕） / `twse_labels.py`（prepare & commit）；`orchestrator` 只读加载 `specs.py` / `engine.py` / `twse_labels.py`（仅编译 Prompt 与校验）；`verifier` 与 `mcp/tools.py` 只读调用 `twse_labels.label_coverage` 统计标注覆盖。 |
-| `runtime/skills/tp-verify/verifier.py` | 跨模块表内/跨表确定性不变式守门（9 项：`korea_flash` / `taiwan` / `vietnam` / `korea_cross` / `freight` / `twse` / `eia` / `paj` / `oilcurve`） | 在 `verifier` 容器内由 `make verify` 调用。 |
+| `runtime/skills/tp-verify/verifier.py` | 跨模块表内/跨表确定性不变式守门（7 项：`korea_flash` / `taiwan` / `vietnam` / `korea_cross` / `freight` / `twse` / `eia`） | 在 `verifier` 容器内由 `make verify` 调用。 |
 | `runtime/skills/tp-console/` | 10 节静态观测台 HTML（含 `sections/energy/` §九 能源时钟与 `charts.seasonal_band_chart`）、SVG 图表、CSV、`summary.json` 生成器与中韩字典 | 在 `verifier` 容器内由 `make verify` 调用；产物由 `scripts/snapshot.sh` 暂存并部署到 GitHub Pages。 |
 | `runtime/main.py` | 手工维护 CLI（`backfill` / `collect` / `run` / `backup` / `status`） | `backup` 子命令在 `make verify` 收口阶段调用；其余供人工回填与排查。 |
 

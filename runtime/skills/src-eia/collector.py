@@ -1,11 +1,10 @@
 """美国能源信息署(EIA) Open Data API v2——实体层·全球原油供需与库存时钟（第 16 个采集器 tp.eia）。
 
 落表：
-  - eia_weekly        周度实盘序列（周五截止；周三 10:30 ET 石油周报 WPSR + 周频现货价）：
+  - eia_weekly        周度纯物理实盘序列（周五截止；周三 10:30 ET 石油周报 WPSR）：
                       商业原油库存(剔 SPR)/战略石油储备(SPR)/库欣/车用汽油/馏分油库存(MBBL)、
-                      炼厂开工率(%)、炼厂原油投入/原油产量/原油进口/原油出口/汽柴油表观消费(MBBL/D)、
-                      WTI/Brent 原油($/BBL)与美湾汽柴油($/GAL)周均现货价（供现算 3-2-1 裂解价差与 5 年分位）
-  - eia_steo          STEO 月度全球液体燃料产需、OECD 商业库存与 OPEC 产量/剩余产能/非 OPEC 产量（含未来 12-24 个月预测；百万桶/日、百万桶）
+                      炼厂开工率(%)、炼厂原油投入/原油产量/原油进口/原油出口/汽柴油表观消费(MBBL/D)
+  - eia_steo          STEO 月度全球及重点国别（美/俄/OPEC/非OPEC 产量、美/中/印 消费、OPEC 剩余产能、OECD 商业库存）预测（含未来 12-24 个月；百万桶/日、百万桶）
   - eia_steo_vintage  STEO 不可回补快照（双触发：月首基线 + 数值变更即追加当日 UTC 快照，镜像 src-usda/psd.py）
 
 增量 vs 回填：backfill=False 周报仅拉最近 weekly_window_weeks 周（幂等吸收 EIA 回溯修订）、

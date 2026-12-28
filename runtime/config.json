@@ -220,11 +220,7 @@
       {"id": "WCRIMUS2", "name": "美国原油进口", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
       {"id": "WCREXUS2", "name": "美国原油出口", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
       {"id": "WGFUPUS2", "name": "汽油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
-      {"id": "WDIUPUS2", "name": "馏分油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
-      {"id": "RWTC", "name": "WTI原油现货价(周均)", "route": "petroleum/pri/spt/data/", "frequency": "weekly", "unit": "$/BBL"},
-      {"id": "RBRTE", "name": "Brent原油现货价(周均)", "route": "petroleum/pri/spt/data/", "frequency": "weekly", "unit": "$/BBL"},
-      {"id": "EER_EPMRU_PF4_RGC_DPG", "name": "美湾汽油现货价(周均)", "route": "petroleum/pri/spt/data/", "frequency": "weekly", "unit": "$/GAL"},
-      {"id": "EER_EPD2DXL0_PF4_RGC_DPG", "name": "美湾超低硫柴油现货价(周均)", "route": "petroleum/pri/spt/data/", "frequency": "weekly", "unit": "$/GAL"}
+      {"id": "WDIUPUS2", "name": "馏分油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"}
     ],
     "steo": [
       {"id": "PAPR_WORLD", "name": "全球液态燃料产量", "unit": "million barrels per day"},
@@ -232,9 +228,12 @@
       {"id": "PASC_OECD_T3", "name": "OECD商业石油库存", "unit": "million barrels, end-of-period"},
       {"id": "COPR_OPEC", "name": "OPEC原油产量", "unit": "million barrels per day"},
       {"id": "COPS_OPEC", "name": "OPEC剩余产能", "unit": "million barrels per day"},
-      {"id": "PAPR_NONOPEC", "name": "非OPEC液态燃料产量", "unit": "million barrels per day"}
+      {"id": "PAPR_NONOPEC", "name": "非OPEC液态燃料产量", "unit": "million barrels per day"},
+      {"id": "PAPR_US", "name": "美国液态燃料产量", "unit": "million barrels per day"},
+      {"id": "PAPR_RS", "name": "俄罗斯液态燃料产量", "unit": "million barrels per day"},
+      {"id": "PATC_US", "name": "美国液态燃料消费", "unit": "million barrels per day"},
+      {"id": "PATC_CH", "name": "中国液态燃料消费", "unit": "million barrels per day"},
+      {"id": "PATC_IN", "name": "印度液态燃料消费", "unit": "million barrels per day"}
     ]
-  },
-  "paj": {},
-  "oilcurve": {"window_months": 13, "max_quote_lag_days": 10}
+  }
 }

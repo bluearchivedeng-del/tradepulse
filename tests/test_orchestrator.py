@@ -66,9 +66,6 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         # STEO 12-08 发布 → 12-09 UTC 晨跑落快照
         "eia_weekly": "2026-12-04",
         "eia_steo_vintage": "2026-12-09",
-        # PAJ 免费版周三正午可见上周六截止期; 期货分月合约为交易日行情
-        "paj_weekly": "2026-12-12",
-        "oil_curve_daily": "2026-12-15",
     }
 
 
@@ -92,9 +89,9 @@ def test_registry_host_groups_sync_with_runtime_main(runtime_root):
     }
     assert registry.NEED_FAS_KEY == frozenset({"exportsales"})
     assert registry.NEED_EIA_KEY == frozenset({"eia"})
-    assert len(registry.COLLECTORS) == 18
-    assert {"eia", "paj", "oilcurve"} <= set(registry.COLLECTOR_BY_MODULE)
-    assert not ({"iea_omr", "opec_momr", "jodi"} & set(registry.COLLECTOR_BY_MODULE))
+    assert len(registry.COLLECTORS) == 16
+    assert "eia" in registry.COLLECTOR_BY_MODULE
+    assert not ({"iea_omr", "opec_momr", "jodi", "paj", "oilcurve"} & set(registry.COLLECTOR_BY_MODULE))
 
 
 def test_skill_menu_reads_skill_md_partitions_and_pending_extracts(tmp_path, runtime_root):
@@ -175,7 +172,7 @@ def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_onl
     )
     plan = deterministic_plan(items, today, wasde_dates=["2026-12-10"])
     assert plan["planner_mode"] == "deterministic"
-    assert set(plan["selected"]) == {"portwatch", "ukrbonds", "freight", "newswatch", "oilcurve"}
+    assert set(plan["selected"]) == {"portwatch", "ukrbonds", "freight", "newswatch"}
     skipped_mods = {s["module"] for s in plan["skipped"]}
     assert {
         "tradenow", "usda", "context", "exportsales", "eia",
@@ -1412,11 +1409,9 @@ def test_deterministic_plan_eia_weekly_and_steo_cadence(runtime_root):
     assert len(menu_mod.load_steo_release_dates(tp_root=runtime_root)) == 24
 
 
-def test_eia_and_paj_dedicated_weekly_cadences(tmp_path, runtime_root):
-    """回归：
-    1. eia 石油周报在周四 UTC 可见窗未入库时选中，已入库则周五跳过；
-    2. paj 在周四/周五免费版可见窗及时采集，入库后跳过。"""
-    # 1. EIA 周四 2026-12-17：应到 2026-12-11；库内停在 12-04 → 选中，已到 12-11 → 跳过
+def test_eia_dedicated_weekly_cadence(tmp_path, runtime_root):
+    """回归：eia 石油周报在周四 UTC 可见窗未入库时选中，已入库则周五跳过。"""
+    # EIA 周四 2026-12-17：应到 2026-12-11；库内停在 12-04 → 选中，已到 12-11 → 跳过
     fm_eia = _fresh_mid_dec_map()
     fm_eia["eia_weekly"] = "2026-12-04"
     items_eia_miss = build_skill_menu(
@@ -1430,12 +1425,3 @@ def test_eia_and_paj_dedicated_weekly_cadences(tmp_path, runtime_root):
         recent_failures=set(), tp_root=runtime_root,
     )
     assert "eia" not in deterministic_plan(items_eia_ok, _dt.date(2026, 12, 18), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
-
-    # 2. PAJ 周四 2026-12-17：免费版可见 2026-12-12；若库内停在 12-05 → 选中，已到 12-12 → 跳过
-    fm_paj = _fresh_mid_dec_map()
-    fm_paj["paj_weekly"] = "2026-12-05"
-    items_paj_miss = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_paj, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
-    assert "paj" in deterministic_plan(items_paj_miss, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
-    fm_paj["paj_weekly"] = "2026-12-12"
-    items_paj_ok = build_skill_menu(today=_dt.date(2026, 12, 17), freshness_map=fm_paj, pending_extracts={}, recent_failures=set(), tp_root=runtime_root)
-    assert "paj" not in deterministic_plan(items_paj_ok, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]

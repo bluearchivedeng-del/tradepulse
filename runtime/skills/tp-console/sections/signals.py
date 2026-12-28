@@ -172,16 +172,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
             return "✅ 已更新"
         return "⏳ STEO 发布窗,待采集" if (today - avail).days <= 2 else "⚠️ 滞后(查采集)"
 
-    def _paj_stat(actual):
-        """PAJ 石連週報:対象周至周六截止,下周二发布、免费版次日(周三)正午开放——
-        预期最新免费可见周 = 距今 ≥4 天的最近一个周六。"""
-        a = _d9(actual)
-        if a is None:
-            return "⚠️ 无数据"
-        d = today - _td(days=4)
-        exp = d - _td(days=(d.weekday() - 5) % 7)      # 周六=5
-        return "✅ 已更新" if a >= exp else ("⏳ 待免费版(发布次日正午)" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
-
     psd_max = snap_dates[-1] if snap_dates else None
     cir_max = cir_all[0][1] if cir_all else None
     nw_max = _mx("SELECT MAX(published) FROM news_event")
@@ -197,8 +187,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
     eia_wk = _mx("SELECT MAX(week_end) FROM eia_weekly")
     eia_steo = _mx("SELECT MAX(snapshot_date) FROM eia_steo_vintage")
-    paj_wk = _mx("SELECT MAX(week_end) FROM paj_weekly")
-    oc_max = _mx("SELECT MAX(date) FROM oil_curve_daily")
 
     src_rows = (
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天", cp_max, _lag(cp_max, 11, 15), "§一"),
@@ -228,10 +216,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
          eia_wk, _eia_weekly_stat(eia_wk), "§九"),
         ("EIA · 短期能源展望 STEO(月度)", "月度:每月 6-13 日 12:00 ET 发布(日历 steo_release_dates),发布次日 0-2 天窗落快照",
          eia_steo, _steo_stat(eia_steo), "§九"),
-        ("日本 PAJ · 石連週報(原油库存/炼厂)", "周度:対象周至周六截止,下周二发布,免费版次日正午(经免费公开同意通道,直连)",
-         paj_wk, _paj_stat(paj_wk), "§九"),
-        ("新浪财经 · 原油期货分月合约(布伦特/WTI)", "交易日行情,当日可得(直连免 Key;已到期合约自动跳过)",
-         oc_max, _lag(oc_max, 3, 7, "周末/假日窗"), "§九"),
     )
     return [
         "<h2 id='s10'>十、生成时钟与数据源发布状态</h2>"

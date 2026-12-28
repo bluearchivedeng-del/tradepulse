@@ -253,25 +253,6 @@ CREATE TABLE IF NOT EXISTS eia_steo_vintage(
   unit          TEXT,
   PRIMARY KEY(snapshot_date, series_id, period));
 CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date);
-
--- ===== 亚洲周度锚与原油期限结构（src-paj / src-oilcurve）=====
--- 1. 日本石油连盟石連週報:美国之外的高频官方原油库存与炼厂开工锚(全国口径,原油不含洋上在库)
-CREATE TABLE IF NOT EXISTS paj_weekly(
-  series_id  TEXT NOT NULL,            -- CRUDE_STOCK_KL / CRUDE_RUNS_KL / REFINERY_UTIL_PCT / SEMI_STOCK_KL
-  week_end   TEXT NOT NULL,            -- YYYY-MM-DD（対象週周末）
-  value      REAL,
-  unit       TEXT,                     -- KL / PCT
-  fetched_at TEXT,
-  PRIMARY KEY(series_id, week_end));
-
--- 2. 新浪外盘期货分月合约日频快照:布伦特/WTI 下月起连续 13 月,渲染端现算 M1-M2/M1-M6 月差与 Brent-WTI
-CREATE TABLE IF NOT EXISTS oil_curve_daily(
-  product TEXT NOT NULL,               -- brent | wti
-  month   TEXT NOT NULL,               -- YYYY-MM 合约月
-  date    TEXT NOT NULL,               -- 行情日（报价过期即不落库）
-  price   REAL,                        -- 美元/桶
-  PRIMARY KEY(product, month, date));
-CREATE INDEX IF NOT EXISTS idx_oil_curve_date ON oil_curve_daily(date);
 """
 
 _MIGRATIONS = (
@@ -380,8 +361,6 @@ FRESHNESS_TABLES = (
     ("tw_revenue_monthly", "year_month"),
     ("eia_weekly", "week_end"),
     ("eia_steo_vintage", "snapshot_date"),
-    ("paj_weekly", "week_end"),
-    ("oil_curve_daily", "date"),
 )
 
 

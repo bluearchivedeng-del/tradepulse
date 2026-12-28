@@ -41,9 +41,6 @@ _COLLECTORS = {
     "twse":         "src-twse/collector.py",
     # 美国能源信息署 EIA Open Data API v2（周度石油周报 WPSR + STEO；仅 eia 子进程注入 EIA_API_KEY）
     "eia":          "src-eia/collector.py",
-    # 日本周度实盘锚与原油期货期限结构
-    "paj":          "src-paj/collector.py",
-    "oilcurve":     "src-oilcurve/curve.py",
 }
 
 _SOURCES = {**_INTERNAL, **_COLLECTORS}

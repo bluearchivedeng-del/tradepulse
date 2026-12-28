@@ -198,29 +198,6 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
                      "命中 steo_release_dates 次日 0-2 天窗且未落快照时必跑;需 EIA_API_KEY(仅注入 eia 子进程)",
         need_eia_key=True,
     ),
-    # —— 亚洲周度实盘锚与原油期限结构:PAJ / 期货月差 ——
-    CollectorSpec(
-        module="paj",
-        endpoint="https://stats.paj.gr.jp",
-        skill="src-paj/collector.py",
-        # 周二发布、免费版次日正午;节假日挪期容忍 2 周
-        tables={"paj_weekly": 14},
-        cadence="weekly",
-        release_hint="周频(日本石油连盟石連週報:対象周至周六截止,下周二发布、免费版次日正午开放——"
-                     "原油周末库存/处理量/炼厂开工,成品油库存源方暂停推估属预期;"
-                     "经免费公开同意通道直连,免费区仅回看最近 3 周)",
-    ),
-    CollectorSpec(
-        module="oilcurve",
-        endpoint="https://hq.sinajs.cn",
-        skill="src-oilcurve/curve.py",
-        # finance.sina.com.cn 仅作为 Referer 身份出现(不实际出站),一并登记通过出站白名单校验
-        extra_hosts=("finance.sina.com.cn",),
-        tables={"oil_curve_daily": 7},
-        cadence="daily",
-        release_hint="日频(新浪外盘期货分月合约:布伦特/WTI 下月起 13 个连续月,报价日期过期即跳过;"
-                     "直连免 Key,须 Referer;M1-M2/M1-M6 月差与 Brent-WTI 由渲染端现算)",
-    ),
 )
 
 # —— 派生视图(供 freshness / orchestrator / tests 直接引用)——
