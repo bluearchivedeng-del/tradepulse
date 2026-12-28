@@ -2,7 +2,7 @@
 name: energy-stocks-steo-chain
 category: research
 description: 全球宏观原油研究方法论：美国 EIA 周度库存（商业原油剔SPR/SPR/库欣/汽油/馏分油）、可用天数、炼厂开工与原油进出口、STEO 全球液态燃料供需与 OPEC 剩余产能、布伦特/WTI 期货期限结构月差、日本 PAJ 周度实盘锚、§八 台湾成品油出口/石脑油/亚洲 LNG 进口与台塑化(6505)/塑化月营收备注联动，以及海峡油轮/BDTI/中国 8 大油气港/乌克兰主权债交叉印证。
-tags: [能源, 原油, 石油, 库存, 可用天数, 炼厂, 炼化, 开工率, 库欣, 柴油, 馏分油, 汽油, 成品油, 石脑油, LNG, 液化天然气, 台塑化, 塑化, SPR, 战略储备, OPEC, 剩余产能, 供需, 供需差, 修订, EIA, STEO, WPSR, PAJ, 日本库存, 石連週報, 月差, 期限结构, Backwardation, Contango, Brent-WTI, energy, stocks, crude, oil, refinery, cushing, distillate, gasoline]
+tags: [能源, 原油, 石油, 库存, 可用天数, 裂解价差, 炼厂, 炼化, 开工率, 库欣, 柴油, 馏分油, 汽油, 成品油, 石脑油, LNG, 液化天然气, 台塑化, 塑化, SPR, 战略储备, OPEC, 剩余产能, 供需, 供需差, 修订, EIA, STEO, WPSR, PAJ, 日本库存, 石連週報, 月差, 期限结构, Backwardation, Contango, Brent-WTI, crack, energy, stocks, crude, oil, refinery, cushing, distillate, gasoline]
 tables: [eia_weekly, eia_steo, eia_steo_vintage, paj_weekly, oil_curve_daily, tw_item, tw_revenue_monthly, tw_remark_labels, chokepoints_daily, freight_daily, ports_daily, bond_daily, cross_verify]
 tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 ---
@@ -21,7 +21,9 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 - **`eia_weekly`**（周度，主键 `series_id, week_end`）：`week_end` 为**周五**截止日（周三 10:30 ET 发布，周四 UTC 可见），**单位看 `unit` 列**：
   - 库存类 `MBBL` = **千桶**（÷1e5 得亿桶）：`WCESTUS1` 商业原油（剔 SPR）、`WCSSTUS1` 战略石油储备（SPR）、`W_EPC0_SAX_YCUOK_MBBL` 库欣、`WGTSTUS1` 汽油、`WDISTUS1` 馏分油；
   - 流量类 `MBBL/D` = **千桶/日**（÷1000 得百万桶/日）：`WCRRIUS2` 炼厂原油投入、`WCRFPUS2` 原油产量、`WCRIMUS2` 原油进口、`WCREXUS2` 原油出口（净进口 = `WCRIMUS2 − WCREXUS2`）、`WGFUPUS2` 汽油表观消费、`WDIUPUS2` 馏分油表观消费；
-  - 比率类 `%`：`WPULEUS3` 炼厂开工率（百分数，96.9 即 96.9%）。
+  - 比率类 `%`：`WPULEUS3` 炼厂开工率（百分数，96.9 即 96.9%）；
+  - 现货价类（周均，来自 `petroleum/pri/spt/data/`）：`RWTC`（WTI 原油，`$/BBL`）、`RBRTE`（Brent 原油，`$/BBL`）、`EER_EPMRU_PF4_RGC_DPG`（美湾常规汽油，`$/GAL`）、`EER_EPD2DXL0_PF4_RGC_DPG`（美湾超低硫柴油，`$/GAL`）；
+  - **美湾 3-2-1 裂解价差（$/桶）= `(2 × 美湾汽油 + 1 × 美湾柴油) × 42 / 3 − WTI`**（1 桶=42 加仑，渲染时现算不落库）；
   - **可用天数 = 库存(MBBL) ÷ 同周截止近 4 周均流量(MBBL/D)**（单位同为千桶与千桶/日才可直接相除得天）。
 - **`eia_steo` & `eia_steo_vintage`**（月度 `YYYY-MM`，含未来 12–24 个月预测）：
   - `PAPR_WORLD`（全球液态产量）、`PATC_WORLD`（全球液态消费）、`COPR_OPEC`（OPEC 原油产量）、`COPS_OPEC`（OPEC 剩余产能）、`PAPR_NONOPEC`（非 OPEC 液态产量），单位均为 `million barrels per day`；`PASC_OECD_T3` 为 OECD 商业石油库存（`million barrels, end-of-period`）；
@@ -37,7 +39,7 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
   - 聚焦 `industry IN ('油電燃氣業', '塑膠工業')` 与龙头 `6505 台塑化`、`1326 台化`、`1301 台塑`、`1303 南亞`，结合 `tw_remark_labels.price_type`（`supply_tight` / `cost_pass` / `hurt`）检验油价上涨是需求共振顺价还是成本挤压。
 
 ## 3. 标准分析步骤
-1. 调用 `get_console_snapshot`：直接读取 `summary.energy`（涵盖美国原油可用天数/分位、SPR、净进口、STEO 供需差与 OPEC 剩余产能、布伦特 M1−M6 / M1−M2 / Brent−WTI、PAJ 日本原油库存、台湾成品油出口与 LNG 进口、台塑化 6505 月营收同比与炼化/塑化备注计数、BDTI / 霍尔木兹油轮 / 中国 8 大油气港与乌克兰 2029 主权债），并检查 `verify_flags` 中 `module IN ('eia','paj','oilcurve')` 的告警。
+1. 调用 `get_console_snapshot`：直接读取 `summary.energy`（涵盖顶部纯规则 `regime_verdict`、美国原油可用天数/分位、3-2-1 裂解价差与 Brent 现货 5 年分位、SPR、净进口、STEO 供需差与 OPEC 剩余产能、布伦特 M1−M6 / M1−M2 / Brent−WTI、PAJ 日本原油库存、台湾成品油出口与 LNG 进口、台塑化 6505 月营收同比与炼化/塑化备注计数、BDTI / 霍尔木兹油轮 / 中国 8 大油气港与乌克兰 2029 主权债），并检查 `verify_flags` 中 `module IN ('eia','paj','oilcurve')` 的告警。
 2. 调用 `get_data_catalog` 核实各表最新日期（期货 T+0、运价/乌债 1–2 天、EIA/PAJ 周频 4–6 天、台湾 MOF 7–8 天、海峡/港口 8–10 天、TWSE 月营收 ~11 天），回答时分别标明「数据至」日期。
 3. 视问题选用下方 SQL 模板 ①–⑥ 交叉取证。
 

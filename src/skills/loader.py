@@ -88,6 +88,8 @@ _SYNONYMS: dict[str, tuple[str, ...]] = {
     "石油": ("energy-stocks-steo-chain", "eia", "eia_weekly", "crude", "oil"),
     "炼厂": ("energy-stocks-steo-chain", "eia", "开工率", "refinery", "台塑化"),
     "炼化": ("energy-stocks-steo-chain", "eia", "paj", "台塑化", "tw_item", "成品油"),
+    "裂解价差": ("energy-stocks-steo-chain", "eia", "crack", "RWTC", "炼油利润"),
+    "crack": ("energy-stocks-steo-chain", "eia", "裂解价差", "RWTC"),
     "开工率": ("energy-stocks-steo-chain", "eia", "WPULEUS3", "炼厂", "refinery"),
     "库欣": ("energy-stocks-steo-chain", "eia", "cushing", "原油"),
     "柴油": ("energy-stocks-steo-chain", "eia", "馏分油", "distillate", "Diesel Fuel"),

@@ -1,9 +1,10 @@
 """美国能源信息署(EIA) Open Data API v2——实体层·全球原油供需与库存时钟（第 16 个采集器 tp.eia）。
 
 落表：
-  - eia_weekly        周度实盘序列（周五截止；周三 10:30 ET 石油周报 WPSR）：
+  - eia_weekly        周度实盘序列（周五截止；周三 10:30 ET 石油周报 WPSR + 周频现货价）：
                       商业原油库存(剔 SPR)/战略石油储备(SPR)/库欣/车用汽油/馏分油库存(MBBL)、
-                      炼厂开工率(%)、炼厂原油投入/原油产量/原油进口/原油出口/汽柴油表观消费(MBBL/D)
+                      炼厂开工率(%)、炼厂原油投入/原油产量/原油进口/原油出口/汽柴油表观消费(MBBL/D)、
+                      WTI/Brent 原油($/BBL)与美湾汽柴油($/GAL)周均现货价（供现算 3-2-1 裂解价差与 5 年分位）
   - eia_steo          STEO 月度全球液体燃料产需、OECD 商业库存与 OPEC 产量/剩余产能/非 OPEC 产量（含未来 12-24 个月预测；百万桶/日、百万桶）
   - eia_steo_vintage  STEO 不可回补快照（双触发：月首基线 + 数值变更即追加当日 UTC 快照，镜像 src-usda/psd.py）
 
@@ -113,17 +114,19 @@ def _get(path, params, key):
     return resp
 
 
-def fetch_series(path, facet_key, series_id, key, *, start=None):
+def fetch_series(path, facet_key, series_id, key, *, start=None, frequency=None):
     """按 period 升序分页拉全单序列。
 
     EIA 默认排序非时间序（实测首尾期次乱序），必须显式 sort[0]=period asc 才能安全 offset 翻页；
-    读 response.total 判断是否还有下一页。
+    读 response.total 判断是否还有下一页；多频路由（如 petroleum/pri/spt/data/）须显式传 frequency。
     """
     rows, offset, total = [], 0, 0
     while True:
         params = {f"facets[{facet_key}][]": series_id, "data[]": "value",
                   "sort[0][column]": "period", "sort[0][direction]": "asc",
                   "length": PAGE, "offset": offset}
+        if frequency:
+            params["frequency"] = frequency
         if start:
             params["start"] = start
         resp = _get(path, params, key)
@@ -221,7 +224,8 @@ def run(conn, cfg, backfill=False):
     for e in conf.get("weekly", []):
         sid = str(e.get("id") or "")
         try:
-            rows = fetch_series(str(e.get("route") or ""), "series", sid, key, start=wk_start)
+            rows = fetch_series(str(e.get("route") or ""), "series", sid, key,
+                                start=wk_start, frequency=e.get("frequency"))
             parsed = parse_rows(rows, sid, expected_unit=e.get("unit"))
             n_week += db.upsert_many(conn, "eia_weekly", _COLS_WEEKLY,
                                      [(sid, p, v, u, fetched_at) for p, v, u in parsed])

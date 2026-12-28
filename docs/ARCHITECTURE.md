@@ -271,7 +271,7 @@ sequenceDiagram
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 10 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
-   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，方案 A 零信息损失紧凑布局）：顶部 6 卡 KPI 速览条 + ① 美国原油/成品油周度库存时钟（原油 5 年季节带主图 + 馏分油图折叠 + 5 行精简实体流向含 SPR 与进/出/净进口同格）、② 期货期限结构与 STEO 全球中期平衡（布伦特/WTI 真实历差月差主出时序图+单日曲线折叠，STEO 核心 3 行+完整产需与修订考古折叠）、③ 亚洲实盘×东亚炼化×跨境油运地缘统一印证表（PAJ + §八 台湾成品油/石脑油/LNG/6505 台塑化/塑化备注[剔除 1303 南亞噪音] + §一/§二/§七 BDTI/霍尔木兹/中国 8 大油气港/乌债 2029，次级细项全收底部折叠块）；§九 整节与各子块独立 `try/except` 隔离（失败即清 `eia_*.svg`/`curve_*.svg`），数据不足 52 周不产图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
+   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，零信息损失紧凑决策面板）：顶部纯规则周期共振/背离诊断条 + 6 卡 KPI 速览条 + ① 美国原油/成品油周度库存时钟（原油 5 年季节带主图 + 馏分油图折叠 + 美湾 3-2-1 裂解价差/Brent 现货 5 年分位/精简实体流向含 SPR 与进出净进口同格）、② 期货期限结构与 STEO 全球中期平衡（布伦特/WTI 真实历差月差主出时序图，STEO 最硬 2 行[供需差+OPEC 余能] + 合并折叠块含曲线快照/OECD/产需/修订考古）、③ 10 行带日/周/月频度角标的亚洲实盘×东亚炼化×跨境油运地缘统一印证表（PAJ + §八 台湾成品油/LNG/6505 台塑化/塑化备注[剔除 1303 南亞、石脑油入折叠] + §一/§二/§七 BDTI/霍尔木兹/中国 8 大油气港/乌债 2029，次级细项全收底部折叠块）；§九 整节与各子块独立 `try/except` 隔离（失败即清 `eia_*.svg`/`curve_*.svg`），数据不足 52 周不产图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
    - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json` 与 `daily-brief.json`，按日期持久化至 `console_changelog.token_usage` / `daily_brief`，在每日条目下展示 AI 跨源盘面速读与独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、锚点白名单校验、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。

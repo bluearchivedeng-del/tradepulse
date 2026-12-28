@@ -300,6 +300,16 @@ def test_eia_det_gate_marks_crude_weekly_jump_over_15_percent(tmp_path, runtime_
     conn.commit()
     out2 = {r["item_key"] for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
     assert not any(k.startswith("crude_jump|2026-12") for k in out2)
+    # 现货价量级带守门：正常 $/BBL、$/GAL 通过；美湾汽油误落成 $/BBL（42x 漂移）精确拦截
+    _seed_eia(conn, {
+        "RWTC": [("2026-12-11", 70.5)], "RBRTE": [("2026-12-11", 74.2)],
+        "EER_EPMRU_PF4_RGC_DPG": [("2026-12-11", 2.15)], "EER_EPD2DXL0_PF4_RGC_DPG": [("2026-12-11", 2.38)],
+    })
+    sp_ok = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}["spot|latest"]
+    assert sp_ok["verdict"] == "verified"
+    _seed_eia(conn, {"EER_EPMRU_PF4_RGC_DPG": [("2026-12-11", 90.3)]})
+    sp_bad = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}["spot|latest"]
+    assert sp_bad["verdict"] == "mismatch" and "美湾汽油现货价" in sp_bad["evidence"]
     conn.close()
 
 

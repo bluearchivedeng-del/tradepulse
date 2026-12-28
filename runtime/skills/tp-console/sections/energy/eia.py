@@ -1,14 +1,14 @@
-"""§九 子模块：EIA 周度原油/成品油库存时钟、精简实体流向与 STEO 全球平衡（方案 A 零信息损失版）。
+"""§九 子模块：EIA 周度原油/成品油库存时钟、3-2-1 裂解价差与现货分位、精简实体流向与 STEO 全球平衡。
 
 纯物理范式复刻 §六：可用天数（千桶 ÷ 千桶/日，渲染时现算不落库）+ 剔除政策储备池（商业原油剔 SPR）
 + 5 年同周季节分位 + eia_steo_vintage 修订考古。
-方案 A 紧凑呈现（零信息损失）：
+紧凑零信息损失设计：
   - ① 库存矩阵保留 4 品种（商业原油剔 SPR / 汽油 / 馏分油 / 库欣）；主屏直出商业原油 5 年季节带图，
     馏分油 5 年季节带图收纳至紧邻折叠块（仍 1:1 引用零孤儿）；
-  - 实体流向由 8 行合并为 5 行：炼厂开工率、原油产量、原油净进口（同格内嵌进/出口与出口同比）、
-    汽/柴油表观消费（双品同格带各自价格含义同比）、SPR 战略储备；
-  - STEO 主屏仅铺 3 核心行（隐含供需差、OPEC 剩余产能、OECD 商业库存）；完整产需拆解与跨月修订考古
-    收纳于紧邻折叠块，并在折叠标题栏直接亮出修订结论。
+  - 实体流向精简合并：炼厂开工率、美湾 3-2-1 裂解价差（同格内嵌 Brent 现货 5 年分位）、原油产量、
+    原油净进口（同格内嵌进/出口与出口同比）、汽/柴油表观消费、SPR 战略储备；
+  - STEO 主屏仅铺最硬 2 行（隐含供需差、OPEC 剩余产能）；OECD 商业库存、完整产需拆解与跨月修订考古
+    收纳至 Block ② 统一折叠块（并在折叠标题栏直接亮出修订结论）。
 """
 from datetime import date as _date, timedelta as _td
 import re
@@ -172,6 +172,29 @@ def seasonal_pct(series, cur, *, years=_YEARS, min_n=8):
     return indicators.percentile_of(cur_v, hist)
 
 
+def rolling_5y_pct(series, cur, *, min_n=52):
+    """非季节性绝对价格（如布伦特/WTI 现货价）的近 5 年滚动历史分位（%）。"""
+    cur_v = dict(series).get(cur)
+    if cur_v is None:
+        return None
+    cutoff = (_date.fromisoformat(cur) - _td(days=365 * _YEARS)).isoformat()
+    hist = [v for d, v in series if cutoff <= d < cur]
+    if len(hist) < min_n:
+        return None
+    return indicators.percentile_of(cur_v, hist)
+
+
+def crack_spread_321_series(weekly):
+    """现算美湾 3-2-1 裂解价差周度序列（$/BBL）= (2×美湾汽油 + 1×美湾超低硫柴油) × 42 / 3 − WTI。
+
+    仅在同周三项现货价齐全时出数，不落库（1 桶 = 42 加仑）。"""
+    wti = dict(weekly.get("RWTC") or ())
+    gas = dict(weekly.get("EER_EPMRU_PF4_RGC_DPG") or ())
+    dsl = dict(weekly.get("EER_EPD2DXL0_PF4_RGC_DPG") or ())
+    common = sorted(set(wti) & set(gas) & set(dsl))
+    return [(d, (2.0 * gas[d] + dsl[d]) * 42.0 / 3.0 - wti[d]) for d in common]
+
+
 def _yoy4(series, end):
     """近 4 周均值 vs 去年同窗（52 周前截止）4 周均值的同比 %。"""
     cur = _mean4(series, end)
@@ -220,7 +243,7 @@ def _signed_cls(v):
 
 def _flow_cls(val, side):
     """价格含义配色(不按纯数值符号):
-    - demand（消费/出口/炼厂负荷/期货升水/SPR 收储）：正值=利多·绿(s6-dt-bull)，负值=利空·红(s6-dt-bear)；
+    - demand（消费/出口/炼厂负荷/裂解价差/期货升水/SPR 收储）：正值=利多·绿(s6-dt-bull)，负值=利空·红(s6-dt-bear)；
     - supply（原油产量/供给增量）：正值=利空·红(s6-dt-bear)，负值=利多·绿(s6-dt-bull)。"""
     if val is None or val == 0:
         return "s6-dt-0"
@@ -319,14 +342,14 @@ def _render_stock_row(weekly, sid, name, flow_sid, kind, badge):
 def _render_chart_fig(weekly, charts_root, spec):
     sid, fname, title, unit, div = spec
     s = weekly.get(sid) or []
-    note = "灰带=过去 5 年同周区间;虚线=5 年中位;细线=去年;实线=今年"
+    note = "灰带=5 年同周区间 · 虚线=5 年中位 · 细线=去年 · 实线=今年"
     p = (charts.seasonal_band_chart(s, title, charts_root / fname, unit=unit, div=div)
          if len(s) >= _MIN_CHART_WEEKS else None)
     if p is not None:
         return (f"<figure><img src='charts/{_esc(p.name)}' loading='lazy' alt='{_esc(title)}'>"
-                f"<figcaption><b>{_esc(title)}</b><br><span class='note'>{note}(单位:{_esc(unit)})</span></figcaption></figure>")
-    return (f"<figure><figcaption><b>{_esc(title)}</b><br>"
-            f"<span class='note'>{note}(数据不足 {_MIN_CHART_WEEKS} 周,未绘图)</span></figcaption></figure>")
+                f"<figcaption><b>{_esc(title)}</b> <span class='note'>({note}，单位:{_esc(unit)})</span></figcaption></figure>")
+    return (f"<figure><figcaption><b>{_esc(title)}</b> "
+            f"<span class='note'>(数据不足 {_MIN_CHART_WEEKS} 周,未绘图)</span></figcaption></figure>")
 
 
 def _render_matrix_and_charts(weekly, charts_root):
@@ -342,12 +365,9 @@ def _render_matrix_and_charts(weekly, charts_root):
     rows.append("</table></div>")
     out = [
         "".join(rows),
-        "<p class='note'>可用天数=库存÷近 4 周均流量(分母滞后时标「分母滞后 n 周」);"
-        "分位=近 5 个完整 ISO 年同周(±1 周)区间,红/橙格偏紧(≤15%/≤35%),绿格宽松(≥80%);"
-        "微柱左<b>绿</b>=去库利多/右<b>红</b>=累库利空。</p>",
+        "<p class='note'>可用天数=库存÷近4周均流量 · 红/橙格低库存告警(≤15%/≤35%) · 绿=去库利多 / 红=累库利空。</p>",
     ]
     charts_root.mkdir(parents=True, exist_ok=True)
-    # 主屏直出商业原油 5 年季节带；馏分油季节带收纳至折叠块（表内已有 Sparkline 与分位，展开可看完整 5 年季节带）
     out.append(_render_chart_fig(weekly, charts_root, _CHARTS[0]))
     dist_info = meta.get("WDISTUS1") or {}
     dist_bits = []
@@ -361,7 +381,7 @@ def _render_matrix_and_charts(weekly, charts_root):
     return out, meta
 
 
-# ---- 实体流向精简表（5 行零信息损失：合并进/出/净进口，合并汽/柴油表观消费） ----
+# ---- 实体流向与裂解价差精简表（合并进/出/净进口与汽/柴油消费，新增 3-2-1 裂解价差与现货分位） ----
 
 def _net_imports_series(imp_s, exp_s):
     """同周原油净进口 = 原油进口(WCRIMUS2) − 原油出口(WCREXUS2)（千桶/日）。"""
@@ -373,7 +393,40 @@ def _render_flows(weekly):
     rows = []
     meta = {}
 
-    # 1. 炼厂开工率
+    # 1. 美湾 3-2-1 裂解价差（周频炼油利润领先指标，同格附带 Brent/WTI 现货 5 年历史分位）
+    crack_s = crack_spread_321_series(weekly)
+    brent_s, wti_s = weekly.get("RBRTE") or [], weekly.get("RWTC") or []
+    if brent_s:
+        bwk, bv = brent_s[-1]
+        bpct = rolling_5y_pct(brent_s, bwk)
+        meta["spot_brent_usd"] = round(bv, 2)
+        if bpct is not None:
+            meta["spot_brent_pct_5y"] = round(bpct, 1)
+    if wti_s:
+        meta["spot_wti_usd"] = round(wti_s[-1][1], 2)
+
+    if crack_s:
+        wk, cur = crack_s[-1]
+        d1 = _delta(crack_s, _date.fromisoformat(wk), 7)
+        pct = seasonal_pct(crack_s, wk)
+        pct_s = " · 分位积累中" if pct is None else f" · 5年同周分位 {pct:.0f}%"
+        spot_sub = ""
+        if brent_s:
+            bp = meta.get("spot_brent_pct_5y")
+            spot_sub = (f"<div class='note'>Brent 现货 {meta['spot_brent_usd']:.1f}$"
+                        + (f"（5年分位 {bp:.0f}%）" if bp is not None else "") + "</div>")
+        rows.append(
+            f"<tr><td><b>美湾 3-2-1 裂解价差</b><span class='s6-badge'>领先锚</span></td>"
+            f"<td class='note'>{_esc(wk)}</td>"
+            f"<td><b>{cur:,.1f}</b> <span class='s6-unit'>$/桶</span>{spot_sub}</td>"
+            f"<td>周环比 {_signed_price(d1, 'demand', 1, '$')}<span class='note'>{pct_s}</span></td>"
+            "<td class='note'>炼油利润领先油价拐点：走阔=炼厂抢货·利多绿 / 骤塌=需求转弱</td></tr>")
+        meta["crack_321_usd"] = round(cur, 2)
+        meta["crack_321_as_of"] = wk
+        if pct is not None:
+            meta["crack_321_pct_5y"] = round(pct, 1)
+
+    # 2. 炼厂开工率
     u = weekly.get("WPULEUS3")
     if u:
         wk, cur = u[-1]
@@ -383,11 +436,11 @@ def _render_flows(weekly):
         rows.append(
             f"<tr><td>炼厂开工率</td><td class='note'>{_esc(wk)}</td><td><b>{cur:.1f}%</b></td>"
             f"<td>周环比 {_signed_price(d1, 'demand', 1, 'pp')}<span class='note'>{pct_s}</span></td>"
-            "<td class='note'>&gt;90%=炼厂抢货;急降多为检修/飓风</td></tr>")
+            "<td class='note'>&gt;90%=高负荷抢货;急降多为检修/飓风</td></tr>")
         meta["refinery_util_pct"] = cur
         meta["refinery_util_d1"] = d1
 
-    # 2. 美国原油产量
+    # 3. 美国原油产量
     prod = weekly.get("WCRFPUS2")
     if prod:
         wk, cur = prod[-1]
@@ -401,7 +454,7 @@ def _render_flows(weekly):
             "<td class='note'>页岩油边际供给;创新高压制油价</td></tr>")
         meta["WCRFPUS2"] = {"week": wk, "yoy4": yoy, "val_mmbd": round(cur / 1000.0, 2)}
 
-    # 3. 美国原油净进口（同格合并 进口 + 出口 + 净进口 + 出口 4 周同比，3 行压 1 行零信息损失）
+    # 4. 美国原油净进口（合并 进口 + 出口 + 净进口 + 出口同比）
     imp_s, exp_s = weekly.get("WCRIMUS2"), weekly.get("WCREXUS2")
     net_imp = _net_imports_series(imp_s, exp_s)
     if imp_s:
@@ -416,16 +469,18 @@ def _render_flows(weekly):
         imp_v, exp_v = dict(imp_s)[wk] / 1000.0, dict(exp_s)[wk] / 1000.0
         exp_yoy = meta["WCREXUS2"]["yoy4"]
         exp_cls = _flow_cls(exp_yoy, "demand")
-        d1_s = _num(d1 / 1000.0 if d1 is not None else None, 2, "")
+        d1_mmbd = d1 / 1000.0 if d1 is not None else None
+        d1_s = _num(d1_mmbd, 2, "")
         rows.append(
             f"<tr><td>美国原油净进口(进−出)</td><td class='note'>{_esc(wk)}</td>"
             f"<td><b>{cur / 1000.0:,.2f}</b> <span class='s6-unit'>百万桶/日</span>"
             f"<div class='note'>进 {imp_v:,.2f} / 出 {exp_v:,.2f}</div></td>"
             f"<td>周环比 {d1_s} · 出口同比 <span class='{exp_cls}'>{_num(exp_yoy, 1, '%')}</span></td>"
-            "<td class='note'>净进口骤降提示单周船期假去库;出口扩大利好 VLCC 吨海里</td></tr>")
+            "<td class='note'>净进口骤降提示船期假去库;出口扩大利好 VLCC</td></tr>")
         meta["crude_net_imports_mmbd"] = round(cur / 1000.0, 2)
+        if d1_mmbd is not None:
+            meta["crude_net_imports_d1_mmbd"] = round(d1_mmbd, 2)
     elif exp_s or imp_s:
-        # 兼容仅有出口或仅有进口的精简夹具/旧库
         for sid, name, side, note in (
             ("WCREXUS2", "美国原油出口", "demand", "出口放大=原油轮吨海里需求(直连 §一 BDTI/VLCC)"),
             ("WCRIMUS2", "美国原油进口", "supply", "进口骤降常由船期引发,用于甄别商业原油假去库"),
@@ -443,7 +498,7 @@ def _render_flows(weekly):
                 f"<td>4周均 {m4_s} · 同比 <span class='{cls}'>{_num(yoy, 1, '%')}</span></td>"
                 f"<td class='note'>{note}</td></tr>")
 
-    # 4. 汽/柴油表观消费（双品同格展示各自水平与 4 周同比，保留全部价格含义着色）
+    # 5. 汽/柴油表观消费（双品同格）
     gas_s, dist_s = weekly.get("WGFUPUS2"), weekly.get("WDIUPUS2")
     if gas_s or dist_s:
         val_bits, yoy_bits = [], []
@@ -463,9 +518,9 @@ def _render_flows(weekly):
             f"<tr><td>汽/柴油表观消费</td><td class='note'>{_esc(wk_show)}</td>"
             f"<td>{' · '.join(val_bits)} <span class='s6-unit'>百万桶/日</span></td>"
             f"<td>{' · '.join(yoy_bits)}</td>"
-            "<td class='note'>柴油锚工业货运景气,汽油锚出行消费(4周均同比)</td></tr>")
+            "<td class='note'>柴油锚工业货运,汽油锚出行消费(4周均同比)</td></tr>")
 
-    # 5. SPR 战略石油储备
+    # 6. SPR 战略石油储备
     spr = weekly.get("WCSSTUS1")
     if spr:
         wk, cur = spr[-1]
@@ -483,17 +538,16 @@ def _render_flows(weekly):
     if not rows:
         return "", meta
     html = (
-        "<h4 id='en-flows'>美国炼厂、SPR 与实体流向晴雨表</h4>"
+        "<h4 id='en-flows'>美国裂解利润、炼厂与实体流向</h4>"
         "<table><tr><th>指标</th><th>最新周</th><th>最新水平</th><th>4 周均 / 同比 / 变动</th><th>读法</th></tr>"
         + "".join(rows) + "</table>"
-        "<p class='note'>同比=近 4 周均 vs 去年同窗 4 周均，配色按<b>价格含义</b>："
-        "<span class='s6-dt-bull'>需求/出口/炼厂/SPR收储增长=利多·绿</span>，"
-        "<span class='s6-dt-bear'>原油产量/进口增长=利空·红</span>。</p>"
+        "<p class='note'>配色按<b>价格含义</b>：<span class='s6-dt-bull'>裂解/需求/出口/SPR收储增长=利多绿</span> · "
+        "<span class='s6-dt-bear'>产量/进口增长=利空红</span>。</p>"
     )
     return html, meta
 
 
-# ---- STEO 全球液体燃料供需平衡、OPEC 剩余产能与修订考古（主屏 3 核心行 + 完整拆解与考古折叠） ----
+# ---- STEO 全球液体燃料供需平衡（主屏最硬 2 行；OECD 商业库存 + 产需拆解 + 修订考古入折叠） ----
 
 def _steo_periods(steo, snaps, today):
     """聚合期：最近 4 个季度(含当季) + 当年 + 次年；标注预测期(期首月 ≥ 最新快照月)。"""
@@ -525,8 +579,9 @@ def _steo_periods(steo, snaps, today):
     return cols
 
 
-def _render_steo(c, steo, snaps, today):
-    out = ["<h4 id='en-steo'>EIA STEO 全球液体燃料供需平衡与 OPEC 安全垫（含 12–24 个月预测）</h4>"]
+def _render_steo(c, steo, snaps, today, *, extra_fold_html="", extra_fold_label=""):
+    """渲染 STEO 核心 2 行主表 + 折叠块（含完整产需/OECD 库存/修订考古，可选附带期货曲线快照合并为 1 个折叠）。"""
+    out = ["<h4 id='en-steo'>EIA STEO 全球供需平衡与 OPEC 安全垫（含 12–24 个月预测）</h4>"]
     meta = {"steo_latest_snapshot": snaps[-1] if snaps else None}
     cols = _steo_periods(steo, snaps, today)
 
@@ -542,7 +597,7 @@ def _render_steo(c, steo, snaps, today):
         f"<th>{_esc(col['label'])}{'<br><span class=\'note\'>预测</span>' if col['forecast'] else ''}</th>"
         for col in cols) + "</tr>"
 
-    # 主屏核心 3 行：隐含供需差（核心多空）+ OPEC 剩余产能（安全垫）+ OECD 期末商业库存
+    # 主屏最硬 2 行：隐含供需差（多空大方向）+ OPEC 剩余产能（地缘弹性/天花板）
     core_rows = [
         "<tr><td><b>隐含供需差(产−需)</b></td>" + "".join(_cell(col["bal"], 2, "", bal=True) for col in cols) + "</tr>",
     ]
@@ -550,13 +605,11 @@ def _render_steo(c, steo, snaps, today):
         core_rows.append(
             "<tr><td><b>OPEC 剩余产能(安全垫)</b></td>"
             + "".join(_cell(col["opec_spare"]) for col in cols) + "</tr>")
-    core_rows.append(
-        "<tr><td>OECD 商业库存(期末,百万桶)</td>" + "".join(_cell(col["oecd"], 0) for col in cols) + "</tr>")
 
     out.append(
         f"<table>{head}{''.join(core_rows)}</table>"
-        "<p class='note'>隐含供需差=全球产−需：<span class='s6-dt-neg'>负=全球去库·利多</span> / "
-        "<span class='s6-dt-pos'>正=累库·利空</span>；OPEC 余能厚(&gt;4)压顶、薄(&lt;2)易出地缘高弹性（月份齐全才出数）。</p>")
+        "<p class='note'>供需差<span class='s6-dt-neg'>负=去库利多</span>/<span class='s6-dt-pos'>正=累库利空</span> · "
+        "OPEC 余能厚(&gt;3.5)压顶、薄(&lt;2.0)易出地缘高弹性。</p>")
 
     this_year, next_year = today.year, today.year + 1
     meta["steo_global_balance_mmbd"] = {
@@ -567,10 +620,11 @@ def _render_steo(c, steo, snaps, today):
     if cur_col and cur_col["opec_spare"] is not None:
         meta["steo_opec_spare_mmbd"] = round(cur_col["opec_spare"], 2)
 
-    # 折叠详情：完整产需结构拆解（全球产量/消费/OPEC 产量/非 OPEC 产量）+ 月度修订考古（结论直接提炼在 summary 行）
+    # 折叠详情：完整产需结构 + OECD 商业库存 + 跨月修订考古
     detail_rows = [
         "<tr><td>全球液态燃料产量</td>" + "".join(_cell(col["prod"]) for col in cols) + "</tr>",
         "<tr><td>全球液态燃料消费</td>" + "".join(_cell(col["cons"]) for col in cols) + "</tr>",
+        "<tr><td>OECD 商业库存(期末,百万桶)</td>" + "".join(_cell(col["oecd"], 0) for col in cols) + "</tr>",
     ]
     if any(col["opec_prod"] is not None for col in cols):
         detail_rows.append("<tr><td>OPEC 原油产量</td>" + "".join(_cell(col["opec_prod"]) for col in cols) + "</tr>")
@@ -626,10 +680,13 @@ def _render_steo(c, steo, snaps, today):
         rev_body = (
             "<p class='note'><b>STEO 修订考古（本期较上期跨月快照）</b></p>"
             + "".join(rv_rows)
-            + f"<p class='note'>对比基准:{_esc(s0)} → {_esc(s1)}(单位:百万桶/日;年度=当年 12 个月均值)。</p>"
+            + f"<p class='note'>对比基准:{_esc(s0)} → {_esc(s1)}(百万桶/日;年度须 12 个月齐全)。</p>"
         )
 
+    fold_title = "📊 展开 STEO 完整产需/OECD 库存/修订考古"
+    if extra_fold_html and extra_fold_label:
+        fold_title += f" · {extra_fold_label}"
     out.append(
-        f"<details><summary>📊 展开 STEO 完整产需拆解与月度修订考古（{_esc(rev_summary)}）</summary>"
-        + detail_tbl + rev_body + "</details>")
+        f"<details><summary>{_esc(fold_title)}（{_esc(rev_summary)}）</summary>"
+        + extra_fold_html + detail_tbl + rev_body + "</details>")
     return "".join(out), meta

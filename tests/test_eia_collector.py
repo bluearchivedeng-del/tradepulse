@@ -60,6 +60,7 @@ def _stub(monkeypatch, pages, *, fail=None):
             "url": url, "headers": dict(headers or {}), "sid": sid,
             "offset": int(q.get("offset", ["0"])[0]), "length": int(q.get("length", ["5000"])[0]),
             "start": (q.get("start") or [None])[0],
+            "frequency": (q.get("frequency") or [None])[0],
             "sort_col": (q.get("sort[0][column]") or [None])[0],
             "sort_dir": (q.get("sort[0][direction]") or [None])[0],
             "data": (q.get("data[]") or [None])[0],
@@ -280,6 +281,39 @@ def test_steo_vintage_dual_trigger_is_idempotent(monkeypatch):
         v0 = conn.execute("SELECT value FROM eia_steo_vintage "
                           "WHERE snapshot_date='2026-12-10' AND series_id='PAPR_WORLD' AND period='2027-01'").fetchone()
         assert v0[0] == pytest.approx(105.25)                 # 首份基线未被后续写入改写（不可回补）
+    finally:
+        conn.close()
+
+
+def test_spot_price_series_passes_frequency_param_and_guards_units(monkeypatch):
+    """多频路由 petroleum/pri/spt/data/ 须透传 frequency=weekly 并守卫 $/BBL 与 $/GAL 口径。"""
+    monkeypatch.setenv("EIA_API_KEY", KEY)
+    _set_today(monkeypatch, _dt.date(2026, 12, 21))
+    wk = _weeks(3)
+    pages = {
+        "RWTC": [(p, "70.50", "$/BBL") for p in wk],
+        "EER_EPMRU_PF4_RGC_DPG": [(p, "2.10", "$/GAL") for p in wk],
+    }
+    calls = _stub(monkeypatch, pages)
+    spot_cfg = {
+        "eia": {
+            "weekly_start": "2016-01-01", "weekly_window_weeks": 16,
+            "weekly": [
+                {"id": "RWTC", "name": "WTI现货", "route": "petroleum/pri/spt/data/", "frequency": "weekly", "unit": "$/BBL"},
+                {"id": "EER_EPMRU_PF4_RGC_DPG", "name": "美湾汽油", "route": "petroleum/pri/spt/data/", "frequency": "weekly", "unit": "$/GAL"},
+            ],
+            "steo": [],
+        }
+    }
+    conn = _conn()
+    try:
+        assert eia.run(conn, spot_cfg) == 6
+        assert all(c["frequency"] == "weekly" and "petroleum/pri/spt/data/?" in c["url"] for c in calls)
+        assert conn.execute("SELECT value, unit FROM eia_weekly WHERE series_id='RWTC' LIMIT 1").fetchone() == (70.5, "$/BBL")
+        # 单位错位（$/BBL 混进 $/GAL 槽位）必须拒写
+        pages["EER_EPMRU_PF4_RGC_DPG"] = [(p, "88.20", "$/BBL") for p in wk]
+        with pytest.raises(RuntimeError, match="EER_EPMRU_PF4_RGC_DPG"):
+            eia.run(conn, spot_cfg)
     finally:
         conn.close()
 

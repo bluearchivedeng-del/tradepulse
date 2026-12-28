@@ -312,6 +312,13 @@ _EIA_STOCK_BANDS = (
     ("WCRFPUS2", "美国原油产量", 2000.0, 20000.0),
     ("WCRIMUS2", "美国原油进口", 1000.0, 15000.0),
 )
+# EIA 周频现货价量级带（原油 $/BBL，美湾成品油 $/GAL；专防桶/加仑 42 倍单位漂移）
+_EIA_SPOT_BANDS = (
+    ("RWTC", "WTI 原油现货价", 10.0, 300.0),
+    ("RBRTE", "Brent 原油现货价", 10.0, 300.0),
+    ("EER_EPMRU_PF4_RGC_DPG", "美湾汽油现货价", 0.3, 15.0),
+    ("EER_EPD2DXL0_PF4_RGC_DPG", "美湾超低硫柴油现货价", 0.3, 15.0),
+)
 _EIA_STEO_BANDS = (
     ("PAPR_WORLD", "全球液态燃料产量", 50.0, 150.0),
     ("PATC_WORLD", "全球液态燃料消费", 50.0, 150.0),
@@ -405,6 +412,26 @@ def _det_eia(conn):
             "db_value": f"{last_v:.2f}@{last_p}", "verdict": "mismatch" if bad else "verified",
             "evidence": (f"{name} {len(bad)}/{len(rows)} 期越出 [{lo:.0f},{hi:.0f}] 百万桶/日(如 {'; '.join(bad[:3])})"
                          if bad else f"{name} 全部 {len(rows)} 期在 [{lo:.0f},{hi:.0f}] 百万桶/日内"),
+            "mirror": None,
+        }
+    spot_issues, spot_seen, spot_wk = [], 0, ""
+    for sid, name, lo, hi in _EIA_SPOT_BANDS:
+        rows = _eia_series(conn, sid)
+        if not rows:
+            continue
+        spot_seen += 1
+        wk, v = rows[-1]
+        if wk > spot_wk:
+            spot_wk = wk
+        if not (lo <= v <= hi):
+            spot_issues.append(f"{name} {wk}={v:g} 越出 [{lo:g},{hi:g}]")
+    if spot_seen:
+        out["spot|latest"] = {
+            "module": "eia", "item_key": "spot|latest", "metric": "spot_price_bands",
+            "db_value": f"{spot_seen}序列@{spot_wk}",
+            "verdict": "mismatch" if spot_issues else "verified",
+            "evidence": "; ".join(spot_issues)[:500] if spot_issues else
+            f"EIA {spot_seen} 条周频现货价($/BBL、$/GAL)均在合理物理量级带内(至 {spot_wk})",
             "mirror": None,
         }
     return out

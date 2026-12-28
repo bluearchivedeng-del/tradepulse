@@ -609,15 +609,16 @@ def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_conso
     finally:
         conn.close()
     sec = html_out[html_out.index("id='en-steo'"):html_out.index("id='s10'")]
-    table = re.search(r"<table>(<tr><th>百万桶/日</th>.*?)</table>", sec, re.S).group(1)
-    labels = re.findall(r"<th>([^<]+)", table)[1:]            # 首个 th 是行头「百万桶/日」
-    bal_row = re.search(r"<tr><td><b>隐含供需差\(产−需\)</b></td>(.*?)</tr>", table).group(1)
+    tables = re.findall(r"<table>(<tr><th>百万桶/日</th>.*?)</table>", sec, re.S)
+    assert len(tables) == 2                                   # 主屏核心表 + 折叠完整产需/OECD 表
+    labels = re.findall(r"<th>([^<]+)", tables[0])[1:]        # 首个 th 是行头「百万桶/日」
+    bal_row = re.search(r"<tr><td><b>隐含供需差\(产−需\)</b></td>(.*?)</tr>", tables[0]).group(1)
     cells = dict(zip(labels, re.findall(r"<td>(.*?)</td>", bal_row)))
     assert cells[q_label] == "—" and cells[f"{y} 年"] == "—"          # 含缺月的季度与年度留空
     intact = [c for lab, c in cells.items()
               if re.fullmatch(rf"{y}Q\d", lab) and lab != q_label]
     assert intact and all(re.fullmatch(r"<span class='s6-dt-[a-z]+' style='min-width:0'>[+-]\d+\.\d\d</span>", c) for c in intact)
-    oecd_row = re.search(r"<tr><td>OECD 商业库存\(期末,百万桶\)</td>(.*?)</tr>", table).group(1)
+    oecd_row = re.search(r"<tr><td>OECD 商业库存\(期末,百万桶\)</td>(.*?)</tr>", tables[1]).group(1)
     assert dict(zip(labels, re.findall(r"<td>(.*?)</td>", oecd_row)))[f"{y} 年"] == "—"
     assert "—(年度月份不齐)" in sec and "基本持平" not in sec and "缺口收紧" not in sec
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
@@ -722,10 +723,13 @@ def test_energy_paj_curve_eastasia_oil_and_ukr_bond_links(tmp_path, runtime_root
     refs_c = sorted({p.rsplit("/", 1)[1] for p in re.findall(r"charts/curve_[A-Za-z0-9_.-]*\.svg", html_out)})
     assert have_c == refs_c == ["curve_brent_wti.svg", "curve_spread.svg"]
 
-    # §八 台湾 MOF 成品油出口/石脑油/亚洲 LNG 进口 + TWSE 6505 台塑化与塑化备注联动 + §七 乌债（且剔除 1303 南亞个股行）
+    # §八 台湾 MOF 成品油出口/石脑油(折叠)/亚洲 LNG 进口 + TWSE 6505 台塑化与塑化备注联动 + §七 乌债（且剔除 1303 南亞）
     assert "台湾成品油出口合计(4 品)" in sec and "12.50" in sec and "+25.0%" in sec
     assert "液化天然气(LNG)进口" in sec and "20.00" in sec
     assert "轻油/石脑油进口" in sec
+    main_sec = re.sub(r"<details>.*?</details>", "", sec, flags=re.S)
+    assert "轻油/石脑油进口" not in main_sec                     # 高船期波动的石脑油已移入折叠明细，主表无干扰
+    assert "en-fq-d" in main_sec and "en-fq-w" in main_sec and "en-fq-m" in main_sec   # 日/周/月频度角标
     assert "6505 台塑化" in sec and "718.0" in sec and "+53.4%" in sec
     assert "1326 台化" in sec and "供需偏紧" in sec
     assert "1309 台達化" in sec
@@ -753,22 +757,32 @@ def test_energy_paj_curve_eastasia_oil_and_ukr_bond_links(tmp_path, runtime_root
 
 
 def test_energy_spr_net_imports_steo_opec_spare_and_maritime_link(tmp_path, runtime_root, energy_console):
-    """验证新增宏观原油投资信号：SPR 政策阀、原油进口/净进口、STEO OPEC 剩余产能与非 OPEC 产量、
-    顶部 KPI 速览条 + 节内导航 + 海运油轮交叉印证。"""
+    """验证核心宏观原油投资信号：顶部纯规则诊断条、3-2-1 裂解价差与 Brent 现货分位、SPR 政策阀、
+    原油进口/净进口、STEO 2 行主表 + 合并折叠块、无冗余节内导航，以及海运油轮交叉印证。"""
     db, rc = energy_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     cur = conn.cursor()
     _seed_full_energy(cur)
-    fr = _fridays(date(2026, 12, 11), 8)
-    _ins_weekly(cur, "WCSSTUS1", [(d, 380000.0 + i * 500.0) for i, d in enumerate(fr)], unit="MBBL")
-    _ins_weekly(cur, "WCRIMUS2", [(d, 6500.0) for d in fr], unit="MBBL/D")
+    fr = _fridays(date(2026, 12, 11), 60)
+    _ins_weekly(cur, "WCSSTUS1", [(d, 380000.0 + i * 500.0) for i, d in enumerate(fr[-8:])], unit="MBBL")
+    _ins_weekly(cur, "WCRIMUS2", [(d, 6500.0) for d in fr[-8:]], unit="MBBL/D")
+    # 注入 60 周现货价用于现算 3-2-1 裂解价差与 Brent 现货 5 年滚动分位
+    _ins_weekly(cur, "RWTC", [(d, 70.0) for d in fr], unit="$/BBL")
+    _ins_weekly(cur, "RBRTE", [(d, 68.0 + i * 0.2) for i, d in enumerate(fr)], unit="$/BBL")
+    _ins_weekly(cur, "EER_EPMRU_PF4_RGC_DPG", [(d, 2.10) for d in fr], unit="$/GAL")
+    _ins_weekly(cur, "EER_EPD2DXL0_PF4_RGC_DPG", [(d, 2.35) for d in fr], unit="$/GAL")
     y = date.today().year
     for m in range(1, 13):
         p = f"{y}-{m:02d}"
         cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", ("COPR_OPEC", p, 27.2, "million barrels per day"))
         cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", ("COPS_OPEC", p, 4.3, "million barrels per day"))
         cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", ("PAPR_NONOPEC", p, 70.5, "million barrels per day"))
+    # 注入 2 日期货曲线，验证有 STEO 时 curve_brent_wti.svg 并入第 ② 块唯一折叠块（零碎片化、零孤儿 SVG）
+    for dt in ("2026-12-10", "2026-12-11"):
+        for m, p in (("2027-02", 78.0), ("2027-03", 77.4), ("2027-07", 75.5)):
+            cur.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", ("brent", m, dt, p))
+            cur.execute("INSERT INTO oil_curve_daily VALUES (?,?,?,?)", ("wti", m, dt, p - 4.0))
     # 海运/运价/中国油气港交叉数据
     for i in range(30):
         day = (date(2026, 11, 12) + timedelta(days=i)).isoformat()
@@ -784,15 +798,67 @@ def test_energy_spr_net_imports_steo_opec_spare_and_maritime_link(tmp_path, runt
         conn.close()
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    assert "en-kpi-row" in sec and "原油宏观导航：" in sec
+    assert "s5-banner" in sec and "en-kpi-row" in sec
+    assert "原油宏观导航：" not in sec                                # 冗余节内导航已移除
+    assert "美湾 3-2-1 裂解" in sec and "21.7" in sec                # (2*2.10+2.35)*42/3 - 70 = 21.70
+    assert "Brent 现货 79.8$" in sec and "5年分位 100%" in sec
     assert "美国战略储备(SPR)" in sec and "美国原油净进口(进−出)" in sec and "进 6.50 / 出 4.00" in sec
     assert "OPEC 剩余产能(安全垫)" in sec and "非 OPEC 液态燃料产量" in sec
     assert "③ 亚洲实盘、东亚炼化与跨境油运地缘" in sec and "中国 8 大油气港 · 油轮挂靠" in sec
+    # 无台湾明细数据时第 ③ 块不输出空折叠块：仅第 ① 块 1 个 + 第 ② 块(合并曲线快照与 STEO) 1 个，共 2 个
+    assert len(re.findall(r"<details>", sec)) == 2
+    main_sec = re.sub(r"<details>.*?</details>", "", sec, flags=re.S)
+    assert "OECD 商业库存" not in main_sec and "OECD 商业库存" in sec
+    assert "curve_brent_wti.svg" not in main_sec and "curve_brent_wti.svg" in sec
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
+    assert en["crack_321_usd"] == pytest.approx(21.7)
+    assert en["spot_brent_usd"] == pytest.approx(79.8)
+    assert en["spot_brent_pct_5y"] == pytest.approx(100.0)
+    assert en["regime_verdict"] and "<" not in en["regime_verdict"]
     assert en["spr_mmb"] == pytest.approx(383.5)
     assert en["crude_net_imports_mmbd"] == pytest.approx(2.5)
     assert en["steo_opec_spare_mmbd"] == pytest.approx(4.3)
     assert en["maritime_bdti"] == pytest.approx(1049.0)
     assert en["maritime_hormuz_tankers_14d"] == pytest.approx(72.0)
     assert en["maritime_cn_oil_ports_30d"] == pytest.approx(28.0)
+
+
+def test_energy_crack_321_math_and_regime_banner_rules():
+    """验证 3-2-1 裂解价差口径与顶部纯规则周期诊断条的共振/背离/异常提醒规则。"""
+    from sections import energy
+
+    weekly = {
+        "RWTC": [("2026-12-11", 70.0)],
+        "EER_EPMRU_PF4_RGC_DPG": [("2026-12-11", 2.10)],
+        "EER_EPD2DXL0_PF4_RGC_DPG": [("2026-12-11", 2.35)],
+    }
+    assert energy.crack_spread_321_series(weekly) == [("2026-12-11", pytest.approx(21.7))]
+
+    today = date(2026, 12, 28)
+    # 1. 短紧长松背离 + OPEC 余能厚 + 船期假去库 + 海运咽喉扰动 + 塑化承压
+    h1, v1 = energy._render_regime_banner({
+        "crude_pct_5y": 12.0,
+        "curve_brent_m1m6_usd": 2.4,
+        "steo_global_balance_mmbd": {"2026 年": 0.9},
+        "steo_opec_spare_mmbd": 4.4,
+        "crude_d1_wan": -420.0,
+        "crude_net_imports_d1_mmbd": -0.8,
+        "maritime_hormuz_tankers_14d": 5.0,
+        "maritime_bdti": 4200.0,
+        "twse_oil_hurt_cnt": 2,
+    }, today)
+    assert "短紧长松背离" in v1 and "OPEC 余能厚" in v1
+    assert "疑似船期假去库" in h1 and "海运咽喉扰动" in h1 and "塑化成本承压" in h1
+
+    # 2. 多维共振紧平衡（低库存 + 升水 + STEO 去库 + OPEC 余能薄）
+    h2, v2 = energy._render_regime_banner({
+        "crude_pct_5y": 10.0,
+        "curve_brent_m1m6_usd": 3.0,
+        "steo_global_balance_mmbd": {"2026 年": -0.6},
+        "steo_opec_spare_mmbd": 1.8,
+        "twse_6505_yoy_pct": 35.0,
+        "twse_oil_cost_pass_cnt": 2,
+        "twse_oil_hurt_cnt": 0,
+    }, today)
+    assert "多维共振紧平衡" in v2 and "东亚炼化顺价共振" in h2 and "OPEC余能薄" in h2
 

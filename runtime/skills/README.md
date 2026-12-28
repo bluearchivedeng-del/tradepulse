@@ -15,7 +15,7 @@
 | `src-taiwan` | `monthly.py` (`taiwan`) / `items.py` (`taiwanitem`) | 台湾财政部(MOF) Table 2 月度总量与 Table 6–9 品目/伙伴表（共享枢纽页与 ODS 通道） |
 | `src-vietnam` | `monthly.py` (`vietnam`) / `fast.py` (`vnfast`) | 越南统计总局(NSO) E01/E02/E04–E07 终值表与越语站 M+6 快报原文抓取 |
 | `src-twse` | `collector.py` (`twse`) | 台湾证交所(TWSE)公开资讯观测站上市/上柜全市场月营收面板（供 §八.2 台股侧写与营收说明文本挖掘） |
-| `src-eia` | `collector.py` (`eia`) | 美国能源信息署 EIA Open Data API v2：周度石油周报 WPSR（12 序列，含 SPR 与原油进口 → `eia_weekly`）+ STEO 全球液态燃料产需、OECD 库存与 OPEC 产量/剩余产能/非 OPEC 产量（6 序列 → `eia_steo` / `eia_steo_vintage`）；需 `EIA_API_KEY`（仅经 `X-Api-Key` 请求头、仅注入 `eia` 子进程），供 §九 能源库存时钟 |
+| `src-eia` | `collector.py` (`eia`) | 美国能源信息署 EIA Open Data API v2：周度石油周报 WPSR 与现货价（16 序列，含 SPR、原油进口及 WTI/Brent/美湾汽柴油现货价供现算 3-2-1 裂解价差 → `eia_weekly`）+ STEO 全球液态燃料产需、OECD 库存与 OPEC 产量/剩余产能/非 OPEC 产量（6 序列 → `eia_steo` / `eia_steo_vintage`）；需 `EIA_API_KEY`（仅经 `X-Api-Key` 请求头、仅注入 `eia` 子进程），供 §九 能源库存时钟 |
 | `src-paj` | `collector.py` (`paj`) | 日本石油连盟（PAJ）石連週報：经免费公开同意通道采集周度原油周末库存/处理量/炼厂稼働率（kl，Shift-JIS），供 §九 ⑤ 亚洲周度实盘锚 |
 | `src-oilcurve` | `curve.py` (`oilcurve`) | 新浪外盘期货分月合约（布伦特/WTI 下月起 13 连月，过期合约跳过），渲染端按真实月差现算 M1−M2/M1−M6 月差、升贴水与 Brent−WTI 价差，供 §九 ④ 期货隐含库存 |
 | `kernel` | `db.py` / `biffread.py` / `net.py` / `parse.py` | SQLite 数据层、纯标准库 HTTP 与 ODS/BIFF8/HTML 解析 |
