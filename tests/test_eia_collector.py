@@ -294,6 +294,8 @@ def test_config_eia_is_pure_physical_with_country_steo_drivers(runtime_root):
     assert len(wk_ids) == 12
     assert not ({"RWTC", "RBRTE", "EER_EPMRU_PF4_RGC_DPG", "EER_EPD2DXL0_PF4_RGC_DPG"} & set(wk_ids))
     assert len(st_ids) == 11
+    assert cfg["eia"]["steo_start"] == "2018-01"
+    assert cfg["eia"]["steo_window_months"] >= 108
     assert {"PAPR_WORLD", "PATC_WORLD", "PASC_OECD_T3", "COPR_OPEC", "COPS_OPEC", "PAPR_NONOPEC",
             "PAPR_US", "PAPR_RS", "PATC_US", "PATC_CH", "PATC_IN"} == set(st_ids)
 

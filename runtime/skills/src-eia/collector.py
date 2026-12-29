@@ -209,9 +209,9 @@ def run(conn, cfg, backfill=False):
         return 0
     today = _today()
     wk_weeks = max(1, int(conf.get("weekly_window_weeks", 16)))
-    st_months = max(1, int(conf.get("steo_window_months", 36)))
+    st_months = max(1, int(conf.get("steo_window_months", 108)))
     wk_start = str(conf.get("weekly_start", "2016-01-01"))
-    steo_start = str(conf.get("steo_start", "2021-01"))
+    steo_start = str(conf.get("steo_start", "2018-01"))
     if not backfill:
         wk_start = (today - timedelta(weeks=wk_weeks + 2)).isoformat()
         steo_start = _shift_ym(today.strftime("%Y-%m"), -(st_months - 1))

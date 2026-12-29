@@ -206,8 +206,8 @@
   "eia": {
     "weekly_start": "2016-01-01",
     "weekly_window_weeks": 16,
-    "steo_start": "2021-01",
-    "steo_window_months": 36,
+    "steo_start": "2018-01",
+    "steo_window_months": 108,
     "weekly": [
       {"id": "WCESTUS1", "name": "商业原油库存(剔SPR)", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
       {"id": "WCSSTUS1", "name": "战略石油储备(SPR)", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},

@@ -1,9 +1,9 @@
 ---
 name: energy-stocks-steo-chain
 category: research
-description: 纯物理宏观原油研究方法论（镜像 USDA WASDE 范式，零盘面价格噪音）：以 EIA STEO 全球与分国别产需预测（美/俄/OPEC/非OPEC 产量、美/中/印 消费、OPEC 剩余产能、OECD 商业库存）及跨月修订考古为主轴，以美国 EIA 周报实体流向、§一/§二海运油轮船数与 §八台湾成品油/LNG/台塑化(6505)月营收做高频物理验证。
-tags: [能源, 原油, 石油, 库存, 可用天数, 炼厂, 炼化, 开工率, 库欣, 柴油, 馏分油, 汽油, 成品油, 石脑油, LNG, 液化天然气, 台塑化, 塑化, SPR, 战略储备, OPEC, 剩余产能, 供需, 供需差, 修订, EIA, STEO, WPSR, energy, stocks, crude, oil, refinery, cushing, distillate, gasoline]
-tables: [eia_steo, eia_steo_vintage, eia_weekly, tw_item, tw_revenue_monthly, tw_remark_labels, chokepoints_daily, ports_daily, cross_verify]
+description: 纯物理宏观原油研究方法论（镜像 USDA WASDE 范式，零盘面价格噪音）：以 EIA STEO 全球与分国别产需历史及预测（美/俄/OPEC/非OPEC 产量、美/中/印 消费、OPEC 剩余产能、OECD 商业库存）与跨月修订考古为主轴，以美国 EIA 周报实盘与 §一/§二海运油轮船数做按需交叉核验。
+tags: [能源, 原油, 石油, 库存, 可用天数, 炼厂, 开工率, 库欣, 柴油, 馏分油, 汽油, SPR, 战略储备, OPEC, 剩余产能, 供需, 供需差, 修订, EIA, STEO, WPSR, energy, stocks, crude, oil, refinery, cushing, distillate, gasoline]
+tables: [eia_steo, eia_steo_vintage, eia_weekly, chokepoints_daily, ports_daily, cross_verify]
 tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 ---
 
@@ -13,7 +13,7 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 - 定位全球液态燃料中期平衡：读取 EIA STEO 全球产量、消费、隐含供需差（产−需）、**OPEC 剩余产能（安全垫）**与 **OECD 商业库存**；
 - 对比 `eia_steo_vintage` 最近两期不同月份快照的跨月修订，并拆解驱动来源：**美国/俄罗斯/OPEC/非OPEC 供给修订**与**美国/中国/印度需求修订**（镜像 `§六 USDA WASDE` 重点国家思路）；
 - 用美国 EIA 周报纯物理流向（商业原油可用天数、美国原油产量、原油净进口/出口、炼厂开工与汽柴油表观消费、SPR 政策阀）兜底 STEO 月度盲区并甄别单周船期假去库；
-- 用 **§一/§二海运油轮纯船数**（霍尔木兹/曼德/博斯普鲁斯海峡、中国 8 大油气港）和 **§八东亚实体贸易与营收**（台湾 MOF 成品油出口/石脑油/LNG 进口、TWSE `6505 台塑化` 与塑化月营收及 `supply_tight`/`cost_pass`/`hurt` 备注标签）交叉核验亚洲实盘需求与顺价能力。
+- 用 **§一/§二海运油轮纯船数**（霍尔木兹/曼德/博斯普鲁斯海峡、中国 8 大油气港）高频核验全球原油海运供给咽喉与中国实体进口需求。
 
 ## 2. 表结构与单位红线（严防量级错 1000 倍）
 - **`eia_steo` & `eia_steo_vintage`**（月度 `YYYY-MM`，含未来 12–24 个月预测）：
@@ -25,16 +25,11 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
   - 流量类 `MBBL/D` = **千桶/日**（÷1000 得百万桶/日）：`WCRRIUS2` 炼厂原油投入、`WCRFPUS2` 原油产量、`WCRIMUS2` 原油进口、`WCREXUS2` 原油出口（净进口 = `WCRIMUS2 − WCREXUS2`）、`WGFUPUS2` 汽油表观消费、`WDIUPUS2` 馏分油表观消费；
   - 比率类 `%`：`WPULEUS3` 炼厂开工率（百分数，96.9 即 96.9%）；
   - **可用天数 = 库存(MBBL) ÷ 同周截止近 4 周均流量(MBBL/D)**（单位同为千桶与千桶/日才可直接相除得天）。
-- **`tw_item`**（台湾 MOF 通关品目月报，滞后 7–8 天，`value_usd` 单位美元，÷1e8 得亿美元）：
-  - 成品油出口（`flow='X'`）：`Diesel Fuel`、`Gasoline`、`Fuel Oil`、`Kerosene Type Jet Fuel`；
-  - 亚洲石化/能源进口（`flow='M'`）：`Naphtha, Mineral`（石脑油，单月易受船期扰动须看近 3 月均）、`Liquefied Natural Gas`（亚洲 LNG 账单）。
-- **`tw_revenue_monthly` & `tw_remark_labels`**（台股月营收，滞后 ~11 天，`rev_current` 单位**千新台币**，÷1e5 得亿 NT$）：
-  - 聚焦 `industry IN ('油電燃氣業', '塑膠工業')` 与 `6505 台塑化`、`1326 台化`、`1301 台塑`（排除电子材料主导的 `1303 南亞`），结合 `tw_remark_labels.price_type`（`supply_tight` / `cost_pass` / `hurt`）检验实体需求顺价能力。
 
 ## 3. 标准分析步骤
-1. 调用 `get_console_snapshot`：直接读取 `summary.energy`（涵盖纯物理 `regime_verdict`、STEO 全球供需差与跨月修订、OPEC 剩余产能、OECD 商业库存、分国别产需预测 `steo_countries`、美国商业原油可用天数/产量/净进口/SPR、霍尔木兹油轮与中国 8 大油气港纯船数、台湾成品油出口/LNG 进口与台塑化 6505 月营收同比），并检查 `verify_flags` 中 `module='eia'` 的告警。
-2. 调用 `get_data_catalog` 核实各表最新日期（EIA 周报 5 天、台湾 MOF 7–8 天、海峡/港口 8–10 天、TWSE 月营收 ~11 天、STEO 月度），回答时分别标明「数据至」日期。
-3. 视问题选用下方 SQL 模板 ①–④ 交叉取证。
+1. 调用 `get_console_snapshot`：直接读取 `summary.energy`（涵盖纯物理 `regime_verdict`、STEO 全球供需差与跨月修订、历史年度基线 `steo_history_annual`、OPEC 剩余产能、OECD 今明两年期末商业库存 `steo_oecd_stocks_mmb`/`steo_oecd_next_mmb`、分国别产需预测 `steo_countries`、美国商业原油可用天数/产量/净进口/SPR），并检查 `verify_flags` 中 `module='eia'` 的告警；如需海运油轮船数可按下方模板 ③ 跨查 `chokepoints_daily` / `ports_daily`。
+2. 调用 `get_data_catalog` 核实各表最新日期（EIA 周报 5 天、海峡/港口 8–10 天、STEO 月度），回答时分别标明「数据至」日期。
+3. 视问题选用下方 SQL 模板 ①–③ 交叉取证。
 
 ## 4. 常用只读 SQL 模板
 - **① STEO 跨月修订考古（全球总量 + 分国别产需驱动）**：
@@ -122,23 +117,8 @@ SELECT w.week_end,
 FROM wk w
 ORDER BY w.week_end DESC
 ```
-- **④ §八 联动：台湾成品油/LNG 进出口（亿美元）与台股炼化/塑化月营收（亿 NT$）**：
-```sql
-WITH lm AS (
-  SELECT MAX(year_month) AS ym FROM tw_revenue_monthly
-  WHERE industry IN ('油電燃氣業', '塑膠工業')
-)
-SELECT code, name, industry, year_month,
-       ROUND(rev_current / 1e5, 1) AS rev_yi_ntd,
-       mom_pct, yoy_pct, substr(remark, 1, 80) AS remark_head
-FROM tw_revenue_monthly
-WHERE year_month = (SELECT ym FROM lm)
-  AND industry IN ('油電燃氣業', '塑膠工業')
-ORDER BY rev_current DESC
-LIMIT 20
-```
 
 ## 5. 解读红线
 - `cross_verify` 中 `module = 'eia'` 出现 `mismatch` 时，说明量级或物理不变式被破坏（如量级错 1000 倍、库欣 ≥ 商业原油、STEO 越带），**相关数值不得直接引用**；`needs_review`（如周环比 `|>15%|`）须在结论中如实披露。
-- 严防把美国夏季例行去库误读为全球结构性紧缺：必须以 **STEO 全球供需差 + 跨月修订 + OPEC 剩余产能**定中期大方向，再以美国产量/净进口、霍尔木兹与中国油气港船数、东亚炼化实体营收做高频核验。
-- 跨源存在发布时滞（EIA 周报 5 天、台湾 MOF 7–8 天、海峡/港口 8–10 天、TWSE 月营收 ~11 天、STEO 月度），归因时必须分别标注各源「数据至」日期。
+- 严防把美国夏季例行去库误读为全球结构性紧缺：必须以 **STEO 全球供需差 + 跨月修订 + OPEC 剩余产能**定中期大方向，再以美国产量/净进口、霍尔木兹与中国油气港油轮船数做高频核验；原油周期领先下游炼化与股市月营收，研判原油不引入滞后的台股/东亚下游金额口径。
+- 跨源存在发布时滞（EIA 周报 5 天、海峡/港口 8–10 天、STEO 月度），归因时必须分别标注各源「数据至」日期。

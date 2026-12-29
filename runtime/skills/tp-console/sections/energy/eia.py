@@ -1,11 +1,12 @@
-"""§九 子模块：EIA STEO 全球/分国别产需预测与修订考古（主角，镜像 §六 WASDE）+ 美国周报纯物理流向。
+"""§九 子模块：EIA STEO 全球/分国别产需历史与预测、跨月修订考古（主屏主角，镜像 §六 WASDE）
++ 美国 EIA 周报纯物理核验（整体收入底部折叠区，零干扰主屏）。
 
-纯物理范式（零金融价格噪音、零易误导季节带大图）：
-  - ① 主角：EIA STEO 全球液态燃料总平衡（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）
-    + 跨月修订考古（eia_steo_vintage）+ 核心国家/阵营（美/俄/OPEC/非OPEC 产量，美/中/印 消费）
-    年度增量与跨月修订拆解；
-  - ② 实体验证（美国腿）：商业原油可用天数(剔 SPR)、美国原油产量、原油净进口(进−出)、
-    炼厂开工率与汽柴油表观消费、SPR 政策阀；车用汽油/馏分油/库欣库存明细收入第 ② 块折叠区。
+纯物理范式（零金融价格噪音、零滞后下游联动、零易误导季节带大图）：
+  - ① 主屏：EIA STEO 全球液态燃料近期季度与今明两年总平衡（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）
+    + 历史年度基线（如 2018–2025 历史实盘 vs 今明两年预测，定位绝对库存与供需差水位）
+    + 跨月修订考古（eia_steo_vintage）+ 重点国家/阵营（美/俄/OPEC/非OPEC 产量，美/中/印 消费）拆解；
+  - ② 折叠核验（美国周报）：商业原油可用天数(剔 SPR)、原油产量、原油净进口(进−出)、炼厂开工与汽柴油表观消费、
+    SPR 政策阀，以及汽油/馏分油/库欣 3 项库存明细，供按需核验 STEO 预测是否兑现及排查炼厂成品油瓶颈。
 """
 from datetime import date as _date, timedelta as _td
 import re
@@ -53,13 +54,6 @@ def _iso_month(s):
     """期号须为严格的 YYYY-MM(01–12),否则不入渲染。"""
     s = str(s)
     return s if _ISO_MONTH_RE.match(s) else None
-
-
-def _shift_ym(ym, delta):
-    y, m = int(ym[:4]), int(ym[5:7]) + delta
-    y += (m - 1) // 12
-    m = (m - 1) % 12 + 1
-    return f"{y:04d}-{m:02d}"
 
 
 def _freq_tag(kind, stamp):
@@ -314,15 +308,35 @@ def _steo_periods(steo, snaps, today):
     return cols
 
 
-def _render_steo(c, steo, snaps, today):
-    """① 全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）：
-      1. 全球总平衡主表 5 核心行直出（全球产量/消费/隐含供需差/OPEC 剩余产能/OECD 商业库存）；
-      2. 跨月修订考古表主屏直出（全球总量修订 + 重点国家/阵营年度增长与跨月修订拆解）；
-      3. 底部 1 个折叠块收纳分国别逐季完整产需明细（零信息损失）。"""
-    out = ["<h3 id='en-steo'>① 全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）</h3>"]
-    meta = {"steo_latest_snapshot": snaps[-1] if snaps else None}
-    cols = _steo_periods(steo, snaps, today)
+def _steo_history_years(steo, today, *, max_years=8):
+    """汇总库内早于当年的完整历史年度（默认最多近 8 个历史年，升序），供与今明两年预测同表对照。"""
+    prod, cons = steo.get("PAPR_WORLD", {}), steo.get("PATC_WORLD", {})
+    oecd, opec_sp = steo.get("PASC_OECD_T3", {}), steo.get("COPS_OPEC", {})
+    cand_years = sorted({
+        int(p[:4]) for mp in (prod, cons, oecd) for p in mp if int(p[:4]) < today.year
+    })
+    cols = []
+    for yy in cand_years:
+        months = [f"{yy:04d}-{i:02d}" for i in range(1, 13)]
+        p, c_ = _avg_over(prod, months), _avg_over(cons, months)
+        oc = oecd.get(f"{yy:04d}-12")
+        if p is None and c_ is None and oc is None:
+            continue
+        cols.append({
+            "label": f"{yy} 年",
+            "months": months,
+            "prod": p,
+            "cons": c_,
+            "bal": (p - c_) if (p is not None and c_ is not None) else None,
+            "oecd": oc,
+            "opec_spare": _avg_over(opec_sp, months),
+            "forecast": False,
+        })
+    return cols[-max_years:]
 
+
+def _steo_balance_table(cols):
+    """渲染标准 4–5 行 STEO 全球平衡表（产/需/隐含供需差/[OPEC剩余产能]/OECD期末库存）。"""
     def _cell(v, digits=2, suffix="", *, bal=False):
         if v is None:
             return "<td>—</td>"
@@ -334,8 +348,6 @@ def _render_steo(c, steo, snaps, today):
     head = "<tr><th>百万桶/日（库存为百万桶）</th>" + "".join(
         f"<th>{_esc(col['label'])}{'<br><span class=\'note\'>预测</span>' if col['forecast'] else ''}</th>"
         for col in cols) + "</tr>"
-
-    # 主表 5 核心行全部直出，不再藏 OECD 库存或全球产需
     rows = [
         "<tr><td>全球液态燃料产量</td>" + "".join(_cell(col["prod"]) for col in cols) + "</tr>",
         "<tr><td>全球液态燃料消费</td>" + "".join(_cell(col["cons"]) for col in cols) + "</tr>",
@@ -347,10 +359,23 @@ def _render_steo(c, steo, snaps, today):
             + "".join(_cell(col["opec_spare"]) for col in cols) + "</tr>")
     rows.append(
         "<tr><td>OECD 商业库存(期末,百万桶)</td>" + "".join(_cell(col["oecd"], 0) for col in cols) + "</tr>")
+    return f"<table>{head}{''.join(rows)}</table>", head, _cell
 
+
+def _render_steo(c, steo, snaps, today):
+    """① 全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）：
+      1. 全球总平衡主表直出（近 4 季度 + 当年/次年：产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）；
+      2. 历史年度基线表直出（近 8 年完整历史实盘 vs 今明两年预测，定位当前与次年库存/过剩的历史水位）；
+      3. 跨月修订考古表主屏直出（跟踪每月对今明两年供需差的上修/下修方向）；
+      4. 重点国家/阵营产需拆解直出 + 分国别逐季完整明细收入折叠块。"""
+    out = ["<h3 id='en-steo'>① 全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）</h3>"]
+    meta = {"steo_latest_snapshot": snaps[-1] if snaps else None}
+    cols = _steo_periods(steo, snaps, today)
+
+    bal_tbl, head, _cell = _steo_balance_table(cols)
     out.append(
-        f"<table>{head}{''.join(rows)}</table>"
-        "<p class='note'>供需差<span class='s6-dt-neg'>负=去库偏紧(绿)</span>/<span class='s6-dt-pos'>正=累库过剩(红)</span> · "
+        bal_tbl
+        + "<p class='note'>供需差<span class='s6-dt-neg'>负=去库偏紧(绿)</span>/<span class='s6-dt-pos'>正=累库过剩(红)</span> · "
         "OPEC 剩余产能&lt;2.0 百万桶/日=无备用安全垫(高确定性紧缺前提)，&gt;3.5=余能厚压顶。</p>")
 
     this_year, next_year = today.year, today.year + 1
@@ -366,6 +391,35 @@ def _render_steo(c, steo, snaps, today):
         meta["steo_opec_spare_mmbd"] = round(cur_col["opec_spare"], 2)
     if cur_col and cur_col["oecd"] is not None:
         meta["steo_oecd_stocks_mmb"] = round(cur_col["oecd"], 1)
+    if nxt_col and nxt_col["oecd"] is not None:
+        meta["steo_oecd_next_mmb"] = round(nxt_col["oecd"], 1)
+
+    # 历史年度基线（历史实盘 vs 今明两年预测，便于一眼判断当前与次年在近 6–8 年周期中的水位）
+    hist_cols = _steo_history_years(steo, today)
+    if hist_cols:
+        cmp_cols = hist_cols + [
+            col for col in (cur_col, nxt_col)
+            if col is not None and any(col[k] is not None for k in ("prod", "cons", "oecd"))
+        ]
+        hist_tbl, _, _ = _steo_balance_table(cmp_cols)
+        oecd_hist = [(col["label"], col["oecd"]) for col in hist_cols if col["oecd"] is not None]
+        range_note = ""
+        if len(oecd_hist) >= 2:
+            lo_lbl, lo_v = min(oecd_hist, key=lambda x: x[1])
+            hi_lbl, hi_v = max(oecd_hist, key=lambda x: x[1])
+            range_note = (f"<p class='note'>历史年末 OECD 商业库存区间：{_esc(lo_lbl)}低点 <b>{lo_v:,.0f}</b> ～ "
+                          f"{_esc(hi_lbl)}高点 <b>{hi_v:,.0f}</b> 百万桶（便于对照今明两年期末水位）。</p>")
+        out.append(
+            "<h4 id='en-steo-hist'>历史年度基线（历史实盘 vs 今明两年预测）</h4>"
+            f"<div class='s6-wrap'>{hist_tbl}</div>" + range_note)
+        meta["steo_history_annual"] = {
+            col["label"]: {
+                k: (round(col[k], 2) if k != "oecd" else round(col[k], 1))
+                for k in ("prod", "cons", "bal", "opec_spare", "oecd")
+                if col[k] is not None
+            }
+            for col in hist_cols
+        }
 
     # 跨月修订考古（主屏直出，镜像 §六 WASDE）
     s1 = snaps[-1] if snaps else None
@@ -486,7 +540,7 @@ def _render_steo(c, steo, snaps, today):
     return "".join(out), meta
 
 
-# ---- ② 高频纯物理流向（美国 EIA 周报腿：零价格、零易误导季节带图） ----
+# ---- ② 美国 EIA 周报实盘核验（整体收入底部折叠区：零价格、零易误导季节带图） ----
 
 def _collect_us_weekly_rows(weekly):
     """返回 (main_rows, detail_html, meta)。
@@ -666,3 +720,40 @@ def _collect_us_weekly_rows(weekly):
     ) if ex_rows else ""
 
     return main_rows, detail_html, meta
+
+
+def _render_us_weekly_fold(weekly, *, default_open=False):
+    """② 美国 EIA 周报实盘核验（整体收入底部唯一折叠区，主屏零干扰）。
+    保留商业原油/产量/净进口/炼厂开工与汽柴油消费/SPR + 汽油/馏分油/库欣明细，
+    用于按需核验 STEO 累库/去库预测是否兑现，以及排查炼厂成品油瓶颈。"""
+    main_rows, extra_html, meta = _collect_us_weekly_rows(weekly)
+    if not main_rows:
+        return "", meta
+
+    bits = []
+    if meta.get("weekly_as_of"):
+        bits.append(f"截至 {_esc(meta['weekly_as_of'])}")
+    if meta.get("crude_ex_spr_days") is not None:
+        p5 = f" / 5年分位 {meta['crude_pct_5y']:.0f}%" if meta.get("crude_pct_5y") is not None else ""
+        bits.append(f"商业原油 {meta['crude_ex_spr_days']:.1f} 天{p5}")
+    if meta.get("refinery_util_pct") is not None:
+        bits.append(f"炼厂开工 {meta['refinery_util_pct']:.1f}%")
+    bits.append("含汽柴油/库欣/SPR 明细")
+
+    open_attr = " open" if default_open else ""
+    tbl = (
+        "<table><tr><th>物理指标</th><th>频度 / 数据至</th><th>最新水平</th><th>边际变化</th><th>核验含义</th></tr>"
+        + "".join(main_rows) + "</table>"
+    )
+    legend = (
+        "<p class='note'><span class='en-fq en-fq-w'>周</span>滞后5天 · 配色按供需含义："
+        "<span class='s6-dt-bull'>去库/需求与出口增长/收储=收紧绿</span> · "
+        "<span class='s6-dt-bear'>累库/产与进口增长/抛储=偏松红</span>；"
+        "海运油轮通行与港口挂靠直见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>。</p>"
+    )
+    html = (
+        f"<details id='en-weekly'{open_attr}>"
+        f"<summary>🛢️ 展开美国 EIA 周报实盘核验（{' · '.join(bits)}）</summary>"
+        f"{tbl}{extra_html}{legend}</details>"
+    )
+    return html, meta

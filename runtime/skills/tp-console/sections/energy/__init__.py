@@ -1,9 +1,8 @@
-"""§九：全球能源供需与库存时钟（纯物理 STEO 主角版，零金融价格噪音）。
+"""§九：全球能源供需与库存时钟（极简纯物理 STEO 主角版，零金融价格噪音）。
 
-包结构（每子模块职责清晰、单文件易读）：
-  - eia.py         EIA STEO 全球/分国别产需预测与跨月修订考古（主角）+ 美国周报纯物理流向
-  - global_oil.py  高频纯物理流向整合（美国周报 + §一/§二海运油轮船数 + §八东亚炼化实体贸易与台塑化月营收）
-  - __init__.py    对外入口 `render_energy(conn, cfg, charts_dir=None)`、顶部纯物理诊断条与 KPI 速览条
+包结构：
+  - eia.py       EIA STEO 全球/分国别产需历史与预测、跨月修订考古（主屏主角）+ 美国 EIA 周报折叠核验
+  - __init__.py  对外入口 `render_energy(conn, cfg, charts_dir=None)`、顶部纯物理诊断条与 KPI 速览条
 """
 from datetime import date as _date
 from pathlib import Path
@@ -31,24 +30,19 @@ from .eia import (  # noqa: F401 复导核心纯物理函数，供单测与外�
     _num,
     _quarter_months,
     _render_steo,
-    _shift_ym,
+    _render_us_weekly_fold,
     _signed,
     _signed_cls,
     _signed_price,
     _snapshot_dates,
     _status_text,
+    _steo_history_years,
     _steo_periods,
     _yoy4,
     days_of_supply,
     flow_lag_days,
     same_week_history,
     seasonal_pct,
-)
-from .global_oil import (  # noqa: F401
-    _collect_maritime_physical_rows,
-    _collect_tw_mof_rows,
-    _collect_twse_rows,
-    _render_physical_flows,
 )
 
 TITLE = "九、全球能源供需与库存时钟"
@@ -65,20 +59,17 @@ def _render_regime_banner(meta, today):
     """顶部 1 行纯规则物理供需诊断条（0 Token、零价格噪音，以 STEO 全球平衡与 OPEC 安全垫为主轴）。"""
     steo_bal = meta.get("steo_global_balance_mmbd") or {}
     y_lbl = f"{today.year} 年"
+    ny_lbl = f"{today.year + 1} 年"
     cur_bal = steo_bal.get(y_lbl)
     if cur_bal is None:
         cur_bal = next((v for v in steo_bal.values() if v is not None), None)
+    nxt_bal = steo_bal.get(ny_lbl)
     rev_map = meta.get("steo_rev_balance_mmbd") or {}
     cur_rev = rev_map.get(y_lbl)
     spare = meta.get("steo_opec_spare_mmbd")
     cpct = meta.get("crude_pct_5y")
     cd1 = meta.get("crude_d1_wan")
     nimp_d1 = meta.get("crude_net_imports_d1_mmbd")
-    hmz_pct = meta.get("maritime_hormuz_pct")
-    hmz_14d = meta.get("maritime_hormuz_tankers_14d")
-    fpc_yoy = meta.get("twse_6505_yoy_pct")
-    hurt_cnt = int(meta.get("twse_oil_hurt_cnt") or 0)
-    pass_cnt = int(meta.get("twse_oil_cost_pass_cnt") or 0)
 
     if cur_bal is None and cpct is None:
         return "", ""
@@ -111,6 +102,10 @@ def _render_regime_banner(meta, today):
         verdict = "📊 全球物理流向观测中（待 STEO 数据补齐）"
 
     pills = []
+    if cur_bal is not None and cur_bal < -0.25 and nxt_bal is not None and nxt_bal > 0.5:
+        pills.append(f"<span class='s5-pill s5-pill--ok'>次年转过剩 {nxt_bal:+.2f}</span>")
+    elif cur_bal is not None and cur_bal >= -0.25 and nxt_bal is not None and nxt_bal < -0.5:
+        pills.append(f"<span class='s5-pill s5-pill--struct'>次年转紧缺 {nxt_bal:+.2f}</span>")
     if cur_rev is not None and abs(cur_rev) >= 0.05:
         if cur_rev < 0:
             pills.append(f"<span class='s5-pill s5-pill--struct'>STEO修订收紧 {cur_rev:+.2f}</span>")
@@ -123,12 +118,6 @@ def _render_regime_banner(meta, today):
             pills.append(f"<span class='s5-pill s5-pill--ok'>OPEC余能厚 {spare:.1f}</span>")
     if cd1 is not None and cd1 <= -300.0 and nimp_d1 is not None and nimp_d1 <= -0.5:
         pills.append("<span class='s5-pill s5-pill--warn'>⚠️ 疑似船期假去库</span>")
-    if (hmz_pct is not None and hmz_pct <= 15.0) or (hmz_14d is not None and hmz_14d < 10.0):
-        pills.append("<span class='s5-pill s5-pill--struct'>🚨 霍尔木兹油轮骤降</span>")
-    if hurt_cnt >= 1:
-        pills.append(f"<span class='s5-pill s5-pill--warn'>⚠️ 塑化成本承压({hurt_cnt}家)</span>")
-    elif fpc_yoy is not None and fpc_yoy > 10.0 and pass_cnt >= 1:
-        pills.append("<span class='s5-pill s5-pill--cancel'>东亚炼化顺价共振</span>")
 
     pills_html = f"<div style='display:flex;flex-wrap:wrap;gap:6px'>{''.join(pills)}</div>" if pills else ""
     html = (f"<div class='s5-banner {bcls}'>"
@@ -137,12 +126,14 @@ def _render_regime_banner(meta, today):
 
 
 def _render_kpi_row(meta, today):
-    """§九 顶部 5 格纯物理宏观 KPI 速览条（以 STEO 全球预测为主角，零金融价格）。"""
+    """§九 顶部纯物理宏观 KPI 速览条（聚焦 STEO 当年/次年平衡、OPEC 余能、OECD 库存与美国周报速览）。"""
     cards = []
     y_lbl = f"{today.year} 年"
-    # 1. STEO 全球隐含供需差（绝对主角）
+    ny_lbl = f"{today.year + 1} 年"
     steo_bal = meta.get("steo_global_balance_mmbd") or {}
     rev_map = meta.get("steo_rev_balance_mmbd") or {}
+
+    # 1. STEO 当年全球隐含供需差
     cur_bal = steo_bal.get(y_lbl)
     if cur_bal is None:
         for k, v in steo_bal.items():
@@ -154,10 +145,22 @@ def _render_kpi_row(meta, today):
         cur_rev = rev_map.get(y_lbl)
         sub = (f"跨月修订 {cur_rev:+.2f} · 负=去库" if cur_rev is not None
                else ("去库偏紧" if cur_bal < 0 else "累库偏松"))
-        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>STEO {y_lbl}供需差</div>"
+        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>STEO {_esc(y_lbl)}供需差</div>"
                      f"<div class='en-kpi-v'>{cur_bal:+.2f} 百万桶/日</div>"
                      f"<div class='en-kpi-s'>{_esc(sub)}</div></div>")
-    # 2. OPEC 剩余产能安全垫
+
+    # 2. STEO 次年全球隐含供需差（前瞻周期切换）
+    nxt_bal = steo_bal.get(ny_lbl) if ny_lbl != y_lbl else None
+    if nxt_bal is not None:
+        tone = "en-kpi--bull" if nxt_bal < -0.2 else ("en-kpi--bear" if nxt_bal > 0.3 else "")
+        nxt_rev = rev_map.get(ny_lbl)
+        sub = (f"跨月修订 {nxt_rev:+.2f} · 次年预测" if nxt_rev is not None
+               else ("次年预测 · 去库偏紧" if nxt_bal < 0 else "次年预测 · 累库偏松"))
+        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>STEO {_esc(ny_lbl)}供需差</div>"
+                     f"<div class='en-kpi-v'>{nxt_bal:+.2f} 百万桶/日</div>"
+                     f"<div class='en-kpi-s'>{_esc(sub)}</div></div>")
+
+    # 3. OPEC 剩余产能安全垫
     spare = meta.get("steo_opec_spare_mmbd")
     if spare is not None:
         tone = "en-kpi--alert" if spare < 2.0 else ("en-kpi--cool" if spare > 3.5 else "")
@@ -165,13 +168,18 @@ def _render_kpi_row(meta, today):
         cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>OPEC 剩余产能</div>"
                      f"<div class='en-kpi-v'>{spare:.2f} 百万桶/日</div>"
                      f"<div class='en-kpi-s'>{sub}</div></div>")
-    # 3. OECD 商业库存（期末预测）
+
+    # 4. OECD 商业库存（期末预测，附次年变化）
     oecd = meta.get("steo_oecd_stocks_mmb")
+    nxt_oecd = meta.get("steo_oecd_next_mmb")
     if oecd is not None:
+        sub = (f"→ {today.year + 1} 年 {nxt_oecd:,.0f} ({nxt_oecd - oecd:+,.0f})"
+               if nxt_oecd is not None else f"{today.year} 期末预测 · 全球可贸易池")
         cards.append(f"<div class='en-kpi'><div class='en-kpi-k'>OECD 商业库存</div>"
                      f"<div class='en-kpi-v'>{oecd:,.0f} 百万桶</div>"
-                     f"<div class='en-kpi-s'>{today.year} 期末预测 · 全球可贸易池</div></div>")
-    # 4. 美国商业原油可用天数（纯物理高频验证）
+                     f"<div class='en-kpi-s'>{_esc(sub)}</div></div>")
+
+    # 5. 美国商业原油可用天数（底部周报折叠核验的 1 眼入口）
     days = meta.get("crude_ex_spr_days")
     cpct = meta.get("crude_pct_5y")
     if days is not None:
@@ -186,34 +194,15 @@ def _render_kpi_row(meta, today):
             bits.append(f"分位 {cpct:.0f}%")
         cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>美国商业原油(剔SPR)</div>"
                      f"<div class='en-kpi-v'>{days:.1f} 天</div>"
-                     f"<div class='en-kpi-s'>{_esc(' · '.join(bits) or 'EIA 周报实盘')}</div></div>")
-    # 5. 东亚实盘 / 海运咽喉验证（优先 6505 台塑化月营收同比，否则回退台湾成品油出口或霍尔木兹油轮）
-    fpc_yoy = meta.get("twse_6505_yoy_pct")
-    tw_ref_yoy = meta.get("tw_refined_exp_yoy_pct")
-    hmz = meta.get("maritime_hormuz_tankers_14d")
-    if fpc_yoy is not None:
-        tone = "en-kpi--bull" if fpc_yoy > 5 else ("en-kpi--bear" if fpc_yoy < -5 else "")
-        ym = meta.get("twse_oil_ym") or ""
-        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>台塑化(6505)营收</div>"
-                     f"<div class='en-kpi-v'>{fpc_yoy:+.1f}%</div>"
-                     f"<div class='en-kpi-s'>{_esc(ym)} 同比 · §八炼化</div></div>")
-    elif tw_ref_yoy is not None:
-        tone = "en-kpi--bull" if tw_ref_yoy > 5 else ("en-kpi--bear" if tw_ref_yoy < -5 else "")
-        ym = meta.get("tw_oil_as_of") or ""
-        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>台湾成品油出口</div>"
-                     f"<div class='en-kpi-v'>{tw_ref_yoy:+.1f}%</div>"
-                     f"<div class='en-kpi-s'>{_esc(ym)} 同比 · §八快源</div></div>")
-    elif hmz is not None:
-        cards.append(f"<div class='en-kpi'><div class='en-kpi-k'>霍尔木兹油轮</div>"
-                     f"<div class='en-kpi-v'>{hmz:.1f} 艘/日</div>"
-                     f"<div class='en-kpi-s'>14日均 · §一纯船数</div></div>")
+                     f"<div class='en-kpi-s'>{_esc(' · '.join(bits) or 'EIA 周报折叠核验')}</div></div>")
+
     if not cards:
         return ""
     return "<div class='en-kpi-row'>" + "".join(cards) + "</div>"
 
 
 def render_energy(conn, cfg, charts_dir=None):
-    """§九 入口：返回 (html_fragments, meta)。纯物理 STEO 主角版，不产任何 SVG。"""
+    """§九 入口：返回 (html_fragments, meta)。主屏聚焦 STEO 历史与预测，周报收底部折叠，不产任何 SVG。"""
     c = conn.cursor()
     charts_root = Path(charts_dir) if charts_dir is not None else charts.CHARTS_DIR
     _cleanup_charts(charts_root)
@@ -235,13 +224,13 @@ def render_energy(conn, cfg, charts_dir=None):
 
     H = [
         f"<h2 id='energy'>{_esc(TITLE)}</h2>",
-        f"<p class='note'><b>纯物理供需范式（零盘面价格噪音）</b>：EIA STEO 全球/分国别预测与修订（{win_st}）· "
-        f"EIA 周报实盘流向（{win_wk}）· 站内纯物理联动（§一/§二油轮船数 · §八台湾成品油/LNG/台塑化月营收）。</p>",
+        f"<p class='note'><b>纯物理供需范式（原油版 WASDE · 零盘面价格噪音）</b>：主屏聚焦 EIA STEO 全球/分国别产需历史与预测（{win_st}）及跨月修订考古；"
+        f"美国 EIA 周报实盘（{win_wk}）收纳于底部折叠区供按需核验，海运油轮直见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>。</p>",
     ]
     idx_after_head = len(H)
     meta = {}
 
-    # ① 全球原油供需预测与跨月修订考古（EIA STEO，绝对主角，置顶）
+    # ① 全球原油供需预测、历史基线与跨月修订考古（EIA STEO，主屏唯一主角）
     if steo:
         try:
             steo_html, smeta = _render_steo(c, steo, snaps, today)
@@ -254,20 +243,21 @@ def render_energy(conn, cfg, charts_dir=None):
         meta.update(smeta)
     else:
         H.append("<h3 id='en-steo'>① 全球原油供需预测与跨月修订考古（EIA STEO）</h3>"
-                 "<p class='note'>⏸ STEO 预测尚未入库；运行 eia 采集器后自动点亮全球与分国别供需预测及修订考古。</p>")
+                 "<p class='note'>⏸ STEO 预测尚未入库；运行 eia 采集器后自动点亮全球与分国别供需预测、历史基线及修订考古。</p>")
 
-    # ② 高频纯物理流向验证（美国 EIA 周报 + 海运油轮船数 + 东亚炼化实盘）
-    try:
-        flows_html, fmeta = _render_physical_flows(c, weekly)
-    except Exception as e:  # noqa: BLE001
-        print(f"[reality-console][WARN] §九② 高频物理流向渲染异常,已降级为提示: {type(e).__name__}: {e}")
-        flows_html = f"<p class='warnline'>⚠️ ② 高频物理流向本次渲染失败({type(e).__name__}),其余节不受影响。</p>"
-        fmeta = {}
-    if flows_html:
-        H.append(flows_html)
-    meta.update(fmeta)
+    # ② 美国 EIA 周报实盘核验（整体收入底部折叠区，主屏零干扰）
+    if weekly:
+        try:
+            wk_html, wmeta = _render_us_weekly_fold(weekly, default_open=not steo)
+        except Exception as e:  # noqa: BLE001
+            print(f"[reality-console][WARN] §九② EIA 周报折叠核验渲染异常,已降级为提示: {type(e).__name__}: {e}")
+            wk_html = f"<p class='warnline'>⚠️ ② EIA 周报核验本次渲染失败({type(e).__name__}),其余节不受影响。</p>"
+            wmeta = {}
+        if wk_html:
+            H.append(wk_html)
+        meta.update(wmeta)
 
-    # 顶部插入：1 行纯规则物理诊断条 + 5 格纯物理 KPI 速览条
+    # 顶部插入：1 行纯规则物理诊断条 + KPI 速览条
     banner_html, verdict = _render_regime_banner(meta, today)
     if verdict:
         meta["regime_verdict"] = verdict

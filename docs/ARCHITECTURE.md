@@ -267,7 +267,7 @@ sequenceDiagram
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 10 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
-   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，纯物理 STEO 主角版，零金融价格噪音与零多余 SVG）：顶部纯规则物理诊断条 + 5 卡纯物理 KPI 速览条 + ① EIA STEO 全球 5 行总平衡主表（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）+ 跨月修订考古表直出 + 重点国家/阵营（美/俄/OPEC/非OPEC 产量、美/中/印 消费）年度增量与跨月修订拆解表（分国别逐季明细入折叠）+ ② 高频纯物理流向统一验证表（美国 EIA 周报 5 核心物理行 + §一/§二霍尔木兹与中国 8 大油气港纯船数 + §八台湾成品油/LNG/6505 台塑化/塑化备注[剔除 1303 南亞]，其余物理细项全收底部折叠块）；§九 整节与各子块独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
+   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，极简纯物理 STEO 主角版，零金融价格噪音与零多余 SVG）：顶部纯规则物理诊断条 + STEO 今明两年/OPEC 余能/OECD 库存/美国原油 KPI 速览条 + 主屏 ① EIA STEO 全球 5 行总平衡主表（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）+ 历史年度基线表（2018+ 历史实盘 vs 今明两年预测）+ 跨月修订考古表 + 重点国家/阵营（美/俄/OPEC/非OPEC 产量、美/中/印 消费）拆解表（分国别逐季明细入折叠）+ 底部折叠块 ② 美国 EIA 周报实盘核验（5 核心物理行 + 汽油/馏分油/库欣库存明细，海运油轮直见 `§一`/`§二` 不重复铺表）；§九 整节与各子块独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
    - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json` 与 `daily-brief.json`，按日期持久化至 `console_changelog.token_usage` / `daily_brief`，在每日条目下展示 AI 跨源盘面速读与独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、锚点白名单校验、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。

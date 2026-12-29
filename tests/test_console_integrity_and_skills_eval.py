@@ -286,7 +286,7 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("EIA STEO 全球 供需差 修订 柴油 库欣 紧平衡", "energy-stocks-steo-chain"),
         ("eia_weekly eia_steo_vintage WCESTUS1 PAPR_WORLD", "energy-stocks-steo-chain"),
         ("OPEC 剩余产能 COPS_OPEC 非OPEC 产量 供需平衡", "energy-stocks-steo-chain"),
-        ("台塑化 成品油 炼化 LNG 石脑油 原油", "energy-stocks-steo-chain"),
+        ("美国 原油 净进口 产量 柴油 汽油 炼厂 开工率", "energy-stocks-steo-chain"),
         ("EIA STEO 全球 原油 供需差 跨月 修订 预测", "energy-stocks-steo-chain"),
         # twse-revenue-signals
         ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),
