@@ -1,8 +1,8 @@
 # tradepulse 演进路线与 TODO
 
-> 当前基线已完成：四容器物理隔离与 15 源每日编排、动态 Skill + 固定 6 工具只读 MCP、LangGraph 5 节点研究循环图（并发只读工具容错、4 节点静态前缀前置以利 API Prefill Cache、0-Token + LLM 混合 Critic 与能力地图）、独立断网科学计算容器 `code-sandbox` 与 CodeAgent 私有子图、V2 客观离线评测，以及官方 Langfuse SDK v5（OTel 原生）可观测接入。全量回归 `make test`：`301 passed, 3 skipped`。
+> 当前基线已完成：四容器物理隔离与 15 源每日编排、动态 Skill + 固定 6 工具只读 MCP、LangGraph 5 节点研究循环图（并发只读工具容错、4 节点静态前缀前置以利 API Prefill Cache、0-Token + LLM 混合 Critic 与能力地图）、独立断网科学计算容器 `code-sandbox` 与 CodeAgent 私有子图、V2 客观离线评测、官方 Langfuse SDK v5（OTel 原生）可观测接入，以及 Qdrant 十亿级同构 Hybrid RAG（MRL 1024d + SQ8/BQ 量化 + `Modifier.IDF` + DBSF + Multi-Query + Cross-Encoder Rerank + 35 题 5 基线评测与受控消融）。
 >
-> 关联文档：[系统架构全景](ARCHITECTURE.md) ｜ [研究图生命周期](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [CodeAgent 设计](CODEAGENT_DESIGN.md) ｜ [Langfuse 部署指南](LANGFUSE_SETUP_GUIDE.md)
+> 关联文档：[系统架构全景](ARCHITECTURE.md) ｜ [研究图生命周期](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [CodeAgent 设计](CODEAGENT_DESIGN.md) ｜ [RAG 架构设计](RAG_ARCHITECTURE_DESIGN.md) ｜ [RAG 学习与消融手册](RAG_LEARNING_AND_IMPLEMENTATION_GUIDE.md) ｜ [Langfuse 部署指南](LANGFUSE_SETUP_GUIDE.md)
 
 ---
 
@@ -15,26 +15,21 @@
 
 ---
 
-## 1. 近期核心：Hybrid RAG 混合文本检索与召回评测
+## 1. 已完成基线：Qdrant Hybrid RAG 混合文本检索与召回评测
 
-**设计定位**：结构化时序表（~160 万行）继续走确定性 SQL，研究与采集 `SKILL.md` 继续走轻量索引与渐进式披露；Hybrid RAG 聚焦实库中高价值非结构化长尾文本（`tw_revenue_monthly.remark` 5.5 万+ 非空 / 2.5 万+ 去重繁体供应链与财报备注、`news_event` 政策与行业新闻、`text_archive` 官方快报公告），在不增加外部工具数量的前提下全面升级 `search_texts` 的召回精度与语义覆盖率。
+**设计定位**：结构化时序表（~160 万行）继续走确定性 SQL，研究与采集 `SKILL.md` 继续走轻量索引与渐进式披露；Hybrid RAG 聚焦实库中高价值非结构化长尾文本（`tw_revenue_monthly.remark` 2.59 万去重繁体供应链与财报备注、`news_event` 政策与行业新闻、`text_archive` 官方快报公告），在不增加外部工具数量的前提下全面升级 `search_texts` 的召回精度与语义覆盖率（演进方向见 §3.5 / §3.6）。
 
-### 任务拆解
-- [ ] **1.1 离线派生只读索引层（`src/rag/`）**
-  - 从只读生产库增量构建独立派生索引库（默认位于 `scratch/rag_index.db`，按 `(source, primary_key, content_hash)` 幂等增量同步，绝不写入 `runtime/data/trade_pulse.db`）。
-  - **词法通道**：基于 SQLite FTS5 构建 BM25 倒排索引，集成轻量繁简归一与财经/供应链术语切分，支持时间窗、来源、公司代码、行业与 `price_type` / `china_sentiment` 元数据前置过滤。
-  - **向量通道**：定义可插拔 Embedding 接口（兼容 OpenAI Embeddings API 与本地轻量向量后端），存储规范化向量并实现按元数据前置过滤后的余弦相似度召回。
-  - **融合与重排**：使用 RRF（Reciprocal Rank Fusion）合并词法与向量双路候选，按去重主键（`text_item_dedup_key`）消除跨通道重复，并预留可选 Cross-Encoder / Reranker 扩展钩子。
-- [ ] **1.2 `search_texts` 无缝升级与优雅降级（`src/mcp/tools.py`）**
-  - 在保持固定 6 个原子 MCP 工具签名向后兼容的前提下，扩展 `search_texts` 优先走 Hybrid RAG 混合检索。
-  - 当派生索引未构建或未配置 Embedding 密钥时，自动优雅降级为 `FTS5 BM25` 或现有 SQL `LIKE` 多词 OR 检索，保证零配置环境与 CI 零破坏。
-  - 召回正文统一强制经过 `EXTERNAL_TEXT_FENCE` 围栏消毒与 `config.redact_secrets()` 脱敏。
-- [ ] **1.3 Langfuse Retriever 可观测接入（`src/observability/langfuse.py`）**
-  - 为 Hybrid RAG 检索挂接 `observation_type="retriever"` 子 Span，记录查询改写/过滤条件、BM25 与向量各自召回条数、RRF 融合 Top-K 分数、降级模式及耗时。
-- [ ] **1.4 RAG 专项离线评测与安全回归（`src/research/evals/`、`tests/`）**
-  - 构建繁体台股供应链备注 + 跨源贸易新闻长尾检索评测集（覆盖同义表达、繁简异体、隐含供需因果等场景）。
-  - 量化对比 `LIKE` vs `FTS5 BM25` vs `Hybrid RAG (BM25 + Vector + RRF)` 的 `Recall@K`、`MRR`、`NDCG@K`、端到端问答忠实度与 P95 延迟，并将评测指标同步上报至 Langfuse Dataset / Scores。
-  - 补齐 0-Token 单元测试与防注入安全对抗回归（验证召回长尾备注含恶意指令时围栏不失守）。
+### 已落地清单
+- [x] **1.1 离线派生只读索引层（`src/rag/` + `compose.qdrant.yaml`）**
+  - 经只读主库按 `(doc_key → UUIDv5, content_hash)` 幂等增量同步至本地 Qdrant（`127.0.0.1` 隔离、零 `.env` 挂载、断点续传落盘 `scratch/rag_sync_state.json` 与孤儿墓碑清理），绝不写入 `runtime/data/trade_pulse.db`。
+  - **双路通道与统一上下文**：`Qwen3-Embedding-8B` MRL 1024d（`on_disk=True` + SQ8/BQ 量化 Rescore + 仅 Query 英文非对称指令）+ 纯标准库多语种稀疏词法通道配合 Qdrant `Modifier.IDF` + 粗粒度 6 槽防稀释 Contextual 信封（`src/rag/context.py`）与 11 项 Payload 前置过滤索引（`source` `is_tenant=True`、`date_int` `range=True`）。
+  - **融合与精排**：Qdrant 原生 `Fusion.DBSF` + 0-LLM Multi-Query 复合拆解（外层按 1.0/0.7 加权累加内层 DBSF 分）+ 去重/MMR + `Qwen3-Reranker-8B` 严格 Fail-Open + L3.5 精排后实体防刷屏（`diversify_entities`）。
+- [x] **1.2 `search_texts` 无缝升级与三级优雅降级（`src/mcp/tools.py`）**
+  - 保持固定 6 个原子 MCP 工具签名不变，非空查询优先走 Qdrant Hybrid RAG；Reranker 超时退回 L2 融合、Embedding 异常退回 Qdrant Sparse BM25、Qdrant 不可达或空集无缝退回只读 SQL `LIKE`；召回正文统一强制经过 `EXTERNAL_TEXT_FENCE` 围栏消毒与 `config.redact_secrets()` 脱敏。
+- [x] **1.3 Langfuse Retriever 可观测接入（`src/observability/langfuse.py`）**
+  - 挂接 `start_retriever_span`（`observation_type="retriever"`）记录查询过滤条件、双路命中、融合/返回条数、降级原因与分阶段延迟，并复用 `mask` / `mask_otel_spans` 双钩子脱敏。
+- [x] **1.4 RAG 专项离线评测、压测与安全回归（`src/rag/eval_rag.py`、`scripts/ablation_rag.py`、`scripts/bench_qdrant.py`、`tests/`）**
+  - 构建 35 题 5 场景实库评测集（`src/rag/eval_dataset.json`），完成 5 基线对比、gRPC vs HTTP 基准、50k×1024d `exact/fp32/sq8/bq` 量化压测与单变量受控消融；补齐 0-Token 单测（`tests/test_rag.py`）及围栏抗注入/隔离安全回归（`tests/test_security_hardening.py`）。
 
 ---
 

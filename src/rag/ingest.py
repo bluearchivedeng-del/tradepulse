@@ -21,6 +21,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from .. import config
+from ..mcp.tools import text_item_dedup_key
 from ..tools import query_db as qdb
 from .context import (
     CHINA_SIGNAL_LABELS,
@@ -39,9 +40,6 @@ from .schema import (
 )
 from .tokenizer import SparseTokenizer, detect_lang
 
-_DEFAULT_TW_PLACEHOLDERS: tuple[str, ...] = (
-    "", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0",
-)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?;；\n])\s*")
 # 清洗韩国政府官网公告头部导航栏固定噪声，提升首块向量信噪比
 _KR_EGOV_BOILERPLATE_RE = re.compile(
@@ -66,47 +64,18 @@ def default_sync_state_path() -> Path:
     return config.SCRATCH / "rag_sync_state.json"
 
 
-def _item_dedup_key(section: str, item: dict[str, Any]) -> str:
-    """与 src/mcp/tools.py:text_item_dedup_key 保持完全一致的条目级去重键。"""
-    if section == "news":
-        return f"news:{str(item.get('published') or '').strip()}|{str(item.get('title') or '').strip()}"
-    if section == "archive":
-        return f"archive:{str(item.get('source') or '').strip()}|{str(item.get('item_key') or '').strip()}"
-    return (
-        f"tw_remarks:{str(item.get('year_month') or '').strip()}|"
-        f"{str(item.get('code') or '').strip()}|{str(item.get('remark') or '').strip()[:80]}"
-    )
-
-
 def _load_segment_map(tp_root: Path) -> dict[str, str]:
     """从 runtime/skills/tp-console/company_segment_map.json 读取核验台股电子细分映射。"""
-    candidates = [tp_root / "skills" / "tp-console" / "company_segment_map.json"]
-    fallback = config.TP_ROOT / "skills" / "tp-console" / "company_segment_map.json"
-    if fallback not in candidates:
-        candidates.append(fallback)
-    for path in candidates:
-        if not path.is_file():
+    segs = config.load_twse_segment_map(tp_root)
+    out: dict[str, str] = {}
+    for code, val in segs.items():
+        code_s = str(code).strip()
+        if not code_s or code_s.startswith("_"):
             continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        segs = data.get("segments", data) if isinstance(data, dict) else {}
-        if not isinstance(segs, dict):
-            continue
-        out: dict[str, str] = {}
-        for code, val in segs.items():
-            code_s = str(code).strip()
-            if not code_s or code_s.startswith("_"):
-                continue
-            if isinstance(val, dict):
-                seg_s = str(val.get("segment") or "").strip()
-            else:
-                seg_s = str(val or "").strip()
-            if seg_s:
-                out[code_s] = seg_s
-        return out
-    return {}
+        seg_s = str(val.get("segment") or "").strip() if isinstance(val, dict) else str(val or "").strip()
+        if seg_s:
+            out[code_s] = seg_s
+    return out
 
 
 def chunk_text(text: str, *, chunk_chars: int = 600, overlap: int = 100) -> list[str]:
@@ -215,7 +184,7 @@ def _extract_news_docs(conn: sqlite3.Connection) -> list[RagDocument]:
             "date_str": date_str,
             "date_int": date_int,
             "lang": lang,
-            "dedup_key": _item_dedup_key("news", item),
+            "dedup_key": text_item_dedup_key("news", item),
             "item": item,
             **ctx.to_metadata(),
         }
@@ -227,7 +196,7 @@ def _extract_news_docs(conn: sqlite3.Connection) -> list[RagDocument]:
                 source="news",
                 parent_id=doc_key,
                 chunk_index=0,
-                date_str=published[:10] or published,
+                date_str=date_str,
                 date_int=date_int,
                 embed_text=embed_text,
                 rerank_text=embed_text,
@@ -297,7 +266,7 @@ def _extract_archive_docs(
                 "date_str": date_str,
                 "date_int": date_int,
                 "lang": lang,
-                "dedup_key": _item_dedup_key("archive", item),
+                "dedup_key": text_item_dedup_key("archive", item),
                 "item": item,
                 **ctx.to_metadata(),
             }
@@ -333,7 +302,7 @@ def _extract_tw_remark_docs(
     tw_placeholders = (
         tuple(sorted(helper.PLACEHOLDERS))
         if helper is not None and hasattr(helper, "PLACEHOLDERS")
-        else _DEFAULT_TW_PLACEHOLDERS
+        else config.TW_REMARK_PLACEHOLDERS
     )
     ph = ",".join("?" * len(tw_placeholders))
 
@@ -464,7 +433,7 @@ def _extract_tw_remark_docs(
             "china_sentiment": str(e["china_sentiment"] or ""),
             "lang": lang,
             "months_count": months_count,
-            "dedup_key": _item_dedup_key("tw_remarks", item),
+            "dedup_key": text_item_dedup_key("tw_remarks", item),
             "item": item,
             **ctx.to_metadata(),
         }

@@ -23,7 +23,7 @@ from typing import Any, Callable
 from .. import config
 from ..llm import fencing
 from ..observability import langfuse as _lf
-from ..registry import CADENCE, COLLECTOR_BY_MODULE, TABLE_PARTITIONS
+from ..registry import ACTIVE_ARCHIVE_SOURCES, CADENCE, COLLECTOR_BY_MODULE, TABLE_PARTITIONS
 from ..skills import SkillIndex, default_skill_roots
 from ..tools import freshness as fw, query_db as qdb
 
@@ -228,16 +228,7 @@ def _load_krzh_dict(tp_root: Path) -> dict[str, Any]:
 
 
 def _load_twse_segment_map(tp_root: Path) -> dict[str, Any]:
-    for base in (tp_root, config.TP_ROOT):
-        path = base / "skills" / "tp-console" / "company_segment_map.json"
-        if path.is_file():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                segs = data.get("segments", data) if isinstance(data, dict) else {}
-                return segs if isinstance(segs, dict) else {}
-            except (OSError, ValueError):
-                return {}
-    return {}
+    return config.load_twse_segment_map(tp_root)
 
 
 _ESR_CN_ALIASES: dict[tuple[str, str], str] = {
@@ -272,7 +263,6 @@ _TW_MOF_ITEMS: tuple[tuple[str, str], ...] = (
     ("Diesel Fuel", "柴油"),
     ("Aircraft and Parts of Heading", "航空器及零件"),
 )
-_ACTIVE_ARCHIVE_SOURCES: tuple[str, ...] = ("korea_flash", "vnfast")
 
 
 def _lookup_krzh(
@@ -400,7 +390,6 @@ _EXTRA_DATE_COLS: dict[str, str] = {
     "v_esr_weekly": "week_end",
     "v_tw_revenue_labeled": "year_month",
 }
-_TW_REMARK_PLACEHOLDERS = ("", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0")
 _TWSE_ELEC_INDUSTRIES_DEFAULT = (
     "光電業",
     "其他電子業",
@@ -1459,9 +1448,9 @@ class AtomicToolkit:
                     params.append(source)
                 else:
                     # 仅检现役公告源（korea_flash / vnfast），排除历史库遗留的已停采 motie 记录
-                    ph_arc = ",".join("?" * len(_ACTIVE_ARCHIVE_SOURCES))
+                    ph_arc = ",".join("?" * len(ACTIVE_ARCHIVE_SOURCES))
                     clauses.append(f"source IN ({ph_arc})")
-                    params.extend(_ACTIVE_ARCHIVE_SOURCES)
+                    params.extend(ACTIVE_ARCHIVE_SOURCES)
                 if like_pats:
                     or_sql, or_params = _build_or_clause(("title", "content", "item_key"))
                     clauses.append(or_sql)
@@ -1495,7 +1484,7 @@ class AtomicToolkit:
                 tw_placeholders = (
                     tuple(sorted(helper.PLACEHOLDERS))
                     if helper is not None and hasattr(helper, "PLACEHOLDERS")
-                    else _TW_REMARK_PLACEHOLDERS
+                    else config.TW_REMARK_PLACEHOLDERS
                 )
                 ph = ",".join("?" * len(tw_placeholders))
                 clauses = [f"r.remark IS NOT NULL AND TRIM(r.remark) NOT IN ({ph})"]

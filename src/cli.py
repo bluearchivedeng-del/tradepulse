@@ -333,7 +333,6 @@ def cmd_rag(args):
         return 0
 
     if action == "search":
-        retriever = HybridRetriever()
         filters = SearchFilters(
             source=args.source,
             corpus=args.corpus or "",
@@ -342,14 +341,15 @@ def cmd_rag(args):
             until_date=args.until or "",
         )
         try:
-            hits, meta = retriever.retrieve(
-                args.query,
-                filters=filters,
-                limit=args.limit,
-                mode=args.mode,
-                use_rerank=not bool(args.no_rerank),
-                use_mmr=not bool(args.no_mmr),
-            )
+            with HybridRetriever() as retriever:
+                hits, meta = retriever.retrieve(
+                    args.query,
+                    filters=filters,
+                    limit=args.limit,
+                    mode=args.mode,
+                    use_rerank=not bool(args.no_rerank),
+                    use_mmr=not bool(args.no_mmr),
+                )
         except Exception as exc:  # noqa: BLE001
             print(f"[ERROR] rag search 失败: {config.redact_secrets(str(exc))}", file=sys.stderr)
             return 1

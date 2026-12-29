@@ -21,6 +21,13 @@ from .. import config
 from .schema import ACTIVE_ARCHIVE_SOURCES, SearchFilters, VALID_QUANT_PROFILES
 
 
+def _qdrant_models() -> Any:
+    """按需懒加载 qdrant_client.models，避免无 qdrant 依赖环境下导入失败。"""
+    from qdrant_client import models
+
+    return models
+
+
 @dataclass
 class RawSearchHit:
     """底层向量存储返回的单条原始命中。"""
@@ -149,7 +156,7 @@ class QdrantVectorStore(VectorStore):
 
     @staticmethod
     def _build_quantization_config(profile: str) -> Any:
-        from qdrant_client import models
+        models = _qdrant_models()
 
         p = profile.strip().lower()
         if p == "fp32":
@@ -179,8 +186,13 @@ class QdrantVectorStore(VectorStore):
             return None
         return None
 
-    def _ensure_payload_indexes(self, client: Any) -> None:
-        from qdrant_client import models
+    def _ensure_payload_indexes(
+        self,
+        client: Any,
+        *,
+        existing_indexes: set[str] | None = None,
+    ) -> None:
+        models = _qdrant_models()
 
         indexes: tuple[tuple[str, Any], ...] = (
             ("source", models.KeywordIndexParams(type="keyword", is_tenant=True)),
@@ -195,7 +207,10 @@ class QdrantVectorStore(VectorStore):
             ("china_sentiment", models.KeywordIndexParams(type="keyword")),
             ("lang", models.KeywordIndexParams(type="keyword")),
         )
+        present = existing_indexes or set()
         for field_name, schema in indexes:
+            if field_name in present:
+                continue
             client.create_payload_index(
                 collection_name=self.collection,
                 field_name=field_name,
@@ -209,7 +224,7 @@ class QdrantVectorStore(VectorStore):
         quant_profile: str | None = None,
         recreate: bool = False,
     ) -> dict[str, Any]:
-        from qdrant_client import models
+        models = _qdrant_models()
 
         profile = (quant_profile or self.quant_profile).strip().lower()
         if profile not in VALID_QUANT_PROFILES:
@@ -223,6 +238,7 @@ class QdrantVectorStore(VectorStore):
             exists = False
 
         created = False
+        existing_indexes: set[str] = set()
         if exists:
             info = client.get_collection(self.collection)
             existing_dim = self._extract_existing_dense_dim(info)
@@ -232,6 +248,9 @@ class QdrantVectorStore(VectorStore):
                     f"与当前配置的 TPA_EMBEDDING_DIM={self.dim} 不一致！禁止静默混写；"
                     f"请升级版本集合名（如 {self.collection}_v2）实现蓝绿切换，或显式 --full-rebuild 重建。"
                 )
+            schema_map = getattr(info, "payload_schema", None)
+            if isinstance(schema_map, dict):
+                existing_indexes = {str(k) for k in schema_map.keys()}
         else:
             client.create_collection(
                 collection_name=self.collection,
@@ -251,7 +270,7 @@ class QdrantVectorStore(VectorStore):
             )
             created = True
 
-        self._ensure_payload_indexes(client)
+        self._ensure_payload_indexes(client, existing_indexes=existing_indexes)
         return {
             "collection": self.collection,
             "created": created,
@@ -262,7 +281,7 @@ class QdrantVectorStore(VectorStore):
     def build_filter(self, filters: SearchFilters | None) -> Any:
         if filters is None:
             return None
-        from qdrant_client import models
+        models = _qdrant_models()
 
         must: list[Any] = []
         src = filters.normalized_source()
@@ -310,7 +329,7 @@ class QdrantVectorStore(VectorStore):
         quant_profile: str | None,
         hnsw_ef: int | None = None,
     ) -> Any:
-        from qdrant_client import models
+        models = _qdrant_models()
 
         if exact:
             return models.SearchParams(exact=True)
@@ -336,7 +355,7 @@ class QdrantVectorStore(VectorStore):
     ) -> int:
         if not points:
             return 0
-        from qdrant_client import models
+        models = _qdrant_models()
 
         client = self._get_client()
         bs = max(1, int(batch_size))
@@ -373,7 +392,7 @@ class QdrantVectorStore(VectorStore):
     ) -> int:
         if not point_ids:
             return 0
-        from qdrant_client import models
+        models = _qdrant_models()
 
         client = self._get_client()
         bs = max(1, int(batch_size))
@@ -409,7 +428,7 @@ class QdrantVectorStore(VectorStore):
         group_size: int = 2,
         with_vectors: bool = False,
     ) -> list[RawSearchHit]:
-        from qdrant_client import models
+        models = _qdrant_models()
 
         client = self._get_client()
         qfilter = self.build_filter(filters)
@@ -498,6 +517,32 @@ class QdrantVectorStore(VectorStore):
             )
             return list(getattr(resp, "points", ()) or ())
 
+        def _search_dense() -> list[Any]:
+            if decay_w > 0.0:
+                return _exec_query(
+                    prefetch=models.Prefetch(
+                        query=dense_vector,
+                        using="dense",
+                        filter=qfilter,
+                        limit=eff_prefetch,
+                        params=dense_params,
+                    ),
+                    query=_build_decay_formula(),
+                )
+            return _exec_query(
+                query=dense_vector,
+                using="dense",
+                query_filter=qfilter,
+                search_params=dense_params,
+            )
+
+        def _search_sparse() -> list[Any]:
+            return _exec_query(
+                query=models.SparseVector(indices=sparse_indices, values=sparse_values),
+                using="sparse",
+                query_filter=qfilter,
+            )
+
         eff_mode = (mode or "hybrid").strip().lower()
         points_out: list[Any] = []
         if eff_mode == "hybrid":
@@ -532,61 +577,19 @@ class QdrantVectorStore(VectorStore):
                         query=models.FusionQuery(fusion=fusion_enum),
                     )
             elif has_dense:
-                if decay_w > 0.0:
-                    points_out = _exec_query(
-                        prefetch=models.Prefetch(
-                            query=dense_vector,
-                            using="dense",
-                            filter=qfilter,
-                            limit=eff_prefetch,
-                            params=dense_params,
-                        ),
-                        query=_build_decay_formula(),
-                    )
-                else:
-                    points_out = _exec_query(
-                        query=dense_vector,
-                        using="dense",
-                        query_filter=qfilter,
-                        search_params=dense_params,
-                    )
+                points_out = _search_dense()
             elif has_sparse:
-                points_out = _exec_query(
-                    query=models.SparseVector(indices=sparse_indices, values=sparse_values),
-                    using="sparse",
-                    query_filter=qfilter,
-                )
+                points_out = _search_sparse()
             else:
                 return []
         elif eff_mode == "dense_only":
             if not has_dense:
                 return []
-            if decay_w > 0.0:
-                points_out = _exec_query(
-                    prefetch=models.Prefetch(
-                        query=dense_vector,
-                        using="dense",
-                        filter=qfilter,
-                        limit=eff_prefetch,
-                        params=dense_params,
-                    ),
-                    query=_build_decay_formula(),
-                )
-            else:
-                points_out = _exec_query(
-                    query=dense_vector,
-                    using="dense",
-                    query_filter=qfilter,
-                    search_params=dense_params,
-                )
+            points_out = _search_dense()
         elif eff_mode == "sparse_only":
             if not has_sparse:
                 return []
-            points_out = _exec_query(
-                query=models.SparseVector(indices=sparse_indices, values=sparse_values),
-                using="sparse",
-                query_filter=qfilter,
-            )
+            points_out = _search_sparse()
         else:
             raise ValueError(f"不支持的检索模式: {mode!r}")
 

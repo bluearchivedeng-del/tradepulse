@@ -117,28 +117,31 @@ def run_ablation(
     # Part A: HTTP vs gRPC 传输微基准（combo_only 时跳过以聚焦组合验证）
     transport = {} if combo_only else run_transport_benchmark(queries=[c.query for c in cases], rounds=5)
 
-    # Part B: 受控消融或胜出组合验证
+    # Part B: 受控消融或胜出组合验证（显式锚定控制基线 fusion="rrf", multi_query=False，防止受 retrieve() 生产默认值污染）
+    base_kwargs: dict[str, Any] = {"fusion": "rrf", "multi_query": False}
+    today_int = int(_dt.date.today().strftime("%Y%m%d"))
     if combo_only:
         arms: list[tuple[str, str, dict[str, Any]]] = [
-            ("baseline_rrf", "原主力基线 (RRF)", {}),
-            ("dbsf", "单开 Qdrant Fusion.DBSF", {"fusion": "dbsf"}),
-            ("dbsf+decay", "组合: DBSF + Qdrant ExpDecay(w=0.08)", {"fusion": "dbsf", "time_decay_weight": 0.08, "time_decay_target": 20261231, "time_decay_scale": 10000.0}),
-            ("dbsf+decay+mq", "组合: DBSF + ExpDecay + 0-LLM MultiQuery", {"fusion": "dbsf", "time_decay_weight": 0.08, "time_decay_target": 20261231, "time_decay_scale": 10000.0, "multi_query": True}),
-            ("dbsf+decay+adaptive", "组合: DBSF + ExpDecay + AdaptiveRerank(1.25)", {"fusion": "dbsf", "time_decay_weight": 0.08, "time_decay_target": 20261231, "time_decay_scale": 10000.0, "adaptive_rerank": True, "adaptive_margin_ratio": 1.25}),
+            ("baseline_rrf", "原主力基线 (RRF, 单查询)", {**base_kwargs}),
+            ("dbsf", "单开 Qdrant Fusion.DBSF", {**base_kwargs, "fusion": "dbsf"}),
+            ("dbsf+mq", "当前生产主力: DBSF + 0-LLM MultiQuery", {**base_kwargs, "fusion": "dbsf", "multi_query": True}),
+            ("dbsf+decay", "组合: DBSF + Qdrant ExpDecay(w=0.08)", {**base_kwargs, "fusion": "dbsf", "time_decay_weight": 0.08, "time_decay_target": today_int, "time_decay_scale": 10000.0}),
+            ("dbsf+decay+mq", "组合: DBSF + ExpDecay + 0-LLM MultiQuery", {**base_kwargs, "fusion": "dbsf", "time_decay_weight": 0.08, "time_decay_target": today_int, "time_decay_scale": 10000.0, "multi_query": True}),
+            ("dbsf+decay+adaptive", "组合: DBSF + ExpDecay + AdaptiveRerank(1.25)", {**base_kwargs, "fusion": "dbsf", "time_decay_weight": 0.08, "time_decay_target": today_int, "time_decay_scale": 10000.0, "adaptive_rerank": True, "adaptive_margin_ratio": 1.25}),
         ]
         if include_hyde and config.API_KEY:
-            arms.append(("+hyde_llm_real", "真 LLM HyDE 假设文档 + RRF", {"use_hyde": True}))
+            arms.append(("+hyde_llm_real", "真 LLM HyDE 假设文档 + RRF", {**base_kwargs, "use_hyde": True}))
     else:
         arms = [
-            ("baseline", "主力四级漏斗 (RRF + SQ8 + MMR + Rerank + L3.5)", {}),
-            ("+dbsf", "替换融合算法: RRF → Qdrant Fusion.DBSF", {"fusion": "dbsf"}),
-            ("+time_decay", "叠加 Qdrant FormulaQuery ExpDecay (w=0.05)", {"time_decay_weight": 0.05, "time_decay_target": 20261231, "time_decay_scale": 10000.0}),
-            ("+server_group", "下推实体分组: Qdrant query_points_groups(code, 2)", {"server_group_by": "code", "server_group_size": 2}),
-            ("+adaptive_rerank", "开启自适应精排短路 (margin=1.20 / exact ticker)", {"adaptive_rerank": True, "adaptive_margin_ratio": 1.20}),
-            ("+multi_query", "开启 0-LLM 复合查询拆解 + 批量 Embedding + RRF", {"multi_query": True}),
+            ("baseline", "控制基线 (RRF + 单查询 + SQ8 + MMR + Rerank + L3.5)", {**base_kwargs}),
+            ("+dbsf", "替换融合算法: RRF → Qdrant Fusion.DBSF", {**base_kwargs, "fusion": "dbsf"}),
+            ("+time_decay", "叠加 Qdrant FormulaQuery ExpDecay (w=0.05)", {**base_kwargs, "time_decay_weight": 0.05, "time_decay_target": today_int, "time_decay_scale": 10000.0}),
+            ("+server_group", "下推实体分组: Qdrant query_points_groups(code, 2)", {**base_kwargs, "server_group_by": "code", "server_group_size": 2}),
+            ("+adaptive_rerank", "开启自适应精排短路 (margin=1.20 / exact ticker)", {**base_kwargs, "adaptive_rerank": True, "adaptive_margin_ratio": 1.20}),
+            ("+multi_query", "开启 0-LLM 复合查询拆解 + 批量 Embedding + RRF", {**base_kwargs, "multi_query": True}),
         ]
         if include_hyde and config.API_KEY:
-            arms.append(("+hyde_llm", "开启 LLM HyDE 假设文档 + 原查询批量 RRF", {"use_hyde": True}))
+            arms.append(("+hyde_llm", "开启 LLM HyDE 假设文档 + 原查询批量 RRF", {**base_kwargs, "use_hyde": True}))
 
     # 共享同一个 Keep-Alive Qdrant/Embedding/Reranker 客户端，同时在每臂内禁 cache（公平测冷查询）
     store = QdrantVectorStore(prefer_grpc=prefer_grpc)

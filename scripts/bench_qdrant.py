@@ -31,23 +31,12 @@ import httpx
 from qdrant_client import QdrantClient, models
 
 from src import config
+from src.rag.eval_rag import percentile as _percentile
 
 try:
     import numpy as np  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
-
-
-def _percentile(vals: list[float], pct: float) -> float:
-    if not vals:
-        return 0.0
-    xs = sorted(vals)
-    idx = (len(xs) - 1) * max(0.0, min(100.0, pct)) / 100.0
-    lo = int(math.floor(idx))
-    hi = min(len(xs) - 1, int(math.ceil(idx)))
-    if lo == hi:
-        return xs[lo]
-    return xs[lo] * (1.0 - (idx - lo)) + xs[hi] * (idx - lo)
 
 
 def _generate_manifold_dataset(

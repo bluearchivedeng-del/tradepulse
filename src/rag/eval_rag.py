@@ -4,8 +4,8 @@
   1. `sql_like`       既有只读 SQL LIKE（AtomicToolkit._query_texts_payload, use_rag=False）
   2. `sparse_bm25`    Qdrant Modifier.IDF 多语种稀疏倒排（无 Dense、无 Rerank）
   3. `dense_only`     Qdrant MRL 1024d Dense HNSW + SQ8 Rescore（无 Sparse、无 Rerank）
-  4. `hybrid_rrf`     Qdrant Dense + Sparse Prefetch RRF + 去重 + MMR（无 Rerank）
-  5. `hybrid_rerank`  完整四级漏斗（Dense + Sparse + RRF + MMR + Qwen3-Reranker-8B）
+  4. `hybrid_rrf`     Qdrant Dense + Sparse 融合（默认 DBSF + Multi-Query）+ 去重 + MMR（无 Rerank）
+  5. `hybrid_rerank`  完整四级漏斗（Dense + Sparse + DBSF + Multi-Query + MMR + Qwen3-Reranker-8B）
 
 输出 Markdown 对比报表与 JSON 明细至 `scratch/evals/`，并可选按 Fail-Open 上报 Langfuse Scores。
 """

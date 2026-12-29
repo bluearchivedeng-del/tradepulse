@@ -12,10 +12,11 @@ import re
 from typing import Any
 import uuid
 
+from ..registry import ACTIVE_ARCHIVE_SOURCES
+
 # 固定业务命名空间 UUID，保证跨进程/跨主机相同 doc_key 生成完全一致的 Qdrant Point UUIDv5
 RAG_NAMESPACE = uuid.UUID("7f3c8e40-2b11-4d5a-9b83-1029384756ab")
 
-ACTIVE_ARCHIVE_SOURCES: tuple[str, ...] = ("korea_flash", "vnfast")
 VALID_SECTIONS: tuple[str, ...] = ("news", "archive", "tw_remarks")
 VALID_QUANT_PROFILES: tuple[str, ...] = ("fp32", "sq8", "bq")
 
@@ -177,7 +178,7 @@ class RagHit:
 class RetrievalMeta:
     """单次检索全链路可观测摘要（供 CLI 诊断、Langfuse Retriever Span 与离线评测共用）。"""
 
-    mode: str  # hybrid_rerank | hybrid_rrf | sparse_only | dense_only | sql_like_fallback
+    mode: str  # hybrid_rerank | hybrid_dbsf | hybrid_rrf | sparse_only | dense_only | sql_like_fallback
     degraded: bool = False
     degrade_reason: str = ""
     dense_hits: int = 0

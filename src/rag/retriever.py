@@ -1,7 +1,7 @@
 """四级检索漏斗（HybridRetriever：L0 路由过滤 → L1 双路粗排 → L2 去重+MMR → L3 精排 Fail-Open → L4 元信息）。
 
 具备完整三级优雅降级能力：
-  - L3 Cross-Encoder Reranker 超时/异常 → Fail-Open 自动退回 L2 RRF 排序（`mode="hybrid_rrf"`）；
+  - L3 Cross-Encoder Reranker 超时/异常 → Fail-Open 自动退回 L2 融合排序（`mode="hybrid_dbsf"` 或 `"hybrid_rrf"`）；
   - L0/L1 Embedding 缺失/异常 → 自动退回 Qdrant `Modifier.IDF` Sparse BM25（`mode="sparse_only"`）；
   - Qdrant 不可达或集合为空 → 抛出可捕获异常或返回降级信号，交由 `search_texts` 退回只读 SQL LIKE。
 """
@@ -253,6 +253,22 @@ class HybridRetriever:
         self.mmr_lambda = float(mmr_lambda)
         self.max_per_entity = max(0, int(max_per_entity))
 
+    def close(self) -> None:
+        """释放底层 Qdrant / Embedding / Reranker 连接池资源（幂等）。"""
+        for comp in (self.embedder, self.reranker, self.store):
+            close_fn = getattr(comp, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def __enter__(self) -> HybridRetriever:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def retrieve(
         self,
         query: str,
@@ -375,6 +391,7 @@ class HybridRetriever:
 
         # L1: Qdrant 粗排召回（单分支单往返；多分支在内层为 DBSF 时直接按分支权重累加内层 DBSF 分保留置信度尖峰，其余回退加权 RRF）
         t_q = time.monotonic()
+        eff_fusion = (fusion or "rrf").strip().lower()
         fusion_limit = max(eff_rerank_n * 2, eff_limit * 3, 40)
 
         def _query_one(dvec: list[float] | None, svec: SparseVectorData) -> list[RawSearchHit]:
@@ -386,7 +403,7 @@ class HybridRetriever:
                 limit=fusion_limit,
                 prefetch_limit=eff_prefetch,
                 mode=store_mode,
-                fusion=fusion,
+                fusion=eff_fusion,
                 exact=exact,
                 quant_profile=quant_profile,
                 time_decay_weight=time_decay_weight,
@@ -401,7 +418,7 @@ class HybridRetriever:
         else:
             use_weighted_dbsf_sum = (
                 store_mode == "hybrid"
-                and (fusion or "rrf").strip().lower() == "dbsf"
+                and eff_fusion == "dbsf"
                 and all(d is not None and not s.is_empty for d, s in zip(dense_vecs, sparse_vecs))
             )
             fused_scores: dict[str, float] = {}
@@ -496,10 +513,16 @@ class HybridRetriever:
                     degrade_reasons.append(f"rerank_fail_open:{err_reason or 'empty'}")
 
         if use_entity_diversity and self.max_per_entity > 0 and len(candidates) > 2:
+            if reranked_ok:
+                tie_margin = 0.03
+            elif store_mode == "hybrid" and eff_fusion == "dbsf":
+                tie_margin = 0.05
+            else:
+                tie_margin = 0.004
             candidates = diversify_entities(
                 candidates,
                 max_per_entity=self.max_per_entity,
-                recency_tie_margin=0.03 if reranked_ok else 0.004,
+                recency_tie_margin=tie_margin,
                 tokenizer=self.tokenizer,
             )
 
@@ -507,7 +530,11 @@ class HybridRetriever:
 
         # L4: 归纳最终检索模式与延迟明细
         if store_mode == "hybrid":
-            final_mode = "hybrid_rerank" if reranked_ok else "hybrid_rrf"
+            final_mode = (
+                "hybrid_rerank"
+                if reranked_ok
+                else ("hybrid_dbsf" if eff_fusion == "dbsf" else "hybrid_rrf")
+            )
         elif store_mode == "sparse_only":
             final_mode = "sparse_only"
         else:

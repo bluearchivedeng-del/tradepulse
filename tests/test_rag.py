@@ -667,15 +667,27 @@ def test_retriever_four_stage_funnel_dedup_mmr_rerank_and_degradation(
     kr_parents = [h.parent_id for h in kr_hits if h.source == "korea_flash"]
     assert len(kr_parents) == 1
 
-    # 2. 一级降级：Reranker 超时 Fail-Open -> 自动退回 L2 RRF（不中断）
+    # 2. 一级降级：Reranker 超时 Fail-Open -> 默认 DBSF 退回 hybrid_dbsf，显式 RRF 退回 hybrid_rrf（不中断）
     timeout_cls = fake_httpx_client([httpx.ReadTimeout("rerank timeout")])
     rr_fail = RerankerClient(api_key="fake-rr-123456", provider="deepinfra", http_client_factory=lambda _t: timeout_cls())
     ret_l1 = HybridRetriever(store=store, embedder=emb, reranker=rr_fail)
-    hits_rrf, meta_rrf = ret_l1.retrieve("AI 服务器 玻纤布 涨价", limit=5)
+    hits_dbsf_fb, meta_dbsf_fb = ret_l1.retrieve("AI 服务器 玻纤布 涨价", limit=5)
+    assert hits_dbsf_fb
+    assert meta_dbsf_fb.mode == "hybrid_dbsf"
+    assert meta_dbsf_fb.degraded is True
+    assert "rerank_fail_open" in meta_dbsf_fb.degrade_reason
+
+    timeout_cls_rrf = fake_httpx_client([httpx.ReadTimeout("rerank timeout")])
+    rr_fail_rrf = RerankerClient(
+        api_key="fake-rr-123456",
+        provider="deepinfra",
+        http_client_factory=lambda _t: timeout_cls_rrf(),
+    )
+    ret_l1_rrf = HybridRetriever(store=store, embedder=emb, reranker=rr_fail_rrf)
+    hits_rrf, meta_rrf = ret_l1_rrf.retrieve("AI 服务器 玻纤布 涨价", fusion="rrf", limit=5)
     assert hits_rrf
     assert meta_rrf.mode == "hybrid_rrf"
     assert meta_rrf.degraded is True
-    assert "rerank_fail_open" in meta_rrf.degrade_reason
 
     # 3. 二级降级：Embedding 异常 -> 自动退回 Qdrant Sparse BM25
     emb_down = _FakeEmbedder(dim=8, always_fail=True)
@@ -1200,3 +1212,121 @@ def test_multi_query_outer_fusion_uses_weighted_dbsf_score_sum_and_falls_back_to
     ret_rrf = HybridRetriever(store=store_rrf, embedder=emb, reranker=RerankerClient(api_key=""))
     hits_rrf, _ = ret_rrf.retrieve(q, fusion="rrf", multi_query=True, use_rerank=False, use_mmr=False)
     assert [h.doc_key for h in hits_rrf[:2]] == ["d_b", "d_a"]
+
+
+def test_rag_hygiene_tokenizer_clean_retriever_lifecycle_dbsf_tie_margin_and_index_skip():
+    """验证 RAG 精修防回归：词表零冗余、Retriever 连接关闭、DBSF 未精排平手保鲜、已存在索引跳过重建。"""
+    from src.rag import RawSearchHit, normalize_chinese
+    from src.rag.tokenizer import _SC_TC_PAIRS, _TC_TO_SC_MAP
+
+    # 1. _SC_TC_PAIRS 零同字空映射、零重复繁体键，且单遍 normalize_chinese 覆盖跨岸术语
+    assert all(sc != tc and len(sc) == 1 and len(tc) == 1 for sc, tc in _SC_TC_PAIRS)
+    assert len(_SC_TC_PAIRS) == len(_TC_TO_SC_MAP) == 301
+    assert normalize_chinese("台積電 記憶體 伺服器 晶片 矽晶圓 光收發模組 電腦 電子級玻纖 銅箔基板 水冷") == (
+        "台积电 内存 服务器 芯片 硅晶圆 光模块 电脑 电子级玻纤 覆铜板 液冷"
+    )
+
+    # 2. HybridRetriever 上下文管理器释放全部底层连接资源
+    closed: list[str] = []
+
+    class _ClosableStore(InMemoryVectorStore):
+        def close(self) -> None:
+            closed.append("store")
+
+    class _ClosableEmb(_FakeEmbedder):
+        def close(self) -> None:
+            closed.append("embedder")
+
+    class _ClosableRR(RerankerClient):
+        def close(self) -> None:
+            closed.append("reranker")
+
+    with HybridRetriever(
+        store=_ClosableStore(dim=8),
+        embedder=_ClosableEmb(dim=8),
+        reranker=_ClosableRR(api_key=""),
+    ):
+        pass
+    assert set(closed) == {"store", "embedder", "reranker"}
+
+    # 3. DBSF 未精排时 recency_tie_margin=0.05 生效：同公司 2026-11（差 0.04）优先于 2025-04
+    class _TieStore(InMemoryVectorStore):
+        def search_hybrid(self, **kwargs: Any) -> list[RawSearchHit]:
+            del kwargs
+            return [
+                RawSearchHit(
+                    "old",
+                    1.50,
+                    {
+                        "doc_key": "tw_remarks:1815:old",
+                        "section": "tw_remarks",
+                        "source": "tw_remarks",
+                        "parent_id": "tw_remarks:1815:old",
+                        "date_str": "2025-04",
+                        "rerank_text": "玻纖布漲價",
+                        "item": {"code": "1815", "remark": "AI 伺服器高階玻纖布漲價"},
+                    },
+                ),
+                RawSearchHit(
+                    "new",
+                    1.46,
+                    {
+                        "doc_key": "tw_remarks:1815:new",
+                        "section": "tw_remarks",
+                        "source": "tw_remarks",
+                        "parent_id": "tw_remarks:1815:new",
+                        "date_str": "2026-11",
+                        "rerank_text": "玻纖布漲價",
+                        "item": {"code": "1815", "remark": "AI 伺服器高階玻纖布漲價"},
+                    },
+                ),
+                RawSearchHit(
+                    "other",
+                    1.10,
+                    {
+                        "doc_key": "tw_remarks:2330:other",
+                        "section": "tw_remarks",
+                        "source": "tw_remarks",
+                        "parent_id": "tw_remarks:2330:other",
+                        "date_str": "2026-11",
+                        "rerank_text": "先進封裝",
+                        "item": {"code": "2330", "remark": "先進封裝滿載"},
+                    },
+                ),
+            ]
+
+    ret_tie = HybridRetriever(store=_TieStore(dim=8), embedder=_FakeEmbedder(dim=8), reranker=RerankerClient(api_key=""))
+    hits_tie, meta_tie = ret_tie.retrieve(
+        "玻纤布",
+        filters=SearchFilters(source="tw_remarks"),
+        fusion="dbsf",
+        multi_query=False,
+        use_rerank=False,
+        use_mmr=False,
+    )
+    assert meta_tie.mode == "hybrid_dbsf"
+    assert hits_tie[0].doc_key == "tw_remarks:1815:new"
+
+    # 4. QdrantVectorStore.ensure_collection 对已存在索引跳过重复创建，仅补建缺失索引
+    pytest.importorskip("qdrant_client")
+    created_idxs: list[str] = []
+
+    class _PartialIndexClient:
+        def collection_exists(self, _name: str) -> bool:
+            return True
+
+        def get_collection(self, _name: str) -> Any:
+            return SimpleNamespace(
+                config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": SimpleNamespace(size=1024)})),
+                payload_schema={
+                    "source": {}, "date_int": {}, "corpus": {}, "source_type": {},
+                    "section": {}, "parent_id": {}, "code": {}, "industry": {}, "price_type": {},
+                },
+            )
+
+        def create_payload_index(self, **kwargs: Any) -> None:
+            created_idxs.append(kwargs["field_name"])
+
+    st = QdrantVectorStore(url="http://127.0.0.1:6333", dim=1024, client=_PartialIndexClient())
+    st.ensure_collection()
+    assert created_idxs == ["china_sentiment", "lang"]

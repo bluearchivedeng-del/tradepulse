@@ -301,6 +301,29 @@ def md_code_block(text: str, lang: str = "", *, redact: bool = False) -> str:
     return f"{fence}{lang}\n{body}{fence}"
 
 
+TW_REMARK_PLACEHOLDERS: tuple[str, ...] = (
+    "", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0",
+)
+
+
+def load_twse_segment_map(tp_root: Path | None = None) -> dict[str, Any]:
+    """统一只读加载 runtime/skills/tp-console/company_segment_map.json（供 mcp / rag 共用）。"""
+    roots: list[Path] = []
+    for base in (tp_root, TP_ROOT):
+        if base is not None and base not in roots:
+            roots.append(base)
+    for base in roots:
+        path = base / "skills" / "tp-console" / "company_segment_map.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                segs = data.get("segments", data) if isinstance(data, dict) else {}
+                return segs if isinstance(segs, dict) else {}
+            except (OSError, ValueError):
+                return {}
+    return {}
+
+
 def load_twse_labels_module(tp_root: Path | None = None) -> Any:
     """统一只读加载 runtime/skills/tp-extract/twse_labels.py（供 menu / executor / mcp 共用）。"""
     cached = sys.modules.get("_tp_twse_labels") or sys.modules.get("twse_labels")

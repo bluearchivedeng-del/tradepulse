@@ -9,7 +9,7 @@
   2. RerankerClient：
      - 双协议适配：`deepinfra`（`queries=[q], documents=[...], instruction=...` -> `scores`）
        与 `standard`（`/v1/rerank` -> `results[*].{index, relevance_score}`）；
-     - 严格 Fail-Open：默认 4s 超时，任何网络/401/402/429/5xx/格式异常返回 `(None, reason)` 不中断主链路；
+     - 严格 Fail-Open：默认 6s 超时，任何网络/401/402/429/5xx/格式异常返回 `(None, reason)` 不中断主链路；
   3. 安全红线：
      - `httpx.Client(trust_env=False, proxy=config.PROXY or None)` 防环境劫持；
      - 全部错误信息经 `config.redact_secrets()` 脱敏。
