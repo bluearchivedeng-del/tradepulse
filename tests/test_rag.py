@@ -1161,3 +1161,42 @@ def test_ablation_knobs_dbsf_time_decay_server_group_adaptive_rerank_multi_query
         use_rerank=False,
     )
     assert h_mq and meta_mq.subqueries_count >= 3
+
+
+def test_multi_query_outer_fusion_uses_weighted_dbsf_score_sum_and_falls_back_to_rrf():
+    """验证 Multi-Query 外层在内层 DBSF 时按 1.0/0.7 加权累加内层 DBSF 分，内层 RRF 时回退加权 RRF。"""
+    from src.rag import RawSearchHit
+
+    class _StubBranchStore(InMemoryVectorStore):
+        def __init__(self) -> None:
+            super().__init__(collection="stub_outer", dim=8)
+            self.call_idx = 0
+
+        def search_hybrid(self, **kwargs: Any) -> list[RawSearchHit]:
+            del kwargs
+            idx = self.call_idx
+            self.call_idx += 1
+            p_a = {"doc_key": "d_a", "section": "news", "source": "news", "parent_id": "d_a", "item": {"title": "A"}}
+            p_b = {"doc_key": "d_b", "section": "news", "source": "news", "parent_id": "d_b", "item": {"title": "B"}}
+            if idx == 0:
+                # 分支 0（原句，权重 1.0）：d_a 以 DBSF 尖峰 2.0 断层领先 d_b (0.5)
+                return [RawSearchHit("d_a", 2.0, p_a), RawSearchHit("d_b", 0.5, p_b)]
+            # 分支 1、2（子句，权重 0.7）：d_b 仅微弱拿到 0.6，d_a 未上榜
+            return [RawSearchHit("d_b", 0.6, p_b)]
+
+    emb = _FakeEmbedder(dim=8)
+    q = "镍锡铜原材料大幅上涨以及不锈钢焊料厂商同步提价"
+
+    # 1. 内层 fusion="dbsf" -> 外层直接加权内层 DBSF 分：d_a = 1.0*2.0 = 2.0 > d_b = 1.0*0.5 + 0.7*0.6 + 0.7*0.6 = 1.34
+    store_dbsf = _StubBranchStore()
+    ret_dbsf = HybridRetriever(store=store_dbsf, embedder=emb, reranker=RerankerClient(api_key=""))
+    hits_dbsf, _ = ret_dbsf.retrieve(q, fusion="dbsf", multi_query=True, use_rerank=False, use_mmr=False)
+    assert [h.doc_key for h in hits_dbsf[:2]] == ["d_a", "d_b"]
+    assert math.isclose(hits_dbsf[0].score, 2.0, rel_tol=1e-6)
+    assert math.isclose(hits_dbsf[1].score, 1.34, rel_tol=1e-6)
+
+    # 2. 内层 fusion="rrf" -> 外层回退加权 RRF：d_b 在 3 路均上榜反超仅 1 路上榜的 d_a
+    store_rrf = _StubBranchStore()
+    ret_rrf = HybridRetriever(store=store_rrf, embedder=emb, reranker=RerankerClient(api_key=""))
+    hits_rrf, _ = ret_rrf.retrieve(q, fusion="rrf", multi_query=True, use_rerank=False, use_mmr=False)
+    assert [h.doc_key for h in hits_rrf[:2]] == ["d_b", "d_a"]

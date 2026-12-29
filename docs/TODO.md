@@ -67,3 +67,10 @@
 - [ ] **3.2 受控离线 RSI（Recursive Self-Improvement）闭环**：复用 V2 客观评测与 Langfuse 沉淀的真实难例，严格划分 `Train` 与不可见 `Holdout` 盲测集，仅通过离线分支 + PR 人工审阅（严禁在线自改与触碰安全红线）分层优化：① Skill 路由描述/同义词（`Skill F1`）；② MCP 工具描述与参数命中率；③ `SKILL.md` 通用口径精炼。
 - [ ] **3.3 全球能源供需与库存时钟（EIA）接入**：按 [P1_EIA_ENERGY_DESIGN.md](P1_EIA_ENERGY_DESIGN.md) 接入第 16 个采集器 `src-eia`、控制台 `§九` 5 年季节带与第 10 个研究 Skill（合并既有本地能源开发分支）。
 - [ ] **3.4 研究引擎工程打磨**：拆分 `src/research/graph.py` 为高内聚子模块（`prompts.py` / `critic_rules.py` / `evidence.py` / `graph.py`）；按需评估 `plan_and_route` / `gather_evidence` 的大小模型分层路由；结合实盘 Langfuse `cache_hit_rate` 评估 `synthesize`/`critic` 禁工具轮次的 `tool_choice="none"` 兼容性优化。
+- [ ] **3.5 RAG 稀疏通道免手工预处理升级（替换 `src/rag/tokenizer.py` 手工语种/术语规则）**：消除新增语种或新业务域时需手工维护字符映射/同义词表的负担，按 [RAG 学习与消融手册 §6](RAG_LEARNING_AND_IMPLEMENTATION_GUIDE.md) 走受控消融与蓝绿换集合（如 `tradepulse_texts_v2`，严禁原地混写稀疏槽位空间）对比两条候选路线：
+  - **轻量无 GPU 路线（推荐优先验证）**：用轻量多语种通用 Subword BPE 分词器（如 `XLM-RoBERTa` / `Qwen` 的 `tokenizer.json`，原生覆盖 100+ 语种、纯 CPU `<0.5ms`、直接产出词表 ID 免 Hash）配合 Qdrant 服务端 `Modifier.IDF`，同时保留断网/无公网极速降级能力。
+  - **模型驱动路线（Learned Sparse 上限）**：评估 `BGE-M3 (Sparse)` / `SPLADE++` / `Qdrant/bm42` 等多语种神经稀疏编码器，验证其在跨语种召回与推理延迟/容器体积间的权衡。
+- [ ] **3.6 RAG 免手工正则拆句升级（替代 `src/rag/query_transform.py` 正则 Multi-Query）**：消除正则按连接词硬切带来的误切风险（如对抗标签 `|` 或无连接词复合句），按场景分层演进：
+  - **LangGraph `plan_and_route` 规划层语义拆解（研究主链路优先落地）**：强化 `src/research/` 规划节点提示词与路由规范，引导 LLM 在规划阶段将包含多主题/上下游传导的复合问题直接拆解为多条干净、单主题的并发 `search_texts` 工具调用，零额外基础设施成本并天然过滤噪声。
+  - **Qdrant 原生 ColBERT Multi-Vector 语义矩阵路线（底层根治，可与 3.5 `BGE-M3` 联合升级）**：以词级语义矩阵替代单向量平均池化，配合 Qdrant 原生 `MultiVectorConfig(comparator=MaxSim)` 做二阶段精排（单向量+稀疏粗捞 Top-100 → Qdrant 内 ~15ms MaxSim 精排），彻底告别手工拆句规则；须走独立版本集合蓝绿切换与受控消融验证存储/延迟/NDCG 收益。
+  - **可选轻量 LLM Query Rewriter**：针对绕过研究图的直连检索入口（CLI / 独立 MCP），按需评估快速小模型语义拆句与对抗清洗，并以受控消融确认 ΔNDCG 与延迟权衡。

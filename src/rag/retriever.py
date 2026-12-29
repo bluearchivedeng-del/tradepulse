@@ -373,7 +373,7 @@ class HybridRetriever:
         if eff_group_by == "code" and (filters is None or filters.normalized_source() != "tw_remarks"):
             eff_group_by = ""
 
-        # L1: Qdrant 粗排召回（单分支单往返；多分支按跨查询加权 RRF 融合）
+        # L1: Qdrant 粗排召回（单分支单往返；多分支在内层为 DBSF 时直接按分支权重累加内层 DBSF 分保留置信度尖峰，其余回退加权 RRF）
         t_q = time.monotonic()
         fusion_limit = max(eff_rerank_n * 2, eff_limit * 3, 40)
 
@@ -399,12 +399,18 @@ class HybridRetriever:
         if len(branches) == 1:
             raw_hits = _query_one(dense_vecs[0], sparse_vecs[0])
         else:
+            use_weighted_dbsf_sum = (
+                store_mode == "hybrid"
+                and (fusion or "rrf").strip().lower() == "dbsf"
+                and all(d is not None and not s.is_empty for d, s in zip(dense_vecs, sparse_vecs))
+            )
             fused_scores: dict[str, float] = {}
             best_raw: dict[str, RawSearchHit] = {}
             for (_, _, weight), dvec, svec in zip(branches, dense_vecs, sparse_vecs):
                 branch_hits = _query_one(dvec, svec)
                 for rank_i, rh in enumerate(branch_hits, start=1):
-                    fused_scores[rh.point_id] = fused_scores.get(rh.point_id, 0.0) + weight / (60.0 + rank_i)
+                    delta = (weight * float(rh.score)) if use_weighted_dbsf_sum else (weight / (60.0 + rank_i))
+                    fused_scores[rh.point_id] = fused_scores.get(rh.point_id, 0.0) + delta
                     if rh.point_id not in best_raw:
                         best_raw[rh.point_id] = rh
             ordered_pids = sorted(fused_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:fusion_limit]
