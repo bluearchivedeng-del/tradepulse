@@ -1,5 +1,6 @@
 """可观测性底座：基于官方 Langfuse Python SDK (v5 / OpenTelemetry 原生) 的薄适配层。"""
 from .langfuse import (
+    RetrieverSpanHandle,
     SpanHandle,
     TraceHandle,
     build_mask_otel_spans,
@@ -16,6 +17,7 @@ from .langfuse import (
     reset_client,
     sanitize_for_langfuse,
     span_scope,
+    start_retriever_span,
     suppress_tracing,
     trace_scope,
     upsert_dataset,
@@ -23,6 +25,7 @@ from .langfuse import (
 )
 
 __all__ = [
+    "RetrieverSpanHandle",
     "SpanHandle",
     "TraceHandle",
     "build_mask_otel_spans",
@@ -39,6 +42,7 @@ __all__ = [
     "reset_client",
     "sanitize_for_langfuse",
     "span_scope",
+    "start_retriever_span",
     "suppress_tracing",
     "trace_scope",
     "upsert_dataset",

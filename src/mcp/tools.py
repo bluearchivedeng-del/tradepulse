@@ -16,11 +16,13 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 from typing import Any, Callable
 
 from .. import config
 from ..llm import fencing
+from ..observability import langfuse as _lf
 from ..registry import CADENCE, COLLECTOR_BY_MODULE, TABLE_PARTITIONS
 from ..skills import SkillIndex, default_skill_roots
 from ..tools import freshness as fw, query_db as qdb
@@ -789,6 +791,8 @@ class AtomicToolkit:
         project_root: Path | None = None,
         skill_index: SkillIndex | None = None,
         today: _dt.date | None = None,
+        rag_retriever: Any | None = None,
+        use_rag: bool | None = None,
     ) -> None:
         self.tp_root = tp_root or config.TP_ROOT
         self.project_root = project_root or config.PROJECT_ROOT
@@ -797,6 +801,10 @@ class AtomicToolkit:
             default_skill_roots(tp_root=self.tp_root, project_root=self.project_root)
         )
         self._today = today
+        self._rag_retriever = rag_retriever
+        self._use_rag = use_rag
+        self._rag_lock = threading.Lock()
+        self._rag_ready_cache: tuple[bool, float] | None = None
         self._specs: dict[str, ToolSpec] = {
             s.name: s for s in self._build_specs()
         }
@@ -1262,19 +1270,141 @@ class AtomicToolkit:
         res["row_count"] = len(res["rows"])
         return res
 
+    def _resolve_rag_retriever(self) -> Any | None:
+        """按需懒加载 HybridRetriever（仅对生产库或显式注入实例启用，杜绝临时单测库误连线上 Qdrant）。"""
+        if self._rag_retriever is not None:
+            return self._rag_retriever
+        if self._use_rag is False:
+            return None
+        if self._use_rag is None:
+            if not config.qdrant_url():
+                return None
+            try:
+                if self.db_path.resolve() != config.live_db().resolve():
+                    return None
+            except OSError:
+                return None
+        with self._rag_lock:
+            if self._rag_retriever is not None:
+                return self._rag_retriever
+            try:
+                from ..rag import HybridRetriever
+
+                self._rag_retriever = HybridRetriever()
+                return self._rag_retriever
+            except Exception:  # noqa: BLE001 Fail-Open 退回 SQL LIKE
+                return None
+
+    def _is_rag_store_ready(self, retriever: Any) -> tuple[bool, str]:
+        """缓存 Qdrant 集合就绪探活（集合有数据时避免重复探活；不可达/空集时短缓存后重试）。"""
+        now = time.monotonic()
+        with self._rag_lock:
+            cached = self._rag_ready_cache
+            if cached is not None:
+                ready, ts = cached
+                if ready:
+                    return True, ""
+                if now - ts < 15.0:
+                    return False, "qdrant_not_ready_cached"
+        try:
+            stats = retriever.store.collection_stats()
+            pts = int(stats.get("points_count") or 0)
+            ready = bool(stats.get("exists")) and pts > 0
+            reason = "" if ready else f"qdrant_collection_empty(exists={stats.get('exists')},points={pts})"
+        except Exception as exc:  # noqa: BLE001
+            ready = False
+            reason = config.redact_secrets(f"qdrant_unreachable:{type(exc).__name__}: {exc}")[:160]
+        with self._rag_lock:
+            self._rag_ready_cache = (ready, now)
+        return ready, reason
+
+    def _try_rag_texts_payload(
+        self,
+        *,
+        query: str,
+        source: str,
+        since: str,
+        limit: int,
+    ) -> tuple[dict[str, list[dict[str, Any]]] | None, str]:
+        """尝试走四级漏斗 Hybrid RAG 检索，任何不可用或异常返回 (None, fallback_reason) 以无缝回退 SQL LIKE。"""
+        retriever = self._resolve_rag_retriever()
+        if retriever is None:
+            return None, "rag_disabled"
+
+        ready, not_ready_reason = self._is_rag_store_ready(retriever)
+        if not ready:
+            return None, not_ready_reason
+
+        with _lf.start_retriever_span(
+            "search_texts:rag",
+            query=query,
+            filters={"source": source, "since_date": since, "limit": limit},
+            metadata={"collection": getattr(retriever.store, "collection", "")},
+        ) as rspan:
+            try:
+                payload, meta = retriever.retrieve_sections(
+                    query,
+                    source=source,
+                    since_date=since,
+                    limit=limit,
+                    mode="hybrid",
+                    use_rerank=True,
+                    use_mmr=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                err_reason = config.redact_secrets(f"rag_runtime_error:{type(exc).__name__}: {exc}")[:180]
+                with self._rag_lock:
+                    self._rag_ready_cache = (False, time.monotonic())
+                rspan.record_result(
+                    mode="sql_like_fallback",
+                    degraded=True,
+                    degrade_reason=err_reason,
+                )
+                return None, err_reason
+
+            rspan.record_result(
+                mode=meta.mode,
+                dense_hits=meta.dense_hits,
+                sparse_hits=meta.sparse_hits,
+                fused_hits=meta.fused_hits,
+                returned_hits=meta.returned_hits,
+                top_scores=meta.top_scores,
+                degraded=meta.degraded,
+                degrade_reason=meta.degrade_reason,
+                latency_ms=meta.latency_ms,
+            )
+            return payload, ""
+
     def _query_texts_payload(
         self,
         args: dict[str, Any],
     ) -> tuple[dict[str, list[dict[str, Any]]] | None, list[str], dict[str, Any] | None]:
-        """执行 search_texts 只读查库并返回未截断的原始结构化载荷，供围栏封装与围栏前去重共用。"""
-        if not self.db_path.exists():
-            return None, [], {"ok": False, "error": f"生产库不存在: {self.db_path}"}
+        """执行 search_texts 只读检索并返回未截断的原始结构化载荷，供围栏封装与围栏前去重共用。
 
+        查询非空且 Qdrant Hybrid RAG 就绪时优先走四级漏斗检索；查询留空、未配置或任何异常均无缝回退只读 SQL LIKE。
+        """
         q = str(args.get("query") or "").strip()
         source = str(args.get("source") or "all").strip().lower()
         since = str(args.get("since_date") or "").strip()
         limit = _safe_int(args.get("limit"), 8, 1, 20)
         terms = _split_search_terms(q)
+
+        # 非空查询优先走 Qdrant Hybrid RAG（内部含 Reranker Fail-Open 与 Sparse 降级；失败自动退回 SQL LIKE）
+        fallback_reason = ""
+        if q:
+            rag_payload, fallback_reason = self._try_rag_texts_payload(
+                query=q,
+                source=source,
+                since=since,
+                limit=limit,
+            )
+            if rag_payload is not None:
+                return rag_payload, terms, None
+
+        if not self.db_path.exists():
+            return None, [], {"ok": False, "error": f"生产库不存在: {self.db_path}"}
+
+        t_sql = time.monotonic()
         like_pats = [f"%{_escape_like(t)}%" for t in terms]
 
         def _build_or_clause(cols: tuple[str, ...]) -> tuple[str, list[Any]]:
@@ -1431,6 +1561,19 @@ class AtomicToolkit:
                         }
                         for r in rows
                     ]
+            if q and fallback_reason and _lf.is_tracing_active():
+                with _lf.start_retriever_span(
+                    "search_texts:sql_like",
+                    query=q,
+                    filters={"source": source, "since_date": since, "limit": limit},
+                ) as fspan:
+                    fspan.record_result(
+                        mode="sql_like_fallback",
+                        returned_hits=sum(len(v) for v in payload.values()),
+                        degraded=(fallback_reason != "rag_disabled"),
+                        degrade_reason=fallback_reason,
+                        latency_ms={"total_ms": (time.monotonic() - t_sql) * 1000.0},
+                    )
             return payload, terms, None
         except sqlite3.OperationalError as e:
             if "interrupted" in str(e).lower():
