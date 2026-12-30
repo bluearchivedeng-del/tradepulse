@@ -2,9 +2,9 @@
 
 镜像 §六 WASDE 极简范式（控制台零国别大表、小微调静音、供需变化一眼清；分国别序列保留后台与 summary.json 供研究 Agent 消费）：
   - STEO 跨月修订考古置顶（eia_steo_vintage：2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名）；
-  - 参考 §八 韩国 `tenday_lines_chart` 的 6 张按月全史至预测折线图
+  - 参考 §八 韩国 `tenday_lines_chart` 的 7 张按月全史至预测折线图
     （全球总账 4 张：产量 vs 消费 / 隐含供需差 / OPEC 剩余产能 / OECD 商业库存[附历史区间、分位与可用天数注记]；
-    全球结构博弈 2 张：非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心；
+    全球结构博弈 3 张：非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费[独立纵轴全分辨率 + 年度同比/全球与非 OECD 占比/跨月修订 1 行注记]；
     历史实盘作起点、右侧阴影标预测区、有跨月快照时叠画上月虚线）；
   - 1 行「供需增量天平」（供给增量 vs 需求增量 → 净收紧/转松）；分国别 16 项统计继续写入 summary.json 供研究 Agent 消费，控制台不再铺表。
 """
@@ -296,10 +296,11 @@ def _steo_forecast_shade(all_months, fc_from):
     return (fc_start, last_m, f"预测({fc_start} 起)")
 
 
-def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_snap=None, oecd_range_note=""):
+def _render_steo_charts(steo, snaps, today, charts_dir, *,
+                        prev_steo=None, prev_snap=None, oecd_range_note="", china_note=""):
     """参考 §八 韩国月度折线图范式（charts.tenday_lines_chart + shade 预测高亮）：
     1. 全球总账 4 张月度图（产量 vs 消费 / 隐含供需差 / OPEC 剩余产能 / OECD 商业库存）；
-    2. 全球结构博弈 2 张月度图（非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心）；
+    2. 全球结构博弈 3 张月度图（非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费）；
     若存在跨月旧快照 prev_steo，则全部以虚线叠画在主实线下方，肉眼直抓修订预期差。"""
     if charts_dir is None:
         return []
@@ -452,8 +453,31 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_
             ghost_note=(f"虚线=上月({prev_ym})" if (db_ghosts and prev_ym) else None),
         )
 
+    # 中国独立月度消费图（独立纵轴保留全分辨率，避免并入 45-60 区间被压扁，同时叠画上月修订虚线）
+    china_c_pts = sorted((steo.get("PATC_CH") or {}).items())
+    china_drawn = False
+    if china_c_pts:
+        p_ch_pts = sorted((psteo.get("PATC_CH") or {}).items())
+        has_g = bool(p_ch_pts and prev_ym)
+        china_drawn = _emit(
+            "eia_steo_china_demand.svg",
+            "STEO 中国液态燃料消费月度(百万桶/日)",
+            {(f"最新({cur_ym})" if has_g else "中国消费"): china_c_pts},
+            "STEO 中国液态燃料消费月度(百万桶/日)",
+            target=bloc_out,
+            legend=has_g,
+            color="#dc2626",
+            y_fmt=lambda v: f"{v:.1f}",
+            end_fmt=lambda _d, v: f"{v:.2f}",
+            ghost_series=([(p_ch_pts, "#9ca3af")] if has_g else None),
+            ghost_note=(f"上月({prev_ym})" if has_g else None),
+        )
+        if china_drawn and china_note:
+            bloc_out.append(china_note)
+
     if bloc_out:
-        out.append("<h4 id='en-steo-blocs'>全球结构博弈：供给阵营与需求重心</h4>")
+        hd_suffix = "（含中国）" if china_drawn else ""
+        out.append(f"<h4 id='en-steo-blocs'>全球结构博弈：供给阵营与需求重心{hd_suffix}</h4>")
         out.extend(bloc_out)
 
     return out
@@ -462,7 +486,7 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_
 def _render_steo(c, steo, snaps, today, charts_dir=None):
     """全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）：
       1. 跨月修订考古置顶直出（2 行今明两年供需差修订 + 1 行主要变动国家/单月最大修订点名，小微调静音）；
-      2. 6 张按月全史至预测折线图直出（全球总账 4 张 + 全球结构博弈 2 张，有跨月快照时叠画上月虚线对比修订）；
+      2. 7 张按月全史至预测折线图直出（全球总账 4 张 + 全球结构博弈 3 张[含中国消费]，有跨月快照时叠画上月虚线对比修订）；
       3. 1 行「供需增量天平」直出；分国别 16 项统计落盘 summary.json 供研究 Agent 消费，控制台不再铺国别大表。"""
     out = ["<h3 id='en-steo'>全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）</h3>"]
     meta = {"steo_latest_snapshot": snaps[-1] if snaps else None}
@@ -586,10 +610,44 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         rv_rows.append(movers_html)
         out.append("".join(rv_rows))
 
-    # 2. 6 张按月全史至预测折线图（含上月快照虚线叠画 + OECD 历史区间注记）
+    # 2. 7 张按月全史至预测折线图（含上月快照虚线叠画 + OECD 历史区间与可用天数注记 + 中国消费 1 行注记）
+    ch_cur = cur_col["drivers"].get("PATC_CH") if cur_col else None
+    ch_nxt = nxt_col["drivers"].get("PATC_CH") if nxt_col else None
+    ch_note_bits = []
+    if ch_cur is not None and ch_nxt is not None:
+        ch_note_bits.append(
+            f"中国液态燃料消费：{this_year} 年 <b>{ch_cur:.2f}</b> → {next_year} 年 <b>{ch_nxt:.2f}</b> 百万桶/日"
+            f"（同比 {_signed_price(ch_nxt - ch_cur, 'demand', 2)}）"
+        )
+    elif ch_cur is not None:
+        ch_note_bits.append(f"中国液态燃料消费：{this_year} 年 <b>{ch_cur:.2f}</b> 百万桶/日")
+    elif ch_nxt is not None:
+        ch_note_bits.append(f"中国液态燃料消费：{next_year} 年 <b>{ch_nxt:.2f}</b> 百万桶/日")
+    ref_col = cur_col if (cur_col and ch_cur is not None) else nxt_col
+    ref_ch = ch_cur if (cur_col and ch_cur is not None) else ch_nxt
+    if ref_col and ref_ch is not None:
+        sh_bits = []
+        if ref_col.get("cons"):
+            sh_bits.append(f"占全球消费 <b>{ref_ch / ref_col['cons'] * 100:.1f}%</b>")
+        ref_ne = ref_col["drivers"].get("PATC_NON_OECD")
+        if ref_ne:
+            sh_bits.append(f"占非 OECD <b>{ref_ch / ref_ne * 100:.1f}%</b>")
+        if sh_bits:
+            ch_note_bits.append(" / ".join(sh_bits))
+    if s1 and s0:
+        r_ch0 = _diff(_vavg("PATC_CH", s1, str(this_year)), _vavg("PATC_CH", s0, str(this_year)))
+        r_ch1 = _diff(_vavg("PATC_CH", s1, str(next_year)), _vavg("PATC_CH", s0, str(next_year)))
+        rev_bits = [
+            f"{yy} 年 {_fmt_rev(rv, side='demand')}"
+            for yy, rv in ((this_year, r_ch0), (next_year, r_ch1)) if rv is not None
+        ]
+        if rev_bits:
+            ch_note_bits.append("跨月修订 " + " / ".join(rev_bits))
+    china_note = f"<p id='en-steo-china-note' class='note'>{' · '.join(ch_note_bits)}。</p>" if ch_note_bits else ""
+
     out.extend(_render_steo_charts(
         steo, snaps, today, charts_dir,
-        prev_steo=prev_steo, prev_snap=s0, oecd_range_note=oecd_range_note,
+        prev_steo=prev_steo, prev_snap=s0, oecd_range_note=oecd_range_note, china_note=china_note,
     ))
 
     # 3. 1 行「供需增量天平」+ 分国别结构化数据落盘 summary.json（供研究 Agent 消费，控制台不再铺国别大表）
@@ -601,14 +659,16 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         d_nonopec = _diff(nxt_col["drivers"].get("PAPR_NONOPEC"), cur_col["drivers"].get("PAPR_NONOPEC"))
         d_nonoecd = _diff(nxt_col["drivers"].get("PATC_NON_OECD"), cur_col["drivers"].get("PATC_NON_OECD"))
         d_oecd_c = _diff(nxt_col["drivers"].get("PATC_OECD"), cur_col["drivers"].get("PATC_OECD"))
+        d_ch = _diff(ch_nxt, ch_cur)
         sup_sub = " / ".join(b for b in (
             f"OPEC {d_opec:+.2f}" if d_opec is not None else "",
             f"非OPEC {d_nonopec:+.2f}" if d_nonopec is not None else "",
         ) if b)
-        dem_sub = " / ".join(b for b in (
+        dem_core = " / ".join(b for b in (
             f"非OECD {d_nonoecd:+.2f}" if d_nonoecd is not None else "",
             f"OECD {d_oecd_c:+.2f}" if d_oecd_c is not None else "",
         ) if b)
+        dem_sub = " · ".join(b for b in (dem_core, f"其中中国 {d_ch:+.2f}" if d_ch is not None else "") if b)
         sup_txt = f"供给 {_signed_price(d_prod_w, 'supply', 2)}" + (f"（{_esc(sup_sub)}）" if sup_sub else "")
         dem_txt = f"需求 {_signed_price(d_cons_w, 'demand', 2)}" + (f"（{_esc(dem_sub)}）" if dem_sub else "")
         net_lbl = "净收紧" if d_net_w < -0.15 else ("净转松" if d_net_w > 0.15 else "基本平衡")
