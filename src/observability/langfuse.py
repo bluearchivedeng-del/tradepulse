@@ -310,15 +310,6 @@ def current_trace_id() -> str | None:
         return None
 
 
-def current_observation_id() -> str | None:
-    if _TRACE_SUPPRESSED.get() or (client := _get_client()) is None:
-        return None
-    try:
-        return client.get_current_observation_id()
-    except Exception:  # noqa: BLE001
-        return None
-
-
 @contextmanager
 def suppress_tracing() -> Iterator[None]:
     """在当前上下文内临时禁用 Langfuse 上报（如 eval --no-langfuse）。"""

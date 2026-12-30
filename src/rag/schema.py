@@ -12,8 +12,6 @@ import re
 from typing import Any
 import uuid
 
-from ..registry import ACTIVE_ARCHIVE_SOURCES
-
 # 固定业务命名空间 UUID，保证跨进程/跨主机相同 doc_key 生成完全一致的 Qdrant Point UUIDv5
 RAG_NAMESPACE = uuid.UUID("7f3c8e40-2b11-4d5a-9b83-1029384756ab")
 

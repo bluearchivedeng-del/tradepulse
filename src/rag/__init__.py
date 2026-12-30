@@ -1,4 +1,5 @@
 """tradepulse 十亿级同构 Qdrant Hybrid RAG 引擎。"""
+from ..registry import ACTIVE_ARCHIVE_SOURCES
 from .context import (
     DEFAULT_HEADER_MAX_CHARS,
     DocumentContext,
@@ -32,7 +33,6 @@ from .qdrant_store import InMemoryVectorStore, QdrantVectorStore, RawSearchHit, 
 from .query_transform import expand_multi_query, generate_hyde_passage
 from .retriever import HybridRetriever, deduplicate_hits, diversify_entities, mmr_select
 from .schema import (
-    ACTIVE_ARCHIVE_SOURCES,
     RAG_NAMESPACE,
     RagDocument,
     RagHit,

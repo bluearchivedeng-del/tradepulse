@@ -22,6 +22,7 @@ from typing import Any, Callable, Sequence
 
 from .. import config
 from ..mcp.tools import text_item_dedup_key
+from ..registry import ACTIVE_ARCHIVE_SOURCES
 from ..tools import query_db as qdb
 from .context import (
     CHINA_SIGNAL_LABELS,
@@ -32,7 +33,6 @@ from .context import (
 from .providers import EmbeddingClient
 from .qdrant_store import QdrantVectorStore, VectorStore
 from .schema import (
-    ACTIVE_ARCHIVE_SOURCES,
     RagDocument,
     compute_content_hash,
     make_point_id,

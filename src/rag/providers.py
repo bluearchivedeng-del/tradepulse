@@ -123,10 +123,6 @@ class EmbeddingClient:
             except Exception:  # noqa: BLE001
                 pass
 
-    def clear_cache(self) -> None:
-        with self._lock:
-            self._query_cache.clear()
-
     @property
     def is_configured(self) -> bool:
         return bool(self.api_key and self.base_url and self.model)

@@ -12,7 +12,6 @@ from src.codeagent import (
     BackendCapabilities,
     CodeAgentDeps,
     CodeBudget,
-    CodeResult,
     CodeTask,
     DatasetRef,
     DockerSandboxBackend,

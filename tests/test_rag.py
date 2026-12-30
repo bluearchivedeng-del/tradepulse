@@ -11,7 +11,6 @@ from typing import Any
 import httpx
 import pytest
 
-import src.config as config
 from src.rag import (
     DEFAULT_QUERY_INSTRUCTION,
     EmbeddingClient,

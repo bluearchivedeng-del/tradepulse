@@ -9,7 +9,7 @@ import sqlite3
 
 import httpx
 
-from src import cli, config
+from src import cli
 from src.mcp import AtomicToolkit
 from src.research import run_research_graph
 from src.research.graph import _run_deterministic_critic

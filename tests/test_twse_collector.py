@@ -168,7 +168,7 @@ def test_refresh_month_atomically_replaces_stale_cross_market_row(monkeypatch):
 
 def test_incremental_window_capped_to_recent_six_months(monkeypatch):
     """增量补全窗口=最近 6 个月：更早的缺月不抓，须 backfill 显式修复。"""
-    calls = _stub_pages(monkeypatch, _full_month_pages())
+    _stub_pages(monkeypatch, _full_month_pages())
     monkeypatch.setattr(twse, "latest_published_ym", lambda today=None: "2026-12")
     conn = sqlite3.connect(":memory:")
     cfg = {"twse": {"start": "2016-01", "refresh_months": 1, "workers": 2}}

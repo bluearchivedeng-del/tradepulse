@@ -18,7 +18,8 @@ import math
 from typing import Any, Sequence
 
 from .. import config
-from .schema import ACTIVE_ARCHIVE_SOURCES, SearchFilters, VALID_QUANT_PROFILES
+from ..registry import ACTIVE_ARCHIVE_SOURCES
+from .schema import SearchFilters, VALID_QUANT_PROFILES
 
 
 def _qdrant_models() -> Any:
