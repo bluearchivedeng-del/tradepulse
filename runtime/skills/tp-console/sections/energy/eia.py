@@ -1,13 +1,12 @@
 """§九 子模块：EIA STEO 全球/分国别产需历史与预测、跨月修订考古（纯物理原油版 WASDE，零盘面价格噪音）。
 
-镜像 §六 WASDE 极简范式（主屏零横滚、小微调静音、供需变化一眼清）：
+镜像 §六 WASDE 极简范式（控制台零国别大表、小微调静音、供需变化一眼清；分国别序列保留后台与 summary.json 供研究 Agent 消费）：
   - STEO 跨月修订考古置顶（eia_steo_vintage：2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名）；
   - 参考 §八 韩国 `tenday_lines_chart` 的 6 张按月全史至预测折线图
     （全球总账 4 张：产量 vs 消费 / 隐含供需差 / OPEC 剩余产能 / OECD 商业库存[附历史区间、分位与可用天数注记]；
     全球结构博弈 2 张：非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心；
     历史实盘作起点、右侧阴影标预测区、有跨月快照时叠画上月虚线）；
-  - 供需增量天平（供给增量 vs 需求增量 → 净收紧/转松）+ 3 组 16 项精简拆解主表（沙特/伊朗附最新实盘读数）；
-  - 底部唯一折叠块收纳近 24 个月完整逐月明细（单快照仅显干净单月水平；双快照叠加降噪单月修订 Δ）。
+  - 1 行「供需增量天平」（供给增量 vs 需求增量 → 净收紧/转松）；分国别 16 项统计继续写入 summary.json 供研究 Agent 消费，控制台不再铺表。
 """
 from datetime import date as _date
 from pathlib import Path
@@ -16,12 +15,7 @@ import re
 from console_ui import _esc
 from tp import charts, indicators
 
-# STEO 核心国家/阵营产需拆解（全部单位为 million barrels per day；group 划分 3 组结构，side 决定同比/修订配色语义）
-_STEO_DRIVER_GROUPS = (
-    ("opec_pol", "▼ 供给端 · OPEC+ 与政治弹性核心（增产=偏松红 · 减产=收紧绿）"),
-    ("nonopec", "▼ 供给端 · 非 OPEC 与美洲硬增量（增产=偏松红 · 减产=收紧绿）"),
-    ("demand", "▼ 需求端 · 发达 vs 新兴与四巨头（增需=收紧绿 · 减需=转松红）"),
-)
+# STEO 核心国家/阵营产需序列（全部单位为 million barrels per day；用于顶部大变动点名与 summary.json 供研究 Agent 消费）
 _STEO_COUNTRY_DRIVERS = (
     ("PAPR_OPEC", "OPEC 液态总产量", "supply", "opec_pol", "OPEC 总盘(原油+NGL，与非OPEC相加=全球)"),
     ("COPR_OPEC", "OPEC 原油产量", "supply", "opec_pol", "卡特尔原油配额执行口径"),
@@ -129,24 +123,17 @@ def _diff(a, b):
     return (a - b) if (a is not None and b is not None) else None
 
 
-def _fmt_rev(v, *, side="balance", digits=2, strong_at=None, quiet_below=None):
+def _fmt_rev(v, *, side="balance"):
     """修订格式化：side='balance' 负=收紧绿/正=过剩红；'supply' 负=减产收紧绿/正=增产转松红；'demand' 正=增需收紧绿/负=减需转松红。"""
     if v is None:
         return "—"
-    if quiet_below is not None and abs(v) < quiet_below:
-        return "<span class='s6-dt-0'>·</span>"
-    eps = 0.5 * (10 ** -digits)
-    if abs(v) < eps:
-        zero = "0" if digits == 0 else f"{0.0:.{digits}f}"
-        return f"<span class='s6-dt-0'>{zero}</span>"
+    if abs(v) < 0.005:
+        return "<span class='s6-dt-0'>0.00</span>"
     if side == "demand":
         cls = "s6-dt-bull" if v > 0 else "s6-dt-bear"
     else:
         cls = "s6-dt-neg" if v < 0 else "s6-dt-pos"
-    txt = f"{v:+,.{digits}f}"
-    if strong_at is not None and abs(v) >= strong_at:
-        txt = f"<strong>{txt}</strong>"
-    return f"<span class='{cls}'>{txt}</span>"
+    return f"<span class='{cls}'>{v:+.2f}</span>"
 
 
 def _steo_month_window(steo, snaps, today, *, back=4, ahead=7, sids=None):
@@ -164,28 +151,6 @@ def _steo_month_window(steo, snaps, today, *, back=4, ahead=7, sids=None):
         cands = [m for m in all_months if m <= ideal[-1]]
         picked = cands[-want:] if len(cands) >= want else all_months[:want]
     return picked, fc_from
-
-
-def _fmt_month_hdr(ym, fc_from):
-    """紧凑月表头：26-09，预测月叠加淡蓝底色与「预测」标注。"""
-    short = f"{ym[2:4]}-{ym[5:7]}"
-    if ym >= fc_from:
-        return f"<th class='en-m-fc'>{_esc(short)}<br><span class='note'>预测</span></th>"
-    return f"<th>{_esc(short)}</th>"
-
-
-def _render_monthly_cell(cur_v, delta_v, *, side, digits=2, strong_at=None, quiet_below=None,
-                         is_fc=False, signed_val=False, show_delta=True):
-    """逐月单元格：单快照仅显当月值；双快照上行当月值、下行降噪单月修订 Δ。"""
-    fc_cls = " en-m-fc" if is_fc else ""
-    if cur_v is None:
-        return f"<td class='en-m-na{fc_cls}'>—</td>"
-    v_str = f"{cur_v:+,.{digits}f}" if signed_val else f"{cur_v:,.{digits}f}"
-    if not show_delta:
-        return f"<td class='{fc_cls.strip()}'><div class='en-m-v'>{v_str}</div></td>"
-    d_html = ("<span class='s6-dt-0'>—</span>" if delta_v is None
-              else _fmt_rev(delta_v, side=side, digits=digits, strong_at=strong_at, quiet_below=quiet_below))
-    return f"<td class='{fc_cls.strip()}'><div class='en-m-v'>{v_str}</div><div class='en-m-d'>{d_html}</div></td>"
 
 
 def _render_revision_movers_note(cur_steo, prev_steo, months, vavg_fn, s0, s1, this_year, next_year,
@@ -255,40 +220,6 @@ def _render_revision_movers_note(cur_steo, prev_steo, months, vavg_fn, s0, s1, t
             f"（微调 &lt; {min_country_rev:.2f} 已静音）。</p>"
         )
     return html, bal_rev_m
-
-
-def _render_country_monthly_table(present_drivers, months, fc_from, steo, cur_steo, prev_steo, *, has_rev, table_id=None):
-    """3 组 16 项重点国家/阵营逐月折叠明细表：单快照仅显干净当月值；双快照叠加降噪单月修订 Δ（|Δ|<0.05 弱化为 ·）。"""
-    if not present_drivers or not months:
-        return ""
-    colspan = 1 + len(months)
-    sub_lbl = "上:当月值 / 下:较上期修订" if has_rev else "各月水平"
-    hdr = f"<tr><th>国家 / 阵营（百万桶/日 · {sub_lbl}）</th>" + "".join(
-        _fmt_month_hdr(m, fc_from) for m in months) + "</tr>"
-    rows = []
-    for grp_key, grp_label in _STEO_DRIVER_GROUPS:
-        grp_items = [it for it in present_drivers if it[3] == grp_key]
-        if not grp_items:
-            continue
-        rows.append(f"<tr class='s6-grp'><td colspan='{colspan}'>{grp_label}</td></tr>")
-        for sid, name, side, _grp, _role in grp_items:
-            base_mp = steo.get(sid) or {}
-            cur_mp = (cur_steo.get(sid) or {}) if has_rev else base_mp
-            prev_mp = (prev_steo.get(sid) or {}) if has_rev else {}
-            tds = []
-            for m in months:
-                if has_rev:
-                    cv = cur_mp.get(m) if m in cur_mp else base_mp.get(m)
-                    dv = _diff(cur_mp.get(m), prev_mp.get(m))
-                else:
-                    cv, dv = base_mp.get(m), None
-                tds.append(_render_monthly_cell(
-                    cv, dv, side=side, digits=2, strong_at=0.15, quiet_below=0.05,
-                    is_fc=(m >= fc_from), show_delta=has_rev,
-                ))
-            rows.append(f"<tr><td><b>{_esc(name)}</b></td>{''.join(tds)}</tr>")
-    tid = f" id='{table_id}'" if table_id else ""
-    return f"<div class='en-m-wrap'><table{tid} class='en-m'>{hdr}{''.join(rows)}</table></div>"
 
 
 # ---- STEO 全球/分国别供需预测与修订考古（镜像 §六 WASDE） ----
@@ -530,9 +461,9 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_
 
 def _render_steo(c, steo, snaps, today, charts_dir=None):
     """全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）：
-      1. 跨月修订考古表置顶直出（第一时间抓取今明两年供需差的上修/下修预期差）；
+      1. 跨月修订考古置顶直出（2 行今明两年供需差修订 + 1 行主要变动国家/单月最大修订点名，小微调静音）；
       2. 6 张按月全史至预测折线图直出（全球总账 4 张 + 全球结构博弈 2 张，有跨月快照时叠画上月虚线对比修订）；
-      3. 3 组 16 项重点国家/阵营产需拆解直出 + 分国别逐季完整明细收入折叠块。"""
+      3. 1 行「供需增量天平」直出；分国别 16 项统计落盘 summary.json 供研究 Agent 消费，控制台不再铺国别大表。"""
     out = ["<h3 id='en-steo'>全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）</h3>"]
     meta = {"steo_latest_snapshot": snaps[-1] if snaps else None}
     cols = _steo_periods(steo, snaps, today)
@@ -661,114 +592,61 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         prev_steo=prev_steo, prev_snap=s0, oecd_range_note=oecd_range_note,
     ))
 
-    # 3. 重点国家/阵营产需驱动与修订拆解（镜像 WASDE：1 行供需增量天平 + 1 张零横滚主表 + 底部 24 月折叠）
-    present_drivers = [
-        item for item in _STEO_COUNTRY_DRIVERS
-        if steo.get(item[0])
-    ]
-    if present_drivers:
-        has_rev = bool(s1 and s0)
-        # 1 行增量天平：一眼对比「总供给增量 vs 总需求增量 → 净收紧/转松」
-        scale_html = ""
-        d_prod_w = _diff(nxt_col["prod"] if nxt_col else None, cur_col["prod"] if cur_col else None)
-        d_cons_w = _diff(nxt_col["cons"] if nxt_col else None, cur_col["cons"] if cur_col else None)
-        d_net_w = _diff(d_prod_w, d_cons_w)
-        if d_prod_w is not None and d_cons_w is not None and d_net_w is not None:
-            d_opec = _diff(nxt_col["drivers"].get("PAPR_OPEC"), cur_col["drivers"].get("PAPR_OPEC"))
-            d_nonopec = _diff(nxt_col["drivers"].get("PAPR_NONOPEC"), cur_col["drivers"].get("PAPR_NONOPEC"))
-            d_nonoecd = _diff(nxt_col["drivers"].get("PATC_NON_OECD"), cur_col["drivers"].get("PATC_NON_OECD"))
-            d_oecd_c = _diff(nxt_col["drivers"].get("PATC_OECD"), cur_col["drivers"].get("PATC_OECD"))
-            sup_sub = " / ".join(b for b in (
-                f"OPEC {d_opec:+.2f}" if d_opec is not None else "",
-                f"非OPEC {d_nonopec:+.2f}" if d_nonopec is not None else "",
-            ) if b)
-            dem_sub = " / ".join(b for b in (
-                f"非OECD {d_nonoecd:+.2f}" if d_nonoecd is not None else "",
-                f"OECD {d_oecd_c:+.2f}" if d_oecd_c is not None else "",
-            ) if b)
-            sup_txt = f"供给 {_signed_price(d_prod_w, 'supply', 2)}" + (f"（{_esc(sup_sub)}）" if sup_sub else "")
-            dem_txt = f"需求 {_signed_price(d_cons_w, 'demand', 2)}" + (f"（{_esc(dem_sub)}）" if dem_sub else "")
-            net_lbl = "净收紧" if d_net_w < -0.15 else ("净转松" if d_net_w > 0.15 else "基本平衡")
-            scale_html = (
-                f"<p id='en-steo-scale' class='note'>⚖️ <b>{next_year} 年供需增量天平</b>："
-                f"{sup_txt} vs {dem_txt} → <b>{net_lbl} {_fmt_rev(d_net_w, side='balance')}</b> 百万桶/日。</p>"
-            )
-
-        d_head = (
-            f"<tr><th>重点国家 / 阵营（百万桶/日）</th><th>{this_year} 年</th><th>{next_year} 年</th>"
-            f"<th>{next_year} 同比增量</th>"
-            + (f"<th>{this_year} 跨月修订</th><th>{next_year} 跨月修订</th>" if has_rev else "")
-            + "<th>角色</th></tr>"
-        )
-        colspan = 7 if has_rev else 5
-        d_rows = []
-        countries_meta = {}
-        for grp_key, grp_label in _STEO_DRIVER_GROUPS:
-            grp_items = [it for it in present_drivers if it[3] == grp_key]
-            if not grp_items:
-                continue
-            d_rows.append(f"<tr class='s6-grp'><td colspan='{colspan}'>{grp_label}</td></tr>")
-            for sid, name, side, _grp, role in grp_items:
-                v0 = cur_col["drivers"].get(sid) if cur_col else None
-                v1 = nxt_col["drivers"].get(sid) if nxt_col else None
-                yoy_d = _diff(v1, v0)
-                rec = {}
-                if v0 is not None:
-                    rec[f"{this_year} 年"] = round(v0, 2)
-                if v1 is not None:
-                    rec[f"{next_year} 年"] = round(v1, 2)
-                if yoy_d is not None:
-                    rec["yoy_delta"] = round(yoy_d, 2)
-                rev_tds = ""
-                if has_rev:
-                    r0 = _diff(_vavg(sid, s1, str(this_year)), _vavg(sid, s0, str(this_year)))
-                    r1 = _diff(_vavg(sid, s1, str(next_year)), _vavg(sid, s0, str(next_year)))
-                    if r0 is not None:
-                        rec[f"rev_{this_year}"] = round(r0, 2)
-                    if r1 is not None:
-                        rec[f"rev_{next_year}"] = round(r1, 2)
-                    rev_tds = f"<td>{_fmt_rev(r0, side=side)}</td><td>{_fmt_rev(r1, side=side)}</td>"
-                role_txt = role
-                if v0 is None and v1 is None:
-                    mp_s = steo.get(sid) or {}
-                    if mp_s:
-                        lm, lv = max(mp_s.items())
-                        rec["latest_actual_month"] = lm
-                        rec["latest_actual"] = round(lv, 2)
-                        role_txt = f"{role}（仅实盘月 · 最新 {lm}: {lv:,.2f}，见折叠逐月表）"
-                if rec:
-                    countries_meta[sid] = rec
-                d_rows.append(
-                    f"<tr><td><b>{_esc(name)}</b></td>"
-                    f"<td>{'—' if v0 is None else f'{v0:,.2f}'}</td>"
-                    f"<td>{'—' if v1 is None else f'{v1:,.2f}'}</td>"
-                    f"<td>{_signed_price(yoy_d, side, 2)}</td>"
-                    f"{rev_tds}<td class='note'>{_esc(role_txt)}</td></tr>")
-        if countries_meta:
-            meta["steo_countries"] = countries_meta
+    # 3. 1 行「供需增量天平」+ 分国别结构化数据落盘 summary.json（供研究 Agent 消费，控制台不再铺国别大表）
+    d_prod_w = _diff(nxt_col["prod"] if nxt_col else None, cur_col["prod"] if cur_col else None)
+    d_cons_w = _diff(nxt_col["cons"] if nxt_col else None, cur_col["cons"] if cur_col else None)
+    d_net_w = _diff(d_prod_w, d_cons_w)
+    if d_prod_w is not None and d_cons_w is not None and d_net_w is not None:
+        d_opec = _diff(nxt_col["drivers"].get("PAPR_OPEC"), cur_col["drivers"].get("PAPR_OPEC"))
+        d_nonopec = _diff(nxt_col["drivers"].get("PAPR_NONOPEC"), cur_col["drivers"].get("PAPR_NONOPEC"))
+        d_nonoecd = _diff(nxt_col["drivers"].get("PATC_NON_OECD"), cur_col["drivers"].get("PATC_NON_OECD"))
+        d_oecd_c = _diff(nxt_col["drivers"].get("PATC_OECD"), cur_col["drivers"].get("PATC_OECD"))
+        sup_sub = " / ".join(b for b in (
+            f"OPEC {d_opec:+.2f}" if d_opec is not None else "",
+            f"非OPEC {d_nonopec:+.2f}" if d_nonopec is not None else "",
+        ) if b)
+        dem_sub = " / ".join(b for b in (
+            f"非OECD {d_nonoecd:+.2f}" if d_nonoecd is not None else "",
+            f"OECD {d_oecd_c:+.2f}" if d_oecd_c is not None else "",
+        ) if b)
+        sup_txt = f"供给 {_signed_price(d_prod_w, 'supply', 2)}" + (f"（{_esc(sup_sub)}）" if sup_sub else "")
+        dem_txt = f"需求 {_signed_price(d_cons_w, 'demand', 2)}" + (f"（{_esc(dem_sub)}）" if dem_sub else "")
+        net_lbl = "净收紧" if d_net_w < -0.15 else ("净转松" if d_net_w > 0.15 else "基本平衡")
         out.append(
-            "<h4 id='en-steo-drivers'>重点国家/阵营产需拆解（找增量与修订来源）</h4>"
-            f"{scale_html}<table>{d_head}{''.join(d_rows)}</table>")
+            f"<p id='en-steo-scale' class='note'>⚖️ <b>{next_year} 年供需增量天平</b>："
+            f"{sup_txt} vs {dem_txt} → <b>{net_lbl} {_fmt_rev(d_net_w, side='balance')}</b> 百万桶/日。</p>")
 
-        # 底部唯一折叠块：近 24 个月完整逐月明细（单快照仅显干净单月数值，双快照叠加降噪单月修订 Δ）
-        drv_sids = tuple(item[0] for item in present_drivers)
-        m24, m24_fc_from = _steo_month_window(steo, snaps, today, back=11, ahead=12, sids=drv_sids)
-        if m24:
-            m24_tbl = _render_country_monthly_table(
-                present_drivers, m24, m24_fc_from, steo, cur_steo, prev_steo, has_rev=has_rev,
-            )
-            if has_rev:
-                sum_lbl = f"📊 展开分国别逐月产需与修订明细（{_esc(m24[0])} 至 {_esc(m24[-1])}，共 {len(m24)} 个月 · 含单月修订 Δ）"
-                fold_note = (
-                    f"<p class='note'>次行=较 {_esc(s0)} 单月修订 Δ（|Δ| &lt; 0.05 淡灰弱化为 ·，|Δ| ≥ 0.15 加粗）；"
-                    "沙特/伊朗官方仅发历史实盘月。</p>"
-                )
-            else:
-                sum_lbl = f"📊 展开分国别逐月产需明细（{_esc(m24[0])} 至 {_esc(m24[-1])}，共 {len(m24)} 个月）"
-                fold_note = (
-                    "<p class='note'>当前仅 1 份快照，仅展示各月客观水平；"
-                    "自第二份跨月快照起自动叠加较上期单月修订 Δ（|Δ| &lt; 0.05 淡灰降噪）；沙特/伊朗官方仅发历史实盘月。</p>"
-                )
-            out.append(f"<details><summary>{sum_lbl}</summary>{fold_note}{m24_tbl}</details>")
+    has_rev = bool(s1 and s0)
+    countries_meta = {}
+    for sid, _name, _side, _grp, _role in _STEO_COUNTRY_DRIVERS:
+        if not steo.get(sid):
+            continue
+        v0 = cur_col["drivers"].get(sid) if cur_col else None
+        v1 = nxt_col["drivers"].get(sid) if nxt_col else None
+        yoy_d = _diff(v1, v0)
+        rec = {}
+        if v0 is not None:
+            rec[f"{this_year} 年"] = round(v0, 2)
+        if v1 is not None:
+            rec[f"{next_year} 年"] = round(v1, 2)
+        if yoy_d is not None:
+            rec["yoy_delta"] = round(yoy_d, 2)
+        if has_rev:
+            r0 = _diff(_vavg(sid, s1, str(this_year)), _vavg(sid, s0, str(this_year)))
+            r1 = _diff(_vavg(sid, s1, str(next_year)), _vavg(sid, s0, str(next_year)))
+            if r0 is not None:
+                rec[f"rev_{this_year}"] = round(r0, 2)
+            if r1 is not None:
+                rec[f"rev_{next_year}"] = round(r1, 2)
+        if v0 is None and v1 is None:
+            mp_s = steo.get(sid) or {}
+            if mp_s:
+                lm, lv = max(mp_s.items())
+                rec["latest_actual_month"] = lm
+                rec["latest_actual"] = round(lv, 2)
+        if rec:
+            countries_meta[sid] = rec
+    if countries_meta:
+        meta["steo_countries"] = countries_meta
 
     return "".join(out), meta
