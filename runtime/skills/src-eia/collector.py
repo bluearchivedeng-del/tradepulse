@@ -4,7 +4,8 @@
   - eia_weekly        周度全球原油核验锚（周五截止；周三 10:30 ET 石油周报 WPSR，仅保留 6 条纯原油全球锚，
                       已去除库欣/汽柴油/炼厂开工等美国本土短线噪音）：
                       商业原油库存(剔 SPR)/战略石油储备(SPR)(MBBL)、炼厂原油投入(可用天数分母)/原油产量/原油进口/原油出口(MBBL/D)
-  - eia_steo          STEO 月度全球及重点国别（美/俄/OPEC/非OPEC 产量、美/中/印 消费、OPEC 剩余产能、OECD 商业库存）预测（含未来 12-24 个月；百万桶/日、百万桶）
+  - eia_steo          STEO 月度全球及重点国别/阵营（OPEC 总盘/原油/剩余产能/沙特/伊朗、非 OPEC/美/俄/加/巴/圭产量、
+                      OECD/非 OECD/美/欧/中/印消费、OECD 商业库存，共 20 条）预测（含未来 12-24 个月；百万桶/日、百万桶）
   - eia_steo_vintage  STEO 不可回补快照（双触发：月首基线 + 数值变更即追加当日 UTC 快照，镜像 src-usda/psd.py）
 
 增量 vs 回填：backfill=False 周报仅拉最近 weekly_window_weeks 周（幂等吸收 EIA 回溯修订）、

@@ -18,15 +18,29 @@ from tp import charts, indicators
 
 _YEARS = 5
 
-# STEO 核心国家/阵营产需拆解（全部单位为 million barrels per day；side 决定同比/修订配色语义）
+# STEO 核心国家/阵营产需拆解（全部单位为 million barrels per day；group 划分 3 组结构，side 决定同比/修订配色语义）
+_STEO_DRIVER_GROUPS = (
+    ("opec_pol", "▼ 供给端 · OPEC+ 与政治弹性核心（增产=偏松红 · 减产=收紧绿）"),
+    ("nonopec", "▼ 供给端 · 非 OPEC 与美洲硬增量（增产=偏松红 · 减产=收紧绿）"),
+    ("demand", "▼ 需求端 · 发达 vs 新兴与四巨头（增需=收紧绿 · 减需=转松红）"),
+)
 _STEO_COUNTRY_DRIVERS = (
-    ("COPR_OPEC", "OPEC 原油产量", "supply", "卡特尔实际出货"),
-    ("PAPR_NONOPEC", "非 OPEC 总产量", "supply", "美/巴/加/圭亚那等增量总盘"),
-    ("PAPR_US", "美国液态燃料产量", "supply", "页岩油+NGL 全球第一边际供给"),
-    ("PAPR_RS", "俄罗斯液态燃料产量", "supply", "制裁与 OPEC+ 关键变量"),
-    ("PATC_US", "美国液态燃料消费", "demand", "全球最大单一消费国"),
-    ("PATC_CH", "中国液态燃料消费", "demand", "核心增量与炼化开工锚"),
-    ("PATC_IN", "印度液态燃料消费", "demand", "新兴市场最大需求引擎"),
+    ("PAPR_OPEC", "OPEC 液态总产量", "supply", "opec_pol", "OPEC 总盘(原油+NGL，与非OPEC相加=全球)"),
+    ("COPR_OPEC", "OPEC 原油产量", "supply", "opec_pol", "卡特尔原油配额执行口径"),
+    ("COPR_SA", "沙特原油产量", "supply", "opec_pol", "OPEC+ 操盘手与剩余产能主体"),
+    ("COPR_IR", "伊朗原油产量", "supply", "opec_pol", "制裁开关·中东地缘敏感变量"),
+    ("PAPR_RS", "俄罗斯液态燃料产量", "supply", "opec_pol", "制裁与 OPEC+ 关键变量"),
+    ("PAPR_NONOPEC", "非 OPEC 总产量", "supply", "nonopec", "市场化供给总盘(美/加/巴/圭为主力)"),
+    ("PAPR_US", "美国液态燃料产量", "supply", "nonopec", "页岩油+NGL 全球第一边际供给"),
+    ("PAPR_CA", "加拿大液态燃料产量", "supply", "nonopec", "油砂与管输稳健增量"),
+    ("PAPR_BR", "巴西液态燃料产量", "supply", "nonopec", "深水盐下海上硬投产"),
+    ("PAPR_GY", "圭亚那液态燃料产量", "supply", "nonopec", "Stabroek 海上高增速新极"),
+    ("PATC_OECD", "OECD 发达经济体消费", "demand", "demand", "欧美日韩成熟需求盘(亦作 OECD 可用天数分母)"),
+    ("PATC_NON_OECD", "非 OECD 新兴市场消费", "demand", "demand", "全球增量核心发动机"),
+    ("PATC_US", "美国液态燃料消费", "demand", "demand", "全球最大单一消费国"),
+    ("PATC_OECD_EUROPE", "OECD 欧洲消费", "demand", "demand", "欧洲工业与交通需求锚"),
+    ("PATC_CH", "中国液态燃料消费", "demand", "demand", "核心增量与炼化开工锚"),
+    ("PATC_IN", "印度液态燃料消费", "demand", "demand", "新兴市场最大增速引擎"),
 )
 
 _ISO_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -288,14 +302,18 @@ def _steo_periods(steo, snaps, today):
         periods.append((f"{yy} 年", [f"{yy:04d}-{i:02d}" for i in range(1, 13)]))
     prod, cons, oecd = steo.get("PAPR_WORLD", {}), steo.get("PATC_WORLD", {}), steo.get("PASC_OECD_T3", {})
     opec_sp = steo.get("COPS_OPEC", {})
+    oecd_cons = steo.get("PATC_OECD", {})
     cols = []
     for label, months in periods:
         p, c_ = _avg_over(prod, months), _avg_over(cons, months)
+        oc_val = oecd.get(months[-1])
+        oc_c = _avg_over(oecd_cons, months)
         drv = {sid: _avg_over(steo.get(sid, {}), months) for sid, *_ in _STEO_COUNTRY_DRIVERS}
         cols.append({
             "label": label, "months": months, "prod": p, "cons": c_,
             "bal": (p - c_) if (p is not None and c_ is not None) else None,
-            "oecd": oecd.get(months[-1]),          # 期末口径:严格取该期最后一个月,缺月不出数
+            "oecd": oc_val,                        # 期末口径:严格取该期最后一个月,缺月不出数
+            "oecd_days": (oc_val / oc_c) if (oc_val is not None and oc_c) else None,
             "opec_spare": _avg_over(opec_sp, months),
             "drivers": drv,
             "forecast": months[0] >= fc_from,
@@ -345,8 +363,9 @@ def _steo_forecast_shade(all_months, fc_from):
 
 def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_snap=None, oecd_range_note=""):
     """参考 §八 韩国月度折线图范式（charts.tenday_lines_chart + shade 预测高亮）：
-    将 STEO 全球 5 项核心指标自库内最早历史月（如 2018-01）起按月绘至未来预测末月；
-    若存在跨月旧快照 prev_steo，则以虚线叠画在主实线下方，肉眼直抓修订预期差。"""
+    1. 全球总账 4 张月度图（产量 vs 消费 / 隐含供需差 / OPEC 剩余产能 / OECD 商业库存）；
+    2. 全球结构博弈 2 张月度图（非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心）；
+    若存在跨月旧快照 prev_steo，则全部以虚线叠画在主实线下方，肉眼直抓修订预期差。"""
     if charts_dir is None:
         return []
     charts_root = Path(charts_dir)
@@ -359,6 +378,11 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_
     cons_mp = steo.get("PATC_WORLD") or {}
     spare_mp = steo.get("COPS_OPEC") or {}
     oecd_mp = steo.get("PASC_OECD_T3") or {}
+    nonopec_mp = steo.get("PAPR_NONOPEC") or {}
+    opec_tot_mp = steo.get("PAPR_OPEC") or {}
+    opec_crude_mp = steo.get("COPR_OPEC") or {}
+    oecd_c_mp = steo.get("PATC_OECD") or {}
+    nonoecd_c_mp = steo.get("PATC_NON_OECD") or {}
 
     prod_pts = sorted(prod_mp.items())
     cons_pts = sorted(cons_mp.items())
@@ -376,11 +400,12 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_
 
     out = []
 
-    def _emit(fname, alt, series_map, title, **kw):
+    def _emit(fname, alt, series_map, title, target=None, **kw):
         months = sorted({m for pts in series_map.values() for m, _v in pts})
         shade = _steo_forecast_shade(months, fc_from)
         if charts.tenday_lines_chart(series_map, title, charts_root / fname, shade=shade, **kw):
-            out.append(f"<figure><img src='charts/{fname}' alt='{_esc(alt)}' loading='lazy'></figure>")
+            (out if target is None else target).append(
+                f"<figure><img src='charts/{fname}' alt='{_esc(alt)}' loading='lazy'></figure>")
             return True
         return False
 
@@ -449,6 +474,53 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *, prev_steo=None, prev_
         ) and oecd_range_note:
             out.append(oecd_range_note)
 
+    # 全球结构博弈 2 张月度图（供给阵营：非 OPEC vs OPEC；需求重心：非 OECD vs OECD）
+    bloc_out = []
+    opec_use_sid, opec_lbl, opec_pts = (
+        ("PAPR_OPEC", "OPEC 总产量", sorted(opec_tot_mp.items()))
+        if opec_tot_mp else ("COPR_OPEC", "OPEC 原油", sorted(opec_crude_mp.items()))
+    )
+    nonopec_pts = sorted(nonopec_mp.items())
+    if nonopec_pts and opec_pts:
+        p_no_pts = sorted((psteo.get("PAPR_NONOPEC") or {}).items())
+        p_op_pts = sorted((psteo.get(opec_use_sid) or {}).items())
+        sb_ghosts = [(pts, col) for pts, col in ((p_no_pts, "#93c5fd"), (p_op_pts, "#fcd34d")) if pts]
+        _emit(
+            "eia_steo_supply_blocs.svg",
+            f"STEO 全球供给格局月度：非 OPEC vs {opec_lbl}",
+            {"非 OPEC 产量": nonopec_pts, opec_lbl: opec_pts},
+            f"STEO 全球供给格局月度：非 OPEC vs {opec_lbl}(百万桶/日)",
+            target=bloc_out,
+            colors=("#2563eb", "#d97706"),
+            y_fmt=lambda v: f"{v:.0f}",
+            end_fmt=lambda _d, v: f"{v:.1f}",
+            ghost_series=sb_ghosts or None,
+            ghost_note=(f"虚线=上月({prev_ym})" if (sb_ghosts and prev_ym) else None),
+        )
+
+    nonoecd_c_pts = sorted(nonoecd_c_mp.items())
+    oecd_c_pts = sorted(oecd_c_mp.items())
+    if nonoecd_c_pts and oecd_c_pts:
+        p_ne_pts = sorted((psteo.get("PATC_NON_OECD") or {}).items())
+        p_oe_pts = sorted((psteo.get("PATC_OECD") or {}).items())
+        db_ghosts = [(pts, col) for pts, col in ((p_ne_pts, "#6ee7b7"), (p_oe_pts, "#c4b5fd")) if pts]
+        _emit(
+            "eia_steo_demand_blocs.svg",
+            "STEO 全球需求格局月度：非 OECD(新兴) vs OECD(发达)",
+            {"非 OECD(新兴)": nonoecd_c_pts, "OECD(发达)": oecd_c_pts},
+            "STEO 全球需求格局月度：非 OECD(新兴) vs OECD(发达)(百万桶/日)",
+            target=bloc_out,
+            colors=("#059669", "#7c3aed"),
+            y_fmt=lambda v: f"{v:.0f}",
+            end_fmt=lambda _d, v: f"{v:.1f}",
+            ghost_series=db_ghosts or None,
+            ghost_note=(f"虚线=上月({prev_ym})" if (db_ghosts and prev_ym) else None),
+        )
+
+    if bloc_out:
+        out.append("<h4 id='en-steo-blocs'>全球结构博弈：供给阵营与需求重心</h4>")
+        out.extend(bloc_out)
+
     return out
 
 
@@ -477,18 +549,22 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         meta["steo_oecd_stocks_mmb"] = round(cur_col["oecd"], 1)
     if nxt_col and nxt_col["oecd"] is not None:
         meta["steo_oecd_next_mmb"] = round(nxt_col["oecd"], 1)
+    if cur_col and cur_col["oecd_days"] is not None:
+        meta["steo_oecd_days"] = round(cur_col["oecd_days"], 1)
+    if nxt_col and nxt_col["oecd_days"] is not None:
+        meta["steo_oecd_next_days"] = round(nxt_col["oecd_days"], 1)
 
-    # 历史年度基线仍写入 summary.json 供研究 Agent 消费，页面只留 1 行 OECD 历史高低点参考坐标
+    # 历史年度基线仍写入 summary.json 供研究 Agent 消费，页面只留 1 行 OECD 历史高低点 + 可用天数参考坐标
     hist_cols = _steo_history_years(steo, today)
-    oecd_range_note = ""
+    oecd_note_bits = []
     if hist_cols:
         oecd_hist = [(col["label"], col["oecd"]) for col in hist_cols if col["oecd"] is not None]
         if len(oecd_hist) >= 2:
             lo_lbl, lo_v = min(oecd_hist, key=lambda x: x[1])
             hi_lbl, hi_v = max(oecd_hist, key=lambda x: x[1])
-            oecd_range_note = (
-                f"<p class='note'>历史年末 OECD 商业库存区间：{_esc(lo_lbl)}低点 <b>{lo_v:,.0f}</b> ～ "
-                f"{_esc(hi_lbl)}高点 <b>{hi_v:,.0f}</b> 百万桶（便于对照今明两年期末水位）。</p>")
+            oecd_note_bits.append(
+                f"历史年末 OECD 商业库存区间：{_esc(lo_lbl)}低点 <b>{lo_v:,.0f}</b> ～ "
+                f"{_esc(hi_lbl)}高点 <b>{hi_v:,.0f}</b> 百万桶")
         meta["steo_history_annual"] = {
             col["label"]: {
                 k: (round(col[k], 2) if k != "oecd" else round(col[k], 1))
@@ -497,6 +573,12 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
             }
             for col in hist_cols
         }
+    if meta.get("steo_oecd_days") is not None:
+        d_txt = f"OECD 可用天数：{this_year} 年 <b>{meta['steo_oecd_days']:.1f} 天</b>"
+        if meta.get("steo_oecd_next_days") is not None:
+            d_txt += f" → {next_year} 年 <b>{meta['steo_oecd_next_days']:.1f} 天</b>"
+        oecd_note_bits.append(d_txt)
+    oecd_range_note = f"<p class='note'>{' · '.join(oecd_note_bits)}。</p>" if oecd_note_bits else ""
 
     # 加载最近两期跨月快照（同时支撑：置顶修订考古表 + 4 张月度图上月虚线叠画 + 国别修订列）
     s1 = snaps[-1] if snaps else None
@@ -576,15 +658,12 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         colspan = 7 if has_rev else 5
         d_rows = []
         countries_meta = {}
-        for grp_side, grp_label in (
-            ("supply", "▼ 供给端核心驱动（增产=偏松红 · 减产=收紧绿）"),
-            ("demand", "▼ 需求端核心驱动（增需=收紧绿 · 减需=转松红）"),
-        ):
-            grp_items = [it for it in present_drivers if it[2] == grp_side]
+        for grp_key, grp_label in _STEO_DRIVER_GROUPS:
+            grp_items = [it for it in present_drivers if it[3] == grp_key]
             if not grp_items:
                 continue
             d_rows.append(f"<tr class='s6-grp'><td colspan='{colspan}'>{grp_label}</td></tr>")
-            for sid, name, side, role in grp_items:
+            for sid, name, side, _grp, role in grp_items:
                 v0 = cur_col["drivers"].get(sid) if cur_col else None
                 v1 = nxt_col["drivers"].get(sid) if nxt_col else None
                 yoy_d = _diff(v1, v0)
@@ -628,7 +707,7 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
                 f"<td>{'—' if (v := col['drivers'].get(sid)) is None else f'{v:,.2f}'}</td>"
                 for col in cols)
             + "</tr>"
-            for sid, name, _side, _role in present_drivers
+            for sid, name, _side, _grp, _role in present_drivers
         ]
         out.append(
             "<details><summary>📊 展开分国别逐季产需明细（最近 4 季度 + 当年/次年）</summary>"

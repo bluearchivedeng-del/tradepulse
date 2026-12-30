@@ -286,7 +286,7 @@ def test_steo_vintage_dual_trigger_is_idempotent(monkeypatch):
 
 
 def test_config_eia_is_pure_physical_with_country_steo_drivers(runtime_root):
-    """runtime/config.json 的 eia 配置为纯物理全球宏观口径：周报仅留 6 条全球原油锚，STEO 11 序列含美/俄/中/印产需拆解。"""
+    """runtime/config.json 的 eia 配置为纯物理全球宏观口径：周报仅留 6 条全球原油锚，STEO 20 序列覆盖全球总账与两大阵营/核心国别。"""
     cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     assert "paj" not in cfg and "oilcurve" not in cfg
     wk_ids = [e["id"] for e in cfg["eia"]["weekly"]]
@@ -296,11 +296,15 @@ def test_config_eia_is_pure_physical_with_country_steo_drivers(runtime_root):
         "RWTC", "RBRTE", "EER_EPMRU_PF4_RGC_DPG", "EER_EPD2DXL0_PF4_RGC_DPG",
         "W_EPC0_SAX_YCUOK_MBBL", "WGTSTUS1", "WDISTUS1", "WPULEUS3", "WGFUPUS2", "WDIUPUS2",
     } & set(wk_ids))
-    assert len(st_ids) == 11
+    assert len(st_ids) == 20
     assert cfg["eia"]["steo_start"] == "2018-01"
     assert cfg["eia"]["steo_window_months"] >= 108
-    assert {"PAPR_WORLD", "PATC_WORLD", "PASC_OECD_T3", "COPR_OPEC", "COPS_OPEC", "PAPR_NONOPEC",
-            "PAPR_US", "PAPR_RS", "PATC_US", "PATC_CH", "PATC_IN"} == set(st_ids)
+    assert {
+        "PAPR_WORLD", "PATC_WORLD", "PASC_OECD_T3",
+        "PAPR_OPEC", "COPR_OPEC", "COPS_OPEC", "COPR_SA", "COPR_IR",
+        "PAPR_NONOPEC", "PAPR_US", "PAPR_RS", "PAPR_CA", "PAPR_BR", "PAPR_GY",
+        "PATC_OECD", "PATC_NON_OECD", "PATC_US", "PATC_OECD_EUROPE", "PATC_CH", "PATC_IN",
+    } == set(st_ids)
 
 
 def test_collector_imports_only_stdlib_and_kernel():

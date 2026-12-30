@@ -16,9 +16,11 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 - 用 **§一/§二海运油轮纯船数**（霍尔木兹/曼德/博斯普鲁斯海峡、中国 8 大油气港）高频核验全球原油海运供给咽喉与中国实体进口需求。
 
 ## 2. 表结构与单位红线（严防量级错 1000 倍）
-- **`eia_steo` & `eia_steo_vintage`**（月度 `YYYY-MM`，含未来 12–24 个月预测）：
-  - 全球总量与安全垫：`PAPR_WORLD`（全球液态产量）、`PATC_WORLD`（全球液态消费）、`COPR_OPEC`（OPEC 原油产量）、`COPS_OPEC`（OPEC 剩余产能）、`PAPR_NONOPEC`（非 OPEC 总产量），单位均为 `million barrels per day`；`PASC_OECD_T3` 为 OECD 商业石油库存（`million barrels, end-of-period`）；
-  - 分国别产需拆解（单位均为 `million barrels per day`）：`PAPR_US`（美国产量）、`PAPR_RS`（俄罗斯产量）、`PATC_US`（美国消费）、`PATC_CH`（中国消费）、`PATC_IN`（印度消费）；
+- **`eia_steo` & `eia_steo_vintage`**（月度 `YYYY-MM`，含未来 12–24 个月预测，共 20 条序列）：
+  - 全球总量与安全垫：`PAPR_WORLD`（全球液态产量）、`PATC_WORLD`（全球液态消费）、`PAPR_OPEC`（OPEC 液态总产量）、`COPR_OPEC`（OPEC 原油产量）、`COPS_OPEC`（OPEC 剩余产能）、`PAPR_NONOPEC`（非 OPEC 总产量），单位均为 `million barrels per day`；`PASC_OECD_T3` 为 OECD 商业石油库存（`million barrels, end-of-period`，除以 `PATC_OECD` 得 OECD 可用天数）；
+  - 分国别与阵营拆解（单位均为 `million barrels per day`）：
+    - 供给侧（OPEC+ 与美洲硬增量）：`COPR_SA`（沙特）、`COPR_IR`（伊朗）、`PAPR_RS`（俄罗斯）、`PAPR_US`（美国）、`PAPR_CA`（加拿大）、`PAPR_BR`（巴西）、`PAPR_GY`（圭亚那）；
+    - 需求侧（发达 vs 新兴与四巨头）：`PATC_OECD`（OECD 发达）、`PATC_NON_OECD`（非 OECD 新兴）、`PATC_US`（美国）、`PATC_OECD_EUROPE`（OECD 欧洲）、`PATC_CH`（中国）、`PATC_IN`（印度）；
   - **隐含供需差 = `PAPR_WORLD − PATC_WORLD`**（负=去库偏紧，正=累库偏松）；修订考古须取 `eia_steo_vintage` 最近两期**不同月份**的 `snapshot_date` 对比，且年度均值须满足 12 个月齐全。
 - **`eia_weekly`**（周度全球原油核验锚，主键 `series_id, week_end`）：`week_end` 为**周五**截止日（周三 10:30 ET 发布，周四 UTC 可见），仅采集 6 条可映射全球的纯原油序列（不再采集库欣、汽柴油与炼厂开工率），**单位看 `unit` 列**：
   - 库存类 `MBBL` = **千桶**（÷1e5 得亿桶）：`WCESTUS1` 商业原油（剔 SPR）、`WCSSTUS1` 战略石油储备（SPR）；
@@ -47,7 +49,7 @@ yr AS (
          COUNT(*) AS n_months, AVG(v.value) AS avg_val
   FROM eia_steo_vintage v
   WHERE v.snapshot_date IN (SELECT cur_s FROM pick UNION SELECT prev_s FROM pick)
-    AND v.series_id IN ('PAPR_WORLD','PATC_WORLD','COPR_OPEC','COPS_OPEC','PAPR_NONOPEC','PAPR_US','PAPR_RS','PATC_US','PATC_CH','PATC_IN')
+    AND v.series_id IN ('PAPR_WORLD','PATC_WORLD','PAPR_OPEC','COPR_OPEC','COPS_OPEC','COPR_SA','COPR_IR','PAPR_NONOPEC','PAPR_US','PAPR_RS','PAPR_CA','PAPR_BR','PAPR_GY','PATC_OECD','PATC_NON_OECD','PATC_US','PATC_OECD_EUROPE','PATC_CH','PATC_IN')
   GROUP BY v.snapshot_date, v.series_id, y
   HAVING COUNT(*) = 12
 )

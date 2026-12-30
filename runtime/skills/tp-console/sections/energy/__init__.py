@@ -166,15 +166,21 @@ def _render_kpi_row(meta, today):
                      f"<div class='en-kpi-v'>{spare:.2f} 百万桶/日</div>"
                      f"<div class='en-kpi-s'>{sub}</div></div>")
 
-    # 4. OECD 商业库存（期末预测，附次年变化）
+    # 4. OECD 商业库存（期末预测，附可用天数与次年变化）
     oecd = meta.get("steo_oecd_stocks_mmb")
     nxt_oecd = meta.get("steo_oecd_next_mmb")
+    oecd_days = meta.get("steo_oecd_days")
     if oecd is not None:
-        sub = (f"→ {today.year + 1} 年 {nxt_oecd:,.0f} ({nxt_oecd - oecd:+,.0f})"
-               if nxt_oecd is not None else f"{today.year} 期末预测 · 全球可贸易池")
+        bits = []
+        if oecd_days is not None:
+            bits.append(f"约 {oecd_days:.1f} 天")
+        if nxt_oecd is not None:
+            bits.append(f"→ {today.year + 1} 年 {nxt_oecd:,.0f} ({nxt_oecd - oecd:+,.0f})")
+        else:
+            bits.append(f"{today.year} 期末预测 · 全球可贸易池")
         cards.append(f"<div class='en-kpi'><div class='en-kpi-k'>OECD 商业库存</div>"
                      f"<div class='en-kpi-v'>{oecd:,.0f} 百万桶</div>"
-                     f"<div class='en-kpi-s'>{_esc(sub)}</div></div>")
+                     f"<div class='en-kpi-s'>{_esc(' · '.join(bits))}</div></div>")
 
     # 5. 美国商业原油可用天数（底部周报折叠核验的 1 眼入口）
     days = meta.get("crude_ex_spr_days")

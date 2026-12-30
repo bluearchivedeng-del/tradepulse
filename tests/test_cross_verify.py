@@ -295,16 +295,24 @@ def test_eia_det_gate_marks_crude_weekly_jump_over_15_percent(tmp_path, runtime_
     conn.commit()
     out2 = {r["item_key"] for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
     assert not any(k.startswith("crude_jump|2026-12") for k in out2)
-    # 分国别 STEO 序列量级带守门：正常值 verified，异常越带（如误把千桶当作百万桶）精确拦截
-    for sid, val in (("PAPR_US", 22.5), ("PAPR_RS", 10.4), ("PATC_US", 20.3), ("PATC_CH", 16.4), ("PATC_IN", 5.6)):
+    # 分国别/阵营 STEO 序列量级带守门：正常值（含圭亚那 2018 年 0.0）verified，异常越带精确拦截
+    for sid, val in (
+        ("PAPR_OPEC", 33.2), ("COPR_SA", 9.8), ("COPR_IR", 3.3),
+        ("PAPR_US", 22.5), ("PAPR_RS", 10.4), ("PAPR_CA", 5.9), ("PAPR_BR", 4.1), ("PAPR_GY", 0.0),
+        ("PATC_OECD", 45.6), ("PATC_NON_OECD", 58.2),
+        ("PATC_US", 20.3), ("PATC_OECD_EUROPE", 13.5), ("PATC_CH", 16.4), ("PATC_IN", 5.6),
+    ):
         conn.execute("INSERT OR REPLACE INTO eia_steo VALUES (?,?,?,?)", (sid, "2026-12", val, "million barrels per day"))
     conn.commit()
     st_ok = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
-    for sid in ("PAPR_US", "PAPR_RS", "PATC_US", "PATC_CH", "PATC_IN"):
-        assert st_ok[f"steo|{sid}"]["verdict"] == "verified"
+    for sid in ("PAPR_OPEC", "COPR_SA", "COPR_IR", "PAPR_CA", "PAPR_BR", "PAPR_GY",
+                "PATC_OECD", "PATC_NON_OECD", "PATC_OECD_EUROPE", "PAPR_US", "PAPR_RS", "PATC_US", "PATC_CH", "PATC_IN"):
+        assert st_ok[f"steo|{sid}"]["verdict"] == "verified", sid
     conn.execute("INSERT OR REPLACE INTO eia_steo VALUES ('PATC_CH', '2026-12', 16400.0, 'million barrels per day')")
+    conn.execute("INSERT OR REPLACE INTO eia_steo VALUES ('PATC_OECD_EUROPE', '2026-12', 135.0, 'million barrels per day')")
     conn.commit()
-    st_bad = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}["steo|PATC_CH"]
-    assert st_bad["verdict"] == "mismatch" and "中国液态燃料消费" in st_bad["evidence"]
+    st_bad = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
+    assert st_bad["steo|PATC_CH"]["verdict"] == "mismatch" and "中国液态燃料消费" in st_bad["steo|PATC_CH"]["evidence"]
+    assert st_bad["steo|PATC_OECD_EUROPE"]["verdict"] == "mismatch" and "OECD 欧洲消费" in st_bad["steo|PATC_OECD_EUROPE"]["evidence"]
     assert not ({"paj", "oilcurve", "jodi", "oil_consensus"} & set(ver.DET_CHECKS))
     conn.close()

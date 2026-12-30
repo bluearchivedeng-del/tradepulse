@@ -105,15 +105,24 @@ def _seed_full_energy(cur, end="2026-12-11"):
     _seed_steo(cur, [s0, s1], prod_by_snap={s0: 102.0, s1: 102.0},
                cons_by_snap={s0: 103.0, s1: 103.4})
     y = date.today().year
-    # 写入当年与次年的分国别与安全垫序列（跨月快照 s0 → s1）
+    # 写入当年与次年的分国别、全球阵营与安全垫序列（跨月快照 s0 → s1）
     country_specs = {
         "PASC_OECD_T3": ("million barrels, end-of-period", (2780.0, 2760.0), (2810.0, 2790.0)),
+        "PAPR_OPEC": ("million barrels per day", (33.1, 32.8), (33.5, 33.4)),
         "COPR_OPEC": ("million barrels per day", (27.4, 27.2), (27.6, 27.5)),
         "COPS_OPEC": ("million barrels per day", (3.8, 3.6), (3.5, 3.4)),
+        "COPR_SA": ("million barrels per day", (9.6, 9.4), (9.9, 9.8)),
+        "COPR_IR": ("million barrels per day", (3.2, 3.3), (3.3, 3.4)),
         "PAPR_NONOPEC": ("million barrels per day", (70.2, 70.5), (71.3, 71.5)),
         "PAPR_US": ("million barrels per day", (22.4, 22.6), (23.0, 23.1)),
         "PAPR_RS": ("million barrels per day", (10.5, 10.3), (10.4, 10.2)),
+        "PAPR_CA": ("million barrels per day", (5.8, 5.9), (6.0, 6.2)),
+        "PAPR_BR": ("million barrels per day", (4.0, 4.1), (4.3, 4.5)),
+        "PAPR_GY": ("million barrels per day", (0.7, 0.8), (0.9, 1.1)),
+        "PATC_OECD": ("million barrels per day", (45.8, 46.0), (45.9, 46.5)),
+        "PATC_NON_OECD": ("million barrels per day", (57.2, 57.4), (58.5, 58.9)),
         "PATC_US": ("million barrels per day", (20.2, 20.3), (20.4, 20.5)),
+        "PATC_OECD_EUROPE": ("million barrels per day", (13.4, 13.5), (13.3, 13.4)),
         "PATC_CH": ("million barrels per day", (16.1, 16.4), (16.5, 16.8)),
         "PATC_IN": ("million barrels per day", (5.4, 5.6), (5.7, 5.9)),
     }
@@ -204,12 +213,14 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     # 主屏聚焦 STEO (#en-steo)，美国 EIA 周报整体收在底部折叠 (#en-weekly)
     assert sec.index("id='en-steo'") < sec.index("id='en-weekly'")
     assert "<details id='en-weekly'>" in sec and "<details id='en-weekly' open>" not in sec
-    # 旧图已清理，4 张 STEO 月度折线图全部生成且与 HTML 引用严格 1:1（零孤儿/零缺失）
+    # 旧图已清理，6 张 STEO 月度折线图（全球总账 4 张 + 全球结构博弈 2 张）全部生成且与 HTML 引用严格 1:1
     expected_svgs = {
         "eia_steo_supply_demand.svg",
         "eia_steo_balance.svg",
         "eia_steo_opec_spare.svg",
         "eia_steo_oecd_stocks.svg",
+        "eia_steo_supply_blocs.svg",
+        "eia_steo_demand_blocs.svg",
     }
     have_svgs = {p.name for p in (tmp_path / "charts").glob("eia_*.svg")}
     assert have_svgs == expected_svgs
@@ -217,11 +228,12 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     assert "charts/curve_" not in html_out
     ref_svgs = set(re.findall(r"charts/(eia_[A-Za-z0-9_.-]+\.svg)", sec))
     assert ref_svgs == expected_svgs
-    # 主屏聚焦：跨月修订考古置顶 → 4 张按月全史至预测折线图(含上月虚线) → 7 国/阵营产需拆解；冗余总平衡表与历史年表已移除
+    # 主屏聚焦：跨月修订考古置顶 → 全球总账 4 图 → 全球结构博弈 2 图 → 3 组 16 项国家/阵营产需拆解；冗余全局表已移除
     main_sec = re.sub(r"<details\b[^>]*>.*?</details>", "", sec, flags=re.S)
     assert "百万桶/日（库存为百万桶）" not in sec and "id='en-steo-hist'" not in sec
     assert main_sec.index("id='en-steo-rev'") < main_sec.index("charts/eia_steo_supply_demand.svg")
-    assert main_sec.index("charts/eia_steo_oecd_stocks.svg") < main_sec.index("id='en-steo-drivers'")
+    assert main_sec.index("charts/eia_steo_oecd_stocks.svg") < main_sec.index("id='en-steo-blocs'")
+    assert main_sec.index("charts/eia_steo_demand_blocs.svg") < main_sec.index("id='en-steo-drivers'")
     s0, s1 = _snaps()
     for fn in expected_svgs:
         assert f"charts/{fn}" in main_sec
@@ -229,15 +241,24 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
         assert f"上月({s0[:7]})" in svg_txt and 'stroke-dasharray="4,3"' in svg_txt
     sd_svg = (tmp_path / "charts" / "eia_steo_supply_demand.svg").read_text(encoding="utf-8")
     assert f"虚线=上月({s0[:7]})" in sd_svg
+    sb_svg = (tmp_path / "charts" / "eia_steo_supply_blocs.svg").read_text(encoding="utf-8")
+    assert "非 OPEC 产量" in sb_svg and "OPEC 总产量" in sb_svg and f"虚线=上月({s0[:7]})" in sb_svg
+    db_svg = (tmp_path / "charts" / "eia_steo_demand_blocs.svg").read_text(encoding="utf-8")
+    assert "非 OECD(新兴)" in db_svg and "OECD(发达)" in db_svg and f"虚线=上月({s0[:7]})" in db_svg
     oecd_svg = (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
     assert "3k" not in oecd_svg and "2,790" in oecd_svg
     bal_svg = (tmp_path / "charts" / "eia_steo_balance.svg").read_text(encoding="utf-8")
     assert "0 平衡" in bal_svg
     spare_svg = (tmp_path / "charts" / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
     assert "2.0 警戒" in spare_svg and "3.5 缓冲" in spare_svg
-    for txt in ("STEO 跨月修订考古", "⚠️ 缺口收紧",
-                "OPEC 原油产量", "非 OPEC 总产量", "美国液态燃料产量", "俄罗斯液态燃料产量",
-                "美国液态燃料消费", "中国液态燃料消费", "印度液态燃料消费"):
+    for txt in (
+        "STEO 跨月修订考古", "⚠️ 缺口收紧", "全球结构博弈：供给阵营与需求重心",
+        "OPEC+ 与政治弹性核心", "非 OPEC 与美洲硬增量", "发达 vs 新兴与四巨头",
+        "OPEC 液态总产量", "OPEC 原油产量", "沙特原油产量", "伊朗原油产量", "俄罗斯液态燃料产量",
+        "非 OPEC 总产量", "美国液态燃料产量", "加拿大液态燃料产量", "巴西液态燃料产量", "圭亚那液态燃料产量",
+        "OECD 发达经济体消费", "非 OECD 新兴市场消费", "美国液态燃料消费", "OECD 欧洲消费", "中国液态燃料消费", "印度液态燃料消费",
+        "约 60.0 天", "OECD 可用天数",
+    ):
         assert txt in main_sec, txt
     assert s0 in main_sec and s1 in main_sec
     assert "-0.40" in main_sec and "+0.40" in main_sec and "-1.40 百万桶/日" in main_sec
@@ -253,7 +274,8 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     assert set(en) >= {"weekly_as_of", "crude_ex_spr_days", "crude_pct_5y",
                        "steo_latest_snapshot", "steo_global_balance_mmbd",
                        "steo_rev_balance_mmbd", "steo_opec_spare_mmbd", "steo_oecd_stocks_mmb",
-                       "steo_oecd_next_mmb", "steo_countries", "regime_verdict"}
+                       "steo_oecd_next_mmb", "steo_oecd_days", "steo_oecd_next_days",
+                       "steo_countries", "regime_verdict"}
     assert "distillate_pct_5y" not in en and "refinery_util_pct" not in en
     assert en["weekly_as_of"] == "2026-12-11" and en["steo_latest_snapshot"] == s1
     assert en["crude_ex_spr_days"] == pytest.approx(26.25)
@@ -263,7 +285,13 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     assert en["steo_opec_spare_mmbd"] == pytest.approx(3.6)
     assert en["steo_oecd_stocks_mmb"] == pytest.approx(2760.0)
     assert en["steo_oecd_next_mmb"] == pytest.approx(2790.0)
-    assert set(en["steo_countries"]) >= {"PAPR_US", "PAPR_RS", "PATC_US", "PATC_CH", "PATC_IN"}
+    assert en["steo_oecd_days"] == pytest.approx(60.0)
+    assert en["steo_oecd_next_days"] == pytest.approx(60.0)
+    assert set(en["steo_countries"]) >= {
+        "PAPR_OPEC", "COPR_OPEC", "COPR_SA", "COPR_IR", "PAPR_RS",
+        "PAPR_NONOPEC", "PAPR_US", "PAPR_CA", "PAPR_BR", "PAPR_GY",
+        "PATC_OECD", "PATC_NON_OECD", "PATC_US", "PATC_OECD_EUROPE", "PATC_CH", "PATC_IN",
+    }
     assert en["steo_countries"]["PATC_CH"]["yoy_delta"] == pytest.approx(0.4)
     assert en["steo_countries"]["PATC_CH"][f"rev_{date.today().year}"] == pytest.approx(0.3)
     assert "<" not in json.dumps(en, ensure_ascii=False)
@@ -718,9 +746,10 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
         assert banned not in sec, banned
 
     main_sec = re.sub(r"<details\b[^>]*>.*?</details>", "", sec, flags=re.S)
-    # 主屏直出：按月全史至预测折线图（历史起点 → 预测区阴影）+ 今明两年 KPI + 次年转过剩徽章
+    # 主屏直出：按月全史至预测折线图（历史起点 → 预测区阴影，全球总账 4 张 + 结构博弈 2 张）+ 今明两年 KPI + 次年转过剩徽章
     for fn in ("eia_steo_supply_demand.svg", "eia_steo_balance.svg",
-               "eia_steo_opec_spare.svg", "eia_steo_oecd_stocks.svg"):
+               "eia_steo_opec_spare.svg", "eia_steo_oecd_stocks.svg",
+               "eia_steo_supply_blocs.svg", "eia_steo_demand_blocs.svg"):
         assert f"charts/{fn}" in main_sec
         svg_txt = (tmp_path / "charts" / fn).read_text(encoding="utf-8")
         assert f"{y + 1}-12" in svg_txt
@@ -842,6 +871,17 @@ def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(
     for fname in ("eia_steo_balance.svg", "eia_steo_opec_spare.svg", "eia_steo_oecd_stocks.svg"):
         txt = (prev_dir / fname).read_text(encoding="utf-8")
         assert "最新(2026-12)" in txt and "上月(2026-11)" in txt and 'stroke="#9ca3af"' in txt
+
+    # 旧库未回填 PAPR_OPEC 时，供给阵营图优雅回退到 COPR_OPEC 并标注「OPEC 原油」
+    fb_steo = {
+        "PAPR_NONOPEC": {f"2026-{m:02d}": 70.0 + m * 0.1 for m in range(1, 13)},
+        "COPR_OPEC": {f"2026-{m:02d}": 27.0 + m * 0.1 for m in range(1, 13)},
+    }
+    fb_dir = tmp_path / "fallback_opec"
+    fb_dir.mkdir()
+    fb_figs = energy._render_steo_charts(fb_steo, ["2026-12-09"], date(2026, 12, 30), fb_dir)
+    assert any("eia_steo_supply_blocs.svg" in h for h in fb_figs)
+    assert "OPEC 原油" in (fb_dir / "eia_steo_supply_blocs.svg").read_text(encoding="utf-8")
 
     # 模拟 _render_steo 写完部分图后抛异常：_cleanup_charts 必须清掉残留 eia_*.svg
     db, _rc = energy_console
