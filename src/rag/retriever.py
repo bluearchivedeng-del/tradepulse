@@ -228,7 +228,7 @@ def _should_skip_rerank(
 
 
 class HybridRetriever:
-    """十亿级同构四级漏斗检索器（线程安全，可被并发工具槽共用）。"""
+    """四级漏斗混合检索器（线程安全，可被并发工具槽共用）。"""
 
     def __init__(
         self,

@@ -1,6 +1,6 @@
-"""十亿级同构 Qdrant 向量存储抽象层与实现（含零依赖 InMemoryVectorStore 供 0-Token 单测）。
+"""Qdrant 向量存储抽象层与实现（含零依赖 InMemoryVectorStore 供 0-Token 单测）。
 
-核心十亿级架构特性：
+核心存储特性：
   - Dense 命名向量：1024d Cosine + `on_disk=True` + HNSW(`m=16, ef_construct=128`)；
   - 可切换量化策略：`fp32` / `sq8` (INT8, `quantile=0.99, always_ram=True`) / `bq` (1-bit, `always_ram=True`)；
   - 查询时按档位启用 `QuantizationSearchParams(rescore=True)`，BQ 档额外启用 `oversampling=4.0`；
@@ -103,7 +103,7 @@ class VectorStore(ABC):
 
 
 class QdrantVectorStore(VectorStore):
-    """基于官方 qdrant-client 的十亿级同构存储实现。"""
+    """基于官方 qdrant-client 的向量存储实现。"""
 
     def __init__(
         self,

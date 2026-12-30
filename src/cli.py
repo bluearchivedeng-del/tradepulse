@@ -5,7 +5,7 @@
   mcp          启动只读 MCP (Model Context Protocol) stdio 服务端（动态 Skill + 6 个固定原子工具）
   research     交互式只读贸易研究（LangGraph 5 节点研究循环图 + 断网 CodeAgent 计算沙箱）
   eval         Research Agent V2 客观离线评测与 A/B 对比（支持 Swap-Testing 与盲审校准）
-  rag          Qdrant 十亿级同构 Hybrid RAG 索引同步、状态诊断、检测试验与离线召回评测
+  rag          Qdrant Hybrid RAG 索引同步、状态诊断、检索测试与离线召回评测
 """
 import argparse
 import json
@@ -251,7 +251,7 @@ def cmd_eval(args):
 
 
 def cmd_rag(args):
-    """Qdrant 十亿级同构 Hybrid RAG 子命令组（status / sync / search / eval）。"""
+    """Qdrant Hybrid RAG 子命令组（status / sync / search / eval）。"""
     import time
 
     from .rag import (
@@ -433,7 +433,7 @@ def main():
     _build_eval_parser(ev)
     ev.set_defaults(fn=cmd_eval)
 
-    rg = sub.add_parser("rag", help="Qdrant 十亿级同构 Hybrid RAG（status / sync / search / eval）")
+    rg = sub.add_parser("rag", help="Qdrant Hybrid RAG（status / sync / search / eval）")
     rg_sub = rg.add_subparsers(dest="rag_cmd", required=True)
 
     rg_sub.add_parser("status", help="查看 Qdrant 集合统计、量化档位、同步状态与探活延迟").set_defaults(fn=cmd_rag)

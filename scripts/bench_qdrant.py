@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tradepulse 十亿级同构 Qdrant 量化压测实验台（exact / fp32 / sq8 / bq）。
+"""tradepulse Qdrant 量化压测实验台（exact / fp32 / sq8 / bq）。
 
 一键创建 4 个对照临时 Collection（默认 50,000 条 1024d 单位球面聚类向量，支持 --n 200000 ~ 1000000）：
   1. `bench_exact`      Flat 精确暴力搜索基准（exact=True, Recall@10 = 100.0%）
@@ -7,7 +7,7 @@
   3. `bench_hnsw_sq8`   INT8 SQ8 (quantile=0.99, always_ram=True) + on_disk=True + rescore=True
   4. `bench_hnsw_bq`    1-bit BQ (always_ram=True) + on_disk=True + oversampling=4.0 + rescore=True
 
-量化输出：建库/索引耗时、Qdrant 实测内存/向量理论十亿级内存推演、Recall@10 vs Exact 折损、P50/P95/P99 查询延迟。
+输出：建库/索引耗时、向量常驻内存与压缩比、Recall@10 vs Exact 折损、P50/P95/P99 查询延迟。
 默认压测结束后自动清理临时 Collection（传 --keep 可保留供 Web Dashboard 观摩）。
 """
 from __future__ import annotations
@@ -208,17 +208,13 @@ def _search_params_for(profile: str) -> models.SearchParams | None:
     return None
 
 
-def _theoretical_ram_gb_per_billion(dim: int, profile: str) -> float:
-    """推演十亿（1e9）条向量的纯向量常驻内存需求（不含 HNSW 图边开销）。"""
-    if profile in ("exact", "fp32"):
-        bytes_per_vec = dim * 4.0
-    elif profile == "sq8":
-        bytes_per_vec = dim * 1.0
-    elif profile == "bq":
-        bytes_per_vec = dim / 8.0
-    else:
-        bytes_per_vec = dim * 4.0
-    return round((bytes_per_vec * 1e9) / (1024.0**3), 1)
+def _compression_ratio(profile: str) -> float:
+    """相对 FP32 裸向量的内存压缩倍率。"""
+    if profile == "sq8":
+        return 4.0
+    if profile == "bq":
+        return 32.0
+    return 1.0
 
 
 def run_benchmark(
@@ -291,10 +287,10 @@ def run_benchmark(
                 ]
                 recall = sum(recalls) / max(1, len(recalls))
 
-            # 估算单集合量化常驻内存（MB）与十亿级推演（GB）
+            # 估算单集合量化常驻内存（MB）与相对 FP32 压缩比
             bytes_per_vec = dim * 4.0 if profile in ("exact", "fp32") else (dim * 1.0 if profile == "sq8" else dim / 8.0)
             vec_ram_mb = round((n * bytes_per_vec) / (1024.0 * 1024.0), 2)
-            ram_1b_gb = _theoretical_ram_gb_per_billion(dim, profile)
+            comp_ratio = _compression_ratio(profile)
             rss_delta = round(rss_after - rss_before, 2) if (rss_before is not None and rss_after is not None) else None
 
             row = {
@@ -307,7 +303,7 @@ def run_benchmark(
                 "vec_ram_mb": vec_ram_mb,
                 "rss_after_mb": rss_after,
                 "rss_delta_mb": rss_delta,
-                "ram_1b_gb": ram_1b_gb,
+                "compression_ratio": comp_ratio,
                 "recall_at_k": round(recall, 4),
                 "p50_ms": round(_percentile(lats_ms, 50), 2),
                 "p95_ms": round(_percentile(lats_ms, 95), 2),
@@ -317,7 +313,7 @@ def run_benchmark(
             print(
                 f"[bench]   ✓ {col_name}: build={row['build_s']:.2f}s | Recall@{top_k}={row['recall_at_k']*100:.2f}% | "
                 f"P50={row['p50_ms']:.2f}ms P95={row['p95_ms']:.2f}ms P99={row['p99_ms']:.2f}ms | "
-                f"1B推演RAM={row['ram_1b_gb']:.1f}GB",
+                f"RAM={row['vec_ram_mb']:.2f}MB ({row['compression_ratio']:.0f}x)",
                 flush=True,
             )
             # 非 --keep 时每跑完一个档位立即释放临时集合，避免大 N 压测叠加触发容器 mem_limit
@@ -338,18 +334,18 @@ def run_benchmark(
 
     now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     lines = [
-        f"# tradepulse Qdrant 十亿级同构量化压测报告 ({now})",
+        f"# tradepulse Qdrant 量化压测报告 ({now})",
         "",
         f"- **规模**: `{n:,}` 条 × `{dim}d` 单位球面聚类向量（Cosine），`{n_queries}` 次查询，Top-`{top_k}`",
         f"- **Qdrant 服务**: `{config.redact_url(eff_url)}`（临时集合已{'保留' if keep else '自动清理'}）",
         "",
-        f"| 对照集合 | 档位 | 建索引耗时 (s) | 向量常驻内存 (MB) | 十亿级(1B)向量内存推演 | Recall@{top_k} vs Exact | P50 (ms) | P95 (ms) | P99 (ms) |",
+        f"| 对照集合 | 档位 | 建索引耗时 (s) | 向量常驻内存 (MB) | 压缩比 | Recall@{top_k} vs Exact | P50 (ms) | P95 (ms) | P99 (ms) |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in rows:
         lines.append(
             f"| `{r['collection']}` | `{r['profile']}` | {r['build_s']:.2f} | {r['vec_ram_mb']:.2f} | "
-            f"**{r['ram_1b_gb']:.1f} GB** | {r['recall_at_k'] * 100:.2f}% | "
+            f"**{r['compression_ratio']:.0f}×** | {r['recall_at_k'] * 100:.2f}% | "
             f"{r['p50_ms']:.2f} | {r['p95_ms']:.2f} | {r['p99_ms']:.2f} |"
         )
     lines.append("")
@@ -375,7 +371,7 @@ def run_benchmark(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="tradepulse Qdrant 十亿级同构量化压测台")
+    ap = argparse.ArgumentParser(description="tradepulse Qdrant 量化压测台")
     ap.add_argument("--n", type=int, default=50_000, help="向量条数（默认 50000，可扩展至 200000~1000000）")
     ap.add_argument("--dim", type=int, default=1024, help="向量维度（默认 1024）")
     ap.add_argument("--queries", type=int, default=50, help="查询条数（默认 50）")

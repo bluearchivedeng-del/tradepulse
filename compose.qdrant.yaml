@@ -1,4 +1,4 @@
-# tradepulse 可选本地 Qdrant 向量数据库编排（十亿级同构 Hybrid RAG 引擎）
+# tradepulse 可选本地 Qdrant 向量数据库编排（Hybrid RAG 检索引擎）
 # 与主 compose.yaml 完全独立：默认不随 make daily / make test 启动。
 # 安全边界：
 #   - 仅监听宿主机回环 127.0.0.1:6333 (HTTP REST + Web Dashboard) 与 127.0.0.1:6334 (gRPC)

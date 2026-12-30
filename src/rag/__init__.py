@@ -1,4 +1,4 @@
-"""tradepulse 十亿级同构 Qdrant Hybrid RAG 引擎。"""
+"""tradepulse Qdrant Hybrid RAG 文本检索引擎。"""
 from ..registry import ACTIVE_ARCHIVE_SOURCES
 from .context import (
     DEFAULT_HEADER_MAX_CHARS,

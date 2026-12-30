@@ -162,7 +162,7 @@ rag-eval:      ## 运行 5 基线（SQL LIKE / Sparse / Dense / Hybrid / Hybrid+
 		$(if $(LIMIT),--limit "$(LIMIT)") \
 		$(if $(NO_LANGFUSE),--no-langfuse)
 
-rag-bench:     ## 运行十亿级同构 Qdrant 量化压测台（exact / fp32 / sq8 / bq；可选 N=50000 DIM=1024 QUERIES=50 KEEP=1）
+rag-bench:     ## 运行 Qdrant 量化压测台（exact / fp32 / sq8 / bq；可选 N=50000 DIM=1024 QUERIES=50 KEEP=1）
 	docker compose $(BRIDGE_COMPOSE_ARGS) run --rm --no-deps -e TPA_SKILL_RUNNER_URL= orchestrator python3 scripts/bench_qdrant.py \
 		$(if $(N),--n "$(N)") \
 		$(if $(DIM),--dim "$(DIM)") \
