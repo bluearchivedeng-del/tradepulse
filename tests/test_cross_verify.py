@@ -190,12 +190,8 @@ def test_twse_det_gate_checks_completeness_and_label_invariants(tmp_path, runtim
     conn.close()
 
 
-def _seed_eia(conn, weekly, steo=()):
-    """weekly: {series_id: [(周五, 值)]};steo: [(series_id, YYYY-MM, 值)]。"""
-    for sid, pairs in weekly.items():
-        conn.executemany(
-            "INSERT OR REPLACE INTO eia_weekly(series_id, week_end, value, unit) VALUES (?,?,?,?)",
-            [(sid, d, v, "MBBL") for d, v in pairs])
+def _seed_eia(conn, steo):
+    """steo: [(series_id, YYYY-MM, 值)]。"""
     conn.executemany(
         "INSERT OR REPLACE INTO eia_steo(series_id, period, value, unit) VALUES (?,?,?,?)",
         [(sid, p, v, "million barrels per day") for sid, p, v in steo])
@@ -203,114 +199,77 @@ def _seed_eia(conn, weekly, steo=()):
 
 
 def test_eia_det_gate_passes_sane_data_and_persists_cross_verify(tmp_path, runtime_root):
-    """正常周报(6 条全球原油锚)与 STEO:三项稳定键均 verified,落 cross_verify,verify_report 零告警;空表不产任何行。"""
+    """正常 STEO 产需:稳定键均 verified,落 cross_verify,verify_report 零告警;空表不产任何行。"""
     ver = _load_verifier(runtime_root)
     assert "eia" in ver.DET_CHECKS
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
     assert ver.run(conn, modules=["eia"], report_dir=tmp_path) == []          # 空库:不误报
-    fr = ["2026-11-27", "2026-12-04", "2026-12-11"]
-    _seed_eia(conn, {
-        "WCESTUS1": [(fr[0], 410000.0), (fr[1], 420000.0), (fr[2], 460000.0)],   # 周环比恰 +9.5%/<15%
-        "WCSSTUS1": [(fr[2], 385000.0)],
-        "WCRRIUS2": [(fr[2], 16400.0)],
-        "WCRFPUS2": [(fr[2], 14200.0)],
-        "WCRIMUS2": [(fr[2], 6500.0)],
-        "WCREXUS2": [(fr[2], 4280.0)],
-    }, steo=[("PAPR_WORLD", "2026-12", 104.85), ("PATC_WORLD", "2026-12", 104.75),
-             ("PATC_WORLD", "2027-06", 105.31)])
+    _seed_eia(conn, [
+        ("PAPR_WORLD", "2026-12", 104.85),
+        ("PATC_WORLD", "2026-12", 104.75),
+        ("PATC_WORLD", "2027-06", 105.31),
+    ])
     out = ver.run(conn, modules=["eia"], report_dir=tmp_path)
     by_k = {r["item_key"]: r for r in out}
-    assert set(by_k) == {"stocks|latest", "steo|PAPR_WORLD", "steo|PATC_WORLD"}
+    assert set(by_k) == {"steo|PAPR_WORLD", "steo|PATC_WORLD"}
     assert all(r["verdict"] == "verified" and r["module"] == "eia" for r in out)
-    assert by_k["stocks|latest"]["db_value"] == "460,000@2026-12-11"
     assert by_k["steo|PATC_WORLD"]["db_value"] == "105.31@2027-06"
     persisted = dict(conn.execute("SELECT item_key, verdict FROM cross_verify WHERE module='eia'"))
     assert persisted == {k: "verified" for k in by_k}
     report = json.loads((tmp_path / "verify_report.json").read_text(encoding="utf-8"))
-    assert report["flags"] == [] and report["counts"]["verified"] == 3
+    assert report["flags"] == [] and report["counts"]["verified"] == 2
     conn.close()
 
 
 def test_eia_det_gate_flags_magnitude_and_steo_breaches(tmp_path, runtime_root):
-    """量级错 1000 倍/负值、STEO 越带 → mismatch 并写入证据;修复后重跑就地翻正。"""
+    """STEO 越带/量级错 1000 倍 → mismatch 并写入证据;修复后重跑就地翻正。"""
     ver = _load_verifier(runtime_root)
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
-    _seed_eia(conn, {
-        "WCESTUS1": [("2026-12-11", 422481.0)],
-        "WCSSTUS1": [("2026-12-11", 385000000.0)],                 # 量级错 1000 倍
-        "WCRRIUS2": [("2026-12-11", 16400000.0)],                  # 量级错 1000 倍
-        "WCRIMUS2": [("2026-12-11", -5.0)],                        # 负值
-    }, steo=[("PAPR_WORLD", "2026-12", 160.0), ("PATC_WORLD", "2026-12", 103.0), ("PATC_WORLD", "2027-01", 102.0)])
+    _seed_eia(conn, [
+        ("PAPR_WORLD", "2026-12", 160.0),
+        ("PATC_WORLD", "2026-12", 103.0),
+        ("PATC_WORLD", "2027-01", 102.0),
+    ])
     out = ver.run(conn, modules=["eia"], report_dir=tmp_path)
     by_k = {r["item_key"]: r for r in out}
-    assert by_k["stocks|latest"]["verdict"] == "mismatch"
-    ev = by_k["stocks|latest"]["evidence"]
-    for probe in ("战略石油储备(SPR) 2026-12-11=385,000,000 越出 [100,000,800,000]",
-                  "炼厂原油投入 2026-12-11=16,400,000 越出 [5,000,25,000]",
-                  "美国原油进口 2026-12-11=-5"):
-        assert probe in ev, probe
-    assert "商业原油库存(剔 SPR) 2026-12-11" not in ev                # 商业原油自身在带内,不误报
     assert by_k["steo|PAPR_WORLD"]["verdict"] == "mismatch" and "1/1 期越出 [50,150]" in by_k["steo|PAPR_WORLD"]["evidence"]
     assert by_k["steo|PATC_WORLD"]["verdict"] == "verified"
     flags = {f["item_key"] for f in json.loads((tmp_path / "verify_report.json").read_text(encoding="utf-8"))["flags"]}
-    assert flags == {"stocks|latest", "steo|PAPR_WORLD"}
+    assert flags == {"steo|PAPR_WORLD"}
     # 修复后重跑:稳定键就地翻正,不留陈旧告警
-    _seed_eia(conn, {
-        "WCESTUS1": [("2026-12-11", 422481.0)],
-        "WCSSTUS1": [("2026-12-11", 385000.0)],
-        "WCRRIUS2": [("2026-12-11", 16400.0)],
-        "WCRIMUS2": [("2026-12-11", 6500.0)],
-    }, steo=[("PAPR_WORLD", "2026-12", 104.85)])
+    _seed_eia(conn, [("PAPR_WORLD", "2026-12", 104.85)])
     ver.run(conn, modules=["eia"], report_dir=tmp_path)
     persisted = dict(conn.execute("SELECT item_key, verdict FROM cross_verify WHERE module='eia'"))
-    assert set(persisted.values()) == {"verified"} and len(persisted) == 3
+    assert set(persisted.values()) == {"verified"} and len(persisted) == 2
     conn.close()
 
 
-def test_eia_det_gate_marks_crude_weekly_jump_over_15_percent(tmp_path, runtime_root):
-    """商业原油库存单周环比 |>15%| 标 needs_review 并留痕;恰 15% 不标;缺周不跨周错位相减。"""
+def test_eia_det_gate_checks_all_country_and_bloc_steo_bands(tmp_path, runtime_root):
+    """分国别/阵营 STEO 序列量级带守门：正常值（含圭亚那 2018 年 0.0）verified，异常越带精确拦截。"""
     ver = _load_verifier(runtime_root)
     conn = sqlite3.connect(":memory:")
     db.ensure_schema(conn)
-    _seed_eia(conn, {"WCESTUS1": [
-        ("2026-10-30", 400000.0), ("2026-11-06", 460000.0),       # 恰 +15.000%:不标
-        ("2026-11-13", 540000.0),                                  # +17.4%:标
-        ("2026-11-20", 440000.0),                                  # -18.5%:标
-        ("2026-12-11", 445000.0),                                  # 缺 11-27/12-04 两周:仍按相邻观测比(+1.1%)
-    ]})
-    out = ver.run(conn, modules=["eia"], report_dir=tmp_path)
-    by_k = {r["item_key"]: r for r in out}
-    assert by_k["stocks|latest"]["verdict"] == "verified"           # 量级带本身无恙
-    jumps = {k: r for k, r in by_k.items() if k.startswith("crude_jump|")}
-    assert set(jumps) == {"crude_jump|2026-11-13", "crude_jump|2026-11-20"}
-    assert jumps["crude_jump|2026-11-13"]["verdict"] == "needs_review"
-    assert jumps["crude_jump|2026-11-13"]["metric"] == "week_jump"
-    assert "+17.4%" in jumps["crude_jump|2026-11-13"]["evidence"]
-    assert "-18.5%" in jumps["crude_jump|2026-11-20"]["evidence"]
-    # 残缺/投毒日期行不参与守门(既不成为基期也不成为被检期)
-    conn.execute("INSERT INTO eia_weekly(series_id, week_end, value) VALUES ('WCESTUS1', '2026-12-1', 900000.0)")
-    conn.execute("INSERT INTO eia_weekly(series_id, week_end, value) VALUES ('WCESTUS1', '2026-12-18x', 1.0)")
-    conn.commit()
-    out2 = {r["item_key"] for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
-    assert not any(k.startswith("crude_jump|2026-12") for k in out2)
-    # 分国别/阵营 STEO 序列量级带守门：正常值（含圭亚那 2018 年 0.0）verified，异常越带精确拦截
-    for sid, val in (
-        ("PAPR_OPEC", 33.2), ("COPR_SA", 9.8), ("COPR_IR", 3.3),
-        ("PAPR_US", 22.5), ("PAPR_RS", 10.4), ("PAPR_CA", 5.9), ("PAPR_BR", 4.1), ("PAPR_GY", 0.0),
-        ("PATC_OECD", 45.6), ("PATC_NON_OECD", 58.2),
-        ("PATC_US", 20.3), ("PATC_OECD_EUROPE", 13.5), ("PATC_CH", 16.4), ("PATC_IN", 5.6),
-    ):
-        conn.execute("INSERT OR REPLACE INTO eia_steo VALUES (?,?,?,?)", (sid, "2026-12", val, "million barrels per day"))
-    conn.commit()
+    _seed_eia(conn, [
+        ("PAPR_OPEC", "2026-12", 33.2), ("COPR_OPEC", "2026-12", 27.4), ("COPS_OPEC", "2026-12", 3.6),
+        ("COPR_SA", "2026-12", 9.8), ("COPR_IR", "2026-12", 3.3),
+        ("PAPR_NONOPEC", "2026-12", 70.5), ("PAPR_US", "2026-12", 22.5), ("PAPR_RS", "2026-12", 10.4),
+        ("PAPR_CA", "2026-12", 5.9), ("PAPR_BR", "2026-12", 4.1), ("PAPR_GY", "2026-12", 0.0),
+        ("PATC_OECD", "2026-12", 45.6), ("PATC_NON_OECD", "2026-12", 58.2),
+        ("PATC_US", "2026-12", 20.3), ("PATC_OECD_EUROPE", "2026-12", 13.5),
+        ("PATC_CH", "2026-12", 16.4), ("PATC_IN", "2026-12", 5.6),
+    ])
     st_ok = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
-    for sid in ("PAPR_OPEC", "COPR_SA", "COPR_IR", "PAPR_CA", "PAPR_BR", "PAPR_GY",
-                "PATC_OECD", "PATC_NON_OECD", "PATC_OECD_EUROPE", "PAPR_US", "PAPR_RS", "PATC_US", "PATC_CH", "PATC_IN"):
+    assert "stocks|latest" not in st_ok and not any(k.startswith("crude_jump|") for k in st_ok)
+    for sid in ("PAPR_OPEC", "COPR_OPEC", "COPS_OPEC", "COPR_SA", "COPR_IR",
+                "PAPR_NONOPEC", "PAPR_US", "PAPR_RS", "PAPR_CA", "PAPR_BR", "PAPR_GY",
+                "PATC_OECD", "PATC_NON_OECD", "PATC_US", "PATC_OECD_EUROPE", "PATC_CH", "PATC_IN"):
         assert st_ok[f"steo|{sid}"]["verdict"] == "verified", sid
-    conn.execute("INSERT OR REPLACE INTO eia_steo VALUES ('PATC_CH', '2026-12', 16400.0, 'million barrels per day')")
-    conn.execute("INSERT OR REPLACE INTO eia_steo VALUES ('PATC_OECD_EUROPE', '2026-12', 135.0, 'million barrels per day')")
-    conn.commit()
+    _seed_eia(conn, [
+        ("PATC_CH", "2026-12", 16400.0),
+        ("PATC_OECD_EUROPE", "2026-12", 135.0),
+    ])
     st_bad = {r["item_key"]: r for r in ver.run(conn, modules=["eia"], report_dir=tmp_path)}
     assert st_bad["steo|PATC_CH"]["verdict"] == "mismatch" and "中国液态燃料消费" in st_bad["steo|PATC_CH"]["evidence"]
     assert st_bad["steo|PATC_OECD_EUROPE"]["verdict"] == "mismatch" and "OECD 欧洲消费" in st_bad["steo|PATC_OECD_EUROPE"]["evidence"]

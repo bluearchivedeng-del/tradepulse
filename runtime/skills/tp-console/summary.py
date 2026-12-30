@@ -58,7 +58,7 @@ def build_summary(
     if twse_revenue:
         payload["twse_revenue"] = dict(twse_revenue)
     if energy:
-        # §九 能源时钟纯数值口径(可用天数/5 年同周分位/STEO 隐含平衡),零 HTML,供研究 Agent 直接引用
+        # §九 能源时钟纯数值口径(STEO 隐含供需差/跨月修订/OPEC 余能/OECD 库存及可用天数/分国别产需),零 HTML,供研究 Agent 直接引用
         payload["energy"] = dict(energy)
     return payload
 

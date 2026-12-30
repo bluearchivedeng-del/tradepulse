@@ -190,12 +190,11 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="eia",
         endpoint="https://api.eia.gov",
         skill="src-eia/collector.py",
-        # 周五截止、周三 10:30 ET 石油周报 WPSR 发布(周四 UTC 晨跑可见);节假日跳期容忍 2 周
         # eia_steo_vintage: 每月首采必落基线快照,容忍 40 天(镜像 psd_vintage)
-        tables={"eia_weekly": 14, "eia_steo_vintage": 40},
-        cadence="weekly",
-        release_hint="周频(EIA 石油周报 WPSR:周三 10:30 ET 发布上周五截止数据,周四 UTC 晨跑起可见);"
-                     "命中 steo_release_dates 次日 0-2 天窗且未落快照时必跑;需 EIA_API_KEY(仅注入 eia 子进程)",
+        tables={"eia_steo_vintage": 40},
+        cadence="monthly",
+        release_hint="月度发布(EIA STEO 于每月 6-13 日美东 12:00 发布,UTC 次日即发布日+1 天起可见,见 config.json steo_release_dates);"
+                     "命中 steo_release_dates 次日 0-2 天窗且未落快照时必跑,本期入库后当月其余日期无需重复抓取;需 EIA_API_KEY(仅注入 eia 子进程)",
         need_eia_key=True,
     ),
 )

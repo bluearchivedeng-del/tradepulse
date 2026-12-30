@@ -16,36 +16,24 @@ from tp import db, eia
 
 CFG = {
     "eia": {
-        "weekly_start": "2016-01-01", "weekly_window_weeks": 16,
         "steo_start": "2021-01", "steo_window_months": 36,
-        "weekly": [
-            {"id": "WCESTUS1", "name": "商业原油库存(剔SPR)", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
-            {"id": "WPULEUS3", "name": "炼厂开工率", "route": "petroleum/pnp/wiup/data/", "unit": "%"},
-        ],
         "steo": [
             {"id": "PAPR_WORLD", "name": "全球液态燃料产量", "unit": "million barrels per day"},
+            {"id": "PATC_WORLD", "name": "全球液态燃料消费", "unit": "million barrels per day"},
+            {"id": "PASC_OECD_T3", "name": "OECD商业石油库存", "unit": "million barrels, end-of-period"},
         ],
     }
 }
 KEY = "eia-unit-test-key-abcdef0123456789"
 
 
-def _weeks(n, end=(2026, 12, 11)):
-    """升序 n 个周五，末位=end。"""
-    out, d = [], _dt.date(*end)
-    for _ in range(n):
-        out.append(d.isoformat())
-        d -= _dt.timedelta(days=7)
-    return out[::-1]
-
-
 def _pages():
-    wk = _weeks(8)
+    months = [f"2026-{m:02d}" for m in range(1, 13)] + ["2027-01"]
     return {
-        "WCESTUS1": [(p, str(420000 + i * 7), "MBBL") for i, p in enumerate(wk)],
-        "WPULEUS3": [(p, "9" + str(i % 10) + ".3", "%") for i, p in enumerate(wk)],
-        "PAPR_WORLD": [(f"2026-{m:02d}", "10" + str(m % 10) + ".5", "million barrels per day") for m in range(1, 13)]
+        "PAPR_WORLD": [(p, "10" + str(i % 10) + ".5", "million barrels per day") for i, p in enumerate(months[:-1])]
         + [("2027-01", "105.25", "million barrels per day")],
+        "PATC_WORLD": [(p, "10" + str((i + 1) % 10) + ".2", "million barrels per day") for i, p in enumerate(months)],
+        "PASC_OECD_T3": [(p, str(2760 + i * 5), "million barrels, end-of-period") for i, p in enumerate(months)],
     }
 
 
@@ -97,18 +85,17 @@ def test_key_travels_only_in_x_api_key_header_and_never_in_url(monkeypatch):
     calls = _stub(monkeypatch, _pages())
     conn = _conn()
     try:
-        assert eia.run(conn, CFG) == 8 + 8 + 13
-        rows = conn.execute("SELECT series_id, week_end, value, unit FROM eia_weekly ORDER BY week_end").fetchall()
-        assert len(rows) == 16 and all(isinstance(r[2], float) for r in rows)       # value 字符串 → float
-        assert ("WCESTUS1", "2026-12-11", float(420000 + 7 * 7), "MBBL") in rows
-        assert conn.execute("SELECT unit FROM eia_weekly WHERE series_id='WPULEUS3' LIMIT 1").fetchone()[0] == "%"
+        assert eia.run(conn, CFG) == 13 * 3
         steo = conn.execute(
             "SELECT period, value, unit FROM eia_steo WHERE series_id='PAPR_WORLD' ORDER BY period").fetchall()
         assert len(steo) == 13 and steo[-1] == ("2027-01", 105.25, "million barrels per day")
-        assert conn.execute("SELECT fetched_at FROM eia_weekly LIMIT 1").fetchone()[0]   # 抓取时间戳已落库
+        assert all(isinstance(r[1], float) for r in steo)
+        oecd = conn.execute(
+            "SELECT unit FROM eia_steo WHERE series_id='PASC_OECD_T3' LIMIT 1").fetchone()[0]
+        assert oecd == "million barrels, end-of-period"
     finally:
         conn.close()
-    assert {c["sid"] for c in calls} == {"WCESTUS1", "WPULEUS3", "PAPR_WORLD"}
+    assert {c["sid"] for c in calls} == {"PAPR_WORLD", "PATC_WORLD", "PASC_OECD_T3"}
     for c in calls:
         assert KEY not in c["url"] and "api_key" not in c["url"].lower()
         assert c["url"].startswith("https://api.eia.gov/v2/")
@@ -146,37 +133,35 @@ def test_pagination_merges_pages_in_period_order(monkeypatch):
     conn = _conn()
     try:
         eia.run(conn, CFG)
-        offs = [c["offset"] for c in calls if c["sid"] == "WCESTUS1"]
-        assert offs == [0, 3, 6]                       # 8 行 → 3+3+2，读到 total 即停
         assert [c["offset"] for c in calls if c["sid"] == "PAPR_WORLD"] == [0, 3, 6, 9, 12]   # 13 行 → 4×3+1
-        wk = [r[0] for r in conn.execute(
-            "SELECT week_end FROM eia_weekly WHERE series_id='WCESTUS1' ORDER BY week_end")]
-        assert wk == _weeks(8)                         # 升序、无重复、无丢行
-        assert conn.execute("SELECT COUNT(*) FROM eia_steo").fetchone()[0] == 13
+        periods = [r[0] for r in conn.execute(
+            "SELECT period FROM eia_steo WHERE series_id='PAPR_WORLD' ORDER BY period")]
+        assert periods == [f"2026-{m:02d}" for m in range(1, 13)] + ["2027-01"]
+        assert conn.execute("SELECT COUNT(*) FROM eia_steo").fetchone()[0] == 13 * 3
     finally:
         conn.close()
 
 
 def test_unit_drift_rejects_series_but_keeps_others(monkeypatch):
-    """单位口径守卫：预期 MBBL 却返回 KBBL → 该序列拒写并收口抛错；其余序列与 STEO 照常落库。"""
+    """单位口径守卫：预期 million barrels per day 却返回 thousand barrels per day → 该序列拒写并收口抛错；其余序列照常落库且不落半份快照。"""
     monkeypatch.setenv("EIA_API_KEY", KEY)
     _set_today(monkeypatch, _dt.date(2026, 12, 21))
     pages = _pages()
-    pages["WCESTUS1"] = [(p, v, "KBBL") for p, v, _u in pages["WCESTUS1"]]
+    pages["PAPR_WORLD"] = [(p, v, "thousand barrels per day") for p, v, _u in pages["PAPR_WORLD"]]
     _stub(monkeypatch, pages)
     conn = _conn()
     try:
-        with pytest.raises(RuntimeError, match="WCESTUS1.*KBBL.*MBBL"):
+        with pytest.raises(RuntimeError, match="PAPR_WORLD.*thousand barrels per day.*million barrels per day"):
             eia.run(conn, CFG)
-        assert conn.execute("SELECT COUNT(*) FROM eia_weekly WHERE series_id='WCESTUS1'").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM eia_weekly WHERE series_id='WPULEUS3'").fetchone()[0] == 8
-        assert conn.execute("SELECT COUNT(*) FROM eia_steo").fetchone()[0] == 13
+        assert conn.execute("SELECT COUNT(*) FROM eia_steo WHERE series_id='PAPR_WORLD'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM eia_steo WHERE series_id='PATC_WORLD'").fetchone()[0] == 13
+        assert conn.execute("SELECT COUNT(*) FROM eia_steo_vintage").fetchone()[0] == 0
     finally:
         conn.close()
 
 
 def test_incremental_window_vs_backfill_start(monkeypatch):
-    """增量=最近 16 周/36 个月（start 下界），回填=config 全史起点；STEO 的 start 为 YYYY-MM。"""
+    """增量=最近 36 个月（start 下界），回填=config 全史起点；STEO 的 start 为 YYYY-MM。"""
     monkeypatch.setenv("EIA_API_KEY", KEY)
     _set_today(monkeypatch, _dt.date(2026, 12, 21))
     calls = _stub(monkeypatch, _pages())
@@ -184,13 +169,12 @@ def test_incremental_window_vs_backfill_start(monkeypatch):
     try:
         eia.run(conn, CFG)
         inc = {c["sid"]: c["start"] for c in calls}
-        assert inc["WCESTUS1"] == (_dt.date(2026, 12, 21) - _dt.timedelta(weeks=18)).isoformat() == "2026-08-17"
         assert inc["PAPR_WORLD"] == "2024-01"      # 含当月共 36 个月窗口（含预测期）的首月
         calls.clear()
         eia.run(conn, CFG, backfill=True)
         bf = {c["sid"]: c["start"] for c in calls}
-        assert bf["WCESTUS1"] == "2016-01-01" and bf["PAPR_WORLD"] == "2021-01"
-        assert conn.execute("SELECT COUNT(*) FROM eia_weekly").fetchone()[0] == 16   # INSERT OR REPLACE 幂等
+        assert bf["PAPR_WORLD"] == "2021-01"
+        assert conn.execute("SELECT COUNT(*) FROM eia_steo").fetchone()[0] == 13 * 3   # INSERT OR REPLACE 幂等
     finally:
         conn.close()
 
@@ -199,7 +183,7 @@ def test_http_errors_are_sanitized_without_url_or_key(monkeypatch):
     """HTTP 错误只含状态码 + EIA 错误码（不含 URL 路径 / 响应正文 / Key）；非 JSON 403 给出 UA 排查提示。"""
     monkeypatch.setenv("EIA_API_KEY", KEY)
     _set_today(monkeypatch, _dt.date(2026, 12, 21))
-    _stub(monkeypatch, _pages(), fail={"WCESTUS1"})
+    _stub(monkeypatch, _pages(), fail={"PAPR_WORLD"})
     conn = _conn()
     try:
         with pytest.raises(RuntimeError) as ei:
@@ -286,16 +270,11 @@ def test_steo_vintage_dual_trigger_is_idempotent(monkeypatch):
 
 
 def test_config_eia_is_pure_physical_with_country_steo_drivers(runtime_root):
-    """runtime/config.json 的 eia 配置为纯物理全球宏观口径：周报仅留 6 条全球原油锚，STEO 20 序列覆盖全球总账与两大阵营/核心国别。"""
+    """runtime/config.json 的 eia 配置为纯物理月度 STEO 口径：无周报序列，STEO 20 序列覆盖全球总账与两大阵营/核心国别。"""
     cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     assert "paj" not in cfg and "oilcurve" not in cfg
-    wk_ids = [e["id"] for e in cfg["eia"]["weekly"]]
+    assert "weekly" not in cfg["eia"] and "weekly_start" not in cfg["eia"] and "weekly_window_weeks" not in cfg["eia"]
     st_ids = [e["id"] for e in cfg["eia"]["steo"]]
-    assert set(wk_ids) == {"WCESTUS1", "WCSSTUS1", "WCRRIUS2", "WCRFPUS2", "WCRIMUS2", "WCREXUS2"}
-    assert not ({
-        "RWTC", "RBRTE", "EER_EPMRU_PF4_RGC_DPG", "EER_EPD2DXL0_PF4_RGC_DPG",
-        "W_EPC0_SAX_YCUOK_MBBL", "WGTSTUS1", "WDISTUS1", "WPULEUS3", "WGFUPUS2", "WDIUPUS2",
-    } & set(wk_ids))
     assert len(st_ids) == 20
     assert cfg["eia"]["steo_start"] == "2018-01"
     assert cfg["eia"]["steo_window_months"] >= 108

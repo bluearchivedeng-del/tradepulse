@@ -51,13 +51,13 @@ def test_known_modules_and_skill_view_mount_free():
 
 
 def test_eia_registered_with_header_only_key_flag():
-    """第 16 个采集器 eia：仅其注入 EIA_API_KEY，出站主机 api.eia.gov 在册，周报/STEO 快照表登记新鲜度。"""
+    """第 16 个采集器 eia：仅其注入 EIA_API_KEY，出站主机 api.eia.gov 在册，纯月度 STEO 快照表登记新鲜度。"""
     assert registry.NEED_EIA_KEY == frozenset({"eia"})
     assert registry.NEED_FAS_KEY == frozenset({"exportsales"})      # 两把 Key 互不串用
     assert registry.HOSTS["eia"] == "api.eia.gov"
-    assert registry.CADENCE["eia_weekly"] == ("eia", 14)
+    assert "eia_weekly" not in registry.CADENCE
     assert registry.CADENCE["eia_steo_vintage"] == ("eia", 40)
-    assert registry.COLLECTOR_BY_MODULE["eia"].cadence == "weekly"
+    assert registry.COLLECTOR_BY_MODULE["eia"].cadence == "monthly"
     assert registry.COLLECTOR_BY_MODULE["eia"].need_proxy is False    # 直连，不经第三方代理
 
 

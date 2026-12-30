@@ -25,8 +25,7 @@ _CSV_EXPORTS = (
     ("circular_issue", "*", "circular_issue.csv", "", " ORDER BY series, published"),
     ("news_event", "*", "news_events.csv", "", " ORDER BY eventid"),
     ("freight_daily", "*", "freight_daily.csv", "", " ORDER BY index_id, date"),
-    # §九 能源时钟:eia_weekly 剔除 fetched_at(仅采集时间戳,与观测值无关),保证连跑哈希稳定
-    ("eia_weekly", "series_id, week_end, value, unit", "eia_weekly.csv", "", " ORDER BY series_id, week_end"),
+    # §九 能源时钟:STEO 不可回补版本快照
     ("eia_steo_vintage", "*", "eia_steo_vintage.csv", "", " ORDER BY snapshot_date, series_id, period"),
 )
 
@@ -113,10 +112,19 @@ CONSOLE_CSS = (
     ".en-kpi-k{font-size:.74em;color:#64748b;font-weight:600}"
     ".en-kpi-v{font-size:1.15em;font-weight:700;color:#0f172a;margin:2px 0}"
     ".en-kpi-s{font-size:.76em;color:#475569}"
-    ".en-fq{display:inline-block;font-size:.72em;font-weight:700;padding:0 4px;border-radius:3px;margin-right:3px}"
-    ".en-fq-d{background:#dbeafe;color:#1d4ed8}"
-    ".en-fq-w{background:#dcfce7;color:#166534}"
-    ".en-fq-m{background:#f1f5f9;color:#475569}"
+    ".en-m-wrap{overflow-x:auto;margin:6px 0 12px}"
+    "table.en-m{border-collapse:collapse;font-size:.82em;margin:0;width:100%;font-variant-numeric:tabular-nums}"
+    "table.en-m th,table.en-m td{border:1px solid #cbd5e1;padding:3px 5px;text-align:right;white-space:nowrap}"
+    "table.en-m th:first-child,table.en-m td:first-child{text-align:left;position:sticky;left:0;z-index:2;"
+    "background:#fff;min-width:128px;border-right:2px solid #cbd5e1}"
+    "table.en-m th{background:#f1f5f9;text-align:center;font-weight:600}"
+    "table.en-m th:first-child{background:#f1f5f9}"
+    "table.en-m th.en-m-fc{background:#eff6ff;color:#1d4ed8}"
+    "table.en-m td.en-m-fc{background:#f8fbff}"
+    "table.en-m td.en-m-na{text-align:center;color:#94a3b8}"
+    "table.en-m tr.s6-grp td{text-align:left;background:#f8fafc;position:static}"
+    ".en-m-v{font-weight:600;color:#0f172a;line-height:1.2}"
+    ".en-m-d{font-size:.86em;line-height:1.15}"
     ".s6-spark{margin:3px 0 1px;padding-top:2px;border-top:1px dashed #e2e8f0}"
     ".s6-spark svg{width:100%;height:22px;display:block}"
     "table.s6 th:first-child,table.s6 td.s6-cty{position:sticky;left:0;z-index:2}"
@@ -131,7 +139,7 @@ CONSOLE_CSS = (
     "body{margin:12px 10px;font-size:15px}"
     "h1{font-size:1.35em}h2{font-size:1.15em;margin-top:24px}"
     "table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}"
-    "table.s6{display:table}"
+    "table.s6,table.en-m{display:table}"
     ".topnav{gap:4px;padding:6px 8px;font-size:.82em}"
     ".zoom{margin-left:10px;padding-left:6px}"
     ".cl-box{padding:8px 10px}"

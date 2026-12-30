@@ -39,7 +39,7 @@ _COLLECTORS = {
     "vnfast":       "src-vietnam/fast.py",
     # 台湾证交所月营收（主机 mopsov.twse.com.tw，与财政部腿 taiwan/taiwanitem 不同组）
     "twse":         "src-twse/collector.py",
-    # 美国能源信息署 EIA Open Data API v2（周度石油周报 WPSR + STEO；仅 eia 子进程注入 EIA_API_KEY）
+    # 美国能源信息署 EIA Open Data API v2（纯月度 STEO；仅 eia 子进程注入 EIA_API_KEY）
     "eia":          "src-eia/collector.py",
 }
 

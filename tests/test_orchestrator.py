@@ -62,9 +62,7 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         "vn_item_monthly": "2026-10",
         "vn_fast_monthly": "2026-11",
         "tw_revenue_monthly": "2026-11",
-        # EIA：12-11 周五截止期于美东周三 12-16 发布 → 周四 12-17 UTC 晨跑才可见，周三库内 12-04 即最新；
-        # STEO 12-08 发布 → 12-09 UTC 晨跑落快照
-        "eia_weekly": "2026-12-04",
+        # EIA STEO：12-08 发布 → 12-09 UTC 晨跑落快照
         "eia_steo_vintage": "2026-12-09",
     }
 
@@ -1348,47 +1346,45 @@ def test_daily_workflow_dispatch_modes_keep_schedule_full():
     assert '$(if $(ONLY),python3 -m src.cli orchestrate --only "$(ONLY)")' in mk
 
 
-# ---------- EIA 节律（周三/周四美东发布 → 周四/周五 UTC 晨跑可见；STEO 发布窗护栏）----------
+# ---------- EIA 纯月度 STEO 节律（镜像 USDA WASDE：发布日次日 UTC 起可见 + 0–2 天护栏）----------
 
 _STEO_CAL = ["2026-11-10", "2026-12-08", "2027-01-12"]
 
 
-def test_deterministic_plan_eia_weekly_and_steo_cadence(runtime_root):
-    """EIA：周三(发布前)跳过、周四发布窗补新周、入库后跳过、断流≥14 天兜底；
-    命中 STEO 发布窗(发布日次日 0–2 天)且未落快照时护栏强制拉回，规划输入携带 steo_release_dates。"""
+def test_deterministic_plan_eia_monthly_steo_cadence(runtime_root):
+    """EIA 纯月度 STEO 节律：发布前跳过、发布日次日起 0–2 天护栏拉回、错过窗后确定性补采、本期入库后当月其余日期跳过、
+    超龄≥40 天护栏兜底、模型全跳过时护栏拉回，且规划输入携带 steo_release_dates。"""
     d = _dt.date
 
-    def eia_state(day, wk, snap):
+    def eia_state(day, snap, *, cal=_STEO_CAL):
         fm = _fresh_mid_dec_map()
-        fm["eia_weekly"], fm["eia_steo_vintage"] = wk, snap
+        fm["eia_steo_vintage"] = snap
         items = build_skill_menu(
             today=day, freshness_map=fm, pending_extracts={}, recent_failures=set(), tp_root=runtime_root,
         )
-        plan = deterministic_plan(items, day, wasde_dates=["2026-12-10"], steo_dates=_STEO_CAL)
-        req = guardrail_required_modules(items, day, wasde_dates=["2026-12-10"], steo_dates=_STEO_CAL)
+        plan = deterministic_plan(items, day, wasde_dates=["2026-12-10"], steo_dates=cal)
+        req = guardrail_required_modules(items, day, wasde_dates=["2026-12-10"], steo_dates=cal)
         reasons = {s["module"]: s["reason"] for s in plan["skipped"]}
         return "eia" in plan["selected"], "eia" in req, reasons.get("eia", ""), items
 
-    # 1. 周三 12-16：上周五(12-11)期当晚美东才发布，库内 12-04 即最新 → 跳过且无护栏
-    sel, req, reason, _ = eia_state(d(2026, 12, 16), "2026-12-04", "2026-12-09")
-    assert (sel, req) == (False, False) and "已入库" in reason
-    # 2. 周四 12-17：12-11 期已可见 → 发布窗补新周；周五/周六入库后恢复跳过
-    assert eia_state(d(2026, 12, 17), "2026-12-04", "2026-12-09")[0] is True
-    assert eia_state(d(2026, 12, 18), "2026-12-11", "2026-12-09")[0] is False
-    assert eia_state(d(2026, 12, 19), "2026-12-11", "2026-12-09")[0] is False
-    # 3. 周三补缺：12-04 期缺失已 19 天 → 超期护栏兜底选中
-    assert eia_state(d(2026, 12, 16), "2026-11-27", "2026-12-09")[:2] == (True, True)
-    # 4. STEO 12-08 12:00 ET 发布 → 12-09 UTC 起可见：发布日当天不拉回；12-09~12-11 未落快照强制拉回
-    assert eia_state(d(2026, 12, 8), "2026-12-04", "2026-12-01")[1] is False
-    sel, req, _, items = eia_state(d(2026, 12, 9), "2026-12-04", "2026-12-01")
+    # 1. 12-08（美东发布当日，尚未到 UTC 次日可见日）：已有上期 11-11 快照 → 跳过且无护栏
+    sel, req, reason, _ = eia_state(d(2026, 12, 8), "2026-11-11")
+    assert (sel, req) == (False, False) and "本期 STEO(2026-11-10" in reason
+    # 2. 12-09~12-11（发布日次日起 0–2 天窗）且尚未落新快照 → 护栏强制拉回
+    sel, req, _, items = eia_state(d(2026, 12, 9), "2026-11-11")
     assert (sel, req) == (True, True)
     assert "命中 STEO 发布窗(2026-12-08" in guardrail_required_modules(
         items, d(2026, 12, 9), ["2026-12-10"], _STEO_CAL)["eia"]
-    assert eia_state(d(2026, 12, 11), "2026-12-04", "2026-12-01")[1] is True
-    assert eia_state(d(2026, 12, 12), "2026-12-04", "2026-12-01")[1] is False     # 0–2 天窗已过
-    assert eia_state(d(2026, 12, 9), "2026-12-04", "2026-12-09")[1] is False      # 已落当日快照
-
-    # 5. 模型全跳过时护栏拉回 eia；规划输入携带 STEO 日历；系统提示词覆盖 16 个模块
+    assert eia_state(d(2026, 12, 11), "2026-11-11")[:2] == (True, True)
+    # 3. 12-12（0–2 天护栏窗已过）但仍未落 12-09 快照 → 无护栏，但确定性规划仍补采
+    assert eia_state(d(2026, 12, 12), "2026-11-11")[:2] == (True, False)
+    # 4. 已落 12-09 快照后：当月周四/周五/月末一律跳过（不再按周频空打）
+    for day in (d(2026, 12, 9), d(2026, 12, 16), d(2026, 12, 17), d(2026, 12, 18), d(2026, 12, 31)):
+        sel, req, reason, _ = eia_state(day, "2026-12-09")
+        assert (sel, req) == (False, False) and "本期 STEO(2026-12-08" in reason
+    # 5. 超龄 ≥40 天 → 超期护栏强制兜底
+    assert eia_state(d(2026, 12, 20), "2026-11-01")[:2] == (True, True)
+    # 6. 模型全跳过时护栏拉回 eia；规划输入携带 STEO 日历；系统提示词覆盖 16 个模块
     def skip_all(_payload, valid_mods):
         return {"selected": [], "skipped": [{"module": m, "reason": "全跳过"} for m in sorted(valid_mods)],
                 "summary": "尝试全跳过"}
@@ -1400,28 +1396,13 @@ def test_deterministic_plan_eia_weekly_and_steo_cadence(runtime_root):
     )
     assert "eia" in plan["selected"] and "eia" in {g["module"] for g in plan["guardrail_added"]}
     assert tr["planner_input"]["steo_release_dates"] == ["2026-11-10", "2026-12-08"]
-    # 系统提示词里的模块数随注册表派生（新增采集器时自动跟随，不再写死）
     assert f"{len(registry.COLLECTORS)} 个现役采集技能" in planner_mod._PLANNER_SYSTEM
     assert "<steo_release_dates>" in planner_mod._PLANNER_SYSTEM
-
-    # 6. 未显式传 STEO 日历时回退 config.json 的 steo_release_dates（与 WASDE 同源加载）
+    # 7. 日历首月发布前与空日历降级分支
+    sel, req, reason, _ = eia_state(d(2026, 1, 5), "2025-12-10", cal=["2026-01-13"])
+    assert (sel, req) == (False, False) and "尚未到可见日(2026-01-14" in reason
+    assert eia_state(d(2026, 12, 10), "2026-11-11", cal=[])[:2] == (True, False)
+    assert eia_state(d(2026, 12, 20), "2026-11-15", cal=[])[:2] == (False, False)
+    # 8. 未显式传 STEO 日历时回退 config.json 的 steo_release_dates（与 WASDE 同源加载）
     assert menu_mod.load_steo_release_dates(tp_root=runtime_root)[:2] == ["2026-01-13", "2026-02-10"]
     assert len(menu_mod.load_steo_release_dates(tp_root=runtime_root)) == 24
-
-
-def test_eia_dedicated_weekly_cadence(tmp_path, runtime_root):
-    """回归：eia 石油周报在周四 UTC 可见窗未入库时选中，已入库则周五跳过。"""
-    # EIA 周四 2026-12-17：应到 2026-12-11；库内停在 12-04 → 选中，已到 12-11 → 跳过
-    fm_eia = _fresh_mid_dec_map()
-    fm_eia["eia_weekly"] = "2026-12-04"
-    items_eia_miss = build_skill_menu(
-        today=_dt.date(2026, 12, 17), freshness_map=fm_eia, pending_extracts={},
-        recent_failures=set(), tp_root=runtime_root,
-    )
-    assert "eia" in deterministic_plan(items_eia_miss, _dt.date(2026, 12, 17), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]
-    fm_eia["eia_weekly"] = "2026-12-11"
-    items_eia_ok = build_skill_menu(
-        today=_dt.date(2026, 12, 18), freshness_map=fm_eia, pending_extracts={},
-        recent_failures=set(), tp_root=runtime_root,
-    )
-    assert "eia" not in deterministic_plan(items_eia_ok, _dt.date(2026, 12, 18), ["2026-12-10"], steo_dates=_STEO_CAL)["selected"]

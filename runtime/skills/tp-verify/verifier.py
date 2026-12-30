@@ -10,8 +10,7 @@
       * korea_cross：flash(M,final) ↔ Σkcs_item lvl3 比率中位带（±2pp）、semis ↔ 44300（±5%）；
       * freight：BDI 日环比 |>15%| 跳变标记；
       * twse：近 6 期月营收 4 分片完整度与行数下限（≥1000）+ tw_remark_labels 枚举与跨字段不变式；
-      * eia：周报原油/SPR/投入/产量/进出口正值与量级带（防量级错 1000 倍）、
-        STEO 全球、供给阵营（OPEC/非OPEC/沙特/伊朗/美/俄/加/巴/圭）与需求阵营（OECD/非OECD/美/欧/中/印）及 OPEC 剩余产能共 19 条量级带、商业原油库存单周环比 |>15%| 跳变留痕。
+      * eia：STEO 全球、供给阵营（OPEC/非OPEC/沙特/伊朗/美/俄/加/巴/圭）与需求阵营（OECD/非OECD/美/欧/中/印）及 OPEC 剩余产能共 19 条量级带（防量级错 1000 倍与符号翻转）。
   - 产出：cross_verify（+ korea_verify / tw_verify 控制台徽章镜像）与 reality_console/verify_report.json。
 """
 import argparse
@@ -300,15 +299,6 @@ def _det_twse(conn):
     return out
 
 
-# EIA 周报量级带(下限, 上限):单位千桶(投入/产量/进出口千桶/日);史界留宽余量,专防量级错 1000 倍与符号翻转
-_EIA_STOCK_BANDS = (
-    ("WCESTUS1", "商业原油库存(剔 SPR)", 300000.0, 700000.0),
-    ("WCSSTUS1", "战略石油储备(SPR)", 100000.0, 800000.0),
-    ("WCRRIUS2", "炼厂原油投入", 5000.0, 25000.0),
-    ("WCRFPUS2", "美国原油产量", 2000.0, 20000.0),
-    ("WCRIMUS2", "美国原油进口", 1000.0, 15000.0),
-    ("WCREXUS2", "美国原油出口", 0.0, 12000.0),
-)
 # EIA STEO 全球、供给阵营与需求阵营产需及 OPEC 剩余产能物理量级带（百万桶/日，共 19 条）
 _EIA_STEO_BANDS = (
     ("PAPR_WORLD", "全球液态燃料产量", 50.0, 150.0),
@@ -333,58 +323,9 @@ _EIA_STEO_BANDS = (
 )
 
 
-def _eia_series(conn, sid):
-    """周报序列 [(ISO 周五, 值)] 升序;只收严格 10 位 ISO 日期行(残缺/投毒日期不参与守门)。"""
-    out = []
-    for d, v in conn.execute(
-            "SELECT week_end, value FROM eia_weekly WHERE series_id=? AND value IS NOT NULL "
-            "ORDER BY week_end", (sid,)):
-        d = str(d)
-        try:
-            if len(d) != 10:
-                continue
-            _dtm.date.fromisoformat(d)
-            out.append((d, float(v)))
-        except (ValueError, TypeError):
-            continue
-    return out
-
-
 def _det_eia(conn):
-    """EIA 守门:周报全球原油锚正值与量级带 + STEO 全球/分国别产需量级带 + 商业原油库存单周环比 |>15%| 跳变留痕(needs_review)。"""
+    """EIA STEO 守门：全球、供给阵营与需求阵营产需及 OPEC 剩余产能共 19 条物理量级带。"""
     out = {}
-    series = {}
-    issues = []
-    for sid, name, lo, hi in _EIA_STOCK_BANDS:
-        rows = _eia_series(conn, sid)
-        if not rows:
-            continue
-        series[sid] = dict(rows)
-        wk, v = rows[-1]
-        if not (lo <= v <= hi):
-            issues.append(f"{name} {wk}={v:,.0f} 越出 [{lo:,.0f},{hi:,.0f}]")
-    crude = series.get("WCESTUS1") or {}
-    if crude:
-        wk_ref = max(crude)
-        out["stocks|latest"] = {
-            "module": "eia", "item_key": "stocks|latest", "metric": "physical_bands",
-            "db_value": f"{crude[wk_ref]:,.0f}@{wk_ref}",
-            "verdict": "mismatch" if issues else "verified",
-            "evidence": "; ".join(issues)[:500] if issues else
-            f"{len(series)} 条原油库存/流量序列最新值为正且在量级带内(至 {wk_ref})",
-            "mirror": None,
-        }
-    prev_d = prev_v = None
-    for d, v in sorted(crude.items()):
-        if prev_v and abs(v / prev_v - 1) > 0.15:
-            out[f"crude_jump|{d}"] = {
-                "module": "eia", "item_key": f"crude_jump|{d}", "metric": "week_jump",
-                "db_value": f"{v:,.0f}", "verdict": "needs_review",
-                "evidence": (f"商业原油库存周环比 {100 * (v / prev_v - 1):+.1f}%"
-                             f"({prev_d} {prev_v:,.0f}→{d} {v:,.0f}),疑缺周错位/上游修订"),
-                "mirror": None,
-            }
-        prev_d, prev_v = d, v
     for sid, name, lo, hi in _EIA_STEO_BANDS:
         rows = conn.execute(
             "SELECT period, value FROM eia_steo WHERE series_id=? AND value IS NOT NULL ORDER BY period",

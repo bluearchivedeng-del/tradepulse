@@ -202,7 +202,7 @@ sequenceDiagram
   - `koreakcs` 在每年 2–3 月逢周一或 15 日的年度修订回刷窗；
   - `eia` 命中 STEO 发布窗（`steo_release_dates` 次日 UTC 起 0–2 天内且 `eia_steo_vintage` 最新快照早于可见日）。
 - **定向模式（`--only`，`make only ONLY=<模块,…>`）**：跳过 LLM 规划与护栏（`only_plan`），仅执行经 `resolve_only_modules` 白名单校验后的指定模块（未知名称在 CLI 层直接报错退出 2），关联的两阶段提取照常即时触发，收口后自动 `make verify`。
-- **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源；`eia` 以「最新一个周五截止周 + 6 天 ≤ 今日」为应到周，周四/周五发布窗内未到或龄期 ≥14 天才选），绝不阻塞采集。
+- **无 Key / 异常自动降级（`deterministic_plan`）**：`--no-llm-plan`、未配置 `DEEPSEEK_API_KEY` 或 LLM 请求失败时，无缝切换 0-token 确定性节律规则（按日/周/旬/月发布窗跳过刚更新完的源；`eia` 对齐 `usda` 月度发布窗机制，按 `steo_release_dates` 次日 UTC 起可见日判定是否需要采集），绝不阻塞采集。
 - **存量待提补跑（`extract_only`）**：若某语义提取/标注源（`koreacustoms`、`vnfast` 或 `twse`）当期被跳过采集，但库里仍有未提取公告或近 6 期未标注台股新备注（`pending_extract > 0`），自动生成独立的 `extract:<source>` 通道仅补跑增量提取/标注。
 
 #### 阶段 3：`Send("run_lane")` —— 13 个主机组并发调度（`src/registry.py`）
@@ -222,7 +222,7 @@ sequenceDiagram
 | `taiwan` | `taiwan` → `taiwanitem` | 月频 / 月频 | 共享 `mof.gov.tw`；直连失败自动走代理补跑 |
 | `vietnam` | `vietnam` → `vnfast` | 月频 / 月频 | 共享 `nso.gov.vn`（重采集器超时 600s）；`vnfast` 成功即触发 `tp-extract(vnfast)` |
 | `twse` | `twse` | 月频 | 台湾证交所 `mopsov.twse.com.tw`（直连，超时 600s，次月 11 日起可得）；落库后即触发 `tp-extract(twse_remarks)` 增量备注标注 |
-| `eia` | `eia` | 周频 / 月频 | EIA Open Data API v2 `api.eia.gov`；**唯一在沙箱子进程注入 `EIA_API_KEY` 的模块**（仅经 `X-Api-Key` 请求头，绝不入 URL；`User-Agent` 须为 `Python-urllib/` 前缀否则被边缘风控 403）；未配置 Key 时中性措辞跳过（不触发静默失败标记）；石油周报 WPSR 12 条纯物理序列 + STEO 11 条全球与分国别产需预测序列 |
+| `eia` | `eia` | 月频 | EIA Open Data API v2 `api.eia.gov`；**唯一在沙箱子进程注入 `EIA_API_KEY` 的模块**（仅经 `X-Api-Key` 请求头，绝不入 URL；`User-Agent` 须为 `Python-urllib/` 前缀否则被边缘风控 403）；未配置 Key 时中性措辞跳过（不触发静默失败标记）；STEO 20 条全球及重点国家/阵营产需与 OECD 商业库存预测序列，遵循 `steo_release_dates` 发布窗 |
 
 #### 阶段 4：沙箱执行 `/run`（`runtime/tools/skill_runner.py`）
 - 仅放行 `tp._COLLECTORS` 白名单中的模块名；入口函数名由服务端 `_ENTRIES` 硬编码，绝不接受客户端传入任意函数或命令。
@@ -263,11 +263,11 @@ sequenceDiagram
    - `korea_cross`：对账 `korea_flash(M, final)` ↔ `Σkcs_item lvl3` 比率中位带（±2pp）及半导体 ↔ `44300`（±5%）；
    - `freight`：标记 BDI 单日环比 `|>15%|` 异常跳变；
    - `twse`：校验近 6 期月营收 4 分片完整度与行数下限（≥1000）及 `tw_remark_labels` 枚举与跨字段不变式；
-   - `eia`：校验周报原油/成品油/SPR/进口/产量正值与量级带（防量级错 1000 倍）、库欣 < 同周商业原油、炼厂开工率 `(0,105]`（`<40%` 记 `needs_review`）、STEO 全球与美/俄/OPEC/非OPEC/中/印产需及 OPEC 剩余产能共 10 条量级带，并对商业原油库存单周环比 `|>15%|` 标 `needs_review` 留痕；
+   - `eia`：校验 STEO 全球、供给阵营（OPEC/非OPEC/沙特/伊朗/美/俄/加/巴/圭）与需求阵营（OECD/非OECD/美/欧/中/印）及 OPEC 剩余产能共 19 条物理量级带（防量级错 1000 倍）；
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 10 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
-   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，极简纯物理 STEO 主角版，零金融价格噪音与零多余 SVG）：顶部纯规则物理诊断条 + STEO 今明两年/OPEC 余能/OECD 库存/美国原油 KPI 速览条 + 主屏 ① EIA STEO 全球 5 行总平衡主表（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）+ 历史年度基线表（2018+ 历史实盘 vs 今明两年预测）+ 跨月修订考古表 + 重点国家/阵营（美/俄/OPEC/非OPEC 产量、美/中/印 消费）拆解表（分国别逐季明细入折叠）+ 底部折叠块 ② 美国 EIA 周报实盘核验（5 核心物理行 + 汽油/馏分油/库欣库存明细，海运油轮直见 `§一`/`§二` 不重复铺表）；§九 整节与各子块独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
+   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，纯物理 STEO 版，零金融价格噪音）：顶部纯规则 STEO 物理诊断条 + STEO 今明两年/OPEC 余能/OECD 库存(含可用天数) 4 项全球 KPI 速览条 + 置顶 STEO 跨月修订考古表 + 6 张按月全史至预测折线图（全球总账 4 张 + 非 OPEC/OPEC 供给与非 OECD/OECD 需求博弈 2 张，有跨月快照时叠画上月虚线）+ 3 组 16 项重点国家/阵营产需拆解表（分国别逐季明细入折叠），海运油轮直见 `§一`/`§二` 不重复铺表；§九 整节独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
    - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json` 与 `daily-brief.json`，按日期持久化至 `console_changelog.token_usage` / `daily_brief`，在每日条目下展示 AI 跨源盘面速读与独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、锚点白名单校验、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。

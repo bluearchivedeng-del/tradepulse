@@ -1,15 +1,12 @@
 """美国能源信息署(EIA) Open Data API v2——实体层·全球原油供需与库存时钟（第 16 个采集器 tp.eia）。
 
-落表：
-  - eia_weekly        周度全球原油核验锚（周五截止；周三 10:30 ET 石油周报 WPSR，仅保留 6 条纯原油全球锚，
-                      已去除库欣/汽柴油/炼厂开工等美国本土短线噪音）：
-                      商业原油库存(剔 SPR)/战略石油储备(SPR)(MBBL)、炼厂原油投入(可用天数分母)/原油产量/原油进口/原油出口(MBBL/D)
+落表（纯 STEO 月度全球宏观范式，原油版 WASDE）：
   - eia_steo          STEO 月度全球及重点国别/阵营（OPEC 总盘/原油/剩余产能/沙特/伊朗、非 OPEC/美/俄/加/巴/圭产量、
                       OECD/非 OECD/美/欧/中/印消费、OECD 商业库存，共 20 条）预测（含未来 12-24 个月；百万桶/日、百万桶）
   - eia_steo_vintage  STEO 不可回补快照（双触发：月首基线 + 数值变更即追加当日 UTC 快照，镜像 src-usda/psd.py）
 
-增量 vs 回填：backfill=False 周报仅拉最近 weekly_window_weeks 周（幂等吸收 EIA 回溯修订）、
-STEO 拉最近 steo_window_months 个月；backfill=True 自 weekly_start / steo_start 起拉全史。
+增量 vs 回填：backfill=False 拉最近 steo_window_months 个月（覆盖 2018+ 历史年度基线并幂等吸收 EIA 回溯修订）；
+backfill=True 自 steo_start 起拉全史。
 
 鉴权红线：EIA_API_KEY 仅经 HTTP `X-Api-Key` 请求头传递，绝不拼入 URL；错误文本只含 HTTP 状态码与
 EIA 错误码（不含 URL/响应正文），并经 _redact_key 清洗。User-Agent 必须以 `Python-urllib/` 开头：
@@ -23,7 +20,7 @@ import sys
 import time
 import urllib.error
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from . import db, net
 
@@ -37,9 +34,7 @@ _TIMEOUT = 120
 _MAX_BYTES = 32 * 1024 * 1024
 _UA = (f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor} "
        "trade-pulse/0.1 (personal research)")
-_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
-_COLS_WEEKLY = ("series_id", "week_end", "value", "unit", "fetched_at")
 _COLS_STEO = ("series_id", "period", "value", "unit")
 
 
@@ -155,13 +150,12 @@ def _to_float(v):
     return f if f == f else None
 
 
-def parse_rows(rows, series_id, *, monthly=False, expected_unit=None):
-    """API 行 → [(period, value, unit)]；校验 period 形态，并守卫单位口径（单位漂移即抛错拒写）。"""
-    pat = _MONTH_RE if monthly else _DAY_RE
+def parse_rows(rows, series_id, *, expected_unit=None):
+    """API 行 → [(period, value, unit)]；校验 YYYY-MM 期号形态，并守卫单位口径（单位漂移即抛错拒写）。"""
     out, units = [], set()
     for r in rows:
         period = str(r.get("period") or "")
-        if not pat.match(period):
+        if not _MONTH_RE.match(period):
             continue
         unit = str(r.get("units") if r.get("units") is not None else (r.get("unit") or "")).strip()
         value = _to_float(r.get("value"))
@@ -209,44 +203,25 @@ def run(conn, cfg, backfill=False):
         print("[eia] 未配置 EIA_API_KEY，本次跳过采集")
         return 0
     today = _today()
-    wk_weeks = max(1, int(conf.get("weekly_window_weeks", 16)))
     st_months = max(1, int(conf.get("steo_window_months", 108)))
-    wk_start = str(conf.get("weekly_start", "2016-01-01"))
     steo_start = str(conf.get("steo_start", "2018-01"))
     if not backfill:
-        wk_start = (today - timedelta(weeks=wk_weeks + 2)).isoformat()
         steo_start = _shift_ym(today.strftime("%Y-%m"), -(st_months - 1))
-    # start 语义(2026-12 实测): 周报为含当日的日期下界; STEO 的 'YYYY-MM' 含该月
+    # start 语义(2026-12 实测): STEO 的 'YYYY-MM' 为含该月的下界
     steo_param = steo_start
-    fetched_at = time.strftime("%Y-%m-%d %H:%M:%S")
-    errors, n_week, n_steo, steo_ok = [], 0, 0, True
-
-    for e in conf.get("weekly", []):
-        sid = str(e.get("id") or "")
-        try:
-            rows = fetch_series(str(e.get("route") or ""), "series", sid, key,
-                                start=wk_start, frequency=e.get("frequency"))
-            parsed = parse_rows(rows, sid, expected_unit=e.get("unit"))
-            n_week += db.upsert_many(conn, "eia_weekly", _COLS_WEEKLY,
-                                     [(sid, p, v, u, fetched_at) for p, v, u in parsed])
-            conn.commit()
-            print(f"[eia] 周报 {sid}({e.get('name', '')}) 写入 {len(parsed)} 条"
-                  f"(至 {parsed[-1][0] if parsed else '—'})")
-        except Exception as exc:  # noqa: BLE001 单序列隔离:记错续跑,收口统一抛出
-            errors.append(_redact_key(f"{sid}: {exc}", key))
-        time.sleep(_SLEEP)
+    errors, n_steo, steo_ok = [], 0, True
 
     for e in conf.get("steo", []):
         sid = str(e.get("id") or "")
         try:
             rows = fetch_series(STEO_ROUTE, "seriesId", sid, key, start=steo_param)
-            parsed = parse_rows(rows, sid, monthly=True, expected_unit=e.get("unit"))
+            parsed = parse_rows(rows, sid, expected_unit=e.get("unit"))
             n_steo += db.upsert_many(conn, "eia_steo", _COLS_STEO,
                                      [(sid, p, v, u) for p, v, u in parsed])
             conn.commit()
             print(f"[eia] STEO {sid}({e.get('name', '')}) 写入 {len(parsed)} 条"
                   f"(至 {parsed[-1][0] if parsed else '—'})")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 单序列隔离:记错续跑,收口统一抛出
             steo_ok = False
             errors.append(_redact_key(f"{sid}: {exc}", key))
         time.sleep(_SLEEP)
@@ -255,8 +230,8 @@ def run(conn, cfg, backfill=False):
         # 任一 STEO 序列拉取异常即不落快照,避免半份快照污染修订考古
         steo_snapshot(conn, today.isoformat())
         conn.commit()
-    print(f"[eia] 写入 周报 {n_week} 行 + STEO {n_steo} 行"
-          f"({'回填' if backfill else '增量'} 窗口 周报≥{wk_start} / STEO≥{steo_start})")
+    print(f"[eia] 写入 STEO {n_steo} 行"
+          f"({'回填' if backfill else '增量'} 窗口 STEO≥{steo_start})")
     if errors:
         raise RuntimeError("EIA 部分序列异常: " + "; ".join(errors)[:1200])
-    return n_week + n_steo
+    return n_steo

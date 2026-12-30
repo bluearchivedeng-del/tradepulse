@@ -1,8 +1,8 @@
-"""§九：全球能源供需与库存时钟（极简纯物理 STEO 主角版，零金融价格噪音）。
+"""§九：全球能源供需与库存时钟（极简纯物理 STEO 版，零金融价格噪音）。
 
 包结构：
-  - eia.py       EIA STEO 全球/分国别产需历史与预测、跨月修订考古（主屏主角）+ 美国 EIA 周报折叠核验
-  - __init__.py  对外入口 `render_energy(conn, cfg, charts_dir=None)`、顶部纯物理诊断条与 KPI 速览条
+  - eia.py       EIA STEO 全球/分国别产需历史与预测、全球结构博弈折线图与跨月修订考古
+  - __init__.py  对外入口 `render_energy(conn, cfg, charts_dir=None)`、顶部纯物理诊断条与 4 项全球 KPI 速览条
 """
 from datetime import date as _date
 from pathlib import Path
@@ -12,39 +12,22 @@ from tp import charts
 
 from .eia import (  # noqa: F401 复导核心纯物理函数，供单测与外部直接 import sections.energy
     _avg_over,
-    _collect_us_weekly_rows,
-    _delta,
     _diff,
     _flow_cls,
     _fmt_rev,
-    _freq_tag,
     _iso_date,
     _iso_month,
-    _iso_week_near,
-    _lit,
     _load_steo,
-    _load_weekly,
-    _mean4,
-    _nearest,
-    _net_imports_series,
-    _num,
     _quarter_months,
     _render_steo,
     _render_steo_charts,
-    _render_us_weekly_fold,
-    _signed,
-    _signed_cls,
+    _shift_ym,
     _signed_price,
     _snapshot_dates,
-    _status_text,
     _steo_forecast_shade,
     _steo_history_years,
+    _steo_month_window,
     _steo_periods,
-    _yoy4,
-    days_of_supply,
-    flow_lag_days,
-    same_week_history,
-    seasonal_pct,
 )
 
 TITLE = "九、全球能源供需与库存时钟"
@@ -69,15 +52,12 @@ def _render_regime_banner(meta, today):
     rev_map = meta.get("steo_rev_balance_mmbd") or {}
     cur_rev = rev_map.get(y_lbl)
     spare = meta.get("steo_opec_spare_mmbd")
-    cpct = meta.get("crude_pct_5y")
-    cd1 = meta.get("crude_d1_wan")
-    nimp_d1 = meta.get("crude_net_imports_d1_mmbd")
 
-    if cur_bal is None and cpct is None:
+    if cur_bal is None:
         return "", ""
 
-    steo_tight = cur_bal is not None and cur_bal < -0.25
-    steo_loose = cur_bal is not None and cur_bal > 0.35
+    steo_tight = cur_bal < -0.25
+    steo_loose = cur_bal > 0.35
 
     if steo_tight and spare is not None and spare < 2.0:
         bcls = "s5-banner--alert"
@@ -89,19 +69,16 @@ def _render_regime_banner(meta, today):
     elif steo_loose:
         bcls = "s5-banner--ok"
         verdict = "🧊 STEO 全球供过于求（中期累库周期）"
-    elif cur_bal is not None:
+    else:
         bcls = "s5-banner--ok"
         rev_bit = (" · 本期修订收紧" if (cur_rev is not None and cur_rev < -0.05)
                    else " · 本期修订转松" if (cur_rev is not None and cur_rev > 0.05) else "")
         verdict = f"⚖️ 全球供需紧平衡震荡{rev_bit}"
-    else:
-        bcls = "s5-banner--ok"
-        verdict = "📊 全球物理流向观测中（待 STEO 数据补齐）"
 
     pills = []
-    if cur_bal is not None and cur_bal < -0.25 and nxt_bal is not None and nxt_bal > 0.5:
+    if cur_bal < -0.25 and nxt_bal is not None and nxt_bal > 0.5:
         pills.append(f"<span class='s5-pill s5-pill--ok'>次年转过剩 {nxt_bal:+.2f}</span>")
-    elif cur_bal is not None and cur_bal >= -0.25 and nxt_bal is not None and nxt_bal < -0.5:
+    elif cur_bal >= -0.25 and nxt_bal is not None and nxt_bal < -0.5:
         pills.append(f"<span class='s5-pill s5-pill--struct'>次年转紧缺 {nxt_bal:+.2f}</span>")
     if cur_rev is not None and abs(cur_rev) >= 0.05:
         if cur_rev < 0:
@@ -113,8 +90,6 @@ def _render_regime_banner(meta, today):
             pills.append(f"<span class='s5-pill s5-pill--struct'>OPEC余能极薄 {spare:.1f}</span>")
         elif spare > 3.5:
             pills.append(f"<span class='s5-pill s5-pill--ok'>OPEC余能厚 {spare:.1f}</span>")
-    if cd1 is not None and cd1 <= -300.0 and nimp_d1 is not None and nimp_d1 <= -0.5:
-        pills.append("<span class='s5-pill s5-pill--warn'>⚠️ 疑似船期假去库</span>")
 
     pills_html = f"<div style='display:flex;flex-wrap:wrap;gap:6px'>{''.join(pills)}</div>" if pills else ""
     html = (f"<div class='s5-banner {bcls}'>"
@@ -123,7 +98,7 @@ def _render_regime_banner(meta, today):
 
 
 def _render_kpi_row(meta, today):
-    """§九 顶部纯物理宏观 KPI 速览条（聚焦 STEO 当年/次年平衡、OPEC 余能、OECD 库存与美国周报速览）。"""
+    """§九 顶部纯物理全球宏观 KPI 速览条（STEO 当年/次年平衡、OPEC 余能与 OECD 库存）。"""
     cards = []
     y_lbl = f"{today.year} 年"
     ny_lbl = f"{today.year + 1} 年"
@@ -182,86 +157,49 @@ def _render_kpi_row(meta, today):
                      f"<div class='en-kpi-v'>{oecd:,.0f} 百万桶</div>"
                      f"<div class='en-kpi-s'>{_esc(' · '.join(bits))}</div></div>")
 
-    # 5. 美国商业原油可用天数（底部周报折叠核验的 1 眼入口）
-    days = meta.get("crude_ex_spr_days")
-    cpct = meta.get("crude_pct_5y")
-    if days is not None:
-        tone = ("en-kpi--alert" if (cpct is not None and cpct <= 15) else
-                "en-kpi--warn" if (cpct is not None and cpct <= 35) else
-                "en-kpi--cool" if (cpct is not None and cpct >= 80) else "")
-        cd4 = meta.get("crude_d4_wan")
-        bits = []
-        if cd4 is not None:
-            bits.append(f"4周 {cd4:+.0f}万桶")
-        if cpct is not None:
-            bits.append(f"分位 {cpct:.0f}%")
-        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>美国商业原油(剔SPR)</div>"
-                     f"<div class='en-kpi-v'>{days:.1f} 天</div>"
-                     f"<div class='en-kpi-s'>{_esc(' · '.join(bits) or 'EIA 周报折叠核验')}</div></div>")
-
     if not cards:
         return ""
     return "<div class='en-kpi-row'>" + "".join(cards) + "</div>"
 
 
 def render_energy(conn, cfg, charts_dir=None):
-    """§九 入口：返回 (html_fragments, meta)。主屏聚焦 STEO 平衡表与按月全史至预测折线图，周报收底部折叠。"""
+    """§九 入口：返回 (html_fragments, meta)。纯物理 STEO 全球/分国别供需、按月全史至预测折线图与修订考古。"""
     c = conn.cursor()
     charts_root = Path(charts_dir) if charts_dir is not None else charts.CHARTS_DIR
     _cleanup_charts(charts_root)
 
-    weekly = _load_weekly(c)
     steo = _load_steo(c)
     snaps = _snapshot_dates(c)
 
-    if not weekly and not steo:
+    if not steo:
         return [f"<h2 id='energy'>{_esc(TITLE)}</h2>",
-                "<p class='note'>⏳ EIA STEO 与原油周报尚未采集：配置 EIA_API_KEY 后由 eia 采集器回填"
+                "<p class='note'>⏳ EIA STEO 尚未采集：配置 EIA_API_KEY 后由 eia 采集器回填"
                 "（docker compose run --rm --no-deps skill-runner python3 main.py run eia --backfill）。</p>"], {}
 
     today = _date.today()
-    wk_all = [d for s in weekly.values() for d, _v in s]
     steo_all = [p for s in steo.values() for p in s]
-    win_wk = (_esc(min(wk_all)) + " 至 " + _esc(max(wk_all))) if wk_all else "—"
     win_st = (_esc(min(steo_all)) + " 至 " + _esc(max(steo_all))) if steo_all else "—"
 
     H = [
         f"<h2 id='energy'>{_esc(TITLE)}</h2>",
-        f"<p class='note'><b>纯物理供需范式（原油版 WASDE · 零盘面价格噪音）</b>：主屏聚焦 EIA STEO 全球/分国别产需历史与预测（{win_st}）及跨月修订考古；"
-        f"美国 EIA 周报实盘（{win_wk}）收纳于底部折叠区供按需核验，海运油轮直见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>。</p>",
+        f"<p class='note'><b>纯物理供需范式（原油版 WASDE · 零盘面价格噪音）</b>：聚焦 EIA STEO 全球/分国别产需历史与预测（{win_st}）及跨月修订考古；"
+        f"海运油轮通行与港口挂靠直见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>。</p>",
     ]
     idx_after_head = len(H)
     meta = {}
 
-    # ① 全球原油供需预测、月度全史趋势图与跨月修订考古（EIA STEO，主屏唯一主角）
-    if steo:
-        try:
-            steo_html, smeta = _render_steo(c, steo, snaps, today, charts_dir=charts_root)
-        except Exception as e:  # noqa: BLE001
-            _cleanup_charts(charts_root)
-            print(f"[reality-console][WARN] §九① STEO 平衡渲染异常,已降级为提示: {type(e).__name__}: {e}")
-            steo_html = f"<p class='warnline'>⚠️ ① STEO 平衡本次渲染失败({type(e).__name__}),其余节不受影响。</p>"
-            smeta = {}
-        if steo_html:
-            H.append(steo_html)
-        meta.update(smeta)
-    else:
-        H.append("<h3 id='en-steo'>① 全球原油供需预测与跨月修订考古（EIA STEO）</h3>"
-                 "<p class='note'>⏸ STEO 预测尚未入库；运行 eia 采集器后自动点亮全球与分国别供需预测、历史基线及修订考古。</p>")
+    try:
+        steo_html, smeta = _render_steo(c, steo, snaps, today, charts_dir=charts_root)
+    except Exception as e:  # noqa: BLE001
+        _cleanup_charts(charts_root)
+        print(f"[reality-console][WARN] §九 STEO 平衡渲染异常,已降级为提示: {type(e).__name__}: {e}")
+        steo_html = f"<p class='warnline'>⚠️ STEO 平衡本次渲染失败({type(e).__name__}),其余节不受影响。</p>"
+        smeta = {}
+    if steo_html:
+        H.append(steo_html)
+    meta.update(smeta)
 
-    # ② 美国 EIA 周报实盘核验（整体收入底部折叠区，主屏零干扰）
-    if weekly:
-        try:
-            wk_html, wmeta = _render_us_weekly_fold(weekly, default_open=not steo)
-        except Exception as e:  # noqa: BLE001
-            print(f"[reality-console][WARN] §九② EIA 周报折叠核验渲染异常,已降级为提示: {type(e).__name__}: {e}")
-            wk_html = f"<p class='warnline'>⚠️ ② EIA 周报核验本次渲染失败({type(e).__name__}),其余节不受影响。</p>"
-            wmeta = {}
-        if wk_html:
-            H.append(wk_html)
-        meta.update(wmeta)
-
-    # 顶部插入：1 行纯规则物理诊断条 + KPI 速览条
+    # 顶部插入：1 行纯规则物理诊断条 + 4 项全球 KPI 速览条
     banner_html, verdict = _render_regime_banner(meta, today)
     if verdict:
         meta["regime_verdict"] = verdict

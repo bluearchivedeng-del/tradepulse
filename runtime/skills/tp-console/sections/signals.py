@@ -143,19 +143,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         exp = _last_dow(0) - _td(days=4)
         return "✅ 已更新" if a >= exp else ("⏳ 待周一覆盖更新" if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
 
-    def _eia_weekly_stat(actual_oil):
-        """EIA 石油周报以周五为数据截止日:周三 10:30 ET 发布,周四 UTC 晨跑起可见——
-        预期截止周 = 最新一个「周五 + 6 天 ≤ 今日」。"""
-        a = _d9(actual_oil)
-        if a is None:
-            return "⚠️ 无数据"
-        d = today - _td(days=6)
-        exp = d - _td(days=(d.weekday() - 4) % 7)
-        if a < exp:
-            return ("⏳ 待发布/待采集(周三 ET 发布,周四 UTC 晨跑可见)"
-                    if a >= exp - _td(days=7) else "⚠️ 滞后(查采集)")
-        return "✅ 已更新"
-
     def _steo_stat(actual):
         """STEO 月度发布(日历取 config steo_release_dates):发布次日 UTC 晨跑起可见,0-2 天窗内未落快照属等待。"""
         avails = []
@@ -185,7 +172,6 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     vn_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
     vnf_max = _mx("SELECT MAX(month) FROM vn_fast_monthly")
     vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
-    eia_wk = _mx("SELECT MAX(week_end) FROM eia_weekly")
     eia_steo = _mx("SELECT MAX(snapshot_date) FROM eia_steo_vintage")
 
     src_rows = (
@@ -212,9 +198,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
         ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
-        ("EIA · 石油周报 WPSR", "周度:数据周五截止,周三 10:30 ET 发布(周四 UTC 晨跑可见;需 EIA_API_KEY)",
-         eia_wk, _eia_weekly_stat(eia_wk), "§九"),
-        ("EIA · 短期能源展望 STEO(月度)", "月度:每月 6-13 日 12:00 ET 发布(日历 steo_release_dates),发布次日 0-2 天窗落快照",
+        ("EIA · 短期能源展望 STEO(月度)", "月度:每月 6-13 日 12:00 ET 发布(日历 steo_release_dates),发布次日 0-2 天窗落快照(需 EIA_API_KEY)",
          eia_steo, _steo_stat(eia_steo), "§九"),
     )
     return [

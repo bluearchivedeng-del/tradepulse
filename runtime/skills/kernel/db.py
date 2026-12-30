@@ -224,19 +224,8 @@ CREATE TABLE IF NOT EXISTS tw_remark_labels(
   labeled_at       TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rl_pk ON tw_remark_labels(code, remark_hash);
 
--- ===== 全球能源供需与库存时钟（EIA API v2，src-eia/eia）=====
--- 1. 周度石油与天然气实盘序列（商业原油剔 SPR/库欣/汽柴油库存、炼厂开工与投入、原油产销出口、Lower 48 储气库）
---    周期统一为周五截止的 week_end；EIA 回溯修订由增量窗口幂等覆盖吸收
-CREATE TABLE IF NOT EXISTS eia_weekly(
-  series_id  TEXT NOT NULL,
-  week_end   TEXT NOT NULL,     -- YYYY-MM-DD（每周五截止）
-  value      REAL,
-  unit       TEXT,              -- 如 MBBL / MBBL/D / PCT / BCF
-  fetched_at TEXT,
-  PRIMARY KEY(series_id, week_end));
-CREATE INDEX IF NOT EXISTS idx_eia_weekly_week ON eia_weekly(week_end);
-
--- 2. STEO 月度全球液体燃料供需与 OECD 库存最新状态
+-- ===== 全球能源供需与库存时钟（EIA API v2 · STEO 月度，src-eia/eia）=====
+-- 1. STEO 月度全球液态燃料产需与 OECD 商业库存最新状态
 CREATE TABLE IF NOT EXISTS eia_steo(
   series_id TEXT NOT NULL,
   period    TEXT NOT NULL,      -- YYYY-MM（含历史实绩与未来 12-24 个月预测）
@@ -244,7 +233,7 @@ CREATE TABLE IF NOT EXISTS eia_steo(
   unit      TEXT,
   PRIMARY KEY(series_id, period));
 
--- 3. STEO 不可回补月度版本快照（镜像 psd_vintage，用于「STEO 修订考古」）
+-- 2. STEO 不可回补月度版本快照（镜像 psd_vintage，用于「STEO 修订考古」）
 CREATE TABLE IF NOT EXISTS eia_steo_vintage(
   snapshot_date TEXT NOT NULL,  -- YYYY-MM-DD（采到变更或月首快照的 UTC 日期）
   series_id     TEXT NOT NULL,
@@ -359,7 +348,6 @@ FRESHNESS_TABLES = (
     ("vn_item_monthly", "month"),
     ("vn_fast_monthly", "month"),
     ("tw_revenue_monthly", "year_month"),
-    ("eia_weekly", "week_end"),
     ("eia_steo_vintage", "snapshot_date"),
 )
 

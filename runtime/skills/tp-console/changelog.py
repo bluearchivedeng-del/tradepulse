@@ -54,7 +54,6 @@ _WATCH_SPECS = (
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
-    ("eia_weekly", "eia_weekly", "week_end", "", "weekly", "九", "energy", "EIA 原油周报"),
     ("eia_steo", "eia_steo_vintage", "snapshot_date", "", "monthly", "九", "energy", "EIA STEO 能源平衡"),
     ("chokepoints", "chokepoints_daily", "date", "", "routine", "一", "s1", "海峡通行"),
     ("ports", "ports_daily", "date", "", "routine", "二", "s2", "中国港口"),
@@ -241,12 +240,6 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0] is not None:
                 return f"至 {latest}{rev_tag}（出口 {row[0] / 100.0:,.1f} 亿$）"
-        elif key == "eia_weekly" and latest:
-            row = cur.execute(
-                "SELECT value FROM eia_weekly WHERE week_end=? AND series_id='WCESTUS1'", (latest,)
-            ).fetchone()
-            if row and row[0] is not None:
-                return f"至 {latest}{rev_tag}（美国商业原油库存 {row[0] / 1e5:.2f} 亿桶）"
         elif key == "eia_steo" and latest:
             row = cur.execute(
                 "SELECT AVG(CASE WHEN series_id='PAPR_WORLD' THEN value END) "
@@ -395,8 +388,6 @@ def compute_day_entry(
                 if key in skip_keys or key not in changed:
                     continue
                 _, _, _, _, new_n, old_n, new_lat, old_lat = changed[key]
-                if key == "eia_weekly" and new_lat == old_lat:
-                    continue  # 仅历史回填、无新周落地:不算新闻,避免刷屏
                 if tier == "routine":
                     routines.append({
                         "sec": sec, "anchor": anchor, "label": label,

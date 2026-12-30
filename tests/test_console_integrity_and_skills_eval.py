@@ -154,31 +154,21 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
              noise, pt, "", cn_rel, cn_sent, rsum, 0, "test-seed", "2026-12-11T00:00:00+00:00"),
         )
 
-    # 3b. EIA 周报全球原油锚(60 周,6 序列) + STEO 两份跨月快照 + 霍尔木兹/博斯普鲁斯油轮 + BCTI(供研究 Skill 模板 ③ 对齐)
-    eia_vals = {
-        "WCESTUS1": ("MBBL", 420000.0, 1000.0), "WCSSTUS1": ("MBBL", 385000.0, 100.0),
-        "WCRRIUS2": ("MBBL/D", 16400.0, 5.0), "WCRFPUS2": ("MBBL/D", 14200.0, 4.0),
-        "WCRIMUS2": ("MBBL/D", 6500.0, 5.0), "WCREXUS2": ("MBBL/D", 4280.0, 10.0),
-    }
-    eia_end = date(2026, 12, 11)
-    for k in range(60):
-        wk = (eia_end - timedelta(weeks=59 - k)).isoformat()
-        for sid, (unit, base, step) in eia_vals.items():
-            conn.execute(
-                "INSERT INTO eia_weekly VALUES (?,?,?,?,?)",
-                (sid, wk, base - step * (59 - k), unit, "2026-12-23T00:00:00Z"))
+    # 3b. EIA STEO 两份跨月快照（全球产需 + OPEC 剩余产能 + OECD 库存与消费）+ 霍尔木兹/博斯普鲁斯油轮 + BCTI
     for snap, cons in (("2026-11-10", 103.0), ("2026-12-09", 103.4)):
         for m in range(1, 13):
             p = f"2026-{m:02d}"
-            conn.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)",
-                         (snap, "PAPR_WORLD", p, 102.0, "million barrels per day"))
-            conn.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)",
-                         (snap, "PATC_WORLD", p, cons, "million barrels per day"))
-            if snap == "2026-12-09":
-                conn.execute("INSERT INTO eia_steo VALUES (?,?,?,?)",
-                             ("PAPR_WORLD", p, 102.0, "million barrels per day"))
-                conn.execute("INSERT INTO eia_steo VALUES (?,?,?,?)",
-                             ("PATC_WORLD", p, cons, "million barrels per day"))
+            steo_rows = (
+                ("PAPR_WORLD", 102.0, "million barrels per day"),
+                ("PATC_WORLD", cons, "million barrels per day"),
+                ("COPS_OPEC", 3.6, "million barrels per day"),
+                ("PATC_OECD", 46.0, "million barrels per day"),
+                ("PASC_OECD_T3", 2760.0, "million barrels, end-of-period"),
+            )
+            for sid, val, unit in steo_rows:
+                conn.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)", (snap, sid, p, val, unit))
+                if snap == "2026-12-09":
+                    conn.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", (sid, p, val, unit))
     for i in range(30):
         day = f"2026-11-{i + 1:02d}"
         for pid, nm, tankers in (("chokepoint3", "Strait of Hormuz", 70 + (i % 6)),
@@ -278,11 +268,11 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         ("llm_extract_log console_changelog health-audit", "data-quality-health-audit"),
         ("数据 新鲜度 超期 公告提取 复核 消耗", "data-quality-health-audit"),
         # energy-stocks-steo-chain
-        ("美国 原油 库存 可用天数 炼厂 开工率 SPR 战略储备", "energy-stocks-steo-chain"),
-        ("EIA STEO 全球 供需差 修订 柴油 库欣 紧平衡", "energy-stocks-steo-chain"),
-        ("eia_weekly eia_steo_vintage WCESTUS1 PAPR_WORLD", "energy-stocks-steo-chain"),
+        ("全球 原油 OECD 商业库存 可用天数 供需平衡", "energy-stocks-steo-chain"),
+        ("EIA STEO 全球 供需差 跨月修订 紧平衡", "energy-stocks-steo-chain"),
+        ("eia_steo eia_steo_vintage PAPR_WORLD PATC_WORLD", "energy-stocks-steo-chain"),
         ("OPEC 剩余产能 COPS_OPEC 非OPEC 产量 供需平衡", "energy-stocks-steo-chain"),
-        ("美国 原油 净进口 产量 柴油 汽油 炼厂 开工率", "energy-stocks-steo-chain"),
+        ("沙特 伊朗 俄罗斯 美国 页岩油 巴西 圭亚那 原油产量", "energy-stocks-steo-chain"),
         ("EIA STEO 全球 原油 供需差 跨月 修订 预测", "energy-stocks-steo-chain"),
         # twse-revenue-signals
         ("台股 月营收 涨价 紧缺 标的 电子细分", "twse-revenue-signals"),
