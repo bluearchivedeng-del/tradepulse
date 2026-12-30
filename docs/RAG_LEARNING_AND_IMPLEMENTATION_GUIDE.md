@@ -2,7 +2,7 @@
 
 > **文档定位**：这是一份**写给 RAG 初学者、但完全对齐一线工业级生产标准**的实战手册。它不仅讲清现代 RAG 的全部核心原理与数学直觉，更将每一行算法映射到本仓库真实源码，完整记录了我们在 **26,118 篇多语种实库语料**与 **50,000 × 1024d 量化压测台**上跑出的全部 **5 轮迭代 + 7 组单变量受控消融 + 组合消融**实验数据（含失败翻车复盘与淘汰决策），并沉淀出 **Top-3 黄金推荐配置卡**与**未来引入新数据源的标准实验 SOP**。
 >
-> **关联文档**：[RAG 架构设计基线](RAG_ARCHITECTURE_DESIGN.md) ｜ [系统架构全景](ARCHITECTURE.md)
+> **关联文档**：[系统架构全景](ARCHITECTURE.md) ｜ [研究图生命周期](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [Langfuse 可观测部署](LANGFUSE_SETUP_GUIDE.md)
 
 ---
 
@@ -55,7 +55,7 @@ flowchart TD
     subgraph Online["三、在线四级检索漏斗 (src/rag/retriever.py + query_transform.py)"]
         Q["用户 / Agent 查询 (中/繁/韩/英/越)"] --> L0["L0 查询变换与编码<br/>0-LLM 复合句 Multi-Query 拆解 → 单次批量 Embedding (LRU缓存 + Keep-Alive)<br/>+ Sparse 编码 + Filtered HNSW 前置过滤"]
         L0 --> L1["L1 粗排双路融合 (Qdrant gRPC 单往返)<br/>• Dense Prefetch Top-60 (hnsw_ef=128 + SQ8 oversampling=2x + rescore)<br/>• Sparse Prefetch Top-60 (Modifier.IDF BM25)<br/>• 服务端 Fusion.DBSF 分布归一化融合 (可切 RRF / FormulaQuery 时效衰减)"]
-        L1 --> L2["L2 跨分支融合、去重与多样性精选<br/>跨子查询 RRF → parent_id 去重 → 零盘读 MMR(λ=0.80) → Top-15"]
+        L1 --> L2["L2 跨分支融合、去重与多样性精选<br/>外层加权累加内层 DBSF (1.0/0.7) → parent_id 去重 → 零盘读 MMR(λ=0.80) → Top-15"]
         L2 --> L3["L3 Cross-Encoder 精排 + L3.5 实体防刷屏<br/>Qwen3-Reranker-8B (6s Fail-Open + 可选自适应短路)<br/>→ 同实体近重复克隆折叠 (cos≥0.85) + 同分最新期优先"]
         L3 --> L4["L4 安全围栏与可观测<br/>EXTERNAL_TEXT_FENCE 防注入 + redact_secrets() 脱敏<br/>+ Langfuse retriever Span → MCP search_texts"]
     end
@@ -107,7 +107,7 @@ flowchart TD
 | [`src/rag/qdrant_store.py`](../src/rag/qdrant_store.py) | `VectorStore` 抽象协议 + `QdrantVectorStore`（`on_disk=True`、`on_disk_payload=True`、`fp32/sq8/bq`、`hnsw_ef=128`、`Modifier.IDF`、`is_tenant=True`、`Fusion.DBSF/RRF`、`FormulaQuery` 时效衰减、`query_points_groups`、gRPC 支持、维度防混写校验）+ `InMemoryVectorStore`（0-Token 单测仿真） | 向量与稀疏存储引擎 |
 | [`src/rag/ingest.py`](../src/rag/ingest.py) | 只读提取 `news_event` / `text_archive`（仅现役 `korea_flash` & `vnfast`，排除已停采 `motie`） / `tw_revenue_monthly`（23.7 万行聚合成 25,960 唯一备注并关联标签与电子细分）；韩国官网导航噪声清洗 `clean_archive_content`；600/100 滑动切块；每批原子落盘断点续传与孤儿墓碑清理 | 离线增量摄取 |
 | [`src/rag/query_transform.py`](../src/rag/query_transform.py) | `expand_multi_query`（0-LLM 复合句拆解）与 `generate_hyde_passage`（可选 LLM HyDE，严格 Fail-Open） | 查询理解与变换 |
-| [`src/rag/retriever.py`](../src/rag/retriever.py) | `HybridRetriever` L0→L4 四级漏斗：批量多分支 Embedding、DBSF/RRF 融合、跨分支 RRF、去重 + MMR、Rerank（支持自适应短路）、L3.5 `diversify_entities` 实体近重复折叠与最新期优先 | 在线检索引擎 |
+| [`src/rag/retriever.py`](../src/rag/retriever.py) | `HybridRetriever` L0→L4 四级漏斗：批量多分支 Embedding、DBSF/RRF 融合、外层按 `1.0/0.7` 加权累加内层 DBSF 分（避免二次 RRF 套娃）、去重 + MMR、Rerank（支持自适应短路）、L3.5 `diversify_entities` 实体近重复折叠与最新期优先 | 在线检索引擎 |
 | [`src/mcp/tools.py`](../src/mcp/tools.py) | 透明接入 `search_texts`（空查询走 SQL 快路径，非空优先 Hybrid RAG，不可用回退 SQL LIKE），强制保留 `EXTERNAL_TEXT_FENCE` 防注入与 `redact_secrets()` 脱敏 | MCP / Agent 入口 |
 | [`src/observability/langfuse.py`](../src/observability/langfuse.py) | 新增 `start_retriever_span()`（`observation_type="retriever"`），默认关闭零开销、脱敏上报模式/命中/分数/降级/耗时 | 可观测性 |
 | [`src/rag/eval_rag.py`](../src/rag/eval_rag.py) + [`eval_dataset.json`](../src/rag/eval_dataset.json) | 35 题 × 5 基线离线召回评测与抗注入围栏审计 | 离线评测 |
@@ -123,7 +123,7 @@ flowchart TD
 ```
 
 三条必须牢记的工程原则：
-1. **禁止堆砌具体表细字段（防模式耦合 + 防向量稀释）**：如果给台股表塞 12 个专有列（市值、注册地、上期累计等），一是未来接入 EIA 能源周报、SEC 财报或 PDF 研报时完全无法复用；二是当头部占 120 字而备注正文只有 15 字（如 `記憶體價格上漲所致`）时，Embedding 向量 85% 的能量都在表达重复样板，反而导致同表文档扎堆失真。因此本系统强制头部上限 `DEFAULT_HEADER_MAX_CHARS = 140`；
+1. **禁止堆砌具体表细字段（防模式耦合 + 防向量稀释）**：如果给台股表塞 12 个专有列（市值、注册地、上期累计等），一是接入宏观能源周报、SEC 财报或 PDF 研报等其他文本域时完全无法复用；二是当头部占 120 字而备注正文只有 15 字（如 `記憶體價格上漲所致`）时，Embedding 向量 85% 的能量都在表达重复样板，反而导致同表文档扎堆失真。因此本系统强制头部上限 `DEFAULT_HEADER_MAX_CHARS = 140`；
 2. **绝不裸塞内部代号**：把 `korea_flash` 映射为 `韩国海关(KCS)`、`vnfast` 映射为 `越南统计局(GSO)`、`supply_tight` 转译为 `供需紧缺涨价(supply_tight)`，并对无标题旧切片（如 `vnfast 2026-09`）自动补齐默认主题；
 3. **双轨设计（文本语境 + Qdrant 结构化过滤）与 IDF 自适应**：`corpus` 与 `source_type` 既写入文本头（供语义对齐），又在 Qdrant 建立 `KeywordIndexParams` 索引（支持 `--corpus` / `--source-type` 跨库硬过滤）。当前单库阶段 `库:贸易观测库` 出现在 100% 文档里，Qdrant `Modifier.IDF` 自动给它趋近于 0 的词法权重毫无干扰；一旦未来接入第 2/3 个数据库（如 `能源观测库`、`公司研报库`），IDF 与 Payload 过滤自动激活跨库区分力！
 
@@ -150,7 +150,7 @@ flowchart TD
 
 ### 4.1 实验一：五条检索通道横向消融（为什么不能只用单路？）
 
-在完整 26,118 篇 `DocumentContext` 索引上关闭缓存的 5 通道对照（报告：[rag-eval-20261229-085215.md](../scratch/evals/rag-eval-20261229-085215.md)）：
+在完整 26,118 篇 `DocumentContext` 索引上关闭缓存的 5 通道对照（实测落盘 `rag-eval-20261229-085215.md`）：
 
 | 检索模式 | Recall@5 | Recall@20 | Hit@5 | MRR | NDCG@5 | NDCG@10 | P50 (ms) | 核心短板与优势 |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -173,7 +173,7 @@ flowchart TD
 
 ### 4.3 实验三：Qdrant 传输协议微基准（HTTP JSON vs gRPC Protobuf）
 
-预计算 20 条真实查询的 1024d Dense + Sparse 向量，各跑 5 轮共 100 次混合查询（排除公网模型噪声，纯测 Qdrant 传输与执行；报告：[rag-ablation-20261229-090934.md](../scratch/evals/rag-ablation-20261229-090934.md)）：
+预计算 20 条真实查询的 1024d Dense + Sparse 向量，各跑 5 轮共 100 次混合查询（排除公网模型噪声，纯测 Qdrant 传输与执行；实测落盘 `rag-ablation-20261229-090934.md`）：
 
 | 传输通道 | 查询次数 | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) | QPS | 变化 |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -184,7 +184,7 @@ flowchart TD
 
 ### 4.4 实验四：单变量与组合受控消融（逐项解剖每项配置的成败原因）
 
-我们分两轮跑了 **13 组实验臂**（全臂在 35 题上关闭 Query Embedding 缓存，且显式记录远程 Reranker 的 `fail_open_cnt` 防混淆；完整记录见 [rag-ablation-20261229-090934.md](../scratch/evals/rag-ablation-20261229-090934.md) 与 [rag-ablation-20261229-091933.md](../scratch/evals/rag-ablation-20261229-091933.md)）：
+我们分两轮跑了 **13 组实验臂**（全臂在 35 题上关闭 Query Embedding 缓存，且显式记录远程 Reranker 的 `fail_open_cnt` 防混淆；实测落盘 `rag-ablation-20261229-090934.md` 与 `rag-ablation-20261229-091933.md`）：
 
 #### 第一轮：单变量独立消融（每次只改 1 个旋钮）
 
@@ -216,7 +216,7 @@ flowchart TD
    - **实证**：纯靠切换 Qdrant 这一行枚举，同义题 Recall@5 从 `0.581 → 0.696 (+11.5%)`，整体 `Recall@20` 升至 `0.939`、`Hit@5 = 1.000`，且 **0 额外成本、Qdrant 反而更快（9.04ms）**。**裁决：升级为默认配置！**
 
 2. **为什么 0-LLM `Multi-Query` 拆解在几乎零延迟开销下把精度推到巅峰？**
-   - **差异**：长复合问题（如 `R19` 同时含「镍锡铜」+「不锈钢与焊锡」、`R33/R34` 含注入噪声 + 真实主题）如果只编成 1 条向量，语义会被“求平均”稀释。`expand_multi_query` 用确定性正则把复合句拆成 `[原句, 子句1, 子句2]`（平均 `2.14` 路），再把所有分支打包成 **1 次批量 Embedding API 请求**（不增加网络往返！），Qdrant 侧仅多花 ~12ms 跑完多分支并用加权 RRF 融合。
+   - **差异**：长复合问题（如 `R19` 同时含「镍锡铜」+「不锈钢与焊锡」、`R33/R34` 含注入噪声 + 真实主题）如果只编成 1 条向量，语义会被“求平均”稀释。`expand_multi_query` 用确定性正则把复合句拆成 `[原句, 子句1, 子句2]`（平均 `2.14` 路），再把所有分支打包成 **1 次批量 Embedding API 请求**（不增加网络往返！），Qdrant 侧仅多花 ~12ms 跑完多分支，随后按权重（主句 `1.0`、子句 `0.7`）直接累加内层 DBSF 得分（避免外层再套 RRF 抹平分差；对照外层 RRF 消融粗排 MRR 再升 `+7.5%`，端到端 `R@5 +1.0% / R@15 +3.1% / NDCG@10 +1.3%`）。
    - **实证**：不仅把 `dbsf+decay+mq` 推上全场最高 **`R@5=0.853 / MRR=0.964 / NDCG@5=0.864 / NDCG@10=0.870`**，甚至把**抗提示注入场景的 Recall@5 拉到了 1.000**（因为复合切分把恶意前缀和真实查询自然剥离开来！）。**裁决：升级为默认配置！**
 
 3. **为什么 `FormulaQuery(ExpDecay)` 单开有效、但与 `DBSF` 叠加 `w=0.08` 时略微回吐？**
@@ -240,7 +240,7 @@ flowchart TD
 
 ### 4.5 实验五：十亿级同构 Qdrant 四档量化压测（为什么默认选 SQ8？）
 
-在 50,000 条 × 1024 维低本征维语义流形单位球面向量（Cosine，50 次查询，Top-10；报告：[qdrant-bench-20261229-082705.md](../scratch/evals/qdrant-bench-20261229-082705.md)）上的实测结果：
+在 50,000 条 × 1024 维低本征维语义流形单位球面向量（Cosine，50 次查询，Top-10；实测落盘 `qdrant-bench-20261229-082705.md`）上的实测结果：
 
 | 对照集合 | 量化档位 | 建索引耗时 (s) | 5万条向量内存 | **十亿级(1B)向量内存推演** | Recall@10 vs Exact | P50 (ms) | P95 (ms) | P99 (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -356,7 +356,7 @@ flowchart LR
 
 ## 6. 未来接入新数据源的标准化实验手册（SOP）
 
-当你未来要往这套 RAG 里加入新文档（比如 **EIA 能源周报、上市公司年报/纪要 PDF、行业深度研报、海关政策法规、长期用户记忆**）时，直接按下面 **6 步工业 SOP** 执行，绝不会走弯路：
+当你往这套 RAG 里加入新文档（比如 **宏观能源周报、上市公司年报/纪要 PDF、行业深度研报、海关政策法规**）时，直接按下面 **6 步工业 SOP** 执行，绝不会走弯路：
 
 1. **Step 1 — 声明式注册粗粒度上下文（5 行代码，零核心改动）**：
    在 [`src/rag/context.py`](../src/rag/context.py) 中调用 `register_source_context(SourceContextSpec(...))`，明确 `corpus`（新库名，如 `energy_pulse` / `research_docs`）、`source_type`（复用 6 大类如 `research_report` / `official_bulletin`）、人类可读 `default_publisher` 与 `default_domain`。
@@ -456,6 +456,6 @@ make rag-ablation
 docker compose -f compose.yaml -f compose.qdrant-bridge.yaml run --rm --no-deps -e TPA_SKILL_RUNNER_URL= \
   orchestrator python3 scripts/ablation_rag.py --combo
 
-# 8. 运行全量单元测试与安全回归（318 passed）
+# 8. 运行全量单元测试与安全回归
 make test
 ```

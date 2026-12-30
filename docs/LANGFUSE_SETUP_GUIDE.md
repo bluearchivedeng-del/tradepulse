@@ -76,9 +76,10 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 运行自检与实盘验证：
 ```bash
-make check                                      # [6/6] 显示 Langfuse 已启用且可达
-make research Q="曼德海峡近期通行量与BDI走势"     # 自动上报主图/CodeAgent/工具与 cached_tokens 瀑布流
+make check                                      # [6/7] 显示 Langfuse 已启用且可达
+make research Q="曼德海峡近期通行量与BDI走势"     # 自动上报主图/CodeAgent/工具/Retriever 与 cached_tokens 瀑布流
 make eval SUITE=seed IDS=Q01                    # 自动同步 Dataset / Experiment / Scores（禁用加 NO_LANGFUSE=1）
+make rag-eval                                   # 可选：同步上报 RAG 5 基线召回评测 Scores（禁用加 NO_LANGFUSE=1）
 ```
 
 ### 第 6 步：日常启停与彻底重置

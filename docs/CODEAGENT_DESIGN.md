@@ -1,7 +1,7 @@
 # CodeAgent 独立模块设计规范
 
-- **状态**：已全量落地生产运行——含 `src/codeagent/` 独立 5 节点私有子图、`src/research/code_tasks.py` 多节点共享适配与防接力死磕护栏、唯一断网科学计算容器 `code-sandbox`（`DockerSandboxBackend`）及 Langfuse SDK v5 嵌套 Span 可观测；后续计算专项基准题归入 [TODO.md](TODO.md)。
-- **关联**：[系统架构全景](ARCHITECTURE.md) ｜ [研究图生命周期](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [AGENTS.md](../AGENTS.md) ｜ [演进路线与 TODO](TODO.md)
+- **状态**：已全量落地生产运行——含 `src/codeagent/` 独立 5 节点私有子图、`src/research/code_tasks.py` 多节点共享适配与防接力死磕护栏、唯一断网科学计算容器 `code-sandbox`（`DockerSandboxBackend`）及 Langfuse SDK v5 嵌套 Span 可观测。
+- **关联**：[系统架构全景](ARCHITECTURE.md) ｜ [研究图生命周期](RESEARCH_GRAPH_LIFECYCLE.md) ｜ [Hybrid RAG 实现与消融指南](RAG_LEARNING_AND_IMPLEMENTATION_GUIDE.md) ｜ [AGENTS.md](../AGENTS.md)
 
 ---
 
@@ -382,8 +382,6 @@ tests/test_codeagent.py           # 0-Token 单测
 **安全对抗（并入 `tests/test_security_hardening.py`，不删减原有用例）**
 - 数据集文本藏注入指令；`goal` 夹带越权指令；出口脱敏；`strict_result` 不被绕过。
 
-**评测（后续里程碑）**：计算类题目 6 到 8 道，标准答案在冻结快照上用 Python 确定性算出，度量准确率、总 Token、总耗时，并与旧方案对比。
-
 ## 18. 实施现状与核心约定
 
 | 模块 | 当前状态 | 验收状态 |
@@ -391,7 +389,6 @@ tests/test_codeagent.py           # 0-Token 单测
 | `src/codeagent/` 独立私有子图与通用挂载助手 | 已落地 | `tests/test_codeagent.py`、`tests/test_security_hardening.py` 全绿，`checkpointer=False` 语义受单测守门 |
 | `src/research/code_tasks.py` 多节点共享适配 | 已落地 | `gather` / `synthesize` / `critic` 统一接入，`ResearchState` 零新增字段守门通过 |
 | 断网科学计算容器 `code-sandbox`（唯一后端） | 已落地 | 四容器网络/挂载/权限/鉴权/DoS 守门与端到端 HTTP RPC 回归全绿 |
-| 计算专项基准评测集 | 待推进 | 详见 [TODO.md](TODO.md) |
 
 ### 架构默认约定
 
