@@ -19,6 +19,7 @@ from .eia import (  # noqa: F401 复导核心纯物理函数，供单测与外�
     _iso_month,
     _load_steo,
     _quarter_months,
+    _render_revision_movers_note,
     _render_steo,
     _render_steo_charts,
     _shift_ym,
@@ -141,19 +142,25 @@ def _render_kpi_row(meta, today):
                      f"<div class='en-kpi-v'>{spare:.2f} 百万桶/日</div>"
                      f"<div class='en-kpi-s'>{sub}</div></div>")
 
-    # 4. OECD 商业库存（期末预测，附可用天数与次年变化）
+    # 4. OECD 商业库存（期末预测，附历史分位、可用天数与次年变化）
     oecd = meta.get("steo_oecd_stocks_mmb")
     nxt_oecd = meta.get("steo_oecd_next_mmb")
     oecd_days = meta.get("steo_oecd_days")
+    oecd_pct = meta.get("steo_oecd_pct")
     if oecd is not None:
+        tone = ("en-kpi--alert" if (oecd_pct is not None and oecd_pct <= 15) else
+                "en-kpi--warn" if (oecd_pct is not None and oecd_pct <= 35) else
+                "en-kpi--cool" if (oecd_pct is not None and oecd_pct >= 80) else "")
         bits = []
         if oecd_days is not None:
             bits.append(f"约 {oecd_days:.1f} 天")
+        if oecd_pct is not None:
+            bits.append(f"历史分位 {oecd_pct:.0f}%")
         if nxt_oecd is not None:
             bits.append(f"→ {today.year + 1} 年 {nxt_oecd:,.0f} ({nxt_oecd - oecd:+,.0f})")
-        else:
+        elif not bits:
             bits.append(f"{today.year} 期末预测 · 全球可贸易池")
-        cards.append(f"<div class='en-kpi'><div class='en-kpi-k'>OECD 商业库存</div>"
+        cards.append(f"<div class='en-kpi {tone}'><div class='en-kpi-k'>OECD 商业库存</div>"
                      f"<div class='en-kpi-v'>{oecd:,.0f} 百万桶</div>"
                      f"<div class='en-kpi-s'>{_esc(' · '.join(bits))}</div></div>")
 

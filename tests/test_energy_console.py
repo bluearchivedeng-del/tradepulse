@@ -729,18 +729,17 @@ def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(
     assert "2025-02" in kr_out.read_text(encoding="utf-8")
 
 
-def test_steo_simultaneous_annual_and_monthly_revisions_with_actual_only_opec_members(tmp_path, runtime_root, energy_console):
-    """验证年度与最细逐月修订同屏同时展示：
-    1. 双快照时：顶部修订考古同时含年度总账表 + #en-steo-rev-m 近 12 个月全球总账逐月修订表，精确命中单月变动并写 summary；
-    2. 重点国家/阵营同时展示 #en-steo-drivers 年度概览与 #en-steo-drivers-m 近 12 个月逐月修订表，底部折叠为近 24 个月全月表；
-    3. 沙特/伊朗仅含历史实盘月（无预测月）：年度表不再干瘪全空（附注最新实盘月），逐月表直接亮出实盘月与单月回溯修订；
-    4. 单快照时：年度概览与逐月表同样同屏展示，逐月表次行清晰标明暂显月环比。"""
+def test_steo_wasde_minimal_layout_movers_scale_oecd_pct_and_quiet_fold(tmp_path, runtime_root, energy_console):
+    """验证原油版极简 WASDE 布局：
+    1. 主屏零横滚：不再铺 12 月横滚大表；顶部修订考古为 2 行年度总账 + 1 行大变动点名 #en-steo-movers（微调静音）；
+    2. 供需增量天平 #en-steo-scale 一行对比供给增量 vs 需求增量 → 净收紧/转松；OECD KPI 卡片附历史分位 %；
+    3. 沙特仅含历史实盘月：主表角色栏附最新实盘月读数，且 #en-steo-movers 也能捕获其实盘回溯大修；
+    4. 底部 24 月折叠表：单快照仅显干净单月数值（无红绿月环比 class='en-m-d'），双快照对 |Δ|<0.05 弱化为 ·、≥0.15 加粗。"""
     from sections import energy
 
     db, rc = energy_console
     y = date.today().year
     s0, s1 = f"{y}-11-10", f"{y}-12-09"
-    # 1. 验证滚动月窗选取：有 24 个月时严格取 anchor-4 .. anchor+7（4 实盘 + 8 预测）
     months_24 = [f"{yy}-{m:02d}" for yy in (y, y + 1) for m in range(1, 13)]
     win12, fc_from = energy._steo_month_window(
         {"PAPR_WORLD": {m: 100.0 for m in months_24}}, [s1], date(y, 12, 30), back=4, ahead=7,
@@ -748,31 +747,35 @@ def test_steo_simultaneous_annual_and_monthly_revisions_with_actual_only_opec_me
     assert fc_from == f"{y}-12" and len(win12) == 12
     assert win12[0] == f"{y}-08" and win12[-1] == f"{y + 1}-07"
 
-    # 2. 双快照实库集成：仅在特定单月制造显著修订（y-10 沙特下修 -0.35；y+1-02 全球消费上修 +0.50、中国上修 +0.40）
+    # 1. 双快照实库：造 2026→2027 供给+4.00 vs 需求+1.50（净转松 +2.50）；中国 2027 全年上修 +0.30、沙特 y-10 下修 -0.35、
+    #    巴西仅微小抖动 +0.02（须被降噪弱化为 ·），全球消费在 y+1-02 单月上修 +0.50（触发单月最大供需差修订 -0.50）
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
     cur = conn.cursor()
+    # 写入 24 个历史月 OECD 商业库存高于当前值（当前 2700 处于 0% 极低分位 → 触发 en-kpi--alert）
+    for hy in (y - 2, y - 1):
+        for mm in range(1, 13):
+            cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)",
+                        ("PASC_OECD_T3", f"{hy}-{mm:02d}", 2900.0 + mm * 5.0, "million barrels, end-of-period"))
     for m in months_24:
-        for sid, base, unit in (
-            ("PAPR_WORLD", 102.0, "million barrels per day"),
-            ("PATC_WORLD", 103.0, "million barrels per day"),
-            ("COPS_OPEC", 3.5, "million barrels per day"),
-            ("PASC_OECD_T3", 2760.0, "million barrels, end-of-period"),
-            ("PAPR_OPEC", 33.0, "million barrels per day"),
-            ("PATC_CH", 16.2, "million barrels per day"),
+        is_next = m.startswith(f"{y + 1}-")
+        for sid, v0, v1, unit in (
+            ("PAPR_WORLD", 106.0 if is_next else 102.0, 106.0 if is_next else 102.0, "million barrels per day"),
+            ("PATC_WORLD", 104.5 if is_next else 103.0,
+             (105.0 if m == f"{y + 1}-02" else (104.5 if is_next else 103.0)), "million barrels per day"),
+            ("COPS_OPEC", 3.5, 3.5, "million barrels per day"),
+            ("PASC_OECD_T3", 2700.0, 2700.0, "million barrels, end-of-period"),
+            ("PAPR_OPEC", 34.5 if is_next else 32.0, 34.5 if is_next else 32.0, "million barrels per day"),
+            ("PAPR_NONOPEC", 71.5 if is_next else 70.0, 71.5 if is_next else 70.0, "million barrels per day"),
+            ("PATC_NON_OECD", 58.0 if is_next else 57.0, 58.0 if is_next else 57.0, "million barrels per day"),
+            ("PATC_OECD", 46.5 if is_next else 46.0, 46.5 if is_next else 46.0, "million barrels per day"),
+            ("PATC_CH", 16.5 if is_next else 16.2, (16.8 if is_next else 16.2), "million barrels per day"),
+            ("PAPR_BR", 4.10, 4.12, "million barrels per day"),
         ):
-            v0 = base
-            v1 = base
-            if sid == "PATC_WORLD" and m == f"{y + 1}-02":
-                v1 = base + 0.50
-            if sid == "PATC_CH" and m == f"{y + 1}-02":
-                v1 = base + 0.40
-            if sid == "PASC_OECD_T3" and m == f"{y + 1}-02":
-                v1 = base - 25.0
             cur.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)", (s0, sid, m, v0, unit))
             cur.execute("INSERT INTO eia_steo_vintage VALUES (?,?,?,?,?)", (s1, sid, m, v1, unit))
             cur.execute("INSERT INTO eia_steo VALUES (?,?,?,?)", (sid, m, v1, unit))
-    # 沙特/伊朗仅写历史实盘月（至 y-10，无 Q4 末月与次年预测）
+    # 沙特仅写历史实盘月（至 y-10，y-10 回溯下修 -0.35）
     for mm in range(1, 11):
         m = f"{y}-{mm:02d}"
         sa0 = 9.20
@@ -788,25 +791,35 @@ def test_steo_simultaneous_annual_and_monthly_revisions_with_actual_only_opec_me
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     main_sec = re.sub(r"<details\b[^>]*>.*?</details>", "", sec, flags=re.S)
-    # 顶部修订考古含年度表 + 逐月表 #en-steo-rev-m
-    assert "id='en-steo-rev'" in main_sec and "id='en-steo-rev-m'" in main_sec
-    assert "<strong>-0.50</strong>" in main_sec      # y+1-02 全球隐含供需差单月收紧 -0.50 加粗
-    assert "<strong>-25</strong>" in main_sec        # y+1-02 OECD 商业库存单月下修 -25 加粗
-    # 主屏同时呈现年度概览 + 近 12 个月逐月明细 #en-steo-drivers-m
-    assert "id='en-steo-drivers'" in main_sec and "id='en-steo-drivers-m'" in main_sec
-    assert main_sec.index("id='en-steo-drivers'") < main_sec.index("id='en-steo-drivers-m'")
+    # 主屏零横滚：不再放 12 月大表；顶部含 1 行大变动点名 #en-steo-movers
+    assert "id='en-steo-rev'" in main_sec and "id='en-steo-movers'" in main_sec
+    assert "id='en-steo-rev-m'" not in sec and "id='en-steo-drivers-m'" not in sec
+    assert "本期主要变动来源" in main_sec
+    assert "沙特" in main_sec and "-0.35" in main_sec
+    assert "中国" in main_sec and "+0.30" in main_sec
+    assert f"单月最大供需差修订 {str(y + 1)[2:]}-02" in main_sec and "-0.50" in main_sec
+    # 微调 < 0.10 的巴西被点名静音，且 24 月折叠表里 |Δ|=0.02 < 0.05 弱化为 ·
+    movers_line = main_sec[main_sec.index("id='en-steo-movers'"):main_sec.index("</p>", main_sec.index("id='en-steo-movers'"))]
+    assert "巴西" not in movers_line
+    # OECD KPI 历史分位 0% 亮红告警
+    assert "历史分位 0%" in main_sec and "en-kpi--alert" in main_sec
+    # 供需增量天平 #en-steo-scale 准确算净转松
+    assert "id='en-steo-scale'" in main_sec
+    assert f"{y + 1} 年供需增量天平" in main_sec and "OPEC +2.50 / 非OPEC +1.50" in main_sec
+    assert "非OECD +1.00 / OECD +0.50" in main_sec and "净转松" in main_sec
     assert f"仅实盘月 · 最新 {y}-10: 8.85" in main_sec
-    assert "<strong>-0.35</strong>" in main_sec      # 沙特 y-10 实盘月回溯下修 -0.35
-    assert "<strong>+0.40</strong>" in main_sec      # 中国 y+1-02 预测月上修 +0.40
-    # 底部唯一折叠块为 24 个月完整逐月表
+    # 底部唯一折叠块为近 24 个月完整逐月表，含降噪 · 与加粗大修订
     assert len(re.findall(r"<details\b", sec)) == 1
-    assert f"展开分国别完整逐月产需明细（{y}-01 至 {y + 1}-12，共 24 个月 · 含逐月修订 Δ）" in sec
+    assert f"展开分国别逐月产需与修订明细（{y}-01 至 {y + 1}-12，共 24 个月 · 含单月修订 Δ）" in sec
+    fold_sec = sec[sec.index("<details"):]
+    assert "<span class='s6-dt-0'>·</span>" in fold_sec
+    assert "<strong>-0.35</strong>" in fold_sec and "<strong>+0.30</strong>" in fold_sec
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
+    assert en["steo_oecd_pct"] == 0.0
     assert en["steo_rev_monthly_balance_mmbd"][f"{y + 1}-02"] == pytest.approx(-0.5)
-    assert en["steo_rev_monthly_balance_mmbd"][f"{y + 1}-01"] == pytest.approx(0.0)
     assert en["steo_countries"]["COPR_SA"] == {"latest_actual_month": f"{y}-10", "latest_actual": 8.85}
 
-    # 3. 单快照模式：同样同屏展示年度 + 逐月（次行显月环比）
+    # 2. 单快照模式：底部 24 月折叠表仅显干净单月数值，彻底无红绿月环比次行（class='en-m-d' 不出现）
     single_dir = tmp_path / "single"
     conn2 = sqlite3.connect(":memory:")
     conn2.executescript(db.SCHEMA)
@@ -823,7 +836,12 @@ def test_steo_simultaneous_annual_and_monthly_revisions_with_actual_only_opec_me
     finally:
         conn2.close()
     s_sec = html_single[html_single.index("id='energy'"):html_single.index("id='s10'")]
-    assert "id='en-steo-rev-m'" not in s_sec
-    assert "id='en-steo-drivers'" in s_sec and "id='en-steo-drivers-m'" in s_sec
-    assert "当前仅 1 份快照，次行暂展示月环比" in s_sec
-    assert "+0.10" in s_sec and "含月环比" in s_sec
+    assert "class='en-m-d'" not in s_sec and "月环比" not in s_sec
+    assert "仅展示各月客观水平" in s_sec and "展开分国别逐月产需明细" in s_sec
+    # 3. 全部微调（<0.10）时点名行输出静默提示
+    quiet_html, _ = energy._render_revision_movers_note(
+        {"PAPR_WORLD": {f"{y}-12": 102.02}, "PATC_WORLD": {f"{y}-12": 103.00}},
+        {"PAPR_WORLD": {f"{y}-12": 102.00}, "PATC_WORLD": {f"{y}-12": 103.00}},
+        [f"{y}-12"], lambda *_a: None, s0, s1, y, y + 1,
+    )
+    assert "本期分国别与单月均为微调" in quiet_html
