@@ -1,8 +1,8 @@
 """§九 全球能源供需与库存时钟（极简图表直出版，零金融价格噪音）控制台回归。
 
 覆盖：纯 STEO 7 张全史至预测折线图直出（全球总账 4 张 + 供给/需求阵营与中国消费 3 张，含上月快照虚线叠画）、
-跨月修订置顶（2 行年度总账 + 1 行大变动来源点名，微调静音；无跨月基线时仅在节首 1 行静默注明）、
-图中不可直读的 1 行指标注记（年均供需差 / OECD 可用天数与历史分位 / 中国同比与占比 / 供需增量天平）、
+跨月修订置顶（2 行年度总账 + 1 行大变动来源点名；无跨月基线时不渲染修订区）、
+图下高亮核心指标条（年均供需差 / OECD 可用天数与分位胶囊 / 中国年均消费同比与占比 / 供需增量天平）、
 零冗余横幅/KPI 卡片/国别大表/折叠表（`regime_verdict`、历史年度基线与分国别 16 项完整保留在后台库与 summary.json 供研究 Agent 消费）、
 SVG 1:1 零孤儿与自动清理旧图、§九故障隔离、投毒日期丢弃、发布状态、变更日志与 CSV。
 """
@@ -141,9 +141,10 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert "九、全球能源供需与库存时钟" in sec
     assert "<a href='#energy'>九、能源库存</a>" in html_out and "<a href='#s10'>十、发布状态</a>" in html_out
-    # 不渲染重复图中结论的横幅、KPI 卡片、冗余口号与多余 h3 小标题
+    # 不渲染重复图中结论的横幅、KPI 卡片、冗余口号、多余 h3 小标题与交叉引流文案
     for dropped_ui in ("s5-banner", "en-kpi-row", "en-kpi", "id='en-steo'",
-                       "纯物理供需范式", "跨月修订待下月快照", "STEO 跨月修订考古:待命"):
+                       "纯物理供需范式", "跨月修订待下月快照", "STEO 跨月修订考古:待命",
+                       "油轮见", "已静音"):
         assert dropped_ui not in sec, dropped_ui
     # 美国 EIA 周报模块已彻底退役
     for retired_wk in ("id='en-weekly'", "展开美国 EIA 周报全球锚核验", "美国商业原油(剔SPR)",
@@ -196,9 +197,10 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     assert "2.0 警戒" in spare_svg and "3.5 缓冲" in spare_svg
     for txt in (
         "数据来源：EIA STEO", "STEO 跨月修订（", "⚠️ 缺口收紧", "全球结构博弈：供给阵营与需求重心（含中国）",
-        "id='en-steo-bal-note'", "年均供需差：", "-1.40",
-        "id='en-steo-oecd-note'", "OECD 可用天数", "60.0 天",
-        "id='en-steo-china-note'", "16.40", "16.80", "占全球", "非 OECD",
+        "id='en-steo-bal-note' class='en-stat'", "年均供需差：", "-1.40",
+        "id='en-steo-oecd-note' class='en-stat'", "OECD 可用天数：", "60.0 天",
+        "id='en-steo-china-note' class='en-stat'", "中国年均消费：", "16.40", "16.80", "占全球", "非 OECD",
+        "id='en-steo-movers' class='en-stat en-stat--movers'",
     ):
         assert txt in sec, txt
     assert s0 in sec and s1 in sec
@@ -268,7 +270,8 @@ def test_steo_single_snapshot_shows_standby_note_and_country_growth(tmp_path, ru
     finally:
         conn.close()
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    assert "跨月修订待下月快照" in sec
+    assert "数据来源：EIA STEO" in sec
+    assert "油轮见" not in sec and "跨月修订待下月快照" not in sec
     assert "STEO 跨月修订考古:待命" not in sec and "id='en-steo-rev'" not in sec
     assert "印度液态燃料消费" not in sec and "<details" not in sec   # 控制台不再铺国别大表
     assert "缺口收紧" not in sec and "过剩扩大" not in sec
@@ -594,8 +597,10 @@ def test_energy_steo_history_baseline_and_zero_noise(tmp_path, runtime_root, ene
     # 冗余的横幅、KPI 卡片、6 列总平衡表、历史年度基线表与历史高低点文字均已移除；仅留图中不可直读的年均供需差与 OECD 可用天数/历史分位
     assert "百万桶/日（库存为百万桶）" not in sec and "id='en-steo-hist'" not in sec
     assert "历史年末 OECD 商业库存区间" not in sec and "s5-banner" not in sec and "en-kpi" not in sec
-    assert "id='en-steo-bal-note'" in main_sec and "+3.80" in main_sec
-    assert "id='en-steo-oecd-note'" in main_sec and "OECD 可用天数" in main_sec and "历史分位" in main_sec
+    assert "id='en-steo-bal-note' class='en-stat'" in main_sec and "+3.80" in main_sec
+    assert ("id='en-steo-oecd-note' class='en-stat'" in main_sec
+            and "OECD 可用天数：" in main_sec
+            and "en-pill en-pill--mid'>历史分位 <b>33%</b></span>" in main_sec)
     assert len(re.findall(r"<details\b", sec)) == 0
 
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
@@ -798,12 +803,13 @@ def test_steo_wasde_minimal_layout_movers_scale_oecd_pct_and_backend_countries(t
     assert f"单月最大供需差修订 {str(y + 1)[2:]}-02" in sec and "-0.50" in sec
     movers_line = sec[sec.index("id='en-steo-movers'"):sec.index("</p>", sec.index("id='en-steo-movers'"))]
     assert "巴西" not in movers_line
-    # OECD 图下 1 行注记带历史分位 0% 与可用天数，平衡图下带年均供需差
-    assert "id='en-steo-oecd-note'" in sec and "历史分位 <b>0%</b>" in sec
-    assert "id='en-steo-bal-note'" in sec and "年均供需差：" in sec
-    # 供需增量天平 #en-steo-scale 准确算净转松，并附中国需求增量与独立中国消费折线图
-    assert "id='en-steo-scale'" in sec
-    assert f"{y + 1} 年供需增量天平" in sec and "OPEC +2.50 / 非OPEC +1.50" in sec
+    # OECD 图下高亮条带分位胶囊（0% → en-pill--low / en-stat--tight），平衡图下带年均供需差
+    assert "id='en-steo-oecd-note' class='en-stat en-stat--tight'" in sec
+    assert "en-pill en-pill--low'>历史分位 <b>0%</b></span>" in sec
+    assert "id='en-steo-bal-note' class='en-stat'" in sec and "年均供需差：" in sec
+    # 供需增量天平 #en-steo-scale 准确算净转松并着偏松红边，附中国需求增量与独立中国消费折线图
+    assert "id='en-steo-scale' class='en-stat en-stat--scale en-stat--loose'" in sec
+    assert f"{y + 1} 年供需增量天平：" in sec and "OPEC +2.50 / 非OPEC +1.50" in sec
     assert "非OECD +1.00 / OECD +0.50 · 其中中国 +0.60" in sec and "净转松" in sec
     assert "charts/eia_steo_china_demand.svg" in sec and "id='en-steo-china-note'" in sec
     assert "16.20" in sec and "16.80" in sec

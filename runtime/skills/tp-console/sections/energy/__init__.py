@@ -87,12 +87,10 @@ def render_energy(conn, cfg, charts_dir=None):
     today = _date.today()
     steo_all = [p for s in steo.values() for p in s]
     win_st = (_esc(min(steo_all)) + " 至 " + _esc(max(steo_all))) if steo_all else "—"
-    has_cross_month = bool(snaps and any(s[:7] != snaps[-1][:7] for s in snaps[:-1]))
-    rev_hint = "" if has_cross_month else " · 跨月修订待下月快照"
 
     H = [
         f"<h2 id='energy'>{_esc(TITLE)}</h2>",
-        f"<p class='note'>数据来源：EIA STEO（{win_st}{rev_hint}）· 油轮见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>。</p>",
+        f"<p class='note'>数据来源：EIA STEO（{win_st}）。</p>",
     ]
     meta = {}
 

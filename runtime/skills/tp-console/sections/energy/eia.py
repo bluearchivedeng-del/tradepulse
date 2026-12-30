@@ -1,7 +1,7 @@
 """§九 子模块：EIA STEO 全球/分国别产需历史与预测、跨月修订考古（图表直出，不重复图中可见结论）。
 
 极简图表优先范式（控制台零国别大表、零重复 KPI/口号、小微调静音；全量数据保留在后台库与 summary.json 供研究 Agent 消费）：
-  - 有跨月快照时置顶 STEO 跨月修订（eia_steo_vintage：2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名）；单月无基线时静默由节首 1 行注明；
+  - 有跨月快照时置顶 STEO 跨月修订（eia_steo_vintage：2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名）；无跨月基线时不渲染修订区；
   - 参考 §八 韩国 `tenday_lines_chart` 的 7 张按月全史至预测折线图
     （全球总账 4 张：产量 vs 消费 / 隐含供需差[附年均注记] / OPEC 剩余产能 / OECD 商业库存[附可用天数与历史分位注记]；
     全球结构博弈 3 张：非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费[附年度同比/占比/修订注记]；
@@ -211,13 +211,13 @@ def _render_revision_movers_note(cur_steo, prev_steo, months, vavg_fn, s0, s1, t
 
     if not parts:
         html = (
-            "<p class='note' id='en-steo-movers'>📋 本期分国别与单月均为微调"
-            f"（均 &lt; {min_country_rev:.2f} 百万桶/日），无显著结构变动。</p>"
+            "<p id='en-steo-movers' class='note'>本期分国别与单月均为微调"
+            f"（&lt; {min_country_rev:.2f} 百万桶/日），无显著结构变动。</p>"
         )
     else:
         html = (
-            f"<p class='note' id='en-steo-movers'>📄 <b>本期主要变动来源</b>：{'；'.join(parts)}"
-            f"（微调 &lt; {min_country_rev:.2f} 已静音）。</p>"
+            f"<p id='en-steo-movers' class='en-stat en-stat--movers'>"
+            f"<span class='en-lbl'>本期主要变动来源：</span>{'；'.join(parts)}。</p>"
         )
     return html, bal_rev_m
 
@@ -535,18 +535,30 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         bal_bits.append(f"{this_year} 年 {_fmt_rev(cur_col['bal'], side='balance')}")
     if nxt_col and nxt_col["bal"] is not None:
         bal_bits.append(f"{next_year} 年 {_fmt_rev(nxt_col['bal'], side='balance')}")
-    bal_note = (f"<p id='en-steo-bal-note' class='note'>年均供需差：{' → '.join(bal_bits)} 百万桶/日。</p>"
-                if bal_bits else "")
+    bal_note = (
+        f"<p id='en-steo-bal-note' class='en-stat'><span class='en-lbl'>年均供需差：</span>"
+        f"{' → '.join(bal_bits)} 百万桶/日</p>"
+        if bal_bits else ""
+    )
 
     oecd_note_bits = []
     if meta.get("steo_oecd_days") is not None:
-        d_txt = f"OECD 可用天数：{this_year} 年 <b>{meta['steo_oecd_days']:.1f} 天</b>"
+        d_txt = f"<span class='en-lbl'>OECD 可用天数：</span>{this_year} 年 <b>{meta['steo_oecd_days']:.1f} 天</b>"
         if meta.get("steo_oecd_next_days") is not None:
             d_txt += f" → {next_year} 年 <b>{meta['steo_oecd_next_days']:.1f} 天</b>"
         oecd_note_bits.append(d_txt)
-    if meta.get("steo_oecd_pct") is not None:
-        oecd_note_bits.append(f"历史分位 <b>{meta['steo_oecd_pct']:.0f}%</b>")
-    oecd_note = f"<p id='en-steo-oecd-note' class='note'>{' · '.join(oecd_note_bits)}。</p>" if oecd_note_bits else ""
+    oecd_cls = "en-stat"
+    pct_v = meta.get("steo_oecd_pct")
+    if pct_v is not None:
+        if pct_v <= 25:
+            pill_cls, oecd_cls = "en-pill--low", "en-stat en-stat--tight"
+        elif pct_v >= 75:
+            pill_cls, oecd_cls = "en-pill--high", "en-stat en-stat--loose"
+        else:
+            pill_cls = "en-pill--mid"
+        oecd_note_bits.append(f"<span class='en-pill {pill_cls}'>历史分位 <b>{pct_v:.0f}%</b></span>")
+    oecd_note = (f"<p id='en-steo-oecd-note' class='{oecd_cls}'>{' · '.join(oecd_note_bits)}</p>"
+                 if oecd_note_bits else "")
 
     # 加载最近两期跨月快照（同时支撑：年度修订 + 大变动点名 + 7 张月度图上月虚线叠画）
     s1 = snaps[-1] if snaps else None
@@ -581,7 +593,7 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         p, c_ = _vavg("PAPR_WORLD", snap, yy), _vavg("PATC_WORLD", snap, yy)
         return (p - c_) if (p is not None and c_ is not None) else None
 
-    # 1. STEO 跨月修订（仅在具备跨月快照时展示；无基线时不铺冗长待命段落，由节首 1 行静默注明）
+    # 1. STEO 跨月修订（仅在具备跨月快照时展示；无跨月基线时不渲染修订区）
     meta["steo_rev_balance_mmbd"] = {}
     if s1 and s0:
         rv_rows = [
@@ -643,7 +655,11 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         ]
         if rev_bits:
             ch_note_bits.append("跨月修订 " + " / ".join(rev_bits))
-    china_note = f"<p id='en-steo-china-note' class='note'>{' · '.join(ch_note_bits)}。</p>" if ch_note_bits else ""
+    china_note = (
+        f"<p id='en-steo-china-note' class='en-stat'><span class='en-lbl'>中国年均消费：</span>"
+        f"{' · '.join(ch_note_bits)}</p>"
+        if ch_note_bits else ""
+    )
 
     out.extend(_render_steo_charts(
         steo, snaps, today, charts_dir,
@@ -671,10 +687,15 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
         dem_sub = " · ".join(b for b in (dem_core, f"其中中国 {d_ch:+.2f}" if d_ch is not None else "") if b)
         sup_txt = f"供给 {_signed_price(d_prod_w, 'supply', 2)}" + (f"（{_esc(sup_sub)}）" if sup_sub else "")
         dem_txt = f"需求 {_signed_price(d_cons_w, 'demand', 2)}" + (f"（{_esc(dem_sub)}）" if dem_sub else "")
-        net_lbl = "净收紧" if d_net_w < -0.15 else ("净转松" if d_net_w > 0.15 else "基本平衡")
+        net_lbl, scale_mod = (
+            ("净收紧", " en-stat--tight") if d_net_w < -0.15 else
+            ("净转松", " en-stat--loose") if d_net_w > 0.15 else
+            ("基本平衡", "")
+        )
         out.append(
-            f"<p id='en-steo-scale' class='note'>⚖️ <b>{next_year} 年供需增量天平</b>："
-            f"{sup_txt} vs {dem_txt} → <b>{net_lbl} {_fmt_rev(d_net_w, side='balance')}</b> 百万桶/日。</p>")
+            f"<p id='en-steo-scale' class='en-stat en-stat--scale{scale_mod}'>⚖️ "
+            f"<span class='en-lbl'>{next_year} 年供需增量天平：</span>"
+            f"{sup_txt} vs {dem_txt} → <b>{net_lbl} {_fmt_rev(d_net_w, side='balance')}</b> 百万桶/日</p>")
 
     has_rev = bool(s1 and s0)
     countries_meta = {}

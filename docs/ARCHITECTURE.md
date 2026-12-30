@@ -267,7 +267,7 @@ sequenceDiagram
    - 产物写入 `cross_verify` 表（含 `korea_verify` / `tw_verify` 徽章镜像）及 `runtime/reality_console/verify_report.json`。
 2. **静态控制台生成（`runtime/skills/tp-console/reality_console.py`）**：
    - 渲染移动端适配的 10 节静态观测台 `runtime/reality_console/index.html`、SVG 趋势图、导出 CSV 与结构化摘要 `summary.json`。
-   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，极简图表直出版，零金融价格噪音）：节首 1 行数据来源注记（无跨月快照时静默注明待下月快照）+ 有跨月快照时置顶 STEO 跨月修订（2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名，微调静音）+ 7 张按月全史至预测折线图（全球总账 4 张 + 非 OPEC/OPEC 供给、非 OECD/OECD 需求与中国消费 3 张，有跨月快照时叠画上月虚线，仅在图下附年均供需差、OECD 可用天数/历史分位、中国同比/占比等图中不可直读的 1 行指标）+ 1 行「供需增量天平」；`regime_verdict`、历史年度基线与分国别 16 项序列继续在后台入库并写入 `summary.json` 供研究 Agent 消费，海运油轮直见 `§一`/`§二`；§九 整节独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
+   - `§九 全球能源供需与库存时钟`（`sections/energy/` 包，锚点 `#energy`，极简图表直出版，零金融价格噪音）：节首 1 行数据来源注记 + 有跨月快照时置顶 STEO 跨月修订（2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名）+ 7 张按月全史至预测折线图（全球总账 4 张 + 非 OPEC/OPEC 供给、非 OECD/OECD 需求与中国消费 3 张，有跨月快照时叠画上月虚线，图下以 `.en-stat` 高亮条呈现年均供需差、OECD 可用天数与分位胶囊、中国年均消费同比/占比等图中不可直读指标）+ 1 行语义着色「供需增量天平」；`regime_verdict`、历史年度基线与分国别 16 项序列继续在后台入库并写入 `summary.json` 供研究 Agent 消费；§九 整节独立 `try/except` 隔离，每次渲染自动清理旧 `eia_*.svg`/`curve_*.svg` 杜绝孤儿图；原 `§九 发布状态` 顺延为 `§十`（`#s10`，旧锚点 `s9` 保留兼容）。
    - `§〇 近期更新动态`（`changelog.py`）只读读取当次 Action 的 `run-usage.json` 与 `daily-brief.json`，按日期持久化至 `console_changelog.token_usage` / `daily_brief`，在每日条目下展示 AI 跨源盘面速读与独立换行的总输入/输出 Token，并在页首绘制近 14 日纯内联 SVG Token 堆叠趋势图（同步写入 `summary.json`）。
    - 全字段强制 HTML 转义、外链仅放行 `http/https`、锚点白名单校验、内置禁脚本 CSP 响应头 meta。
 3. **本地库备份（`runtime/main.py backup`）**：执行 SQLite 在线备份 API 到 `runtime/data/backup/`。
