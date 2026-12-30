@@ -268,14 +268,28 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
 def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
                        shade=None, legend=True, color=None, *,
                        colors=None, y_fmt=None, end_fmt=None,
-                       ref_lines=None, y_include=None):
-    """多序列时间比例折线图（§八 东亚板块暂/确双线、月度单线与 §九 STEO 月度图共用）。"""
+                       ref_lines=None, y_include=None,
+                       ghost_series=None, ghost_note=None):
+    """多序列时间比例折线图（§八 东亚板块暂/确双线、月度单线与 §九 STEO 月度图共用）。
+
+    ghost_series: 可选 [(pts, stroke_color), ...]，以虚线叠画在主实线下方（用于 STEO 上月快照修订对比），
+    横轴严格锚定主序列范围（越界点自动裁剪），纵轴自动纳入防裁切。
+    """
     allp = [(d, v) for s in series_map.values() for d, v in s if v is not None]
     if len(allp) < 4:
         return None
     r_pad = PAD["r"] if w >= 700 else 56
     xs = [_dord(d, "15") for d, _ in allp]
-    ys = [v for _, v in allp] + list(y_include or ())
+    x_min, x_max = min(xs), max(xs)
+    ghosts = []
+    ghost_ys = []
+    for g_pts, g_col in (ghost_series or ()):
+        kept = sorted((d, v) for d, v in g_pts
+                      if v is not None and x_min <= _dord(d, "15") <= x_max)
+        if len(kept) >= 2:
+            ghosts.append((kept, g_col))
+            ghost_ys.extend(v for _, v in kept)
+    ys = [v for _, v in allp] + ghost_ys + list(y_include or ())
     x0, x1, ylo, yhi, X, Y = _make_axes(xs, ys, w=w, h=h, r_pad=r_pad)
 
     parts = _svg_head(title, w=w, h=h, title_fs=14)
@@ -291,6 +305,8 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
         legend_end = PAD["l"] + 4 + sum(
             16 + _text_w(lb) + 16
             for lb, s in series_map.items() if any(v is not None for _, v in s))
+        if ghosts and ghost_note:
+            legend_end += 18 + _text_w(ghost_note) + 12
     if shade:
         sf, st, sl = shade
         xa, xb = X(_dord(sf, "15")), X(_dord(st, "15"))
@@ -321,6 +337,10 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
                 ly_ref = ry + 11 if ry < PAD["t"] + 16 else ry - 3
                 parts.append(f'<text x="{PAD["l"] + 4}" y="{ly_ref:.1f}" '
                              f'font-size="10" fill="{rcol}">{html.escape(rlab)}</text>')
+    for g_pts, g_col in ghosts:
+        g_path = " ".join(f"{X(_dord(d, '15')):.1f},{Y(v):.1f}" for d, v in g_pts)
+        parts.append(f'<polyline points="{g_path}" fill="none" stroke="{g_col}" '
+                     'stroke-width="1.2" stroke-dasharray="4,3"/>')
     pal = tuple(colors) if colors else ("#93c5fd", "#2563eb", "#1e3a8a", "#f59e0b", "#10b981")
     lx = PAD["l"] + 4
     ends = []
@@ -340,6 +360,11 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
             parts.append(f'<text x="{lx + 16}" y="33" font-size="12.5" '
                          f'fill="#374151">{html.escape(label)}</text>')
             lx += 16 + _text_w(label) + 16
+    if legend and ghosts and ghost_note:
+        parts.append(f'<line x1="{lx}" y1="27" x2="{lx + 14}" y2="27" '
+                     'stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="4,3"/>')
+        parts.append(f'<text x="{lx + 18}" y="33" font-size="12" '
+                     f'fill="#6b7280">{html.escape(ghost_note)}</text>')
     ends.sort(key=lambda e: e[0])
     occ, py = _tick_slots(h), None
     for ey, ex, txt, c in ends:

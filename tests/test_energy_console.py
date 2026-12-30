@@ -1,10 +1,10 @@
 """§九 全球能源供需与库存时钟（纯物理 STEO 主角版，零金融价格噪音）控制台回归。
 
-覆盖：可用天数/周度变化物理口径、5 年同周分位、主屏纯 STEO（5 行总平衡 + 参考韩国月度图范式的
-4 张全史至预测折线图 + 历史年度基线折叠表 + 主屏跨月修订考古 + 7 国/阵营产需拆解与逐季明细折叠）、
-底部折叠美国 EIA 周报全球锚核验（仅留商业原油/产量/净进口/SPR 4 项，彻底去除库欣/汽柴油/炼厂开工等
-美国本土噪音与金融价格/§八台湾下游/台股联动）、SVG 1:1 零孤儿与自动清理旧图、§九故障隔离、
-投毒日期丢弃、发布状态、变更日志与 CSV。
+覆盖：可用天数/周度变化物理口径、5 年同周分位、主屏纯 STEO（置顶跨月修订考古 + 参考韩国月度图范式的
+4 张全史至预测折线图[含上月快照虚线叠画] + 1 行 OECD 历史区间注记 + 7 国/阵营产需拆解与逐季明细折叠；
+不再渲染冗余的 6 列总平衡表与历史年度基线表）、底部折叠美国 EIA 周报全球锚核验（仅留商业原油/产量/净进口/SPR
+4 项，彻底去除库欣/汽柴油/炼厂开工等美国本土噪音与金融价格/§八台湾下游/台股联动）、SVG 1:1 零孤儿与自动清理旧图、
+§九故障隔离、投毒日期丢弃、发布状态、变更日志与 CSV。
 """
 import hashlib
 import json
@@ -217,25 +217,30 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     assert "charts/curve_" not in html_out
     ref_svgs = set(re.findall(r"charts/(eia_[A-Za-z0-9_.-]+\.svg)", sec))
     assert ref_svgs == expected_svgs
-    # STEO 5 行总平衡 + 月度图 + 修订考古 + 7 国/阵营产需拆解全部主屏直出
+    # 主屏聚焦：跨月修订考古置顶 → 4 张按月全史至预测折线图(含上月虚线) → 7 国/阵营产需拆解；冗余总平衡表与历史年表已移除
     main_sec = re.sub(r"<details\b[^>]*>.*?</details>", "", sec, flags=re.S)
+    assert "百万桶/日（库存为百万桶）" not in sec and "id='en-steo-hist'" not in sec
+    assert main_sec.index("id='en-steo-rev'") < main_sec.index("charts/eia_steo_supply_demand.svg")
+    assert main_sec.index("charts/eia_steo_oecd_stocks.svg") < main_sec.index("id='en-steo-drivers'")
+    s0, s1 = _snaps()
     for fn in expected_svgs:
         assert f"charts/{fn}" in main_sec
+        svg_txt = (tmp_path / "charts" / fn).read_text(encoding="utf-8")
+        assert f"上月({s0[:7]})" in svg_txt and 'stroke-dasharray="4,3"' in svg_txt
+    sd_svg = (tmp_path / "charts" / "eia_steo_supply_demand.svg").read_text(encoding="utf-8")
+    assert f"虚线=上月({s0[:7]})" in sd_svg
     oecd_svg = (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
     assert "3k" not in oecd_svg and "2,790" in oecd_svg
     bal_svg = (tmp_path / "charts" / "eia_steo_balance.svg").read_text(encoding="utf-8")
     assert "0 平衡" in bal_svg
     spare_svg = (tmp_path / "charts" / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
     assert "2.0 警戒" in spare_svg and "3.5 缓冲" in spare_svg
-    for txt in ("全球液态燃料产量", "全球液态燃料消费", "隐含供需差(产−需)",
-                "OPEC 剩余产能(安全垫)", "OECD 商业库存(期末,百万桶)",
-                "STEO 跨月修订考古", "⚠️ 缺口收紧",
+    for txt in ("STEO 跨月修订考古", "⚠️ 缺口收紧",
                 "OPEC 原油产量", "非 OPEC 总产量", "美国液态燃料产量", "俄罗斯液态燃料产量",
                 "美国液态燃料消费", "中国液态燃料消费", "印度液态燃料消费"):
         assert txt in main_sec, txt
-    s0, s1 = _snaps()
     assert s0 in main_sec and s1 in main_sec
-    assert "-1.40" in main_sec and "-0.40" in main_sec and "+0.40" in main_sec
+    assert "-0.40" in main_sec and "+0.40" in main_sec and "-1.40 百万桶/日" in main_sec
     # 美国 EIA 周报全球锚（商业原油/产量/出口）整体收纳于底部折叠，不占主屏；本土噪音（汽油/馏分油/库欣/炼厂开工）彻底不渲染
     assert "美国原油产量" not in main_sec and "美国原油产量" in sec
     for dropped_us in ("车用汽油", "馏分油(柴油)", "库欣(WTI 交割地)", "炼厂开工"):
@@ -612,7 +617,9 @@ def test_steo_loader_drops_malformed_periods():
 
 
 def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_console):
-    """季度/年度均值与修订考古须月份齐全：缺月列留空(—)，考古行给出「月份不齐」。"""
+    """季度/年度均值与修订考古须月份齐全：缺月返回 None，考古行给出「月份不齐」。"""
+    from sections import energy
+
     db, rc = energy_console
     today = date.today()
     y = today.year
@@ -626,18 +633,13 @@ def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_conso
         cur.execute(f"DELETE FROM {table} WHERE period = ?", (f"{y}-{today.month:02d}",))
     conn.commit()
     try:
+        cols_by_lbl = {col["label"]: col for col in energy._steo_periods(energy._load_steo(cur), [s0, s1], today)}
+        assert cols_by_lbl[q_label]["bal"] is None and cols_by_lbl[f"{y} 年"]["bal"] is None
+        assert cols_by_lbl[f"{y} 年"]["oecd"] is None
         _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
     sec = html_out[html_out.index("id='en-steo'"):html_out.index("id='s10'")]
-    tbl_m = re.search(r"<table>(<tr><th>百万桶/日（库存为百万桶）</th>.*?)</table>", sec, re.S)
-    assert tbl_m
-    labels = re.findall(r"<th>([^<]+)", tbl_m.group(1))[1:]
-    bal_row = re.search(r"<tr><td><b>隐含供需差\(产−需\)</b></td>(.*?)</tr>", tbl_m.group(1)).group(1)
-    cells = dict(zip(labels, re.findall(r"<td>(.*?)</td>", bal_row)))
-    assert cells[q_label] == "—" and cells[f"{y} 年"] == "—"
-    oecd_row = re.search(r"<tr><td>OECD 商业库存\(期末,百万桶\)</td>(.*?)</tr>", tbl_m.group(1)).group(1)
-    assert dict(zip(labels, re.findall(r"<td>(.*?)</td>", oecd_row)))[f"{y} 年"] == "—"
     assert "—(年度月份不齐)" in sec and "基本持平" not in sec and "缺口收紧" not in sec
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["energy"]["steo_global_balance_mmbd"][f"{y} 年"] is None
@@ -728,12 +730,9 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
     oecd_svg = (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
     assert f"{y - 3}-01" in oecd_svg and "3,120" in oecd_svg and "3k" not in oecd_svg
 
-    # 历史年度基线表收进默认折叠块（保留全部年份与 OECD 历史高低点区间，主屏清爽零信息损失）
-    assert "<details id='en-steo-hist'>" in sec and "id='en-steo-hist'" not in main_sec
-    for yr_lbl in (f"{y - 3} 年", f"{y - 2} 年", f"{y - 1} 年", f"{y} 年", f"{y + 1} 年"):
-        assert yr_lbl in sec, yr_lbl
-    assert "2,740" in sec and "2,820" in sec and "3,120" in sec
-    assert "历史年末 OECD 商业库存区间" in sec
+    # 冗余的 6 列总平衡表与历史年度基线表均已移除，页面只留 OECD 历史区间 1 行注记，summary 仍保留 steo_history_annual
+    assert "百万桶/日（库存为百万桶）" not in sec and "id='en-steo-hist'" not in sec
+    assert "2,740" in main_sec and "2,820" in main_sec and "历史年末 OECD 商业库存区间" in main_sec
     assert f"STEO {y + 1} 年供需差" in main_sec and "+3.80 百万桶/日" in main_sec
     assert f"→ {y + 1} 年 3,120 (+360)" in main_sec
     assert "次年转过剩 +3.80" in main_sec
@@ -743,7 +742,7 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
         assert wk_item not in main_sec and wk_item in sec
     assert "展开美国 EIA 周报全球锚核验" in sec and "截至 2026-12-11" in sec and "商业原油 26.2 天" in sec
     assert "en-fq-w" in sec and "en-fq-d" not in sec and "en-fq-m" not in sec
-    assert len(re.findall(r"<details\b", sec)) == 3
+    assert len(re.findall(r"<details\b", sec)) == 2
 
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
     assert en["spr_mmb"] == pytest.approx(383.5)
@@ -819,10 +818,30 @@ def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(
         txt = (tmp_path / fname).read_text(encoding="utf-8")
         assert "2018-01" in txt and "2027-12" in txt
         assert "预测(2026-12 起)" in txt and "rgba(37,99,235,0.07)" in txt
+        assert "上月(" not in txt   # 无跨月快照时不画上月虚线
     assert "3k" not in (tmp_path / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
     assert "0 平衡" in (tmp_path / "eia_steo_balance.svg").read_text(encoding="utf-8")
     assert "2.0 警戒" in (tmp_path / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
     assert "3.5 缓冲" in (tmp_path / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
+
+    # 有跨月旧快照时：叠画上月虚线，纵轴自动容纳修订极值且不改变横轴范围
+    prev_steo = {
+        sid: {p: (v - 1.5 if p >= "2027-01" else v) for p, v in mp.items()}
+        for sid, mp in steo.items()
+    }
+    prev_steo["PASC_OECD_T3"] = {p: (v - 120.0 if p >= "2027-01" else v) for p, v in steo["PASC_OECD_T3"].items()}
+    prev_dir = tmp_path / "with_prev"
+    prev_dir.mkdir()
+    figs_prev = energy._render_steo_charts(
+        steo, ["2026-11-12", "2026-12-09"], date(2026, 12, 30), prev_dir,
+        prev_steo=prev_steo, prev_snap="2026-11-12",
+    )
+    assert len(figs_prev) == 4
+    sd_prev = (prev_dir / "eia_steo_supply_demand.svg").read_text(encoding="utf-8")
+    assert "虚线=上月(2026-11)" in sd_prev and 'stroke="#93c5fd"' in sd_prev and 'stroke="#fca5a5"' in sd_prev
+    for fname in ("eia_steo_balance.svg", "eia_steo_opec_spare.svg", "eia_steo_oecd_stocks.svg"):
+        txt = (prev_dir / fname).read_text(encoding="utf-8")
+        assert "最新(2026-12)" in txt and "上月(2026-11)" in txt and 'stroke="#9ca3af"' in txt
 
     # 模拟 _render_steo 写完部分图后抛异常：_cleanup_charts 必须清掉残留 eia_*.svg
     db, _rc = energy_console
