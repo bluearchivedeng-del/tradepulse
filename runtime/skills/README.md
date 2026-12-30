@@ -15,7 +15,7 @@
 | `src-taiwan` | `monthly.py` (`taiwan`) / `items.py` (`taiwanitem`) | 台湾财政部(MOF) Table 2 月度总量与 Table 6–9 品目/伙伴表（共享枢纽页与 ODS 通道） |
 | `src-vietnam` | `monthly.py` (`vietnam`) / `fast.py` (`vnfast`) | 越南统计总局(NSO) E01/E02/E04–E07 终值表与越语站 M+6 快报原文抓取 |
 | `src-twse` | `collector.py` (`twse`) | 台湾证交所(TWSE)公开资讯观测站上市/上柜全市场月营收面板（供 §八.2 台股侧写与营收说明文本挖掘） |
-| `src-eia` | `collector.py` (`eia`) | 美国能源信息署 EIA Open Data API v2（纯物理月度 STEO）：全球及 3 组 16 项重点国家/阵营产需、OPEC 剩余产能与 OECD 商业库存（20 序列 → `eia_steo` / `eia_steo_vintage`）；需 `EIA_API_KEY`（仅经 `X-Api-Key` 请求头、仅注入 `eia` 子进程），供 §九 全球能源供需与库存时钟 |
+| `src-eia` | `collector.py` (`eia`) | 美国能源信息署 EIA Open Data API v2（纯物理月度 STEO）：全球及 3 组 16 项重点国家/阵营产需、OPEC 剩余产能与 OECD 商业库存（20 序列 → `eia_steo` / `eia_steo_vintage`）；需 `EIA_API_KEY`（仅经 `X-Api-Key` 请求头、仅注入 `eia` 子进程），供 §九 全球原油供需与库存 |
 | `kernel` | `db.py` / `biffread.py` / `net.py` / `parse.py` | SQLite 数据层、纯标准库 HTTP 与 ODS/BIFF8/HTML 解析 |
 | `tp-extract` | `reduce.py` / `engine.py` / `specs.py` / `runner.py` / `twse_labels.py` | 通用公告文本语义提取（HTML→MD 缩减 + 零锚定 LLM 盲提 + 三道硬守门；现役源 `korea_flash` / `vnfast`）与台股月营收备注增量批量标注（`twse_remarks`，`orchestrator` + `skill-runner` 双容器协作） |
 | `tp-console` | `reality_console.py` / `console_ui.py` / `changelog.py` / `sections/*`（含 `eastasia` / `energy`）/ `summary.py` / `charts.py` / `indicators.py` / `krzh.py` + `krzh_dict.json` / `scripts/accept.sh` | 贸易现实控制台（十节）静态页面、多日更新日志、SVG 图表、CSV、`summary.json` 结构化摘要导出与基线验收 |

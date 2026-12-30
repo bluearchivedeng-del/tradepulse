@@ -4,7 +4,7 @@
   - 有跨月快照时置顶 STEO 跨月修订（eia_steo_vintage：2 行年度总账修订 + 1 行主要变动国家/单月最大修订点名）；无跨月基线时不渲染修订区；
   - 参考 §八 韩国 `tenday_lines_chart` 的 7 张按月全史至预测折线图
     （全球总账 4 张：产量 vs 消费 / 隐含供需差[附年均注记] / OPEC 剩余产能 / OECD 商业库存[附可用天数与历史分位注记]；
-    全球结构博弈 3 张：非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费[附年度同比/占比/修订注记]；
+    供给阵营与需求重心 3 张：非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费[附年度同比/占比/修订注记]；
     历史实盘作起点、右侧阴影标预测区、有跨月快照时叠画上月虚线）；
   - 1 行「供需增量天平」（供给增量 vs 需求增量 → 净收紧/转松）；分国别 16 项统计继续写入 summary.json 供研究 Agent 消费。
 """
@@ -300,7 +300,7 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *,
                         prev_steo=None, prev_snap=None, bal_note="", oecd_note="", china_note=""):
     """参考 §八 韩国月度折线图范式（charts.tenday_lines_chart + shade 预测高亮）：
     1. 全球总账 4 张月度图（产量 vs 消费 / 隐含供需差 / OPEC 剩余产能 / OECD 商业库存）；
-    2. 全球结构博弈 3 张月度图（非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费）；
+    2. 供给阵营与需求重心 3 张月度图（非 OPEC vs OPEC 供给阵营 / 非 OECD vs OECD 需求重心 / 中国液态燃料消费）；
     若存在跨月旧快照 prev_steo，则全部以虚线叠画在主实线下方，肉眼直抓修订预期差。"""
     if charts_dir is None:
         return []
@@ -478,7 +478,7 @@ def _render_steo_charts(steo, snaps, today, charts_dir, *,
 
     if bloc_out:
         hd_suffix = "（含中国）" if china_drawn else ""
-        out.append(f"<h4 id='en-steo-blocs'>全球结构博弈：供给阵营与需求重心{hd_suffix}</h4>")
+        out.append(f"<h4 id='en-steo-blocs'>供给阵营与需求重心{hd_suffix}</h4>")
         out.extend(bloc_out)
 
     return out

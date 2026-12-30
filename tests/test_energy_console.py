@@ -1,4 +1,4 @@
-"""§九 全球能源供需与库存时钟（极简图表直出版，零金融价格噪音）控制台回归。
+"""§九 全球原油供需与库存（极简图表直出版，零金融价格噪音）控制台回归。
 
 覆盖：纯 STEO 7 张全史至预测折线图直出（全球总账 4 张 + 供给/需求阵营与中国消费 3 张，含上月快照虚线叠画）、
 跨月修订置顶（2 行年度总账 + 1 行大变动来源点名；无跨月基线时不渲染修订区）、
@@ -139,8 +139,8 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
         conn.close()
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    assert "九、全球能源供需与库存时钟" in sec
-    assert "<a href='#energy'>九、能源库存</a>" in html_out and "<a href='#s10'>十、发布状态</a>" in html_out
+    assert "九、全球原油供需与库存" in sec
+    assert "<a href='#energy'>九、全球原油</a>" in html_out and "<a href='#s10'>十、发布状态</a>" in html_out
     # 不渲染重复图中结论的横幅、KPI 卡片、冗余口号、多余 h3 小标题与交叉引流文案
     for dropped_ui in ("s5-banner", "en-kpi-row", "en-kpi", "id='en-steo'",
                        "纯物理供需范式", "跨月修订待下月快照", "STEO 跨月修订考古:待命",
@@ -196,7 +196,7 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     spare_svg = (tmp_path / "charts" / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
     assert "2.0 警戒" in spare_svg and "3.5 缓冲" in spare_svg
     for txt in (
-        "数据来源：EIA STEO", "STEO 跨月修订（", "⚠️ 缺口收紧", "全球结构博弈：供给阵营与需求重心（含中国）",
+        "数据来源：EIA STEO", "STEO 跨月修订（", "⚠️ 缺口收紧", "供给阵营与需求重心（含中国）",
         "id='en-steo-bal-note' class='en-stat'", "年均供需差：", "-1.40",
         "id='en-steo-oecd-note' class='en-stat'", "OECD 可用天数：", "60.0 天",
         "id='en-steo-china-note' class='en-stat'", "中国年均消费：", "16.40", "16.80", "占全球", "非 OECD",

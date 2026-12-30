@@ -181,7 +181,7 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, runtime_root,
     finally:
         conn.close()
     assert "八、东亚外贸晴雨表" in html_out
-    assert "九、全球能源供需与库存时钟" in html_out
+    assert "九、全球原油供需与库存" in html_out
     assert "十、生成时钟与数据源发布状态" in html_out
     assert html_out.index("八、东亚外贸晴雨表") < html_out.index("id='energy'")
     assert html_out.index("id='energy'") < html_out.index("十、生成时钟与数据源发布状态")
@@ -203,7 +203,7 @@ def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch,
     finally:
         conn.close()
     assert "Content-Security-Policy" in html_out
-    assert "九、全球能源供需与库存时钟" in html_out
+    assert "九、全球原油供需与库存" in html_out
     assert "十、生成时钟与数据源发布状态" in html_out
     assert "东亚板块本次渲染失败(ValueError)" in html_out
 

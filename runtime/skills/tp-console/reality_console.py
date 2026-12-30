@@ -138,7 +138,7 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
         "<a class='tn-sub' href='#ea-kr'>八.1 韩</a>"
         "<a class='tn-sub' href='#ea-tw'>八.2 台</a>"
         "<a class='tn-sub' href='#ea-vn'>八.3 越</a>"
-        "<a href='#energy'>九、能源库存</a>"
+        "<a href='#energy'>九、全球原油</a>"
         "<a href='#s10'>十、发布状态</a></nav>",
     ]
     idx_after_overview = len(html)
@@ -181,7 +181,7 @@ def build(conn, cfg, *, run_usage: dict | None = None, daily_brief: dict | None 
                 stale.unlink(missing_ok=True)
         print(f"[reality-console][WARN] §九 能源板块渲染异常,已降级为提示: {type(e).__name__}: {e}")
         html.append(
-            "<h2 id='energy'>九、全球能源供需与库存时钟</h2>"
+            "<h2 id='energy'>九、全球原油供需与库存</h2>"
             f"<p class='warnline'>⚠️ 能源板块本次渲染失败({type(e).__name__}),"
             "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
 
