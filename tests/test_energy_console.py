@@ -1,8 +1,9 @@
-"""§九 全球能源供需与库存时钟（纯物理极简 WASDE 版，零金融价格噪音）控制台回归。
+"""§九 全球能源供需与库存时钟（极简图表直出版，零金融价格噪音）控制台回归。
 
-覆盖：纯 STEO 全球总账与两大阵营（置顶跨月修订考古 + 1 行主要变动来源点名 + 参考韩国月度图范式的 7 张全史至预测折线图
-[全球总账 4 张 + 供给/需求阵营与中国消费 3 张，含上月快照虚线叠画] + 1 行 OECD 历史区间与可用天数注记 + 1 行中国消费注记 + 1 行供需增量天平；
-分国别 16 项数据保留在后台库与 summary.json 供研究 Agent 消费，控制台不再铺国别主表与逐月折叠表）、
+覆盖：纯 STEO 7 张全史至预测折线图直出（全球总账 4 张 + 供给/需求阵营与中国消费 3 张，含上月快照虚线叠画）、
+跨月修订置顶（2 行年度总账 + 1 行大变动来源点名，微调静音；无跨月基线时仅在节首 1 行静默注明）、
+图中不可直读的 1 行指标注记（年均供需差 / OECD 可用天数与历史分位 / 中国同比与占比 / 供需增量天平）、
+零冗余横幅/KPI 卡片/国别大表/折叠表（`regime_verdict`、历史年度基线与分国别 16 项完整保留在后台库与 summary.json 供研究 Agent 消费）、
 SVG 1:1 零孤儿与自动清理旧图、§九故障隔离、投毒日期丢弃、发布状态、变更日志与 CSV。
 """
 import hashlib
@@ -118,11 +119,11 @@ def test_steo_supply_demand_color_semantics():
 # ---- 整页集成（纯物理 STEO 版） ----
 
 def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_root, energy_console):
-    """验证纯物理 STEO 版：
-    - 顶部诊断条 + 4 项全球 KPI（STEO 今明两年供需差 / OPEC 余能 / OECD 商业库存及可用天数）；
-    - 主屏置顶跨月修订考古 + 7 张按月全史至预测折线图（全球总账 4 张 + 全球结构博弈 3 张[含中国液态燃料消费]）+ 1 行供需增量天平，控制台不铺国别大表与折叠表；
-    - 彻底移除美国 EIA 周报 WPSR 折叠块与周报 KPI，自动清理旧图，当前 STEO 月度 SVG 严格 1:1 零孤儿；
-    - summary.energy 输出纯 STEO 物理字段。"""
+    """验证极简图表直出版 §九：
+    - 节首仅 1 行数据来源注记，不铺冗余诊断横幅/KPI 卡片/国别大表/折叠表；
+    - 跨月修订置顶 + 7 张按月全史至预测折线图（全球总账 4 张 + 全球结构博弈 3 张[含中国液态燃料消费]）+ 图下非图表指标注记；
+    - 彻底移除美国 EIA 周报 WPSR 折叠块，自动清理旧图，当前 STEO 月度 SVG 严格 1:1 零孤儿；
+    - summary.energy 完整输出纯 STEO 物理字段与 regime_verdict 供研究 Agent 消费。"""
     db, rc = energy_console
     (tmp_path / "charts").mkdir(parents=True)
     # 预先放入历史遗留旧图，确认渲染前自动清理零孤儿
@@ -140,8 +141,10 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert "九、全球能源供需与库存时钟" in sec
     assert "<a href='#energy'>九、能源库存</a>" in html_out and "<a href='#s10'>十、发布状态</a>" in html_out
-    assert "s5-banner" in sec and "en-kpi-row" in sec
-    assert len(re.findall(r"class='en-kpi(?:'| )", sec)) == 3  # _seed_full_energy 仅含当年全球平衡：当年供需差+OPEC余能+OECD库存
+    # 不渲染重复图中结论的横幅、KPI 卡片、冗余口号与多余 h3 小标题
+    for dropped_ui in ("s5-banner", "en-kpi-row", "en-kpi", "id='en-steo'",
+                       "纯物理供需范式", "跨月修订待下月快照", "STEO 跨月修订考古:待命"):
+        assert dropped_ui not in sec, dropped_ui
     # 美国 EIA 周报模块已彻底退役
     for retired_wk in ("id='en-weekly'", "展开美国 EIA 周报全球锚核验", "美国商业原油(剔SPR)",
                        "美国战略储备(SPR)", "美国原油净进口", "美国原油产量",
@@ -164,7 +167,7 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     assert "charts/curve_" not in html_out
     ref_svgs = set(re.findall(r"charts/(eia_[A-Za-z0-9_.-]+\.svg)", sec))
     assert ref_svgs == expected_svgs
-    # 主屏聚焦：跨月修订考古置顶 → 全球总账 4 图 → 全球结构博弈 3 图（含中国）；国别大表与逐月折叠表均已从控制台移除
+    # 主屏聚焦：跨月修订置顶 → 全球总账 4 图 → 全球结构博弈 3 图（含中国）；国别大表与逐月折叠表均已从控制台移除
     assert "百万桶/日（库存为百万桶）" not in sec and "id='en-steo-hist'" not in sec
     assert "id='en-steo-drivers'" not in sec and "重点国家/阵营产需拆解" not in sec
     assert sec.index("id='en-steo-rev'") < sec.index("charts/eia_steo_supply_demand.svg")
@@ -192,13 +195,14 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     spare_svg = (tmp_path / "charts" / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
     assert "2.0 警戒" in spare_svg and "3.5 缓冲" in spare_svg
     for txt in (
-        "STEO 跨月修订考古", "⚠️ 缺口收紧", "全球结构博弈：供给阵营与需求重心（含中国）",
-        "约 60.0 天", "OECD 可用天数",
-        "id='en-steo-china-note'", "中国液态燃料消费：", "16.40", "16.80", "占全球消费", "占非 OECD",
+        "数据来源：EIA STEO", "STEO 跨月修订（", "⚠️ 缺口收紧", "全球结构博弈：供给阵营与需求重心（含中国）",
+        "id='en-steo-bal-note'", "年均供需差：", "-1.40",
+        "id='en-steo-oecd-note'", "OECD 可用天数", "60.0 天",
+        "id='en-steo-china-note'", "16.40", "16.80", "占全球", "非 OECD",
     ):
         assert txt in sec, txt
     assert s0 in sec and s1 in sec
-    assert "-0.40" in sec and "+0.40" in sec and "-1.40 百万桶/日" in sec
+    assert "-0.40" in sec and "+0.40" in sec
 
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["sections_status"]["energy_rendered"] is True
@@ -264,7 +268,8 @@ def test_steo_single_snapshot_shows_standby_note_and_country_growth(tmp_path, ru
     finally:
         conn.close()
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    assert "STEO 跨月修订考古:待命" in sec and f"现有快照 1 份（{s1}→{s1}）" in sec
+    assert "跨月修订待下月快照" in sec
+    assert "STEO 跨月修订考古:待命" not in sec and "id='en-steo-rev'" not in sec
     assert "印度液态燃料消费" not in sec and "<details" not in sec   # 控制台不再铺国别大表
     assert "缺口收紧" not in sec and "过剩扩大" not in sec
     # 分国别数据仍保留在 summary.json 中供研究 Agent 消费
@@ -342,7 +347,8 @@ def test_energy_poisoned_date_rows_are_dropped_not_rendered(tmp_path, runtime_ro
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     for probe in ("alert(1)", "onerror", "/.env", "2099"):
         assert probe not in sec, probe
-    assert "2,760 百万桶" in sec and "能源板块本次渲染失败" not in sec
+    assert "OECD 可用天数" in sec and "60.0 天" in sec and "能源板块本次渲染失败" not in sec
+    assert "2,790" in (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["energy"]["steo_latest_snapshot"] == _snaps()[1]
     assert "2099" not in json.dumps(summary["energy"])
@@ -495,16 +501,16 @@ def test_steo_means_require_complete_months(tmp_path, runtime_root, energy_conso
         _, html_out = _build(rc, runtime_root, tmp_path, conn)
     finally:
         conn.close()
-    sec = html_out[html_out.index("id='en-steo'"):html_out.index("id='s10'")]
+    sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert "—(年度月份不齐)" in sec and "基本持平" not in sec and "缺口收紧" not in sec
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["energy"]["steo_global_balance_mmbd"][f"{y} 年"] is None
 
 
 def test_energy_steo_history_baseline_and_zero_noise(tmp_path, runtime_root, energy_console):
-    """验证纯 STEO 极简纯物理布局：
-    - 主屏直出 7 张全史至预测折线图（全球总账 4 张 + 供给/需求阵营与中国消费 3 张）及 1 行历史 OECD 库存高低点与可用天数注记；
-    - 顶部 4 张全球 KPI 卡并列呈现今明两年供需差、OPEC 余能与 OECD 库存跨年变化，诊断条提示次年转过剩；
+    """验证极简图表直出 §九：
+    - 主屏直出 7 张全史至预测折线图（全球总账 4 张 + 供给/需求阵营与中国消费 3 张），不渲染冗余横幅/KPI 卡片/历史年末高低点文字；
+    - 图下仅留年均供需差、OECD 可用天数/历史分位、中国同比/占比等图中不可直读的 1 行指标，summary 仍完整保留 steo_history_annual 与 regime_verdict；
     - §九 彻底移除美国 EIA 周报 WPSR，不重复铺海运油轮表，亦彻底屏蔽 BDTI/乌债 与 §八 台湾 MOF 成品油/石脑油/LNG/TWSE 6505 台塑化。"""
     db, rc = energy_console
     conn = sqlite3.connect(":memory:")
@@ -585,13 +591,11 @@ def test_energy_steo_history_baseline_and_zero_noise(tmp_path, runtime_root, ene
     oecd_svg = (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
     assert f"{y - 3}-01" in oecd_svg and "3,120" in oecd_svg and "3k" not in oecd_svg
 
-    # 冗余的 6 列总平衡表与历史年度基线表均已移除，页面只留 OECD 历史区间 1 行注记，summary 仍保留 steo_history_annual
+    # 冗余的横幅、KPI 卡片、6 列总平衡表、历史年度基线表与历史高低点文字均已移除；仅留图中不可直读的年均供需差与 OECD 可用天数/历史分位
     assert "百万桶/日（库存为百万桶）" not in sec and "id='en-steo-hist'" not in sec
-    assert "2,740" in main_sec and "2,820" in main_sec and "历史年末 OECD 商业库存区间" in main_sec
-    assert f"STEO {y + 1} 年供需差" in main_sec and "+3.80 百万桶/日" in main_sec
-    assert f"→ {y + 1} 年 3,120 (+360)" in main_sec
-    assert "次年转过剩 +3.80" in main_sec
-    assert len(re.findall(r"class='en-kpi(?:'| )", sec)) == 4
+    assert "历史年末 OECD 商业库存区间" not in sec and "s5-banner" not in sec and "en-kpi" not in sec
+    assert "id='en-steo-bal-note'" in main_sec and "+3.80" in main_sec
+    assert "id='en-steo-oecd-note'" in main_sec and "OECD 可用天数" in main_sec and "历史分位" in main_sec
     assert len(re.findall(r"<details\b", sec)) == 0
 
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
@@ -612,40 +616,28 @@ def test_energy_steo_history_baseline_and_zero_noise(tmp_path, runtime_root, ene
         assert dropped not in en, dropped
 
 
-def test_energy_pure_physical_regime_banner_rules():
-    """验证纯物理 STEO 诊断条与 4 项全球 KPI 规则：结构性紧缺 / 全球供过于求 / 次年转向。"""
+def test_energy_pure_physical_regime_verdict_rules():
+    """验证写入 summary.json 的纯物理 STEO 供需判定规则（结构性紧缺 / 去库 / 供过于求 / 紧平衡）。"""
     from sections import energy
 
     today = date(2026, 12, 28)
-    # 1. 结构性紧缺 + OPEC 几无余能 + 次年转过剩预警
     m1 = {
         "steo_global_balance_mmbd": {"2026 年": -0.6, "2027 年": 3.8},
         "steo_rev_balance_mmbd": {"2026 年": -0.25},
         "steo_opec_spare_mmbd": 1.7,
-        "steo_oecd_stocks_mmb": 2795.0,
-        "steo_oecd_next_mmb": 3120.0,
     }
-    h1, v1 = energy._render_regime_banner(m1, today)
-    assert "结构性紧缺 · OPEC 几无余能" in v1
-    assert "STEO修订收紧 -0.25" in h1 and "OPEC余能极薄 1.7" in h1 and "次年转过剩 +3.80" in h1
-    k1 = energy._render_kpi_row(m1, today)
-    assert len(re.findall(r"class='en-kpi(?:'| )", k1)) == 4
-    assert "STEO 2026 年供需差" in k1 and "STEO 2027 年供需差" in k1 and "+3.80 百万桶/日" in k1
-    assert "→ 2027 年 3,120 (+325)" in k1
+    assert "结构性紧缺 · OPEC 几无余能" in energy._compute_regime_verdict(m1, today)
 
-    # 2. STEO 全球供过于求 + 次年转紧缺
     m2 = {
         "steo_global_balance_mmbd": {"2026 年": 0.9, "2027 年": -0.8},
-        "steo_rev_balance_mmbd": {"2026 年": 0.30},
         "steo_opec_spare_mmbd": 4.4,
     }
-    h2, v2 = energy._render_regime_banner(m2, today)
-    assert "STEO 全球供过于求" in v2 and "短紧长松" not in v2 and "疑似船期假去库" not in h2
-    assert "STEO过剩扩大 +0.30" in h2 and "OPEC余能厚 4.4" in h2
-    assert "次年转紧缺 -0.80" in h2
-    # 无 STEO 平衡数据时诊断条与 KPI 均不渲染
-    assert energy._render_regime_banner({}, today) == ("", "")
-    assert energy._render_kpi_row({}, today) == ""
+    v2 = energy._compute_regime_verdict(m2, today)
+    assert "STEO 全球供过于求" in v2 and "短紧长松" not in v2
+
+    m3 = {"steo_global_balance_mmbd": {"2026 年": 0.05}, "steo_rev_balance_mmbd": {"2026 年": -0.15}}
+    assert "全球供需紧平衡震荡 · 本期修订收紧" in energy._compute_regime_verdict(m3, today)
+    assert energy._compute_regime_verdict({}, today) == ""
 
 
 def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(tmp_path, monkeypatch, runtime_root, energy_console):
@@ -738,7 +730,7 @@ def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(
 def test_steo_wasde_minimal_layout_movers_scale_oecd_pct_and_backend_countries(tmp_path, runtime_root, energy_console):
     """验证原油版极简 WASDE 布局（控制台不铺国别大表，分国别保留在后台与 summary.json 供研究 Agent 使用）：
     1. 顶部修订考古为 2 行年度总账 + 1 行大变动点名 #en-steo-movers（微调静音，含沙特实盘回溯大修、中国大修与单月最大供需差修订）；
-    2. 供需增量天平 #en-steo-scale 一行对比供给增量 vs 需求增量 → 净收紧/转松；OECD KPI 卡片附往年历史分位 %；
+    2. 供需增量天平 #en-steo-scale 一行对比供给增量 vs 需求增量 → 净收紧/转松；OECD 图下 1 行注记附往年历史分位 %；
     3. 控制台零国别主表、零逐月折叠表（<details 数为 0），但 summary.json 完整保留 steo_countries（含沙特最新实盘月）。"""
     from sections import energy
 
@@ -793,8 +785,9 @@ def test_steo_wasde_minimal_layout_movers_scale_oecd_pct_and_backend_countries(t
         conn.close()
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
-    # 控制台不再渲染国别主表与逐月折叠表
-    for dropped_tbl in ("id='en-steo-rev-m'", "id='en-steo-drivers'", "id='en-steo-drivers-m'",
+    # 控制台不再渲染横幅、KPI 卡片、国别主表与逐月折叠表
+    for dropped_tbl in ("s5-banner", "en-kpi", "id='en-steo'", "id='en-steo-rev-m'",
+                        "id='en-steo-drivers'", "id='en-steo-drivers-m'",
                         "重点国家/阵营产需拆解", "<details", "class='en-m'"):
         assert dropped_tbl not in sec, dropped_tbl
     # 顶部含 1 行大变动点名 #en-steo-movers（微调 <0.10 的巴西被静音）
@@ -805,8 +798,9 @@ def test_steo_wasde_minimal_layout_movers_scale_oecd_pct_and_backend_countries(t
     assert f"单月最大供需差修订 {str(y + 1)[2:]}-02" in sec and "-0.50" in sec
     movers_line = sec[sec.index("id='en-steo-movers'"):sec.index("</p>", sec.index("id='en-steo-movers'"))]
     assert "巴西" not in movers_line
-    # OECD KPI 历史分位 0% 亮红告警
-    assert "历史分位 0%" in sec and "en-kpi--alert" in sec
+    # OECD 图下 1 行注记带历史分位 0% 与可用天数，平衡图下带年均供需差
+    assert "id='en-steo-oecd-note'" in sec and "历史分位 <b>0%</b>" in sec
+    assert "id='en-steo-bal-note'" in sec and "年均供需差：" in sec
     # 供需增量天平 #en-steo-scale 准确算净转松，并附中国需求增量与独立中国消费折线图
     assert "id='en-steo-scale'" in sec
     assert f"{y + 1} 年供需增量天平" in sec and "OPEC +2.50 / 非OPEC +1.50" in sec
