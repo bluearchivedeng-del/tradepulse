@@ -278,9 +278,9 @@ sequenceDiagram
 |---|---|---|
 | `src/llm/fencing.py` | 外部不可信文本围栏与消毒（纯标准库、占有量词线性正则、保留脚注数字如 `457¹` 防 NFKC 串改、剥除零宽/双向/标签字符、不动点防嵌套标签逃逸、中和伪造轮次） | **共 5 处生产入口共用**：<br>1. `src/llm/provider.py:render_sections()` —— 保护编排规划 `<skill_menu>` 等全部 Prompt；<br>2. `runtime/skills/tp-extract/engine.py`（单文件 `:ro` 挂载）—— `META_FENCE` / `ANNOUNCEMENT_FENCE` 围栏化韩/越官方公告原文；<br>3. `runtime/skills/tp-extract/twse_labels.py`（懒加载）—— `<twse_remarks>` 围栏化台股月营收备注原文；<br>4. `src/orchestrator/graph.py` —— `SKILL_OUTPUT_FENCE` 围栏化传给跨 Skill `PostHook` 的采集器输出；<br>5. `src/mcp/tools.py` —— `EXTERNAL_TEXT_FENCE` 围栏化只读 MCP 工具返回的新闻/公告/台股备注与数据库文本列。 |
 | `src/llm/provider.py` | 统一 OpenAI 兼容 JSON / Tool Calling 调用引擎（SSE 流式保活、自适应交错思考 `build_assistant_tool_message` 与 400 自动剥离缓存、跨网关 `cached_tokens` 提取与互斥桶上报、工具 Schema 与思考链原样留痕、Schema 校验自愈重试、Token 记账、自动脱敏留档） | **全部真实 LLM 调用均收口于此**：<br>1. `src/orchestrator/planner.py`（`call_openai_json`：`select_skills` 技能菜单规划）；<br>2. `src/orchestrator/executor.py`（`call_openai_json`：`tp-extract` 公告提取盲提与 `twse_remarks` 台股备注增量标注）；<br>3. `src/research/graph.py` & `src/codeagent/llm.py`（`call_openai_json` / `call_openai_tools`：交互式只读贸易研究与隔离计算子图）；<br>4. `src/research/evals/runner.py`（`call_openai_json`：V2 离线客观核查与盲评裁判）。 |
-| `src/observability/langfuse.py` | 基于官方 `langfuse` Python SDK v5（OpenTelemetry 原生）的薄适配层：未配置 3 项环境变量时默认关闭零开销；严格 Fail-Open；内置 `sanitize_for_langfuse` 先脱敏再截断 + 官方 `mask` / `mask_otel_spans` 双钩子；支持嵌套 Trace/Span/Generation、Experiment、Dataset 与 Score 上报 | 被 `src/llm/provider.py`、`src/research/graph.py`、`src/codeagent/graph.py`、`src/orchestrator/graph.py` 与 `src/research/evals/runner.py` 零侵入调用。 |
+| `src/observability/langfuse.py` | 基于官方 `langfuse` Python SDK v5（OpenTelemetry 原生）的薄适配层：未配置 3 项环境变量时默认关闭零开销；严格 Fail-Open；内置 `sanitize_for_langfuse` 先脱敏再截断 + 官方 `mask` / `mask_otel_spans` 双钩子；支持嵌套 Trace/Span/Generation、Retriever Span（`start_retriever_span`）、Experiment、Dataset 与 Score 上报 | 被 `src/llm/provider.py`、`src/research/graph.py`、`src/codeagent/graph.py`、`src/orchestrator/graph.py`、`src/mcp/tools.py`、`src/rag/eval_rag.py` 与 `src/research/evals/runner.py` 零侵入调用。 |
 | `src/llm/trace.py` | 线程安全追加脱敏的每次 LLM 调用完整 Prompt/Response（含 `cached_tokens` 标注）到 `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | 由 `src/llm/provider.py:_run_chat_loop()` 自动调用（`TPA_LLM_TRACE=1` 时生效）；默认标签由 `src/config.py:default_trace_tag()` 设定。 |
-| `src/config.py` | 路径、模型/代理配置、统一密钥脱敏 `redact_secrets()`、Markdown 动态围栏 `md_fence()` | 全仓库 `src/` 共用（`cli.py`、`orchestrator/*`、`llm/*`、`tools/*`）。 |
+| `src/config.py` | 路径、模型/代理/Qdrant/Embedding/Reranker/Langfuse 配置、统一密钥脱敏 `redact_secrets()`、Markdown 动态围栏 `md_fence()` | 全仓库 `src/` 共用（`cli.py`、`orchestrator/*`、`llm/*`、`mcp/*`、`rag/*`、`observability/*`、`tools/*`）。 |
 | `src/registry.py` | **15 个现役采集器与 17 个停采档案的单一事实源**（端点、代理需求、表新鲜度、主机组、节律、发布提示、提取源、FAS Key 需求） | 被 `orchestrator/*`、`tools/freshness.py`、`tools/failure_store.py` 消费；并由 `tests/test_registry.py` 校验与 `runtime/` 侧完全同步。 |
 
 ### 5.2 LangGraph 编排层（`src/orchestrator/`）
@@ -311,14 +311,16 @@ sequenceDiagram
 
 | 模块 | 核心职责 | 在哪里使用（调用关系） |
 |---|---|---|
-| `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research` / `eval`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
+| `src/cli.py` | 统一命令行入口（`check` / `orchestrate` / `mcp` / `research` / `eval` / `rag`） | `Makefile`、`compose.yaml` 及人工运维调用。 |
 | `src/skills/loader.py` | 动态 Skill 自动发现、关键词/同义词检索（`search_skills`）与白名单按需加载（`load_skill`） | 被 `src/mcp/tools.py` 及 `cli.py:cmd_research` 复用。 |
-| `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出：含表/视图列结构、全表官方龄期/超期状态、可配置样例行 `sample_limit`、低基数枚举取值 `include_distinct`、业务 `code_maps` 与多关键词 OR + 围栏 `search_texts`）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/graph.py` 直接复用。 |
+| `src/mcp/` | `tools.py`（固定 6 个只读原子工具集 + 双格式 Schema 导出：含表/视图列结构、全表官方龄期/超期状态、可配置样例行 `sample_limit`、低基数枚举取值 `include_distinct`、业务 `code_maps`，其中 `search_texts` 内部透明集成 `src/rag/` Hybrid RAG 并支持三级优雅降级至 SQL `LIKE` + `EXTERNAL_TEXT_FENCE` 围栏消毒）与 `server.py`（纯标准库 MCP JSON-RPC 2.0 stdio 服务端） | 由 `cli.py:cmd_mcp` 对外暴露，并被 `src/research/graph.py` 直接复用。 |
+| `src/rag/` | 十亿级同构 Qdrant Hybrid RAG 检索引擎：`schema.py`（UUIDv5 / 指纹 / 过滤契约）、`context.py`（粗粒度 6 槽防稀释 `DocumentContext` 与声明式注册表）、`tokenizer.py`（零三方依赖中繁韩越英多语种稀疏编码）、`providers.py`（DeepInfra MRL 1024d `EmbeddingClient` + Fail-Open `RerankerClient`）、`qdrant_store.py`（`on_disk` + `SQ8/BQ` 量化重算 + `Modifier.IDF` + `is_tenant` 聚簇 + 11 项 Payload 索引 + 维度防混写）、`ingest.py`（只读主库增量断点续传与孤儿墓碑清理）、`query_transform.py`（0-LLM Multi-Query 与可选 HyDE）、`retriever.py`（L0→L4 四级漏斗、DBSF + 外层加权融合、MMR 与 L3.5 实体防刷屏）与 `eval_rag.py` + `eval_dataset.json`（35 题 × 5 基线离线召回评测） | 由 `src/mcp/tools.py:search_texts` 透明调用，并由 `src/cli.py:cmd_rag`（`make rag-*`）与 `scripts/ablation_rag.py` 直接驱动（详见 `docs/RAG_LEARNING_AND_IMPLEMENTATION_GUIDE.md`）。 |
 | `src/codeagent/` | 独立隔离 CodeAgent 私有 5 节点 `StateGraph(checkpointer=False)`（零状态泄漏、严格 `result` 通道、`abort_task` 反作弊、细粒度指纹、全链路墙钟联动、通用挂载助手），统一经 `DockerSandboxBackend` / `sandbox_server.py`（独立断网科学计算容器 `code-sandbox`，fail-closed）执行 | 由 `src/research/code_tasks.py` 适配为 `run_calc_task` 工具共享暴露给研究图 `gather_evidence` / `synthesize` / `critic_audit`，亦可直接挂载至任意 LangGraph 应用。 |
 | `src/research/` | `graph.py` & `schema.py`（LangGraph 5 节点有状态研究循环图、0-Token 元数据与官方新鲜度预喂、并发只读工具调度+单槽故障隔离/墙钟超时/同批错误 0-IO 短路与 `retryable` 提示、4 节点静态前缀前置优化 API Prefill Cache、全生命周期去重、0-Token+LLM 混合 Critic 与全局能力地图真/假缺数鉴别）、`code_tasks.py`（研究图 ↔ CodeAgent 薄适配与跨节点防死磕冷却护栏）、`agent.py`（共享结果结构与报告落盘辅助）、`evals/`（18 题标准评测集 `questions.json` + V2 零主观打分客观核查、双向 Swap-Testing 盲评、Langfuse Dataset/Experiment/Scores 联动与人工校准运行器 `runner.py`）与 `skills/*/SKILL.md`（9 个领域研究方法论 Skill，含台股月营收 `twse-revenue-signals`） | 由 `cli.py:cmd_research`（`make research`）与 `cli.py:cmd_eval`（`make eval`）调用，专注按需问答式跨源研究与离线回归评测。 |
 | `src/tools/*` | 3 个确定性工具：`freshness.py`（表新鲜度与超期评估）、`query_db.py`（只读 SQLite 连接、查询超时中断与截断）、`failure_store.py`（读写 `scratch/recent_failures.json` 未恢复失败记忆） | 供 `orchestrator/*`、`mcp/tools.py` 与 `cli.py:cmd_check` 使用。 |
 | `scripts/snapshot.sh` | GitHub Release 双层持久化（`snapshots` 仅保留最新 1 期 / `snapshots-archive` 草稿留 14 天）、控制台暂存与冷启动日志回填 | 由 `.github/workflows/daily.yml` 与 `make restore-db` 调用。 |
 | `scripts/alert_issue.py` | 无人值守自动告警同步器（纯标准库 + `gh` CLI）：连续失败 ≥ 3 次、表超期或关键步骤异常时维护唯一告警 Issue，恢复后自动关闭 | 由 `.github/workflows/daily.yml` 在每日收口时调用（仅主仓 `main` 非 fork）。 |
+| `compose.qdrant.yaml`、`compose.qdrant-bridge.yaml`、`scripts/bench_qdrant.py` & `scripts/ablation_rag.py` | 可选本地 Qdrant 向量数据库编排（仅绑 `127.0.0.1:6333/6334`、零 `.env` 挂载、`cap_drop: ALL`）、私网桥接覆写（默认开启 gRPC）、十亿级同构量化压测台与单变量受控消融脚本（详见 `docs/RAG_LEARNING_AND_IMPLEMENTATION_GUIDE.md`） | 按需通过 `make qdrant-up` / `make rag-sync` / `make rag-eval` / `make rag-bench` / `make rag-ablation` 启停与评测，与主业务四容器编排及 GitHub Actions 物理隔离。 |
 | `compose.langfuse.yaml`、`compose.langfuse-bridge.yaml` & `scripts/init_langfuse_env.py` | 可选本地自托管 Langfuse v4 6 容器可观测编排（仅绑 `127.0.0.1`、ClickHouse 26.4、带 Headless Init）、私网直连覆写与强随机密钥初始化脚本（详见 `docs/LANGFUSE_SETUP_GUIDE.md`） | 按需通过 `make langfuse-init` / `make langfuse-up` 启停，与主业务四容器编排及 GitHub Actions 物理隔离。 |
 
 ---
@@ -336,6 +338,8 @@ sequenceDiagram
 | `scratch/reports/orchestrate-trace-YYYYMMDD-HHMMSS.md` | `orchestrator` 容器 `runlog.py`（固定序串行） | 完整复盘主 Agent 输入/决策/吞吐/时间线/逐篇提取/Hook | Actions `reports-*` Artifact（30 天） |
 | `scratch/llm-traces/llm-<tag>-YYYYMMDD.md` | `orchestrator` 容器 `src/llm/trace.py` | 核查每次真实 LLM 调用的完整 Prompt 与原始回复（已脱敏） | Actions `llm-traces-*` Artifact（30 天，不公开） |
 | `scratch/recent_failures.json` | `orchestrator` 容器 `failure_store.py` | 编排菜单 `failed_recently`（跑通即清除） | 随快照上传至 Release `snapshots` |
+| `scratch/rag_sync_state.json` | `orchestrator` 容器 `src/rag/ingest.py` | Hybrid RAG 幂等增量同步断点续传与孤儿墓碑清理 | 本地派生同步状态（忽略进 Git） |
+| `scratch/evals/*` | `orchestrator` 容器 `eval` / `rag-eval` / `rag-bench` / `rag-ablation` | 离线评测、量化压测与消融对比报告 | 本地离线评测留档（忽略进 Git） |
 
 ---
 
@@ -346,7 +350,7 @@ sequenceDiagram
 ```bash
 make build                      # 构建全部容器镜像（tradepulse:latest + tradepulse-sandbox:latest）
 make sandbox-build              # 仅重新构建独立断网科学计算沙箱镜像 tradepulse-sandbox:latest（含 numpy/pandas/scipy/sklearn/statsmodels）
-make check                      # 检查挂载、只读库、写权限、代理、LLM 模式、计算沙箱与 Langfuse 连通状态
+make check                      # 检查挂载、只读库、写权限、代理、LLM 模式、计算沙箱、Langfuse 与 Qdrant 连通状态
 make orchestrate-dry            # 预演当日 LangGraph 菜单决策（不启沙箱、不触网、不写库）
 make orchestrate-dry DATE=2026-12-08  # 指定日期预演菜单决策
 make daily                      # 启动双容器执行智能采集 + 即时公告提取（别名 make orchestrate）
@@ -354,6 +358,11 @@ make verify                     # 断网无密钥守门 + 静态控制台生成 
 make mcp                        # 启动只读 MCP stdio 服务端（动态 Skill + 6 个固定原子工具）
 make research                   # 只读交互式贸易研究（自动拉起断网 code-sandbox 科学计算容器；可选 Q="问题" SAVE=1 LIST=1 SEARCH="关键词"）
 make eval                       # Research Agent V2 客观离线评测与 A/B 对比（可选 SUITE=seed PAIRWISE=1 NO_LANGFUSE=1）
+make qdrant-up                  # 按需启动本地 Qdrant 向量数据库（停止：make qdrant-down；状态：make qdrant-status）
+make rag-status                 # 查看 Qdrant Hybrid RAG 集合统计、量化档位与同步状态
+make rag-sync                   # 从只读主库增量同步文本语料至 Qdrant（支持 SOURCES= / LIMIT= / QUANT= / SPARSE_ONLY=1 / REBUILD=1）
+make rag-search Q="关键词"       # 执行四级漏斗 Hybrid RAG 检索诊断（可选 SOURCE= / SINCE= / MODE= / NO_RERANK=1 / JSON=1）
+make rag-eval                   # 运行 35 题 × 5 基线 RAG 离线召回评测（压测：make rag-bench；消融：make rag-ablation）
 make langfuse-init              # 首次生成本地自托管 Langfuse v4 强随机密钥 .env.langfuse
 make langfuse-up                # 按需启动本地 Langfuse v4 6 容器栈（停止：make langfuse-down；状态：make langfuse-status）
 make test                       # 容器内运行全部单元测试与安全回归

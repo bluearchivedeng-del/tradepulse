@@ -31,7 +31,6 @@ from src.research.evals import (
     pass_pow_k,
     rejudge_saved_run,
     run_evaluation,
-    validate_pairwise_output,
     validate_rubric_output,
 )
 from src.research.evals import runner as eval_runner

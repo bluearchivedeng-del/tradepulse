@@ -26,7 +26,6 @@ class EvidenceItem(TypedDict, total=False):
     id: str
     round: int
     tool: str
-    sub_question: str
     query: str
     arguments: dict[str, Any]
     tables: list[str]

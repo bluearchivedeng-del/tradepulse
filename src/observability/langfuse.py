@@ -310,15 +310,6 @@ def current_trace_id() -> str | None:
         return None
 
 
-def current_observation_id() -> str | None:
-    if _TRACE_SUPPRESSED.get() or (client := _get_client()) is None:
-        return None
-    try:
-        return client.get_current_observation_id()
-    except Exception:  # noqa: BLE001
-        return None
-
-
 @contextmanager
 def suppress_tracing() -> Iterator[None]:
     """在当前上下文内临时禁用 Langfuse 上报（如 eval --no-langfuse）。"""
@@ -385,6 +376,55 @@ class _ObsHandle:
 
 class SpanHandle(_ObsHandle):
     """嵌套 Span / Generation 句柄（供调用方区分嵌套 Span 与 Root Trace）。"""
+
+
+class RetrieverSpanHandle(SpanHandle):
+    """RAG Retriever Span 句柄（上报 mode / hits / top_scores / degraded / latency_ms，严格 Fail-Open）。"""
+
+    def record_result(
+        self,
+        *,
+        mode: str,
+        dense_hits: int = 0,
+        sparse_hits: int = 0,
+        fused_hits: int = 0,
+        returned_hits: int = 0,
+        top_scores: list[float] | None = None,
+        degraded: bool = False,
+        degrade_reason: str = "",
+        latency_ms: dict[str, float] | None = None,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        if not self.active:
+            return
+        safe_reason = _safe_str(degrade_reason, extra=self._extra, limit=240) if degrade_reason else ""
+        scores = [round(float(s), 6) for s in (top_scores or ())[:10]]
+        lat = {str(k): round(float(v), 2) for k, v in (latency_ms or {}).items()}
+        meta: dict[str, Any] = {
+            "mode": str(mode),
+            "dense_hits": int(dense_hits),
+            "sparse_hits": int(sparse_hits),
+            "fused_hits": int(fused_hits),
+            "returned_hits": int(returned_hits),
+            "top_scores": scores,
+            "degraded": bool(degraded),
+            "latency_ms": lat,
+        }
+        if safe_reason:
+            meta["degrade_reason"] = safe_reason
+        if isinstance(extra_metadata, dict) and extra_metadata:
+            meta.update(sanitize_for_langfuse(extra_metadata, redact_extra=self._extra, max_str_chars=300))
+        self.update(
+            output={
+                "mode": str(mode),
+                "returned_hits": int(returned_hits),
+                "degraded": bool(degraded),
+                "top_scores": scores,
+            },
+            metadata=meta,
+            level="WARNING" if degraded else "DEFAULT",
+            status_message=safe_reason or None,
+        )
 
 
 class TraceHandle(_ObsHandle):
@@ -573,6 +613,43 @@ def generation_scope(
         model_parameters=model_parameters,
         redact_extra=redact_extra,
     )
+
+
+@contextmanager
+def start_retriever_span(
+    name: str = "rag_retrieve",
+    *,
+    query: str = "",
+    filters: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+    redact_extra: tuple[str, ...] = (),
+) -> Iterator[RetrieverSpanHandle]:
+    """开启官方 SDK `retriever` 类型嵌套 Span（未开启 Langfuse 时零开销空操作，严格 Fail-Open）。"""
+    if not is_tracing_active() or (client := _get_client()) is None:
+        yield RetrieverSpanHandle(None)
+        return
+    with _push_extra_secrets(redact_extra) as extra:
+        safe_input = {
+            "query": _safe_str(query, extra=extra, limit=600),
+            "filters": sanitize_for_langfuse(filters or {}, redact_extra=extra, max_str_chars=240),
+        }
+        safe_meta = (
+            sanitize_for_langfuse(metadata, redact_extra=extra, max_str_chars=400)
+            if metadata
+            else None
+        )
+        with client.start_as_current_observation(
+            name=_safe_str(name, extra=extra, limit=160),
+            as_type="retriever",
+            input=safe_input,
+            metadata=safe_meta,
+        ) as obs:
+            handle = RetrieverSpanHandle(obs, extra=extra)
+            try:
+                yield handle
+            except BaseException as exc:
+                handle.update(level="ERROR", status_message=f"{type(exc).__name__}: {exc}")
+                raise
 
 
 def record_generation(

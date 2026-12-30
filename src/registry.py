@@ -192,6 +192,10 @@ ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
 EXTRACT_SOURCES: dict[str, str] = {
     c.module: c.extract_source for c in COLLECTORS if c.extract_source
 }
+# 现役 text_archive 官方快报公告源（排除历史已停采 motie 与单独存表的 twse_remarks）
+ACTIVE_ARCHIVE_SOURCES: tuple[str, ...] = tuple(
+    src for src in EXTRACT_SOURCES.values() if src != "twse_remarks"
+)
 NEED_FAS_KEY: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.need_fas_key)
 
 

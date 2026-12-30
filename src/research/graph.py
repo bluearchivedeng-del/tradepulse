@@ -79,12 +79,6 @@ _DATA_TOOL_NAMES = frozenset({
     code_tasks.CALC_TOOL_NAME,
 })
 
-_PARALLEL_READONLY_TOOLS = frozenset({
-    "query_db",
-    "search_texts",
-    "get_data_catalog",
-    "get_console_snapshot",
-})
 _GATHER_MAX_TOOL_WORKERS = 4
 _GATHER_READONLY_SLOT_TIMEOUT_S = 15.0
 _NON_RETRYABLE_ERROR_MARKERS = (
@@ -2423,7 +2417,6 @@ def build_research_graph(
 
                 def _commit_readonly_result(
                     *,
-                    slot_idx: int,
                     tc_id: str,
                     t_name: str,
                     parsed_args: dict[str, Any],
@@ -3109,7 +3102,6 @@ def build_research_graph(
                             observation_type="tool",
                         ) as tool_sp:
                             _commit_readonly_result(
-                                slot_idx=slot_idx,
                                 tc_id=tc_id,
                                 t_name=t_name,
                                 parsed_args=slot["parsed_args"],
@@ -3230,7 +3222,6 @@ def build_research_graph(
                     # readonly 槽位：并发池回收或单条同步执行
                     if slot_idx in readonly_results:
                         outcome_ref, err_detail = _commit_readonly_result(
-                            slot_idx=slot_idx,
                             tc_id=tc_id,
                             t_name=t_name,
                             parsed_args=slot["parsed_args"],
@@ -3253,7 +3244,6 @@ def build_research_graph(
                             except Exception as exc:  # noqa: BLE001
                                 pkg = _make_readonly_error_pkg(f"{type(exc).__name__}: {exc}", time.monotonic() - t_ro)
                             outcome_ref, err_detail = _commit_readonly_result(
-                                slot_idx=slot_idx,
                                 tc_id=tc_id,
                                 t_name=t_name,
                                 parsed_args=slot["parsed_args"],

@@ -6,7 +6,6 @@ from email.message import Message
 import importlib.util
 import io
 import json
-import math
 from pathlib import Path
 import sqlite3
 import struct
