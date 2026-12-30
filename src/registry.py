@@ -96,9 +96,10 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="freight",                          # 2026-11-22 新浪源复活(旧东财版 11-12 禁源清库)
         endpoint="http://quotes.sina.cn",
-        tables={"freight_daily": 4},
+        # 波罗的海交易所圣诞—元旦常规停发跨度约 11 天，容忍 14 天防节假日误报
+        tables={"freight_daily": 14},
         cadence="daily",
-        release_hint="航贸运价五指数日频更新,每日必跑",
+        release_hint="航贸运价五指数日频更新(伦敦节假日/圣诞元旦休市停发),每日必跑",
     ),
     CollectorSpec(
         module="newswatch",
