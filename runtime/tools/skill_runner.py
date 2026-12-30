@@ -44,11 +44,12 @@ _ENV_ALLOWLIST = ("PATH", "LANG", "LC_ALL", "LANGUAGE", "TZ", "PYTHONIOENCODING"
 _ENTRIES = {"ukrbonds": ("run_onvista",)}
 _NEED_PROXY = frozenset({"newswatch", "ukrbonds", "taiwan", "taiwanitem"})
 _NEED_FAS_KEY = frozenset({"exportsales"})
-_DEFAULT_TIMEOUTS = {"koreakcs": 900, "vietnam": 600, "twse": 600}
+_DEFAULT_TIMEOUTS = {"koreakcs": 900, "vietnam": 600, "twse": 600, "chinacustoms": 600}
 _HOST_GROUP = {
     "portwatch": "portwatch+tradenow", "tradenow": "portwatch+tradenow",
     "taiwan": "taiwan", "taiwanitem": "taiwan",
     "vietnam": "vietnam", "vnfast": "vietnam",
+    "chinacustoms": "chinacustoms",
 }
 _SILENT_FAIL_MARKERS = (
     "拉取失败", "采集失败", "层失败", "刷新失败", "[error]",

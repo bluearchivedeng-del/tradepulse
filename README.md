@@ -7,9 +7,9 @@
 
 ## 核心功能
 
-- **Agent 驱动的智能编排与分发（`src/orchestrator/`）**：基于 LangGraph 先只读观测 15 个采集器的表新鲜度、分片龄期、待提/待标数与近期失败记忆，由 LLM 菜单自选当日需要运行的采集模块（叠加确定性安全护栏与无 Key 自动降级），按 12 个主机组并行派发至隔离沙箱执行，并预留跨 Skill 局部早触发 `PostHook` 供内容整合扩展。
+- **Agent 驱动的智能编排与分发（`src/orchestrator/`）**：基于 LangGraph 先只读观测 16 个采集器的表新鲜度、分片龄期、待提/待标数与近期失败记忆，由 LLM 菜单自选当日需要运行的采集模块（叠加确定性安全护栏与无 Key 自动降级），按 13 个主机组并行派发至隔离沙箱执行，并预留跨 Skill 局部早触发 `PostHook` 供内容整合扩展。
 - **如实错误留档与自动告警**：采集/提取/Hook 任意环节失败时，全量脱敏落盘原始输出与 traceback 至 `scratch/reports/ERRORS-YYYYMMDD.md`（并写入固定序串行留档 `orchestrate-trace-*.md` 与未恢复失败记忆 `recent_failures.json`），附带零 token 确定性表龄期超期提醒；在 Actions 中由 `scripts/alert_issue.py` 对连续失败 ≥ 3 次、表超期或关键步骤异常自动维护唯一置顶告警 Issue，恢复后自动关闭。
-- **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 15 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，韩/台/越东亚外贸快源，以及台股 TWSE 月营收），写入 SQLite 并生成移动端适配的 9 节静态 HTML 观测台（`runtime/reality_console/index.html`，`§〇 近期更新动态` 按日持久化展示 Action 汇总 Token 消耗及近 14 日纯 SVG 趋势图）与 `summary.json`。
+- **贸易数据采集与控制台（`runtime/`）**：零第三方依赖（纯 Python 标准库），采集 16 个公开数据源（IMF PortWatch/TradeNow、USDA PSD/FGIS/ESR、航贸运价、乌克兰主权债、政策新闻哨兵，韩/台/越东亚外贸快源、中国海关总署英文网统计月报，以及台股 TWSE 月营收），写入 SQLite 并生成移动端适配的 9 节静态 HTML 观测台（`runtime/reality_console/index.html`，`§〇 近期更新动态` 按日持久化展示 Action 汇总 Token 消耗及近 14 日纯 SVG 趋势图）与 `summary.json`。
 - **通用公告语义提取与台股备注增量标注（`tp-extract`）**：对 2 条非结构化公告源（韩关税厅旬/月报、越 NSO 快报）及台股月营收备注（`twse_remarks` → `tw_remark_labels`）执行双容器两阶段物理隔离提取/标注（沙箱缩减或去重筛新 → 主控围栏调用统一 LLM → 沙箱确定性硬守门落库），公告源留痕 `llm_extract_log`、台股按 `(code, remark_hash)` 去重缓存。
 - **动态 Skill 检索、只读原子 MCP、隔离 CodeAgent 与研究循环图（`src/skills/`、`src/mcp/`、`src/codeagent/`、`src/research/`）**：采用「动态按需加载 Skill（`search_skills` / `load_skill`，内置 9 个跨源研究专题 Skill）+ 固定 6 个粗粒度只读原子 MCP 工具（`get_data_catalog` 支持表/视图列结构、全表官方龄期/超期状态、可配置样例行、低基数枚举取值与业务码表，`search_texts` 支持多词 OR 检索新闻/公告/台股备注）」架构，工具 Schema 恒定 `O(1)`；内置 LangGraph 5 节点研究循环图，具备并发只读工具调度（单槽故障隔离、墙钟超时熔断、同批失败 0-IO 短路与 `retryable` 提示）、4 节点静态前缀前置（优化 API Prefill Cache 命中率）、0-Token 确定性+LLM 混合 Critic 审校与全局能力地图真/假缺数鉴别、0-Token 全生命周期去重、同周期自适应交错思考 `reasoning_content` 与多节点共享隔离 CodeAgent 工具 `run_calc_task`（统一运行于断网科学计算容器 `code-sandbox`），支持标准 MCP `stdio` 客户端（Cursor / Claude Desktop）、`make research` 交互研究与 `make eval` V2 客观离线评测。
 - **可选全链路可观测与评测看板（`src/observability/`、`compose.langfuse.yaml`）**：基于官方 Langfuse Python SDK v5（OpenTelemetry 原生）构建薄适配层，默认关闭零开销，按需对接自托管 Langfuse v4（仅绑 `127.0.0.1` + 私网桥接）；全链路记录主图/子图嵌套瀑布流、State 增量切片、0-Token 预取与 Critic Guardrail、工具 Schema 与跨网关 `cached_tokens` 拆分，并注册序列化前 `mask` 与导出期 `mask_otel_spans` 双重脱敏钩子。
@@ -28,10 +28,10 @@
 │   ├── observability/          # 官方 Langfuse SDK v5（OTel 原生）薄适配层（默认关闭零开销、双钩子纵深脱敏、Fail-Open）
 │   ├── tools/                  # 确定性只读观测与轻量失败记忆（freshness / query_db / failure_store）
 │   ├── llm/                    # 统一 OpenAI 兼容调用（JSON / Tool Calling / 自适应交错思考 / cached_tokens 解析）、外部文本围栏（fencing.py）与脱敏留档
-│   ├── registry.py             # 15 个现役采集器元数据、节律与主机组单一事实源
+│   ├── registry.py             # 16 个现役采集器元数据、节律与主机组单一事实源
 │   └── config.py & cli.py      # 配置脱敏与命令行入口（check / orchestrate / mcp / research / eval）
 ├── runtime/                    # 贸易流观测与采集执行面（纯标准库，支持持续扩展新数据源与技能）
-│   ├── skills/                 # 9 个数据源域技能 + 5 个支撑技能（总览见 runtime/skills/README.md）
+│   ├── skills/                 # 10 个数据源域技能 + 5 个支撑技能（总览见 runtime/skills/README.md）
 │   ├── tp/__init__.py          # 技能懒加载装载器（tp.<模块名>）
 │   ├── main.py                 # 运维 CLI（backfill / collect / run / backup / status）
 │   ├── config.json             # 监控海峡、港口、品种、国别与新闻关键词配置

@@ -1,8 +1,8 @@
 # 采集器速查表
 
-全部 15 个现役采集器按业务域组织于 `skills/src-*/`（9 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 2 条公告文本腿（`koreacustoms`、`vnfast`）仅负责抓网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
+全部 16 个现役采集器按业务域组织于 `skills/src-*/`（10 个数据源域目录），经 `tp/__init__.py` 以 `tp.<装载名>` 暴露给采集与控制台生成流程；其中 2 条公告文本腿（`koreacustoms`、`vnfast`）仅负责抓网页去脚本原文写入 `text_archive`，语义提取落业务表由独立技能 `tp-extract` 完成。
 
-## 现役采集器（15 个）
+## 现役采集器（16 个）
 
 | 源技能(装载名) | 源·端点(主机) | 落表 | 关键约束与注意事项 |
 |---|---|---|---|
@@ -21,6 +21,7 @@
 | src-vietnam(vietnam) | 越南统计总局 (`www.nso.gov.vn`, E01/E02/E04-E07 `.xls`) | `partner_monthly`, `vn_item_monthly` | 月末当天发布初步值；BIFF8 `.xls` 走 `tp.biffread` 纯标准库解析；跳过零消费 E03，品目表仅落 `WORLD`/`China, PR`/`United States`；动态发现年度帖，4–12 月跳过已定稿上年 |
 | src-vietnam(vnfast) | 越南统计总局越语站 (`www.nso.gov.vn`, 社会经济快报) | `text_archive`（→ `tp-extract` 写 `vn_fast_monthly`, `partner_monthly`） | M+6 天快报原文留档（含老帖按库内 URL 自愈补档）；增量仅拉缺月+近 2 月且原文未变时保留已缩减 MD；1–2 月发布的 12 月/四季度报自动回退上年；提取与 `basis='fast'` 补位由 `tp-extract` 完成 |
 | src-twse(twse) | 台湾证交所公开资讯观测站 (`mopsov.twse.com.tw`, 旧版静态入口 t21sc03 月营收表 4 页) | `tw_revenue_monthly`（→ `tp-extract` 增量标注 `tw_remark_labels`） | 直连可用；法定次月 10 日前申报、11 日起可得（每月 15 日与 2 月 18 日春节顺延自动回刷一次吸收迟报与修订）；上市/上柜 × 本国/外国企业 4 页整月原子落库(任一页失败或『查無資料』空页即整月跳过)；增量=最近 6 个月窗口内缺月+近 3 个月回刷(2026-12-18 全量历史已随库迁移就位)；cp950 解码；落库后自动触发 `twse_remarks` 增量标注未命中缓存的新备注 |
+| src-china(chinacustoms) | 中国海关总署英文网统计月报 (`english.customs.gov.cn/statics/report/monthly.html`，仅 HTTP：HTTPS 证书与域名不匹配) | `partner_monthly`（CN）, `cn_partner_monthly`, `cn_hs2_monthly`, `cn_sitc_monthly`, `cn_regime_monthly`, `cn_enttype_monthly`, `cn_location_monthly`, `cn_district_monthly`, `cn_area_monthly`, `cn_fie_monthly`, `cn_commodity_monthly`, `cn_commodity_regime_monthly`, `cn_partner_hs_monthly`, `cn_annual`, `cn_bulletin_issue` | 直连可用；每期 19 页(年度/月度总值、国别、SITC、HS、监管方式、企业类型×监管方式、所在地×2、关区、特殊区域、外资企业、重点商品×2、44 伙伴×HS×2、重点商品×监管方式×2)；次月 6-22 日发布(近月多为 18-22 日)；数据月以各表标题月份多数为准(目录页年份只用于选页)；金额为公报美元值(源表千美元×1000)不做汇率换算；总量取最新一期总值表(含历史月修订)、分项为各月首发布值；2019–2025 年版式按列数自适应(1 月页多带累计列、前导空占位、脚注标记、多行表头)；国别旧译名/监管方式大小写笔误/省名笔误归一；跨表守门(各维度 TOTAL 互证、企业类型·外资·伙伴×HS·商品名重合)不过即整月不落库，官方空页/目录误链/表头残缺且数值错位的残页只跳过该表并记入 `cn_bulletin_issue`；官网缺口 2020-01(当年 1-2 月合并)、2024-09/10 |
 
 公共支撑技能位于 `skills/kernel/`（`db.py`、`biffread.py`、`net.py`、`parse.py`）、`skills/tp-extract/`（通用公告语义提取）、`skills/tp-verify/`（确定性跨表守门）与 `skills/tp-console/`（`indicators.py`、`charts.py`、`krzh.py` 等），不属于数据源采集器。
 

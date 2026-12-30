@@ -39,6 +39,8 @@ _COLLECTORS = {
     "vnfast":       "src-vietnam/fast.py",
     # 台湾证交所月营收（主机 mopsov.twse.com.tw，与财政部腿 taiwan/taiwanitem 不同组）
     "twse":         "src-twse/collector.py",
+    # 中国海关总署英文统计月报（主机 english.customs.gov.cn，独立主机组）
+    "chinacustoms": "src-china/bulletin.py",
 }
 
 _SOURCES = {**_INTERNAL, **_COLLECTORS}

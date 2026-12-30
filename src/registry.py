@@ -184,6 +184,23 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         release_hint="月频(法定次月 10 日前申报上月月营收,11 日起可得);上月入库后常规日期跳过,但每月 15 日(2 月春节顺延另含 18 日)回刷一次吸收假日顺延与迟报修订;增量=最近 6 个月窗口内缺月+近 3 个月回刷;落库后自动触发 twse_remarks 增量备注标注",
         extract_source="twse_remarks",
     ),
+    CollectorSpec(
+        module="chinacustoms",                  # 海关总署英文网统计月报(仅 HTTP:HTTPS 证书与域名不匹配)
+        endpoint="http://english.customs.gov.cn",
+        skill="src-china/bulletin.py",
+        # 月度键(YYYY-MM)按月首日起算;发布落在次月 6-22 日(近月多为 18-22 日),阈值宁宽勿严
+        tables={"cn_partner_monthly": 90, "cn_hs2_monthly": 90,
+                "cn_commodity_monthly": 90, "cn_partner_hs_monthly": 90,
+                "cn_sitc_monthly": 90, "cn_regime_monthly": 90, "cn_enttype_monthly": 90,
+                "cn_location_monthly": 90, "cn_district_monthly": 90, "cn_area_monthly": 90,
+                "cn_fie_monthly": 90, "cn_commodity_regime_monthly": 90,
+                "cn_annual": 90, "cn_bulletin_issue": 90},
+        timeout=600,                           # 增量最多 58 次请求(1 目录页+3 个月回刷×19 页,每页限速 0.8s);backfill 手动跑,不受此限
+        cadence="monthly",
+        release_hint="月频(海关总署英文网统计月报 19 页,次月 6-22 日发布,近月多为 18-22 日);上月入库后当月其余日期无需空打;"
+                     "金额为公报美元值不做汇率换算;总量以最新一期总值表为准(含历史月修订),增量=最新月起 3 个月回刷;"
+                     "企业类型/重点商品×监管方式两族表仅有年初累计(_ytd),当月值需相邻月差分;官网缺口 2020-01(当年 1-2 月合并)、2024-09/10",
+    ),
 )
 
 # —— 派生视图(供 freshness / orchestrator / tests 直接引用)——
@@ -225,6 +242,7 @@ TABLE_PARTITIONS: dict[str, tuple[tuple[str, str, int], ...]] = {
     "partner_monthly": (
         ("partner_monthly:TW", "taiwan", 90),
         ("partner_monthly:VN", "vietnam", 90),
+        ("partner_monthly:CN", "chinacustoms", 90),
     ),
 }
 SKILL_FILE: dict[str, str] = {

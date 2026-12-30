@@ -247,7 +247,7 @@ def test_subprocess_env_strips_eastasia_keys_and_redacts(monkeypatch, load_skill
 # ---------- 二轮深度优化回归（2026-12-02） ----------
 
 def test_freshness_partner_monthly_partitioned_by_country():
-    """partner_monthly 提供分片键时,TW 与 VN 独立判超龄、互不遮蔽。"""
+    """partner_monthly 提供分片键时,TW / VN / CN 独立判超龄、互不遮蔽。"""
     from src.tools import freshness
     today = _dt.date(2026, 12, 1)
     base = {t: "2026-11-30" for t in registry.CADENCE}
@@ -255,6 +255,7 @@ def test_freshness_partner_monthly_partitioned_by_country():
         "partner_monthly": "2026-11",
         "partner_monthly:TW": "2025-12",
         "partner_monthly:VN": "2026-11",
+        "partner_monthly:CN": "2026-11",
     })
     findings = freshness.evaluate(base, today)
     assert [(f["table"], f["module"]) for f in findings] == [("partner_monthly:TW", "taiwan")]
@@ -263,6 +264,11 @@ def test_freshness_partner_monthly_partitioned_by_country():
     base["partner_monthly:VN"] = "2025-12"
     findings_vn = freshness.evaluate(base, today)
     assert [(f["table"], f["module"]) for f in findings_vn] == [("partner_monthly:VN", "vietnam")]
+
+    base["partner_monthly:VN"] = "2026-11"
+    base["partner_monthly:CN"] = "2025-12"
+    findings_cn = freshness.evaluate(base, today)
+    assert [(f["table"], f["module"]) for f in findings_cn] == [("partner_monthly:CN", "chinacustoms")]
 
 
 def test_freshness_section_lists_llm_extract_legs_and_needs_review(tmp_path, runtime_root, eastasia_console):

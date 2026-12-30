@@ -143,6 +143,114 @@ CREATE TABLE IF NOT EXISTS tw_item_partner(
   partner TEXT NOT NULL, value_usd REAL,
   PRIMARY KEY(month, flow, item, partner));
 
+-- ===== 中国海关总署(GACC)英文统计月报（src-china/chinacustoms）=====
+-- 金额列 *_usd 一律为公报美元值(源表 US$1,000 ×1000 入库)，不做任何汇率换算；
+-- 当月与年初累计(_cum)均为该月发布期的首发布值，总量修订由 partner_monthly(country='CN')
+-- 的 1B 月度序列覆盖。国别/商品为海关总署英文原名(仅归一全角标点与空白，国别旧译名映射为新名)。
+-- 官网未发布月份：2020-01(当年 1–2 月合并为 2020-02 期)、2024-09 与 2024-10，分项表留空。
+CREATE TABLE IF NOT EXISTS cn_partner_monthly(
+  month TEXT NOT NULL, partner TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- country | group(大洲小计) | aggregate(ASEAN/EU/APEC/RCEP/BRI)
+  block TEXT,                      -- 所属大洲(country 行)
+  exp_usd REAL, imp_usd REAL, exp_cum_usd REAL, imp_cum_usd REAL,
+  yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, partner));
+
+CREATE TABLE IF NOT EXISTS cn_hs2_monthly(
+  month TEXT NOT NULL, hs TEXT NOT NULL,
+  lvl INTEGER NOT NULL,            -- 1=HS 类(罗马数字 I..XXII) 2=章(两位数字)
+  name TEXT,
+  exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, hs));
+
+CREATE TABLE IF NOT EXISTS cn_commodity_monthly(
+  month TEXT NOT NULL, flow TEXT NOT NULL, commodity TEXT NOT NULL,
+  rank INTEGER NOT NULL,           -- 源表行序(层级仅由名称体现，无显式层级列)
+  unit TEXT,
+  qty_m REAL, value_usd REAL, qty_cum REAL, value_cum_usd REAL,
+  yoy_qty REAL, yoy_value REAL,
+  parent TEXT,                    -- 2019–2020 年版式的「其中」子项所属顶层商品(平铺版式为 NULL)
+  PRIMARY KEY(month, flow, commodity));
+
+CREATE TABLE IF NOT EXISTS cn_partner_hs_monthly(
+  month TEXT NOT NULL, flow TEXT NOT NULL, partner TEXT NOT NULL, hs TEXT NOT NULL,
+  value_usd REAL, value_cum_usd REAL,
+  PRIMARY KEY(month, flow, partner, hs));
+CREATE INDEX IF NOT EXISTS idx_cn_phs_partner ON cn_partner_hs_monthly(flow, partner, hs);
+CREATE INDEX IF NOT EXISTS idx_cn_commodity_name ON cn_commodity_monthly(flow, commodity);
+
+CREATE TABLE IF NOT EXISTS cn_sitc_monthly(
+  month TEXT NOT NULL, code TEXT NOT NULL,
+  lvl INTEGER NOT NULL,            -- 1=类(G1 初级产品/G2 工业制成品) 2=SITC 章(一位) 3=SITC 分章(两位)
+  name TEXT,
+  exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, code));
+
+-- 海关监管方式(表 5)：值行与同比行成对出现
+CREATE TABLE IF NOT EXISTS cn_regime_monthly(
+  month TEXT NOT NULL, regime TEXT NOT NULL,
+  exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_exp REAL, yoy_exp_cum REAL, yoy_imp REAL, yoy_imp_cum REAL,
+  PRIMARY KEY(month, regime));
+
+-- 企业类型×监管方式(表 6 出口/表 7 进口)：源表仅给年初累计(_ytd)，当月值须相邻月差分；
+-- 2019–2020 年外资企业细分 CJV/EJV/FOE，2021 年起不再发布(为 NULL)
+CREATE TABLE IF NOT EXISTS cn_enttype_monthly(
+  month TEXT NOT NULL, flow TEXT NOT NULL, regime TEXT NOT NULL,
+  total_ytd_usd REAL, soe_ytd_usd REAL, fie_ytd_usd REAL, poe_ytd_usd REAL, other_ytd_usd REAL,
+  fie_cjv_ytd_usd REAL, fie_ejv_ytd_usd REAL, fie_foe_ytd_usd REAL,
+  yoy_total REAL, yoy_soe REAL, yoy_fie REAL, yoy_poe REAL, yoy_other REAL,
+  PRIMARY KEY(month, flow, regime));
+
+-- 所在地(表 8 经营单位所在地 basis=importer / 表 9 消费地 basis=consumer)：region 为省级行，
+-- 其后各行(parent=所属省)为省内城市与开发区/高新区等子区域
+CREATE TABLE IF NOT EXISTS cn_location_monthly(
+  month TEXT NOT NULL, basis TEXT NOT NULL, region TEXT NOT NULL,
+  parent TEXT,
+  exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, basis, region));
+
+CREATE TABLE IF NOT EXISTS cn_district_monthly(
+  month TEXT NOT NULL, district TEXT NOT NULL,
+  total_usd REAL, total_cum_usd REAL, exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_total REAL, yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, district));
+
+-- 特殊监管区域(表 11)：无 TOTAL 行，category 为区域类型小计行，area 为其下各区域
+CREATE TABLE IF NOT EXISTS cn_area_monthly(
+  month TEXT NOT NULL, area TEXT NOT NULL, category TEXT NOT NULL,
+  total_usd REAL, total_cum_usd REAL, exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_total REAL, yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, area));
+
+-- 外资企业(表 12)：2019–2020 年每个地区下按企业类型细分(ent=cjv/ejv/foe)，2021 年起仅有合计(ent=all)
+CREATE TABLE IF NOT EXISTS cn_fie_monthly(
+  month TEXT NOT NULL, region TEXT NOT NULL, ent TEXT NOT NULL,
+  exp_usd REAL, exp_cum_usd REAL, imp_usd REAL, imp_cum_usd REAL,
+  yoy_exp REAL, yoy_imp REAL,
+  PRIMARY KEY(month, region, ent));
+
+-- 重点商品×主要监管方式(表 17 出口/表 18 进口)：仅年初累计(_ytd)，regime ∈ ordinary/processing/bonded/other
+CREATE TABLE IF NOT EXISTS cn_commodity_regime_monthly(
+  month TEXT NOT NULL, flow TEXT NOT NULL, commodity TEXT NOT NULL, regime TEXT NOT NULL,
+  unit TEXT,
+  qty_ytd REAL, value_ytd_usd REAL, yoy_qty REAL, yoy_value REAL,
+  PRIMARY KEY(month, flow, commodity, regime));
+
+-- 年度总值(表 1A，1981 年起，百万美元)：历年值随最新发布期修订，只保留最新一版
+CREATE TABLE IF NOT EXISTS cn_annual(
+  year INTEGER PRIMARY KEY, total_m REAL, exp_m REAL, imp_m REAL, bal_m REAL,
+  yoy_total REAL, yoy_exp REAL, yoy_imp REAL, release TEXT NOT NULL);
+
+-- 各期发布档案：period 为该期"当月"列覆盖的月份区间(2020-02 期为 1–2 月合并，无 1 月单月)，
+-- units 记录各表页面标注单位原样(2025 年表 13 误标 RMB，经表 17 逐项核对实为千美元)
+CREATE TABLE IF NOT EXISTS cn_bulletin_issue(
+  month TEXT PRIMARY KEY, p_start TEXT NOT NULL, p_end TEXT NOT NULL,
+  published TEXT, units TEXT, tables INTEGER);
+
 CREATE TABLE IF NOT EXISTS cross_verify (
     module     TEXT NOT NULL,
     item_key   TEXT NOT NULL,
@@ -543,6 +651,20 @@ FRESHNESS_TABLES = (
     ("tw_verify", "date"),
     ("tw_item", "month"),
     ("tw_item_partner", "month"),
+    ("cn_partner_monthly", "month"),
+    ("cn_hs2_monthly", "month"),
+    ("cn_commodity_monthly", "month"),
+    ("cn_partner_hs_monthly", "month"),
+    ("cn_sitc_monthly", "month"),
+    ("cn_regime_monthly", "month"),
+    ("cn_enttype_monthly", "month"),
+    ("cn_location_monthly", "month"),
+    ("cn_district_monthly", "month"),
+    ("cn_area_monthly", "month"),
+    ("cn_fie_monthly", "month"),
+    ("cn_commodity_regime_monthly", "month"),
+    ("cn_bulletin_issue", "month"),
+    ("cn_annual", "release"),
     ("vn_item_monthly", "month"),
     ("vn_fast_monthly", "month"),
     ("tw_revenue_monthly", "year_month"),

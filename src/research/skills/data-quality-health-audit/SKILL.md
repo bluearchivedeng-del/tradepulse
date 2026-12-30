@@ -10,7 +10,7 @@ tools: [get_data_catalog, get_console_snapshot, query_db, search_texts]
 # 平台数据健康体检与提取审计复盘 SOP
 
 ## 1. 适用问题
-- 全面体检 15 个现役数据源当前是否新鲜、哪张表超龄、是否存在 `mismatch` 或 `needs_review` 校验告警；
+- 全面体检 16 个现役数据源当前是否新鲜、哪张表超龄、是否存在 `mismatch` 或 `needs_review` 校验告警；
 - 核查韩/越公告语义提取（`llm_extract_log`）与台股月营收备注增量标注（`tw_remark_labels` / `get_data_catalog` 的 `twse_label_status`）是否存在待复核或未标注缺口；
 - 复盘近 14 天每日 Action 的数据变更频率与 Token 消耗趋势（`console_changelog.token_usage`）。
 

@@ -60,6 +60,8 @@ def _fresh_mid_dec_map() -> dict[str, str]:
         "partner_monthly:VN": "2026-11",
         "vn_item_monthly": "2026-10",
         "vn_fast_monthly": "2026-11",
+        "partner_monthly:CN": "2026-11",
+        **{t: "2026-11" for t in registry.COLLECTOR_BY_MODULE["chinacustoms"].tables},
         "tw_revenue_monthly": "2026-11",
     }
 
@@ -166,7 +168,7 @@ def test_deterministic_plan_skips_fresh_non_daily_sources_and_queues_extract_onl
     assert set(plan["selected"]) == {"portwatch", "ukrbonds", "freight", "newswatch"}
     skipped_mods = {s["module"] for s in plan["skipped"]}
     assert {
-        "tradenow", "usda", "context", "exportsales",
+        "tradenow", "usda", "context", "exportsales", "chinacustoms",
         "koreacustoms", "koreakcs", "taiwan", "taiwanitem", "vietnam", "vnfast",
     } <= skipped_mods
     # koreacustoms 采集虽跳过，但 text_archive 有存量待提公告 → 仅补跑提取
@@ -195,6 +197,8 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(runtime_
         "partner_monthly:VN": "2026-01",
         "vn_item_monthly": "2025-12",
         "vn_fast_monthly": "2026-01",
+        "partner_monthly:CN": "2026-01",
+        **{t: "2026-01" for t in registry.COLLECTOR_BY_MODULE["chinacustoms"].tables},
         "tw_revenue_monthly": "2026-01",
     }
     items = build_skill_menu(
@@ -207,7 +211,7 @@ def test_guardrails_pull_back_mandatory_sources_even_when_llm_skips_all(runtime_
     req = guardrail_required_modules(items, today, wasde_dates=["2026-02-15"])
     assert {"portwatch", "ukrbonds", "freight", "newswatch", "koreakcs", "usda", "taiwan", "vnfast"} <= set(req)
 
-    # 模拟模型激进跳过全部 15 个模块
+    # 模拟模型激进跳过全部 16 个模块
     def skip_all_llm(_payload, valid_mods):
         return {
             "selected": [],
