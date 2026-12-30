@@ -2,8 +2,8 @@
 
 覆盖：可用天数/周度变化物理口径、5 年同周分位、主屏纯 STEO（5 行总平衡 + 参考韩国月度图范式的
 4 张全史至预测折线图 + 历史年度基线折叠表 + 主屏跨月修订考古 + 7 国/阵营产需拆解与逐季明细折叠）、
-底部折叠美国 EIA 周报实盘核验（商业原油/产量/净进口/炼厂开工消费/SPR + 汽柴油/库欣明细，海运油轮
-不重复铺表，彻底不引金融价格与 §八台湾下游/台股联动）、SVG 1:1 零孤儿与自动清理旧图、§九故障隔离、
+底部折叠美国 EIA 周报全球锚核验（仅留商业原油/产量/净进口/SPR 4 项，彻底去除库欣/汽柴油/炼厂开工等
+美国本土噪音与金融价格/§八台湾下游/台股联动）、SVG 1:1 零孤儿与自动清理旧图、§九故障隔离、
 投毒日期丢弃、发布状态、变更日志与 CSV。
 """
 import hashlib
@@ -236,21 +236,23 @@ def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_r
     s0, s1 = _snaps()
     assert s0 in main_sec and s1 in main_sec
     assert "-1.40" in main_sec and "-0.40" in main_sec and "+0.40" in main_sec
-    # 美国 EIA 周报明细（含产量、汽油、库欣）整体收纳于底部折叠，不占主屏
-    for wk_txt in ("美国原油产量", "车用汽油", "库欣(WTI 交割地)"):
-        assert wk_txt not in main_sec and wk_txt in sec
+    # 美国 EIA 周报全球锚（商业原油/产量/出口）整体收纳于底部折叠，不占主屏；本土噪音（汽油/馏分油/库欣/炼厂开工）彻底不渲染
+    assert "美国原油产量" not in main_sec and "美国原油产量" in sec
+    for dropped_us in ("车用汽油", "馏分油(柴油)", "库欣(WTI 交割地)", "炼厂开工"):
+        assert dropped_us not in sec, dropped_us
     assert len(re.findall(r"<details\b", sec)) == 2
 
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["sections_status"]["energy_rendered"] is True
     en = summary["energy"]
-    assert set(en) >= {"weekly_as_of", "crude_ex_spr_days", "crude_pct_5y", "distillate_pct_5y",
-                       "refinery_util_pct", "steo_latest_snapshot", "steo_global_balance_mmbd",
+    assert set(en) >= {"weekly_as_of", "crude_ex_spr_days", "crude_pct_5y",
+                       "steo_latest_snapshot", "steo_global_balance_mmbd",
                        "steo_rev_balance_mmbd", "steo_opec_spare_mmbd", "steo_oecd_stocks_mmb",
                        "steo_oecd_next_mmb", "steo_countries", "regime_verdict"}
+    assert "distillate_pct_5y" not in en and "refinery_util_pct" not in en
     assert en["weekly_as_of"] == "2026-12-11" and en["steo_latest_snapshot"] == s1
     assert en["crude_ex_spr_days"] == pytest.approx(26.25)
-    assert en["crude_pct_5y"] == 0.0 and en["distillate_pct_5y"] == 0.0
+    assert en["crude_pct_5y"] == 0.0
     assert en["steo_global_balance_mmbd"][f"{date.today().year} 年"] == pytest.approx(-1.4)
     assert en["steo_rev_balance_mmbd"][f"{date.today().year} 年"] == pytest.approx(-0.4)
     assert en["steo_opec_spare_mmbd"] == pytest.approx(3.6)
@@ -542,7 +544,7 @@ def test_seasonal_percentile_wraps_year_boundary_and_uses_iso_year():
 
 
 def test_flow_yoy_colors_follow_physical_supply_demand_direction(tmp_path, runtime_root, energy_console):
-    """流量同比配色按供需物理方向：需求侧(出口/表观消费)增长=收紧·绿；供给侧(原油产量)增长=偏松·红。"""
+    """流量同比配色按供需物理方向：需求侧(出口)增长=收紧·绿；供给侧(原油产量)增长=偏松·红；汽柴油本土序列不再渲染。"""
     db, rc = energy_console
     conn = sqlite3.connect(":memory:")
     conn.executescript(db.SCHEMA)
@@ -564,8 +566,7 @@ def test_flow_yoy_colors_follow_physical_supply_demand_direction(tmp_path, runti
 
     assert span_after("美国原油产量") == ("s6-dt-bear", "+10.0%")
     assert span_after("美国原油出口") == ("s6-dt-bear", "-10.0%")
-    assert span_after("汽同比") == ("s6-dt-bull", "+10.0%")
-    assert span_after("柴同比") == ("s6-dt-bear", "-10.0%")
+    assert "汽同比" not in sec and "柴同比" not in sec
     from sections import energy
     assert energy._flow_cls(None, "demand") == "s6-dt-0" and energy._flow_cls(0.0, "supply") == "s6-dt-0"
     assert energy._flow_cls(-3.0, "supply") == "s6-dt-bull"
@@ -704,9 +705,10 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
 
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
 
-    # 彻底零价格噪音、零海运重复表、零台湾下游/台股联动
+    # 彻底零价格噪音、零海运重复表、零美国本土成品油/库欣/炼厂开工噪音、零台湾下游/台股联动
     for banned in (
         "BDTI", "BCTI", "乌克兰 2029", "美湾 3-2-1", "期货期限结构", "PAJ",
+        "车用汽油", "馏分油(柴油)", "库欣(WTI 交割地)", "炼厂开工",
         "霍尔木兹海峡 · 油轮", "中国 8 大油气港 · 油轮挂靠", "曼德海峡",
         "台湾成品油", "台湾 MOF 成品油", "轻油/石脑油进口", "液化天然气(LNG)进口",
         "6505", "台塑化", "油電燃氣業", "塑膠工業", "台股炼化", "东亚炼化", "§八.2",
@@ -736,10 +738,10 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
     assert f"→ {y + 1} 年 3,120 (+360)" in main_sec
     assert "次年转过剩 +3.80" in main_sec
 
-    # 美国 EIA 周报整体收在底部折叠块 <details id='en-weekly'>（主屏不占行，折叠区内完整）
-    for wk_item in ("美国战略储备(SPR)", "美国原油净进口(进−出)", "进 6.50 / 出 4.00", "车用汽油", "库欣(WTI 交割地)"):
+    # 美国 EIA 周报全球锚整体收在底部折叠块 <details id='en-weekly'>（主屏不占行，折叠区内仅留 4 项全球原油锚）
+    for wk_item in ("美国战略储备(SPR)", "美国原油净进口(进−出)", "进 6.50 / 出 4.00", "美国原油产量"):
         assert wk_item not in main_sec and wk_item in sec
-    assert "展开美国 EIA 周报实盘核验" in sec and "截至 2026-12-11" in sec and "商业原油 26.2 天" in sec
+    assert "展开美国 EIA 周报全球锚核验" in sec and "截至 2026-12-11" in sec and "商业原油 26.2 天" in sec
     assert "en-fq-w" in sec and "en-fq-d" not in sec and "en-fq-m" not in sec
     assert len(re.findall(r"<details\b", sec)) == 3
 
@@ -751,6 +753,7 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
     assert en["steo_history_annual"][f"{y - 2} 年"]["bal"] == pytest.approx(-0.6)
     assert en["steo_history_annual"][f"{y - 2} 年"]["oecd"] == pytest.approx(2740.0)
     for dropped in (
+        "distillate_pct_5y", "refinery_util_pct",
         "maritime_bdti", "geo_ukr_2029_price", "crack_321_usd",
         "maritime_hormuz_tankers_14d", "maritime_hormuz_pct", "maritime_cn_oil_ports_30d",
         "tw_oil_as_of", "tw_refined_exp_100m_usd", "tw_refined_exp_yoy_pct",
@@ -761,7 +764,7 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
 
 
 def test_energy_pure_physical_regime_banner_rules():
-    """验证纯物理诊断条与 KPI 规则（零价格/零海运重复/零台股）：结构性紧缺 / 次年转过剩 / 短紧长松背离 / 船期假去库。"""
+    """验证纯物理 STEO 主导诊断条与 KPI 规则（不被美国周报短紧反向干扰）：结构性紧缺 / 全球供过于求 / 次年转向 / 船期假去库。"""
     from sections import energy
 
     today = date(2026, 12, 28)
@@ -780,7 +783,7 @@ def test_energy_pure_physical_regime_banner_rules():
     assert "STEO 2026 年供需差" in k1 and "STEO 2027 年供需差" in k1 and "+3.80 百万桶/日" in k1
     assert "→ 2027 年 3,120 (+325)" in k1
 
-    # 2. 短紧长松背离（美国短期去库 vs STEO 全球累库）+ 船期假去库 + 次年转紧缺
+    # 2. STEO 全球供过于求（即使美国短期去库，主结论仍以全球 STEO 为准，不被美国本土短紧覆写）+ 船期假去库 + 次年转紧缺
     m2 = {
         "steo_global_balance_mmbd": {"2026 年": 0.9, "2027 年": -0.8},
         "steo_rev_balance_mmbd": {"2026 年": 0.30},
@@ -790,8 +793,9 @@ def test_energy_pure_physical_regime_banner_rules():
         "crude_net_imports_d1_mmbd": -0.8,
     }
     h2, v2 = energy._render_regime_banner(m2, today)
-    assert "短紧长松背离" in v2 and "OPEC 余能厚" in v2
-    assert "STEO过剩扩大 +0.30" in h2 and "疑似船期假去库" in h2 and "次年转紧缺 -0.80" in h2
+    assert "STEO 全球供过于求" in v2 and "短紧长松" not in v2
+    assert "STEO过剩扩大 +0.30" in h2 and "OPEC余能厚 4.4" in h2
+    assert "疑似船期假去库" in h2 and "次年转紧缺 -0.80" in h2
 
 
 def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(tmp_path, monkeypatch, runtime_root, energy_console):

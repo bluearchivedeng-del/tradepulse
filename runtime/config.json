@@ -211,16 +211,10 @@
     "weekly": [
       {"id": "WCESTUS1", "name": "商业原油库存(剔SPR)", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
       {"id": "WCSSTUS1", "name": "战略石油储备(SPR)", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
-      {"id": "W_EPC0_SAX_YCUOK_MBBL", "name": "库欣原油库存", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
-      {"id": "WGTSTUS1", "name": "车用汽油库存", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
-      {"id": "WDISTUS1", "name": "馏分油库存", "route": "petroleum/sum/sndw/data/", "unit": "MBBL"},
-      {"id": "WPULEUS3", "name": "炼厂开工率", "route": "petroleum/pnp/wiup/data/", "unit": "%"},
-      {"id": "WCRRIUS2", "name": "炼厂原油投入", "route": "petroleum/pnp/wiup/data/", "unit": "MBBL/D"},
+      {"id": "WCRRIUS2", "name": "炼厂原油投入(可用天数分母)", "route": "petroleum/pnp/wiup/data/", "unit": "MBBL/D"},
       {"id": "WCRFPUS2", "name": "美国原油产量", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
       {"id": "WCRIMUS2", "name": "美国原油进口", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
-      {"id": "WCREXUS2", "name": "美国原油出口", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
-      {"id": "WGFUPUS2", "name": "汽油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"},
-      {"id": "WDIUPUS2", "name": "馏分油表观消费", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"}
+      {"id": "WCREXUS2", "name": "美国原油出口", "route": "petroleum/sum/sndw/data/", "unit": "MBBL/D"}
     ],
     "steo": [
       {"id": "PAPR_WORLD", "name": "全球液态燃料产量", "unit": "million barrels per day"},

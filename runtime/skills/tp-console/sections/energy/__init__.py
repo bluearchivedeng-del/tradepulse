@@ -78,7 +78,6 @@ def _render_regime_banner(meta, today):
 
     steo_tight = cur_bal is not None and cur_bal < -0.25
     steo_loose = cur_bal is not None and cur_bal > 0.35
-    us_short_tight = (cpct is not None and cpct <= 25.0) or (cd1 is not None and cd1 <= -250.0)
 
     if steo_tight and spare is not None and spare < 2.0:
         bcls = "s5-banner--alert"
@@ -87,10 +86,6 @@ def _render_regime_banner(meta, today):
         bcls = "s5-banner--surge"
         cap_note = "（OPEC 余能偏厚，留意增产压顶）" if (spare is not None and spare > 3.5) else ""
         verdict = f"🔥 STEO 中期结构性去库{cap_note}"
-    elif steo_loose and us_short_tight:
-        bcls = "s5-banner--alert"
-        spare_note = " · OPEC 余能厚" if (spare is not None and spare > 3.5) else ""
-        verdict = f"⚡ 短紧长松背离（美国短期去库 vs STEO 全球累库{spare_note}，防追高）"
     elif steo_loose:
         bcls = "s5-banner--ok"
         verdict = "🧊 STEO 全球供过于求（中期累库周期）"

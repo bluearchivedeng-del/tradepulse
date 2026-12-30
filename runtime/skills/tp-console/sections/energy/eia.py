@@ -6,8 +6,8 @@
     + 按月全史至预测折线图（参考 §八 韩国 `tenday_lines_chart`，历史实盘作起点、右侧阴影标预测区）
     + 历史年度基线表（折叠收纳，零信息损失）
     + 跨月修订考古（eia_steo_vintage）+ 重点国家/阵营（美/俄/OPEC/非OPEC 产量，美/中/印 消费）拆解；
-  - ② 折叠核验（美国周报）：商业原油可用天数(剔 SPR)、原油产量、原油净进口(进−出)、炼厂开工与汽柴油表观消费、
-    SPR 政策阀，以及汽油/馏分油/库欣 3 项库存明细，供按需核验 STEO 预测是否兑现及排查炼厂成品油瓶颈。
+  - ② 折叠核验（美国周报全球锚，去除库欣/汽柴油/炼厂开工等本土短线噪音）：
+    仅保留商业原油可用天数(剔 SPR)、原油产量、原油净进口(进−出)与 SPR 政策阀 4 项，用于在 STEO 月报间隙高频核验预测是否兑现。
 """
 from datetime import date as _date, timedelta as _td
 from pathlib import Path
@@ -17,13 +17,6 @@ from console_ui import _esc
 from tp import charts, indicators
 
 _YEARS = 5
-
-# 其余 3 项美国油品库存（收纳于第 ② 块折叠明细，零信息损失、不占主屏）
-_EXTRA_STOCK_ROWS = (
-    ("WGTSTUS1", "车用汽油", "WGFUPUS2", "出行消费"),
-    ("WDISTUS1", "馏分油(柴油)", "WDIUPUS2", "工业货运景气"),
-    ("W_EPC0_SAX_YCUOK_MBBL", "库欣(WTI 交割地)", None, "交割地缓冲"),
-)
 
 # STEO 核心国家/阵营产需拆解（全部单位为 million barrels per day；side 决定同比/修订配色语义）
 _STEO_COUNTRY_DRIVERS = (
@@ -643,18 +636,18 @@ def _render_steo(c, steo, snaps, today, charts_dir=None):
     return "".join(out), meta
 
 
-# ---- ② 美国 EIA 周报实盘核验（整体收入底部折叠区：零价格、零易误导季节带图） ----
+# ---- ② 美国 EIA 周报全球锚核验（整体收入底部折叠区：去除库欣/汽柴油/炼厂开工等本土短线噪音） ----
 
 def _collect_us_weekly_rows(weekly):
-    """返回 (main_rows, detail_html, meta)。
-    主表 5 行纯物理核心流向（商业原油可用天数 / 原油产量 / 原油净进口 / 炼厂开工+汽柴油消费 / SPR）；
-    折叠区保留汽油/馏分油/库欣 3 项库存物理明细。"""
+    """返回 (main_rows, meta)。
+    仅保留 4 项能映射全球宏观的纯原油物理核验锚：商业原油可用天数(剔 SPR) / 原油产量 / 原油净进口(进−出) / SPR 政策阀。"""
     if not weekly:
-        return [], "", {}
+        return [], {}
 
     main_rows = []
     meta = {}
-    wk_all = [d for s in weekly.values() for d, _v in s]
+    wk_all = [d for sid in ("WCESTUS1", "WCSSTUS1", "WCRRIUS2", "WCRFPUS2", "WCRIMUS2", "WCREXUS2")
+              for d, _v in (weekly.get(sid) or ())]
     if wk_all:
         meta["weekly_as_of"] = max(wk_all)
 
@@ -742,41 +735,7 @@ def _collect_us_weekly_rows(weekly):
                 f"<td>4周均 {m4_s} · 同比 <span class='{cls}'>{_num(yoy, 1, '%')}</span></td>"
                 f"<td class='note'>{note}</td></tr>")
 
-    # 4. 炼厂开工率 · 汽/柴油表观消费（纯物理加工与终端需求）
-    u = weekly.get("WPULEUS3")
-    gas_s, dist_s = weekly.get("WGFUPUS2"), weekly.get("WDIUPUS2")
-    if u or gas_s or dist_s:
-        wk_show = ""
-        lvl_parts, chg_parts = [], []
-        if u:
-            wk, cur = u[-1]
-            wk_show = max(wk_show, wk)
-            d1 = _delta(u, _date.fromisoformat(wk), 7)
-            lvl_parts.append(f"开工 <b>{cur:.1f}%</b>")
-            chg_parts.append(f"开工周环比 {_signed_price(d1, 'demand', 1, 'pp')}")
-            meta["refinery_util_pct"] = cur
-        cons_vals, cons_yoys = [], []
-        for sid, label in (("WDIUPUS2", "柴"), ("WGFUPUS2", "汽")):
-            s = weekly.get(sid)
-            if not s:
-                continue
-            wk, cur = s[-1]
-            wk_show = max(wk_show, wk)
-            yoy = _yoy4(s, wk)
-            cls = _flow_cls(yoy, "demand")
-            cons_vals.append(f"{label} {cur / 1000.0:,.2f}")
-            cons_yoys.append(f"{label}同比 <span class='{cls}'>{_num(yoy, 1, '%')}</span>")
-        if cons_vals:
-            lvl_parts.append(f"<div class='note'>表观消费 {' · '.join(cons_vals)} 百万桶/日</div>")
-        if cons_yoys:
-            chg_parts.append(" · ".join(cons_yoys))
-        main_rows.append(
-            f"<tr><td>炼厂开工 · 汽/柴油消费</td><td class='note'>{_freq_tag('w', wk_show)}</td>"
-            f"<td>{''.join(lvl_parts)}</td>"
-            f"<td>{'<br>'.join(chg_parts)}</td>"
-            "<td class='note'>纯物理加工与终端消费（柴油锚货运、汽油锚出行）</td></tr>")
-
-    # 5. 美国战略储备(SPR)
+    # 4. 美国战略储备(SPR)
     spr = weekly.get("WCSSTUS1")
     if spr:
         wk, cur = spr[-1]
@@ -792,44 +751,13 @@ def _collect_us_weekly_rows(weekly):
         meta["spr_mmb"] = round(cur / 1000.0, 1)
         meta["spr_d4_mmb"] = round(d4 / 1000.0, 2) if d4 is not None else None
 
-    # 折叠明细：美国汽油 / 馏分油 / 库欣 3 项库存物理表
-    dist_s_stock = weekly.get("WDISTUS1")
-    if dist_s_stock:
-        meta["distillate_pct_5y"] = (
-            round(p, 1) if (p := seasonal_pct(dist_s_stock, dist_s_stock[-1][0])) is not None else None
-        )
-    ex_rows = []
-    for sid, label, fsid, badge in _EXTRA_STOCK_ROWS:
-        s = weekly.get(sid)
-        if not s:
-            continue
-        wk, cur = s[-1]
-        cd = _date.fromisoformat(wk)
-        d1, d4 = _delta(s, cd, 7), _delta(s, cd, 28)
-        pct = seasonal_pct(s, wk)
-        _dwk, days = days_of_supply(s, weekly.get(fsid) or []) if fsid else (None, None)
-        days_s = f"<b>{days:.1f} 天</b>" if days is not None else "—"
-        pct_s = "—" if pct is None else f"{pct:.0f}% {_status_text(pct)}"
-        ex_rows.append(
-            f"<tr><td>{_esc(label)}<span class='s6-badge'>{_esc(badge)}</span></td>"
-            f"<td class='note'>{_esc(wk)}</td><td>{days_s}</td><td>{cur / 1e5:,.2f} 亿桶</td>"
-            f"<td>{_signed(d1 / 10.0 if d1 is not None else None, 0, '万桶')} / "
-            f"{_signed(d4 / 10.0 if d4 is not None else None, 0, '万桶')}</td>"
-            f"<td class='note'>{pct_s}</td></tr>")
-    detail_html = (
-        "<p class='note'><b>美国成品油与库欣库存物理明细（EIA 周报）</b></p>"
-        "<table><tr><th>品种</th><th>最新周</th><th>可用天数</th><th>绝对库存</th><th>本周 / 近4周</th><th>5年同周分位</th></tr>"
-        + "".join(ex_rows) + "</table>"
-    ) if ex_rows else ""
-
-    return main_rows, detail_html, meta
+    return main_rows, meta
 
 
 def _render_us_weekly_fold(weekly, *, default_open=False):
-    """② 美国 EIA 周报实盘核验（整体收入底部唯一折叠区，主屏零干扰）。
-    保留商业原油/产量/净进口/炼厂开工与汽柴油消费/SPR + 汽油/馏分油/库欣明细，
-    用于按需核验 STEO 累库/去库预测是否兑现，以及排查炼厂成品油瓶颈。"""
-    main_rows, extra_html, meta = _collect_us_weekly_rows(weekly)
+    """② 美国 EIA 周报全球锚核验（整体收入底部唯一折叠区，主屏零干扰）。
+    只留商业原油(剔 SPR)/原油产量/原油净进口/SPR 4 项全球宏观核验锚（已去除库欣、汽柴油与炼厂开工等美国本土短线噪音）。"""
+    main_rows, meta = _collect_us_weekly_rows(weekly)
     if not main_rows:
         return "", meta
 
@@ -839,24 +767,24 @@ def _render_us_weekly_fold(weekly, *, default_open=False):
     if meta.get("crude_ex_spr_days") is not None:
         p5 = f" / 5年分位 {meta['crude_pct_5y']:.0f}%" if meta.get("crude_pct_5y") is not None else ""
         bits.append(f"商业原油 {meta['crude_ex_spr_days']:.1f} 天{p5}")
-    if meta.get("refinery_util_pct") is not None:
-        bits.append(f"炼厂开工 {meta['refinery_util_pct']:.1f}%")
-    bits.append("含汽柴油/库欣/SPR 明细")
+    if meta.get("crude_prod_mmbd") is not None:
+        bits.append(f"产量 {meta['crude_prod_mmbd']:.2f} 百万桶/日")
+    bits.append("含净进口 / SPR 政策阀")
 
     open_attr = " open" if default_open else ""
     tbl = (
-        "<table><tr><th>物理指标</th><th>频度 / 数据至</th><th>最新水平</th><th>边际变化</th><th>核验含义</th></tr>"
+        "<table><tr><th>全球锚物理指标</th><th>频度 / 数据至</th><th>最新水平</th><th>边际变化</th><th>核验含义</th></tr>"
         + "".join(main_rows) + "</table>"
     )
     legend = (
-        "<p class='note'><span class='en-fq en-fq-w'>周</span>滞后5天 · 配色按供需含义："
-        "<span class='s6-dt-bull'>去库/需求与出口增长/收储=收紧绿</span> · "
+        "<p class='note'><span class='en-fq en-fq-w'>周</span>滞后5天（仅保留映射全球宏观的 4 项原油锚，作 STEO 月报间隙核验）· "
+        "配色按供需含义：<span class='s6-dt-bull'>去库/出口增长/收储=收紧绿</span> · "
         "<span class='s6-dt-bear'>累库/产与进口增长/抛储=偏松红</span>；"
         "海运油轮通行与港口挂靠直见 <a href='#s1'>§一</a>、<a href='#s2'>§二</a>。</p>"
     )
     html = (
         f"<details id='en-weekly'{open_attr}>"
-        f"<summary>🛢️ 展开美国 EIA 周报实盘核验（{' · '.join(bits)}）</summary>"
-        f"{tbl}{extra_html}{legend}</details>"
+        f"<summary>🛢️ 展开美国 EIA 周报全球锚核验（{' · '.join(bits)}）</summary>"
+        f"{tbl}{legend}</details>"
     )
     return html, meta

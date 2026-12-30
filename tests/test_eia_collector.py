@@ -286,13 +286,16 @@ def test_steo_vintage_dual_trigger_is_idempotent(monkeypatch):
 
 
 def test_config_eia_is_pure_physical_with_country_steo_drivers(runtime_root):
-    """runtime/config.json 的 eia 配置为纯物理口径：周报 12 序列无现货价，STEO 11 序列含美/俄/中/印产需拆解。"""
+    """runtime/config.json 的 eia 配置为纯物理全球宏观口径：周报仅留 6 条全球原油锚，STEO 11 序列含美/俄/中/印产需拆解。"""
     cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
     assert "paj" not in cfg and "oilcurve" not in cfg
     wk_ids = [e["id"] for e in cfg["eia"]["weekly"]]
     st_ids = [e["id"] for e in cfg["eia"]["steo"]]
-    assert len(wk_ids) == 12
-    assert not ({"RWTC", "RBRTE", "EER_EPMRU_PF4_RGC_DPG", "EER_EPD2DXL0_PF4_RGC_DPG"} & set(wk_ids))
+    assert set(wk_ids) == {"WCESTUS1", "WCSSTUS1", "WCRRIUS2", "WCRFPUS2", "WCRIMUS2", "WCREXUS2"}
+    assert not ({
+        "RWTC", "RBRTE", "EER_EPMRU_PF4_RGC_DPG", "EER_EPD2DXL0_PF4_RGC_DPG",
+        "W_EPC0_SAX_YCUOK_MBBL", "WGTSTUS1", "WDISTUS1", "WPULEUS3", "WGFUPUS2", "WDIUPUS2",
+    } & set(wk_ids))
     assert len(st_ids) == 11
     assert cfg["eia"]["steo_start"] == "2018-01"
     assert cfg["eia"]["steo_window_months"] >= 108

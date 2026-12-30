@@ -10,7 +10,7 @@
       * korea_cross：flash(M,final) ↔ Σkcs_item lvl3 比率中位带（±2pp）、semis ↔ 44300（±5%）；
       * freight：BDI 日环比 |>15%| 跳变标记；
       * twse：近 6 期月营收 4 分片完整度与行数下限（≥1000）+ tw_remark_labels 枚举与跨字段不变式；
-      * eia：周报原油/成品油/SPR/进口/产量正值与量级带（防量级错 1000 倍）、库欣 < 同周商业原油、炼厂开工率 (0,105]、
+      * eia：周报原油/SPR/投入/产量/进出口正值与量级带（防量级错 1000 倍）、
         STEO 全球与美/俄/OPEC/非OPEC/中/印产需及 OPEC 剩余产能共 10 条量级带、商业原油库存单周环比 |>15%| 跳变留痕。
   - 产出：cross_verify（+ korea_verify / tw_verify 控制台徽章镜像）与 reality_console/verify_report.json。
 """
@@ -300,15 +300,14 @@ def _det_twse(conn):
     return out
 
 
-# EIA 周报量级带(下限, 上限):单位千桶(产量/进口千桶/日);史界留宽余量,专防量级错 1000 倍与符号翻转
+# EIA 周报量级带(下限, 上限):单位千桶(投入/产量/进出口千桶/日);史界留宽余量,专防量级错 1000 倍与符号翻转
 _EIA_STOCK_BANDS = (
     ("WCESTUS1", "商业原油库存(剔 SPR)", 300000.0, 700000.0),
     ("WCSSTUS1", "战略石油储备(SPR)", 100000.0, 800000.0),
-    ("W_EPC0_SAX_YCUOK_MBBL", "库欣原油库存", 0.0, 80000.0),
-    ("WGTSTUS1", "车用汽油库存", 50000.0, 350000.0),
-    ("WDISTUS1", "馏分油库存", 20000.0, 250000.0),
+    ("WCRRIUS2", "炼厂原油投入", 5000.0, 25000.0),
     ("WCRFPUS2", "美国原油产量", 2000.0, 20000.0),
     ("WCRIMUS2", "美国原油进口", 1000.0, 15000.0),
+    ("WCREXUS2", "美国原油出口", 0.0, 12000.0),
 )
 # EIA STEO 全球及重点国家/阵营产需与 OPEC 剩余产能物理量级带（百万桶/日）
 _EIA_STEO_BANDS = (
@@ -343,8 +342,7 @@ def _eia_series(conn, sid):
 
 
 def _det_eia(conn):
-    """EIA 守门:周报库存/产量正值与量级带 + 库欣 < 同周商业原油 + 炼厂开工率 (0,105]
-    + STEO 全球产需量级带 [50,150] + 商业原油库存单周环比 |>15%| 跳变留痕(needs_review)。"""
+    """EIA 守门:周报全球原油锚正值与量级带 + STEO 全球/分国别产需量级带 + 商业原油库存单周环比 |>15%| 跳变留痕(needs_review)。"""
     out = {}
     series = {}
     issues = []
@@ -357,10 +355,6 @@ def _det_eia(conn):
         if not (lo <= v <= hi):
             issues.append(f"{name} {wk}={v:,.0f} 越出 [{lo:,.0f},{hi:,.0f}]")
     crude = series.get("WCESTUS1") or {}
-    cushing = series.get("W_EPC0_SAX_YCUOK_MBBL") or {}
-    bad_cush = sorted(w for w, cv in cushing.items() if w in crude and cv >= crude[w])
-    if bad_cush:
-        issues.append(f"库欣 ≥ 同周商业原油 共 {len(bad_cush)} 周(如 {bad_cush[0]})")
     if crude:
         wk_ref = max(crude)
         out["stocks|latest"] = {
@@ -368,21 +362,7 @@ def _det_eia(conn):
             "db_value": f"{crude[wk_ref]:,.0f}@{wk_ref}",
             "verdict": "mismatch" if issues else "verified",
             "evidence": "; ".join(issues)[:500] if issues else
-            f"{len(series)} 条库存/产量序列最新值为正且在量级带内,库欣 < 商业原油(至 {wk_ref})",
-            "mirror": None,
-        }
-    util = _eia_series(conn, "WPULEUS3")
-    if util:
-        wk, v = util[-1]
-        # 硬不变式 (0,105] 违背 → mismatch;落在 (0,40) 虽合法但史所未见(疫期谷值亦 >65%)→ 疑小数错位,留痕复核
-        verdict = ("mismatch" if not (0 < v <= 105.0)
-                   else "needs_review" if v < 40.0 else "verified")
-        out["refinery|latest"] = {
-            "module": "eia", "item_key": "refinery|latest", "metric": "utilization_range",
-            "db_value": f"{v:.1f}%@{wk}", "verdict": verdict,
-            "evidence": (f"炼厂开工率 {v:.1f}% 在 (0,105] 内" if verdict == "verified"
-                         else f"炼厂开工率 {v:.1f}% 越出 (0,105]" if verdict == "mismatch"
-                         else f"炼厂开工率 {v:.1f}% 低于 40%,疑小数/百分数错位(如 0.969 应为 96.9)"),
+            f"{len(series)} 条原油库存/流量序列最新值为正且在量级带内(至 {wk_ref})",
             "mirror": None,
         }
     prev_d = prev_v = None

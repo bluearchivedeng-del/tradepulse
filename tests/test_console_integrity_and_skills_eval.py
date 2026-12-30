@@ -154,15 +154,11 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
              noise, pt, "", cn_rel, cn_sent, rsum, 0, "test-seed", "2026-12-11T00:00:00+00:00"),
         )
 
-    # 3b. EIA 原油/成品油周报(60 周,12 序列) + STEO 两份跨月快照 + 霍尔木兹/博斯普鲁斯油轮 + BCTI(供研究 Skill 模板 ③ 对齐)
+    # 3b. EIA 周报全球原油锚(60 周,6 序列) + STEO 两份跨月快照 + 霍尔木兹/博斯普鲁斯油轮 + BCTI(供研究 Skill 模板 ③ 对齐)
     eia_vals = {
         "WCESTUS1": ("MBBL", 420000.0, 1000.0), "WCSSTUS1": ("MBBL", 385000.0, 100.0),
-        "W_EPC0_SAX_YCUOK_MBBL": ("MBBL", 23600.0, 50.0),
-        "WGTSTUS1": ("MBBL", 226000.0, 300.0), "WDISTUS1": ("MBBL", 113340.0, 200.0),
-        "WPULEUS3": ("%", 96.9, 0.1),
         "WCRRIUS2": ("MBBL/D", 16400.0, 5.0), "WCRFPUS2": ("MBBL/D", 14200.0, 4.0),
         "WCRIMUS2": ("MBBL/D", 6500.0, 5.0), "WCREXUS2": ("MBBL/D", 4280.0, 10.0),
-        "WGFUPUS2": ("MBBL/D", 8460.0, 8.0), "WDIUPUS2": ("MBBL/D", 3810.0, 3.0),
     }
     eia_end = date(2026, 12, 11)
     for k in range(60):
