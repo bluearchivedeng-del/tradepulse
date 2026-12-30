@@ -71,7 +71,8 @@ def _svg_head(title, w=W, h=H, title_fs=13):
     ]
 
 
-def _y_grid(ylo, yhi, Y, *, w=W, r_pad=PAD["r"], fs=10):
+def _y_grid(ylo, yhi, Y, *, w=W, r_pad=PAD["r"], fs=10, fmt_fn=None):
+    fmt = fmt_fn or _fmt
     out = []
     for i in range(4):
         yv = ylo + (yhi - ylo) * i / 3
@@ -80,7 +81,7 @@ def _y_grid(ylo, yhi, Y, *, w=W, r_pad=PAD["r"], fs=10):
                    f'x2="{w - r_pad}" y2="{gy:.1f}" '
                    f'stroke="#e5e7eb" stroke-width="1"/>')
         out.append(f'<text x="{w - r_pad + 6}" y="{gy + 4:.1f}" '
-                   f'font-size="{fs}" fill="#6b7280">{_fmt(yv)}</text>')
+                   f'font-size="{fs}" fill="#6b7280">{html.escape(fmt(yv))}</text>')
     return out
 
 
@@ -265,24 +266,31 @@ def dual_line_chart(sa, sb, labels, title, note, out_path, unit=""):
 
 
 def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
-                       shade=None, legend=True, color=None):
-    """多序列时间比例折线图（§八 东亚板块暂/确双线、月度单线通用）。"""
+                       shade=None, legend=True, color=None, *,
+                       colors=None, y_fmt=None, end_fmt=None,
+                       ref_lines=None, y_include=None):
+    """多序列时间比例折线图（§八 东亚板块暂/确双线、月度单线与 §九 STEO 月度图共用）。"""
     allp = [(d, v) for s in series_map.values() for d, v in s if v is not None]
     if len(allp) < 4:
         return None
     r_pad = PAD["r"] if w >= 700 else 56
     xs = [_dord(d, "15") for d, _ in allp]
-    ys = [v for _, v in allp]
+    ys = [v for _, v in allp] + list(y_include or ())
     x0, x1, ylo, yhi, X, Y = _make_axes(xs, ys, w=w, h=h, r_pad=r_pad)
 
     parts = _svg_head(title, w=w, h=h, title_fs=14)
-    parts.extend(_y_grid(ylo, yhi, Y, w=w, r_pad=r_pad, fs=12.5))
+    parts.extend(_y_grid(ylo, yhi, Y, w=w, r_pad=r_pad, fs=12.5, fmt_fn=y_fmt))
     lab0 = _edge_label(min(allp, key=lambda p: p[0])[0])
     lab1 = _short_date(max(allp, key=lambda p: p[0])[0])
     parts.extend(_x_endpoints(x0, x1, lab0, lab1, X, h=h, fs=12.5))
     parts.extend(_x_ticks(
         x0, x1, PAD["t"], X, w=w, h=h, r_pad=r_pad, fs=12.5,
         edge_l=X(x0) + _numw(lab0) + 6, edge_r=X(x1) - _numw(lab1) - 6))
+    legend_end = PAD["l"]
+    if legend:
+        legend_end = PAD["l"] + 4 + sum(
+            16 + _text_w(lb) + 16
+            for lb, s in series_map.items() if any(v is not None for _, v in s))
     if shade:
         sf, st, sl = shade
         xa, xb = X(_dord(sf, "15")), X(_dord(st, "15"))
@@ -293,10 +301,27 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
                          f' y2="{h - 10}" stroke="#93c5fd"'
                          ' stroke-width="1" stroke-dasharray="4,3"/>')
             if sl:
-                parts.append(f'<text x="{xa - 4:.1f}" y="36"'
-                             ' font-size="11.5" fill="#2563eb" text-anchor="end">'
+                sl_w = _text_w(sl, 11.5)
+                if not legend or xa - 4 - sl_w >= legend_end + 6:
+                    sx, sy, s_anc = xa - 4, 36, "end"
+                elif xb - xa >= sl_w + 8:
+                    sx, sy, s_anc = xa + 4, 36, "start"
+                else:
+                    sx, sy, s_anc = xa - 4, 48, "end"
+                parts.append(f'<text x="{sx:.1f}" y="{sy}"'
+                             f' font-size="11.5" fill="#2563eb" text-anchor="{s_anc}">'
                              f'{html.escape(sl)}</text>')
-    pal = ("#93c5fd", "#2563eb", "#1e3a8a", "#f59e0b", "#10b981")
+    for rv, rcol, rlab in (ref_lines or ()):
+        if ylo <= rv <= yhi:
+            ry = Y(rv)
+            parts.append(f'<line x1="{PAD["l"]}" y1="{ry:.1f}" '
+                         f'x2="{w - r_pad}" y2="{ry:.1f}" '
+                         f'stroke="{rcol}" stroke-width="1" stroke-dasharray="4,3"/>')
+            if rlab:
+                ly_ref = ry + 11 if ry < PAD["t"] + 16 else ry - 3
+                parts.append(f'<text x="{PAD["l"] + 4}" y="{ly_ref:.1f}" '
+                             f'font-size="10" fill="{rcol}">{html.escape(rlab)}</text>')
+    pal = tuple(colors) if colors else ("#93c5fd", "#2563eb", "#1e3a8a", "#f59e0b", "#10b981")
     lx = PAD["l"] + 4
     ends = []
     for i, (label, s) in enumerate(series_map.items()):
@@ -308,7 +333,8 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
         parts.append(f'<polyline points="{path}" fill="none" stroke="{c}" stroke-width="1.3"/>')
         parts.append(f'<circle cx="{X(_dord(pts[-1][0], "15")):.1f}"'
                      f' cy="{Y(pts[-1][1]):.1f}" r="2.6" fill="{c}"/>')
-        ends.append((Y(pts[-1][1]), X(_dord(pts[-1][0], "15")), pts[-1][0][:7], c))
+        end_txt = end_fmt(pts[-1][0], pts[-1][1]) if end_fmt else pts[-1][0][:7]
+        ends.append((Y(pts[-1][1]), X(_dord(pts[-1][0], "15")), end_txt, c))
         if legend:
             parts.append(f'<rect x="{lx}" y="24" width="12" height="5" fill="{c}"/>')
             parts.append(f'<text x="{lx + 16}" y="33" font-size="12.5" '
@@ -325,7 +351,7 @@ def tenday_lines_chart(series_map, title, out_path, w=W, h=H,
             by = _dodge(by, occ, 10, 2.5, PAD["t"] + 4, h - PAD["b"] - 2.5)
             occ.append((by - 10, by + 2.5))
         parts.append(f'<text x="{ex + 6:.1f}" y="{by:.1f}" '
-                     f'font-size="11.5" font-weight="600" fill="{c}">{txt}</text>')
+                     f'font-size="11.5" font-weight="600" fill="{c}">{html.escape(txt)}</text>')
     return _write_svg(parts, out_path)
 
 

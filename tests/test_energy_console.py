@@ -1,10 +1,10 @@
-"""§九 全球能源供需与库存时钟（极简纯物理 STEO 主角版，零金融价格噪音）控制台回归。
+"""§九 全球能源供需与库存时钟（纯物理 STEO 主角版，零金融价格噪音）控制台回归。
 
-覆盖：可用天数/周度变化物理口径、5 年同周分位、主屏纯 STEO（5 行总平衡 + 历史年度基线
-+ 主屏跨月修订考古 + 7 国/阵营产需拆解与逐季明细折叠）、底部折叠美国 EIA 周报实盘核验
-（商业原油/产量/净进口/炼厂开工消费/SPR + 汽柴油/库欣明细，海运油轮不重复铺表，彻底不引金融价格与
-§八台湾下游/台股联动）、零多余 SVG（自动清理旧 eia_*.svg / curve_*.svg）、§九故障隔离、投毒日期丢弃、
-发布状态、变更日志与 CSV。
+覆盖：可用天数/周度变化物理口径、5 年同周分位、主屏纯 STEO（5 行总平衡 + 参考韩国月度图范式的
+4 张全史至预测折线图 + 历史年度基线折叠表 + 主屏跨月修订考古 + 7 国/阵营产需拆解与逐季明细折叠）、
+底部折叠美国 EIA 周报实盘核验（商业原油/产量/净进口/炼厂开工消费/SPR + 汽柴油/库欣明细，海运油轮
+不重复铺表，彻底不引金融价格与 §八台湾下游/台股联动）、SVG 1:1 零孤儿与自动清理旧图、§九故障隔离、
+投毒日期丢弃、发布状态、变更日志与 CSV。
 """
 import hashlib
 import json
@@ -177,11 +177,11 @@ def test_yoy4_compares_four_week_means_year_apart():
 
 # ---- 整页集成（纯物理 STEO 主角版） ----
 
-def test_energy_steo_hero_country_drivers_and_zero_svg(tmp_path, runtime_root, energy_console):
+def test_energy_steo_hero_country_drivers_and_monthly_charts(tmp_path, runtime_root, energy_console):
     """验证纯物理 STEO 主角版：
-    - ① STEO 置顶（含全球 5 行总表、主屏直出跨月修订考古与 7 国/阵营产需拆解、底部逐季折叠）；
+    - ① STEO 置顶（含全球 5 行总表、4 张按月全史至预测折线图、主屏直出跨月修订考古与 7 国/阵营产需拆解、底部逐季折叠）；
     - ② 美国 EIA 周报实盘核验整体收于底部折叠区；
-    - 彻底零金融价格噪音、零能源 SVG（自动清理旧 eia_*.svg / curve_*.svg 杜绝孤儿）；
+    - 彻底零金融价格噪音，自动清理历史遗留 eia_crude_5y.svg / curve_spread.svg，当前 STEO 月度 SVG 严格 1:1 零孤儿；
     - summary.energy 输出完整纯物理字段。"""
     db, rc = energy_console
     (tmp_path / "charts").mkdir(parents=True)
@@ -204,12 +204,29 @@ def test_energy_steo_hero_country_drivers_and_zero_svg(tmp_path, runtime_root, e
     # 主屏聚焦 STEO (#en-steo)，美国 EIA 周报整体收在底部折叠 (#en-weekly)
     assert sec.index("id='en-steo'") < sec.index("id='en-weekly'")
     assert "<details id='en-weekly'>" in sec and "<details id='en-weekly' open>" not in sec
-    # 彻底零能源 SVG（且旧图已清理）
-    assert not list((tmp_path / "charts").glob("eia_*.svg"))
+    # 旧图已清理，4 张 STEO 月度折线图全部生成且与 HTML 引用严格 1:1（零孤儿/零缺失）
+    expected_svgs = {
+        "eia_steo_supply_demand.svg",
+        "eia_steo_balance.svg",
+        "eia_steo_opec_spare.svg",
+        "eia_steo_oecd_stocks.svg",
+    }
+    have_svgs = {p.name for p in (tmp_path / "charts").glob("eia_*.svg")}
+    assert have_svgs == expected_svgs
     assert not list((tmp_path / "charts").glob("curve_*.svg"))
-    assert "charts/eia_" not in html_out and "charts/curve_" not in html_out
-    # STEO 5 行总平衡 + 修订考古 + 7 国/阵营产需拆解全部主屏直出
+    assert "charts/curve_" not in html_out
+    ref_svgs = set(re.findall(r"charts/(eia_[A-Za-z0-9_.-]+\.svg)", sec))
+    assert ref_svgs == expected_svgs
+    # STEO 5 行总平衡 + 月度图 + 修订考古 + 7 国/阵营产需拆解全部主屏直出
     main_sec = re.sub(r"<details\b[^>]*>.*?</details>", "", sec, flags=re.S)
+    for fn in expected_svgs:
+        assert f"charts/{fn}" in main_sec
+    oecd_svg = (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
+    assert "3k" not in oecd_svg and "2,790" in oecd_svg
+    bal_svg = (tmp_path / "charts" / "eia_steo_balance.svg").read_text(encoding="utf-8")
+    assert "0 平衡" in bal_svg
+    spare_svg = (tmp_path / "charts" / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
+    assert "2.0 警戒" in spare_svg and "3.5 缓冲" in spare_svg
     for txt in ("全球液态燃料产量", "全球液态燃料消费", "隐含供需差(产−需)",
                 "OPEC 剩余产能(安全垫)", "OECD 商业库存(期末,百万桶)",
                 "STEO 跨月修订考古", "⚠️ 缺口收紧",
@@ -259,7 +276,9 @@ def test_steo_archaeology_flags_balance_revision(tmp_path, runtime_root, energy_
         conn.close()
     sec = html_out[html_out.index("id='energy'"):html_out.index("id='s10'")]
     assert flag in sec
-    assert not list((tmp_path / "charts").glob("eia_*.svg"))
+    have_svgs = {p.name for p in (tmp_path / "charts").glob("eia_*.svg")}
+    assert have_svgs == {"eia_steo_supply_demand.svg", "eia_steo_balance.svg"}
+    assert set(re.findall(r"charts/(eia_[A-Za-z0-9_.-]+\.svg)", sec)) == have_svgs
 
 
 def test_steo_single_snapshot_shows_standby_note_and_country_growth(tmp_path, runtime_root, energy_console):
@@ -695,12 +714,24 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
         assert banned not in sec, banned
 
     main_sec = re.sub(r"<details\b[^>]*>.*?</details>", "", sec, flags=re.S)
-    # 主屏直出：历史年度基线 + 今明两年 KPI + 次年转过剩徽章
-    assert "id='en-steo-hist'" in main_sec
+    # 主屏直出：按月全史至预测折线图（历史起点 → 预测区阴影）+ 今明两年 KPI + 次年转过剩徽章
+    for fn in ("eia_steo_supply_demand.svg", "eia_steo_balance.svg",
+               "eia_steo_opec_spare.svg", "eia_steo_oecd_stocks.svg"):
+        assert f"charts/{fn}" in main_sec
+        svg_txt = (tmp_path / "charts" / fn).read_text(encoding="utf-8")
+        assert f"{y + 1}-12" in svg_txt
+        assert "预测(" in svg_txt
+    sd_svg = (tmp_path / "charts" / "eia_steo_supply_demand.svg").read_text(encoding="utf-8")
+    assert f"{y - 3}-01" in sd_svg and "108.2" in sd_svg and "104.4" in sd_svg
+    oecd_svg = (tmp_path / "charts" / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
+    assert f"{y - 3}-01" in oecd_svg and "3,120" in oecd_svg and "3k" not in oecd_svg
+
+    # 历史年度基线表收进默认折叠块（保留全部年份与 OECD 历史高低点区间，主屏清爽零信息损失）
+    assert "<details id='en-steo-hist'>" in sec and "id='en-steo-hist'" not in main_sec
     for yr_lbl in (f"{y - 3} 年", f"{y - 2} 年", f"{y - 1} 年", f"{y} 年", f"{y + 1} 年"):
-        assert yr_lbl in main_sec, yr_lbl
-    assert "2,740" in main_sec and "2,820" in main_sec and "3,120" in main_sec
-    assert "历史年末 OECD 商业库存区间" in main_sec
+        assert yr_lbl in sec, yr_lbl
+    assert "2,740" in sec and "2,820" in sec and "3,120" in sec
+    assert "历史年末 OECD 商业库存区间" in sec
     assert f"STEO {y + 1} 年供需差" in main_sec and "+3.80 百万桶/日" in main_sec
     assert f"→ {y + 1} 年 3,120 (+360)" in main_sec
     assert "次年转过剩 +3.80" in main_sec
@@ -710,7 +741,7 @@ def test_energy_steo_history_baseline_folded_weekly_and_zero_noise(tmp_path, run
         assert wk_item not in main_sec and wk_item in sec
     assert "展开美国 EIA 周报实盘核验" in sec and "截至 2026-12-11" in sec and "商业原油 26.2 天" in sec
     assert "en-fq-w" in sec and "en-fq-d" not in sec and "en-fq-m" not in sec
-    assert len(re.findall(r"<details\b", sec)) == 2
+    assert len(re.findall(r"<details\b", sec)) == 3
 
     en = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["energy"]
     assert en["spr_mmb"] == pytest.approx(383.5)
@@ -761,3 +792,59 @@ def test_energy_pure_physical_regime_banner_rules():
     h2, v2 = energy._render_regime_banner(m2, today)
     assert "短紧长松背离" in v2 and "OPEC 余能厚" in v2
     assert "STEO过剩扩大 +0.30" in h2 and "疑似船期假去库" in h2 and "次年转紧缺 -0.80" in h2
+
+
+def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(tmp_path, monkeypatch, runtime_root, energy_console):
+    """验证 STEO 按月折线图以最早历史月作起点、右侧阴影标预测区，且渲染中途异常不留孤儿 SVG。"""
+    from sections import energy
+    from tp import charts
+
+    steo = {"PAPR_WORLD": {}, "PATC_WORLD": {}, "COPS_OPEC": {}, "PASC_OECD_T3": {}}
+    for y in range(2018, 2028):
+        for m in range(1, 13):
+            p = f"{y}-{m:02d}"
+            steo["PAPR_WORLD"][p] = 98.0 + (y - 2018) * 1.1 + (0.2 if m % 2 else -0.2)
+            steo["PATC_WORLD"][p] = 99.0 + (y - 2018) * 0.6
+            steo["COPS_OPEC"][p] = 4.0 if y == 2020 else (0.5 if y == 2026 else 2.2)
+            steo["PASC_OECD_T3"][p] = 2750.0 + (y - 2018) * 40.0
+
+    figs = energy._render_steo_charts(steo, ["2026-12-09"], date(2026, 12, 30), tmp_path)
+    assert len(figs) == 4
+    for fname in ("eia_steo_supply_demand.svg", "eia_steo_balance.svg",
+                  "eia_steo_opec_spare.svg", "eia_steo_oecd_stocks.svg"):
+        txt = (tmp_path / fname).read_text(encoding="utf-8")
+        assert "2018-01" in txt and "2027-12" in txt
+        assert "预测(2026-12 起)" in txt and "rgba(37,99,235,0.07)" in txt
+    assert "3k" not in (tmp_path / "eia_steo_oecd_stocks.svg").read_text(encoding="utf-8")
+    assert "0 平衡" in (tmp_path / "eia_steo_balance.svg").read_text(encoding="utf-8")
+    assert "2.0 警戒" in (tmp_path / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
+    assert "3.5 缓冲" in (tmp_path / "eia_steo_opec_spare.svg").read_text(encoding="utf-8")
+
+    # 模拟 _render_steo 写完部分图后抛异常：_cleanup_charts 必须清掉残留 eia_*.svg
+    db, _rc = energy_console
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    _seed_full_energy(conn.cursor())
+    orig_render = energy._render_steo
+
+    def half_boom(cur, st, sn, td, charts_dir=None):
+        (tmp_path / "eia_steo_partial.svg").write_text("<svg/>", encoding="utf-8")
+        raise RuntimeError("mid-render error")
+
+    monkeypatch.setattr(energy, "_render_steo", half_boom)
+    try:
+        html_frags, _meta = energy.render_energy(conn, {}, charts_dir=tmp_path)
+    finally:
+        monkeypatch.setattr(energy, "_render_steo", orig_render)
+        conn.close()
+    assert "本次渲染失败(RuntimeError)" in "".join(html_frags)
+    assert not list(tmp_path.glob("eia_*.svg"))
+
+    # 回归韩国默认调用形态（不传新关键字参数时末端标注仍为 YYYY-MM）
+    kr_out = tmp_path / "kr_compat.svg"
+    assert charts.tenday_lines_chart(
+        {"暂报": [("2025-01-31", 500.0), ("2025-02-28", 520.0)],
+         "确报": [("2025-01-31", 505.0), ("2025-02-28", 525.0)]},
+        "韩国出口月度:暂报 vs 确报(亿美元)", kr_out,
+    )
+    assert "2025-02" in kr_out.read_text(encoding="utf-8")

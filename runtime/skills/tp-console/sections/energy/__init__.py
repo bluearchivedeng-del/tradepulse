@@ -30,12 +30,14 @@ from .eia import (  # noqa: F401 复导核心纯物理函数，供单测与外�
     _num,
     _quarter_months,
     _render_steo,
+    _render_steo_charts,
     _render_us_weekly_fold,
     _signed,
     _signed_cls,
     _signed_price,
     _snapshot_dates,
     _status_text,
+    _steo_forecast_shade,
     _steo_history_years,
     _steo_periods,
     _yoy4,
@@ -49,7 +51,7 @@ TITLE = "九、全球能源供需与库存时钟"
 
 
 def _cleanup_charts(charts_root):
-    """清理历史遗留的能源图表（本节现为纯物理零图版，升级旧控制台目录时杜绝孤儿 SVG）。"""
+    """清理历史遗留的能源图表（每次重绘前清空 eia_*.svg / curve_*.svg，杜绝孤儿 SVG）。"""
     for pat in ("eia_*.svg", "curve_*.svg"):
         for stale in Path(charts_root).glob(pat):
             stale.unlink(missing_ok=True)
@@ -202,7 +204,7 @@ def _render_kpi_row(meta, today):
 
 
 def render_energy(conn, cfg, charts_dir=None):
-    """§九 入口：返回 (html_fragments, meta)。主屏聚焦 STEO 历史与预测，周报收底部折叠，不产任何 SVG。"""
+    """§九 入口：返回 (html_fragments, meta)。主屏聚焦 STEO 平衡表与按月全史至预测折线图，周报收底部折叠。"""
     c = conn.cursor()
     charts_root = Path(charts_dir) if charts_dir is not None else charts.CHARTS_DIR
     _cleanup_charts(charts_root)
@@ -230,11 +232,12 @@ def render_energy(conn, cfg, charts_dir=None):
     idx_after_head = len(H)
     meta = {}
 
-    # ① 全球原油供需预测、历史基线与跨月修订考古（EIA STEO，主屏唯一主角）
+    # ① 全球原油供需预测、月度全史趋势图与跨月修订考古（EIA STEO，主屏唯一主角）
     if steo:
         try:
-            steo_html, smeta = _render_steo(c, steo, snaps, today)
+            steo_html, smeta = _render_steo(c, steo, snaps, today, charts_dir=charts_root)
         except Exception as e:  # noqa: BLE001
+            _cleanup_charts(charts_root)
             print(f"[reality-console][WARN] §九① STEO 平衡渲染异常,已降级为提示: {type(e).__name__}: {e}")
             steo_html = f"<p class='warnline'>⚠️ ① STEO 平衡本次渲染失败({type(e).__name__}),其余节不受影响。</p>"
             smeta = {}

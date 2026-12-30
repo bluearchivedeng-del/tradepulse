@@ -1,18 +1,20 @@
 """§九 子模块：EIA STEO 全球/分国别产需历史与预测、跨月修订考古（主屏主角，镜像 §六 WASDE）
 + 美国 EIA 周报纯物理核验（整体收入底部折叠区，零干扰主屏）。
 
-纯物理范式（零金融价格噪音、零滞后下游联动、零易误导季节带大图）：
+纯物理范式（零金融价格噪音、零滞后下游联动）：
   - ① 主屏：EIA STEO 全球液态燃料近期季度与今明两年总平衡（产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）
-    + 历史年度基线（如 2018–2025 历史实盘 vs 今明两年预测，定位绝对库存与供需差水位）
+    + 按月全史至预测折线图（参考 §八 韩国 `tenday_lines_chart`，历史实盘作起点、右侧阴影标预测区）
+    + 历史年度基线表（折叠收纳，零信息损失）
     + 跨月修订考古（eia_steo_vintage）+ 重点国家/阵营（美/俄/OPEC/非OPEC 产量，美/中/印 消费）拆解；
   - ② 折叠核验（美国周报）：商业原油可用天数(剔 SPR)、原油产量、原油净进口(进−出)、炼厂开工与汽柴油表观消费、
     SPR 政策阀，以及汽油/馏分油/库欣 3 项库存明细，供按需核验 STEO 预测是否兑现及排查炼厂成品油瓶颈。
 """
 from datetime import date as _date, timedelta as _td
+from pathlib import Path
 import re
 
 from console_ui import _esc
-from tp import indicators
+from tp import charts, indicators
 
 _YEARS = 5
 
@@ -362,12 +364,108 @@ def _steo_balance_table(cols):
     return f"<table>{head}{''.join(rows)}</table>", head, _cell
 
 
-def _render_steo(c, steo, snaps, today):
+def _steo_forecast_shade(all_months, fc_from):
+    """计算预测区高亮区间 (start_ym, end_ym, label)；无历史或无预测段时返回 None。"""
+    if not all_months:
+        return None
+    fc_months = [m for m in all_months if m >= fc_from]
+    if not fc_months:
+        return None
+    fc_start, last_m = fc_months[0], all_months[-1]
+    if fc_start <= all_months[0] or last_m <= fc_start:
+        return None
+    return (fc_start, last_m, f"预测({fc_start} 起)")
+
+
+def _render_steo_charts(steo, snaps, today, charts_dir):
+    """参考 §八 韩国月度折线图范式（charts.tenday_lines_chart + shade 预测高亮）：
+    将 STEO 全球 5 项核心指标自库内最早历史月（如 2018-01）起按月绘至未来预测末月。"""
+    if charts_dir is None:
+        return []
+    charts_root = Path(charts_dir)
+    fc_from = (snaps[-1] if snaps else today.isoformat())[:7]
+
+    prod_mp = steo.get("PAPR_WORLD") or {}
+    cons_mp = steo.get("PATC_WORLD") or {}
+    spare_mp = steo.get("COPS_OPEC") or {}
+    oecd_mp = steo.get("PASC_OECD_T3") or {}
+
+    prod_pts = sorted(prod_mp.items())
+    cons_pts = sorted(cons_mp.items())
+    bal_pts = [(m, prod_mp[m] - cons_mp[m]) for m in sorted(set(prod_mp) & set(cons_mp))]
+    spare_pts = sorted(spare_mp.items())
+    oecd_pts = sorted(oecd_mp.items())
+
+    out = []
+
+    def _emit(fname, alt, series_map, title, **kw):
+        months = sorted({m for pts in series_map.values() for m, _v in pts})
+        shade = _steo_forecast_shade(months, fc_from)
+        if charts.tenday_lines_chart(series_map, title, charts_root / fname, shade=shade, **kw):
+            out.append(f"<figure><img src='charts/{fname}' alt='{_esc(alt)}' loading='lazy'></figure>")
+
+    sd_map = {k: v for k, v in (("全球产量", prod_pts), ("全球消费", cons_pts)) if v}
+    if sd_map:
+        _emit(
+            "eia_steo_supply_demand.svg",
+            "STEO 全球液态燃料月度：产量 vs 消费",
+            sd_map,
+            "STEO 全球液态燃料月度：产量 vs 消费(百万桶/日)",
+            colors=("#2563eb", "#dc2626"),
+            y_fmt=lambda v: f"{v:.1f}",
+            end_fmt=lambda _d, v: f"{v:.1f}",
+        )
+
+    if bal_pts:
+        _emit(
+            "eia_steo_balance.svg",
+            "STEO 全球隐含供需差月度(产−需)",
+            {"隐含供需差(产−需)": bal_pts},
+            "STEO 全球隐含供需差月度：产−需(百万桶/日，负=去库/正=累库)",
+            legend=False,
+            color="#2563eb",
+            y_fmt=lambda v: f"{v:+.1f}",
+            end_fmt=lambda _d, v: f"{v:+.2f}",
+            ref_lines=((0.0, "#64748b", "0 平衡"),),
+            y_include=(0.0,),
+        )
+
+    if spare_pts:
+        _emit(
+            "eia_steo_opec_spare.svg",
+            "STEO OPEC 剩余产能月度(安全垫)",
+            {"OPEC 剩余产能": spare_pts},
+            "STEO OPEC 剩余产能月度：安全垫(百万桶/日)",
+            legend=False,
+            color="#2563eb",
+            y_fmt=lambda v: f"{v:.1f}",
+            end_fmt=lambda _d, v: f"{v:.2f}",
+            ref_lines=((2.0, "#dc2626", "2.0 警戒"), (3.5, "#16a34a", "3.5 缓冲")),
+            y_include=(0.0, 2.0),
+        )
+
+    if oecd_pts:
+        _emit(
+            "eia_steo_oecd_stocks.svg",
+            "STEO OECD 商业石油库存月度(期末,百万桶)",
+            {"OECD 商业库存": oecd_pts},
+            "STEO OECD 商业石油库存月度(期末,百万桶)",
+            legend=False,
+            color="#2563eb",
+            y_fmt=lambda v: f"{v:,.0f}",
+            end_fmt=lambda _d, v: f"{v:,.0f}",
+        )
+
+    return out
+
+
+def _render_steo(c, steo, snaps, today, charts_dir=None):
     """① 全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）：
       1. 全球总平衡主表直出（近 4 季度 + 当年/次年：产/需/隐含供需差/OPEC 剩余产能/OECD 商业库存）；
-      2. 历史年度基线表直出（近 8 年完整历史实盘 vs 今明两年预测，定位当前与次年库存/过剩的历史水位）；
-      3. 跨月修订考古表主屏直出（跟踪每月对今明两年供需差的上修/下修方向）；
-      4. 重点国家/阵营产需拆解直出 + 分国别逐季完整明细收入折叠块。"""
+      2. 月度全史至预测折线图直出（产量 vs 消费 / 隐含供需差 / OPEC 剩余产能 / OECD 商业库存，参考韩国月度图）；
+      3. 历史年度基线表收进默认折叠块（保留精确年均数值与 summary.steo_history_annual，零信息损失）；
+      4. 跨月修订考古表主屏直出（跟踪每月对今明两年供需差的上修/下修方向）；
+      5. 重点国家/阵营产需拆解直出 + 分国别逐季完整明细收入折叠块。"""
     out = ["<h3 id='en-steo'>① 全球原油供需预测与跨月修订考古（EIA STEO · 原油版 WASDE）</h3>"]
     meta = {"steo_latest_snapshot": snaps[-1] if snaps else None}
     cols = _steo_periods(steo, snaps, today)
@@ -377,6 +475,7 @@ def _render_steo(c, steo, snaps, today):
         bal_tbl
         + "<p class='note'>供需差<span class='s6-dt-neg'>负=去库偏紧(绿)</span>/<span class='s6-dt-pos'>正=累库过剩(红)</span> · "
         "OPEC 剩余产能&lt;2.0 百万桶/日=无备用安全垫(高确定性紧缺前提)，&gt;3.5=余能厚压顶。</p>")
+    out.extend(_render_steo_charts(steo, snaps, today, charts_dir))
 
     this_year, next_year = today.year, today.year + 1
     by_label = {col["label"]: col for col in cols}
@@ -394,7 +493,7 @@ def _render_steo(c, steo, snaps, today):
     if nxt_col and nxt_col["oecd"] is not None:
         meta["steo_oecd_next_mmb"] = round(nxt_col["oecd"], 1)
 
-    # 历史年度基线（历史实盘 vs 今明两年预测，便于一眼判断当前与次年在近 6–8 年周期中的水位）
+    # 历史年度基线表（月度图已全史可视化，年表收进默认折叠块做到零信息损失）
     hist_cols = _steo_history_years(steo, today)
     if hist_cols:
         cmp_cols = hist_cols + [
@@ -404,14 +503,18 @@ def _render_steo(c, steo, snaps, today):
         hist_tbl, _, _ = _steo_balance_table(cmp_cols)
         oecd_hist = [(col["label"], col["oecd"]) for col in hist_cols if col["oecd"] is not None]
         range_note = ""
+        span = (f"{hist_cols[0]['label'][:4]}–{hist_cols[-1]['label'][:4]}"
+                if len(hist_cols) >= 2 else hist_cols[0]["label"][:4])
+        sum_bits = [f"{span} 年实盘 vs 今明两年预测"]
         if len(oecd_hist) >= 2:
             lo_lbl, lo_v = min(oecd_hist, key=lambda x: x[1])
             hi_lbl, hi_v = max(oecd_hist, key=lambda x: x[1])
             range_note = (f"<p class='note'>历史年末 OECD 商业库存区间：{_esc(lo_lbl)}低点 <b>{lo_v:,.0f}</b> ～ "
                           f"{_esc(hi_lbl)}高点 <b>{hi_v:,.0f}</b> 百万桶（便于对照今明两年期末水位）。</p>")
+            sum_bits.append(f"历史年末 OECD 库存 {lo_v:,.0f}～{hi_v:,.0f} 百万桶")
         out.append(
-            "<h4 id='en-steo-hist'>历史年度基线（历史实盘 vs 今明两年预测）</h4>"
-            f"<div class='s6-wrap'>{hist_tbl}</div>" + range_note)
+            f"<details id='en-steo-hist'><summary>📅 展开历史年度基线表（{_esc(' · '.join(sum_bits))}）</summary>"
+            f"<div class='s6-wrap'>{hist_tbl}</div>{range_note}</details>")
         meta["steo_history_annual"] = {
             col["label"]: {
                 k: (round(col[k], 2) if k != "oecd" else round(col[k], 1))
