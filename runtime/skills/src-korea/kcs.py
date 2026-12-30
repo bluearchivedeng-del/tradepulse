@@ -95,7 +95,8 @@ def _opener():
         ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
         ("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"),
     ]
-    op.open(BASE + _ENTRY, timeout=30).read()
+    with op.open(BASE + _ENTRY, timeout=30) as resp:
+        resp.read()
     return op
 
 
@@ -201,10 +202,13 @@ def _blocks(op, months, fetch, name):
                 break
             except Exception as e:  # noqa: BLE001
                 if attempt < _RETRIES:
-                    print(f"[koreakcs] {name} 第{i // _CHUNK + 1}块失败({e}),"
+                    print(f"[koreakcs] {name} 第{i // _CHUNK + 1}块异常({e}),"
                           f"冷却 {_COOLDOWN:.0f}s 重试 {attempt}/{_RETRIES - 1}")
                     time.sleep(_COOLDOWN)
-                    op = _opener()   # 会话可能过期,重握手
+                    try:
+                        op = _opener()   # 会话可能过期,重握手；握手瞬断不得中止剩余重试
+                    except Exception as re_err:  # noqa: BLE001
+                        print(f"[koreakcs] {name} 重握手异常({re_err}),沿用原会话继续重试")
                 else:
                     print(f"[koreakcs] {name} 第{i // _CHUNK + 1}块失败({e}),"
                           f"已达最大重试次数({_RETRIES})")

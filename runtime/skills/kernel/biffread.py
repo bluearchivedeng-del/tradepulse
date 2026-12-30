@@ -10,6 +10,7 @@
   单元格 LABELSST/NUMBER/RK/MULRK/LABEL/FORMULA 数值结果。
   样式/公式文本/日期格式一律不解(调用方只取标签与数值)。
 """
+import math
 import struct
 
 
@@ -77,11 +78,13 @@ def _read_ole_stream(data: bytes, want_lower: str):
 
 
 def _rk_to_double(raw: int) -> float:
-    """RK 值解包:bit0=÷100 修正,bit1=整数位,高 30 位为有效载荷。"""
+    """RK 值解包:bit0=÷100 修正,bit1=整数位,高 30 位为有符号载荷。"""
     hundred = raw & 1
     is_int = raw & 2
     if is_int:
-        val = float(raw >> 2)
+        # 高 30 位为有符号二补码整数（MS-XLS RkNumber）
+        signed = raw - 0x100000000 if (raw & 0x80000000) else raw
+        val = float(signed >> 2)
     else:
         # IEEE754 double 高 32 位=rk 低 30 位左移 2(低 2 位为标志),低 32 位=0
         val = struct.unpack("<d", b"\x00\x00\x00\x00"
@@ -90,8 +93,10 @@ def _rk_to_double(raw: int) -> float:
 
 
 def _parse_sst(data: bytes):
-    """SST 记录体(已拼 CONTINUE)→ 共享字符串列表。"""
-    _, unique = struct.unpack_from("<II", data, 4)
+    """SST 记录体(已剥 4 字节记录头并拼接 CONTINUE)→ 共享字符串列表。"""
+    if len(data) < 8:
+        return []
+    _, unique = struct.unpack_from("<II", data, 0)
     out = []
     pos = 8
     for _ in range(unique):
@@ -101,14 +106,23 @@ def _parse_sst(data: bytes):
         pos += 2
         flags = data[pos]
         pos += 1
-        rich = struct.unpack_from("<H", data, pos)[0] if flags & 8 else 0
-        pos += 2 if flags & 8 else 0
-        cext = struct.unpack_from("<I", data, pos)[0] if flags & 4 else 0
-        pos += 4 if flags & 4 else 0
+        rich = 0
+        if flags & 8:
+            if pos + 2 > len(data):
+                break
+            rich, = struct.unpack_from("<H", data, pos)
+            pos += 2
+        cext = 0
+        if flags & 4:
+            if pos + 4 > len(data):
+                break
+            cext, = struct.unpack_from("<I", data, pos)
+            pos += 4
         utf16 = bool(flags & 1)
         take = cchars * (2 if utf16 else 1)
         raw = data[pos:pos + take]
-        pos += take + rich * 4 + cext * 4
+        # FormatRun 项每项 4 字节；cbExtRst(cext) 本身即为字节数
+        pos += take + rich * 4 + cext
         out.append(raw.decode("utf-16-le", "ignore") if utf16
                    else raw.decode("latin-1", "ignore"))
     return out
@@ -119,11 +133,15 @@ def read_workbook(stream: bytes):
     pos = 0
     sheets = []
     cur = None
-    cur_name = ""
+    bof_depth = 0
+    bound_names = []
+    bound_by_offset = {}
+    ws_idx = 0
     sst = []
     pending = []          # SST 主记录 + CONTINUE 体累积
 
     while pos + 4 <= len(stream):
+        rec_pos = pos
         rid, rlen = struct.unpack_from("<HH", stream, pos)
         body = stream[pos + 4:pos + 4 + rlen]
         pos += 4 + rlen
@@ -133,42 +151,69 @@ def read_workbook(stream: bytes):
         if pending:
             sst = _parse_sst(b"".join(pending))
             pending = []
-        if rid == 0x0085:                       # BOUNDSHEET:下一张表名
+        if rid == 0x0085 and len(body) >= 8:    # BOUNDSHEET:按顺序与偏移登记工作表名
+            lb_ply_pos, = struct.unpack_from("<I", body, 0)
             cch, flags = body[6], body[7]
             if flags & 1:
-                cur_name = body[8:8 + cch * 2].decode("utf-16-le", "ignore")
+                sname = body[8:8 + cch * 2].decode("utf-16-le", "ignore")
             else:
-                cur_name = body[8:8 + cch].decode("latin-1", "ignore")
-        elif rid == 0x0809:                     # BOF:子流开表
-            cur = {}
-            sheets.append((cur_name, cur))
-            cur_name = ""
-        elif cur is None:
+                sname = body[8:8 + cch].decode("latin-1", "ignore")
+            bound_names.append(sname)
+            if lb_ply_pos:
+                bound_by_offset[lb_ply_pos] = sname
+        elif rid == 0x0809:                     # BOF:区分 Globals/工作表/嵌套图表子流
+            dt = struct.unpack_from("<H", body, 2)[0] if len(body) >= 4 else 0x0010
+            bof_depth += 1
+            if bof_depth == 1:
+                if dt == 0x0005:                # Workbook Globals，不作为工作表产出
+                    cur = None
+                else:
+                    name = bound_by_offset.get(rec_pos)
+                    if name is None:
+                        name = bound_names[ws_idx] if ws_idx < len(bound_names) else ""
+                    ws_idx += 1
+                    cur = {}
+                    sheets.append((name, cur))
+        elif rid == 0x000A:                     # EOF:结束当前子流
+            if bof_depth > 0:
+                bof_depth -= 1
+            if bof_depth == 0:
+                cur = None
+        elif cur is None or bof_depth != 1:
             continue
-        elif rid == 0x00FD:                     # LABELSST
+        elif rid == 0x00FD and len(body) >= 10:  # LABELSST
             r, c = struct.unpack_from("<HH", body, 0)
             idx, = struct.unpack_from("<I", body, 6)
             cur[(r, c)] = sst[idx] if idx < len(sst) else ""
-        elif rid == 0x0203:                     # NUMBER
+        elif rid == 0x0203 and len(body) >= 14:  # NUMBER
             r, c = struct.unpack_from("<HH", body, 0)
-            cur[(r, c)] = struct.unpack_from("<d", body, 6)[0]
-        elif rid == 0x027E:                     # RK
+            val = struct.unpack_from("<d", body, 6)[0]
+            if math.isfinite(val):
+                cur[(r, c)] = val
+        elif rid == 0x027E and len(body) >= 10:  # RK
             r, c = struct.unpack_from("<HH", body, 0)
             raw, = struct.unpack_from("<I", body, 6)
             cur[(r, c)] = _rk_to_double(raw)
-        elif rid == 0x00BD:                     # MULRK
+        elif rid == 0x00BD and len(body) >= 6:   # MULRK
             r, cf = struct.unpack_from("<HH", body, 0)
             n = (len(body) - 6) // 6
             for i in range(n):
                 raw, = struct.unpack_from("<I", body, 6 + i * 6)
                 cur[(r, cf + i)] = _rk_to_double(raw)
-        elif rid == 0x0204:                     # LABEL(内联串)
+        elif rid == 0x0204 and len(body) >= 9:   # LABEL(BIFF8 内联串)
             r, c = struct.unpack_from("<HH", body, 0)
-            cur[(r, c)] = body[7:7 + body[6]].decode("latin-1", "ignore")
-        elif rid == 0x0006 and len(body) >= 14:  # FORMULA:取数值结果
-            r, c = struct.unpack_from("<HH", body, 0)
-            if body[6] not in (0xFF, 0xFE):
-                cur[(r, c)] = struct.unpack_from("<d", body, 6)[0]
+            cch, = struct.unpack_from("<H", body, 6)
+            flags = body[8]
+            if flags & 1:
+                cur[(r, c)] = body[9:9 + cch * 2].decode("utf-16-le", "ignore")
+            else:
+                cur[(r, c)] = body[9:9 + cch].decode("latin-1", "ignore")
+        elif rid == 0x0006 and len(body) >= 14:  # FORMULA:仅取数值结果(高 2 字节 0xFFFF 为非数值标记)
+            if body[12:14] != b"\xff\xff":
+                r, c = struct.unpack_from("<HH", body, 0)
+                val = struct.unpack_from("<d", body, 6)[0]
+                if math.isfinite(val):
+                    cur[(r, c)] = val
     return sheets
 
 

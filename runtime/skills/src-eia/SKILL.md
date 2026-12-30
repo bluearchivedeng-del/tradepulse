@@ -1,7 +1,7 @@
 ---
 name: src-eia
-description: 美国能源信息署（EIA）Open Data API v2 全球原油供需与库存时钟采集技能（STEO 全球与分国别液态燃料产需、OPEC 剩余产能、OECD 商业库存与不可回补修订快照，供控制台 §九 与研究 Agent 消费）。
-tables: [eia_steo, eia_steo_vintage]
+description: 美国能源信息署（EIA）Open Data API v2 全球原油供需与库存采集技能（STEO 全球与分国别液态燃料产需、OPEC 剩余产能、OECD 商业库存与不可回补修订快照，供控制台 §九 与研究 Agent 消费）。
+tables: [eia_steo, eia_steo_vintage, dim_eia_steo, v_eia_steo]
 tags: [能源, 原油, 石油, 库存, 库存时钟, OPEC, 剩余产能, OECD, EIA, STEO, energy, crude, oil, stocks]
 ---
 

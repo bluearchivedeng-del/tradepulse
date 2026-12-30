@@ -17,7 +17,7 @@ tools: [get_data_catalog, query_db]
 ## 2. 口径与门槛
 - **`korea_kcs_monthly` / `korea_kcs_partner`**：金额单位为 **美元 (USD)**，展示成亿美元须除以 `1e8`、百万美元除以 `1e6`；天然滞后约 6 周；
 - **去向崩塌基数门槛**：按控制台同口径，去年同月对单一目的国基数需 `>= 0.5 亿美元`（`5e7` USD），避免小基数噪声干扰；
-- **品名翻译**：调用 `get_data_catalog(lookup_term="8542")` 或 `"8486"` 查 `krzh_dict.json` 中文品名，不要直接把韩文原词原样甩给读者。
+- **品名翻译**：调用 `get_data_catalog(lookup_term="8542")` 或 `"8486"` 查 `krzh_dict.json` 中文品名，不要直接把韩文原词原样甩给读者；台湾 `tw_item` / `tw_item_partner` 的 `item` 列存**英文 MOF 品名**（如 `'Electronic Integrated Circuits'`、`'Automatic Data Processing Machines and Units Thereof'`），禁止用中文词做 `LIKE` 过滤。
 
 ## 3. 常用只读 SQL 模板
 - **韩国 HS4 × 目的国最新月同比跌幅排行（去年同月 >= 0.5 亿美元）**：

@@ -108,7 +108,7 @@ def _det_taiwan(conn):
             """SELECT p.date, p.exp_total, t.value_usd FROM partner_monthly p
                JOIN tw_item t ON t.month=p.date AND t.flow='X' AND t.item='Total'
                WHERE p.country='TW' ORDER BY p.date"""):
-        r = (tot / 1e6) / et if et else None
+        r = (tot / 1e6) / et if (et and tot is not None) else None
         out[d] = {
             "module": "taiwan", "item_key": d, "metric": "exp_vs_tw_item",
             "db_value": f"{et:,.0f}",
@@ -195,7 +195,11 @@ def _det_korea_cross(conn):
             """SELECT f.period, f.semis_usd, i.usd FROM korea_flash f
                JOIN korea_kcs_item i ON i.month=substr(f.period,1,7)
                  AND i.flow='X' AND i.code='44300'
-               WHERE f.seg='M' AND f.basis='final' AND f.semis_usd IS NOT NULL"""):
+               WHERE f.seg='M' AND f.basis='final'
+                 AND f.semis_usd IS NOT NULL AND f.semis_usd > 0
+                 AND i.usd IS NOT NULL"""):
+        if not sem or usd is None:
+            continue
         r = (usd / 1e6) / sem
         out[f"semis|{period}"] = {
             "module": "korea_flash", "item_key": f"semis|{period}",

@@ -190,6 +190,9 @@ def run(conn, cfg):
             rows = fetch_psd(e["code"], [attr_id], countries, years)
             parsed.extend(_parse_rows(e["id"], rows))
             time.sleep(0.5)
+        if not parsed:
+            print(f"[usda] [WARN] {e['name']}({e['id']}) 返回 0 条记录,保留历史表数据跳过覆盖")
+            continue
         conn.execute("DELETE FROM psd_annual WHERE commodity=?", (e["id"],))
         db.upsert_many(conn, "psd_annual",
                        ["commodity", "attribute", "country",
@@ -199,6 +202,8 @@ def run(conn, cfg):
         n_countries = len({r[2] for r in parsed})
         print(f"[usda] {e['name']}({e['id']}) 写入 {len(parsed)} 条"
               f"({n_countries} 国别)")
+    if cfg.get("psd") and not results:
+        raise RuntimeError("USDA PSD 全部品种返回空响应，已阻止清库")
     if results:
         _monthly_snapshot(conn)
         if _is_live_db(conn):

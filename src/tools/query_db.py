@@ -8,6 +8,10 @@ from urllib.parse import quote
 from .. import config
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_SQL_LEXER_STRIP_RE = re.compile(
+    r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`[^`]*`|\[[^\]]*\]|/\*.*?\*/|--[^\n]*",
+    re.S,
+)
 _WRITE_KEYWORDS_RE = re.compile(
     r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|pragma|vacuum|reindex)\b",
     re.IGNORECASE,
@@ -25,6 +29,15 @@ def existing_tables(conn: sqlite3.Connection) -> set[str]:
     return {
         str(r[0])
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        if r and r[0] and not str(r[0]).startswith("sqlite_")
+    }
+
+
+def existing_views(conn: sqlite3.Connection) -> set[str]:
+    """返回数据库内全部只读视图名集合（供 get_data_catalog 展示与列结构探测使用）。"""
+    return {
+        str(r[0])
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()
         if r and r[0] and not str(r[0]).startswith("sqlite_")
     }
 
@@ -60,9 +73,9 @@ def query(
         return {"ok": False, "error": "只读工具:仅允许 SELECT / WITH"}
     if ";" in s:
         return {"ok": False, "error": "禁止多语句"}
-    # 剥除字符串字面量后再核验，防止在 WITH CTE 等复杂语句中夹带写操作关键字
-    no_strings = re.sub(r"'(?:''|[^'])*'", "''", s)
-    if _WRITE_KEYWORDS_RE.search(no_strings):
+    # 按词法单遍剥除字面量、引号标识符与行内/块注释后再核验写关键字，既允许合法行尾注释，也防止引号含 -- 绕过
+    scrubbed = _SQL_LEXER_STRIP_RE.sub(" ", s)
+    if _WRITE_KEYWORDS_RE.search(scrubbed):
         return {"ok": False, "error": "只读工具:检测到非只读 SQL 关键字"}
 
     eff_limit = max(1, min(int(limit), 500))

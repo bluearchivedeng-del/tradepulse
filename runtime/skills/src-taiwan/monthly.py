@@ -70,7 +70,7 @@ def _hub_months(html):
         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tb, re.S):
             lm = re.search(r'href="(/eng/singlehtml/259\?cntId=[^"]+)"', cell)
             tm = re.match(
-                r"(Jan|Feb|Mar|Apr|May|June|July|Aug|Sep|Oct|Nov|Dec)",
+                r"(Jan|Feb|Mar|Apr|May|June|Jun|July|Jul|Aug|Sep|Oct|Nov|Dec)",
                 re.sub(r"<[^>]+>", "", cell).replace("&nbsp;", "").strip())
             if lm and tm:
                 out.append((f"{year}-{_MONTH[tm.group(1).lower()]:02d}", lm.group(1)))
@@ -186,6 +186,10 @@ def _run_months(conn, cfg, backfill, *, tag, max_sql, page_fn, direct_fn):
                 n += 1
                 detail = f" {got} 行" if tag == "taiwanitem" else ""
                 print(f"[{tag}] {probe} service 直链兜底入库{detail}(枢纽页未挂链)")
+    if want and n == 0 and len(missing) == len(want):
+        raise RuntimeError(
+            f"{tag} 全部 {len(want)} 个目标月采集失败"
+            f"({', '.join(missing[:6])},疑附件域不可达)")
     return n, want, missing
 
 

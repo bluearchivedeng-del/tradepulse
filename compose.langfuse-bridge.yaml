@@ -1,0 +1,15 @@
+# 可选本地 Langfuse v4 私网桥接覆写文件（与 compose.yaml 配合按需自动启用）
+# 仅在检测到本地已拉起 tradepulse-langfuse_default 网络时由 Makefile 自动叠加：
+#   - 仅将 orchestrator 接入 Langfuse 私网，可直接用 http://langfuse-web:3000 通信（兼容 Linux/macOS/WSL2，无需暴露宿主机 0.0.0.0 端口）
+#   - 绝不触碰 code-sandbox（仍仅接断网 internal sandbox-net）、verifier（network_mode: none）与 skill-runner
+networks:
+  langfuse-net:
+    external: true
+    name: tradepulse-langfuse_default
+
+services:
+  orchestrator:
+    networks:
+      - default
+      - sandbox-net
+      - langfuse-net

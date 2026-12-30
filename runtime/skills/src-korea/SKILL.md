@@ -1,6 +1,8 @@
 ---
 name: src-korea
 description: 韩国外贸快源双腿采集技能：关税厅旬报原文与 KCS 门户月报明细（供 tp-extract 与控制台 §八.1）。
+tables: [korea_flash, korea_verify, korea_kcs_monthly, korea_kcs_item, korea_kcs_partner, text_archive]
+tags: [韩国, 旬报, KCS, HS6, 半导体, korea]
 ---
 
 # src-korea

@@ -24,7 +24,7 @@ _PLANNER_SYSTEM = """你是 tradepulse 贸易流观测平台的每日采集调�
    - 若上个自然月数据已全部入库（如当前 12 月且最新期号已为 11 月），且不在修订窗口内，可放心放入 skipped，并在 reason 写明已入库期号。
    - 若尚未到官方发布日（例如 taiwan 每月 7-8 日发布、vnfast 每月 5-7 日发布、twse 每月 11 日起可得；usda 的 wasde_release_dates 与 eia 的 steo_release_dates 均为美东 12:00 发布日，UTC 晨跑在发布日次日即 +1 天起可见），也可在可见窗前放入 skipped。
    - eia（EIA STEO 全球原油供需与库存平衡）：命中 steo_release_dates 发布日次日起 0-2 天且 eia_steo_vintage 尚未落新快照时必须纳入 selected，本期快照已入库则当月其余日期放入 skipped。
-   - koreakcs 2-3 月逢周一或 15 日需回刷上年修订，命中时必须纳入 selected。
+   - koreakcs 2-3 月逢周一或 15 日需回刷上年修订、twse 每月 15 日（2 月另含 18 日应对春节顺延）需回刷一次吸收迟报与修订，命中时必须纳入 selected。
 4. weekly（周频）与 dekad（旬频）源：若当周/当旬最新一期已入库且未到下一次发布窗，可放入 skipped；命中发布窗或距最新期较久时纳入 selected。
 5. 严格互斥划分：全部 __N__ 个菜单模块必须恰好归入 selected 或 skipped 之一（selected ∩ skipped = ∅，不可遗漏、不可重复、不可编造菜单外模块名）。
    - `skipped` 仅存放今日「不运行」的模块；已经放入 `selected` 的模块绝对禁止再写入 `skipped`（选中理由统一写在 `summary` 中，不要借用 `skipped` 写选中理由）。
@@ -147,6 +147,11 @@ def _steo_dates_or_config(steo_dates: list[str] | None) -> list[str]:
     return list(steo_dates) if steo_dates is not None else menu_mod.load_steo_release_dates()
 
 
+def _is_twse_catchup_day(today: _dt.date) -> bool:
+    """台股月营收月中回刷窗：15 日吸收周末/假日顺延与迟报，2 月另含 18 日覆盖春节顺延申报。"""
+    return today.day == 15 or (today.month == 2 and today.day == 18)
+
+
 def guardrail_required_modules(
     menu: list[SkillMenuItem],
     today: _dt.date,
@@ -156,6 +161,7 @@ def guardrail_required_modules(
     """确定性安全护栏：返回今日绝对不可被模型跳过的 {module: 强制原因}。"""
     w_dates = wasde_dates or []
     s_dates = _steo_dates_or_config(steo_dates)
+    prev_ym = _prev_ym(today)
     required: dict[str, str] = {}
     for item in menu:
         mod = item["module"]
@@ -174,6 +180,12 @@ def guardrail_required_modules(
         if mod == "eia":
             if sr := _steo_guardrail_reason(item, today, s_dates):
                 reasons.append(sr)
+        if mod == "twse":
+            latest_ym = _oldest_ym(item)
+            if today.day >= 12 and (latest_ym is None or latest_ym < prev_ym):
+                reasons.append(f"已过法定次月 10 日申报窗({prev_ym} 尚未入库)")
+            elif _is_twse_catchup_day(today):
+                reasons.append("月中迟报/假日顺延回刷窗(15日/2月18日)")
         if reasons:
             required[mod] = "；".join(reasons)
     return required

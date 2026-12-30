@@ -17,7 +17,7 @@ def _esc_json(o):
     if isinstance(o, list):
         return [_esc_json(x) for x in o]
     if isinstance(o, dict):
-        return {k: _esc_json(x) for k, x in o.items()}
+        return {_html.escape(str(k), quote=True): _esc_json(x) for k, x in o.items()}
     return o
 
 
@@ -118,7 +118,11 @@ def _mend(ym):
 
 def _mx_last(series, tot):
     """②矩阵锚月 = min(总量, 品目序列) 最新月;任一侧为空取另一侧,双空返回 None。"""
-    smax = max((max(s) for s in series.values() if s), default=None)
+    smax = max(
+        (max(s) if isinstance(s, dict) else max(m for m, _ in s)
+         for s in series.values() if s),
+        default=None,
+    )
     tmax = max(tot) if tot else None
     if smax and tmax:
         return min(tmax, smax)
@@ -153,8 +157,9 @@ def _render_mom_matrix(series, name_fn, tot, flow, *, tms=None):
                 m = tms[i]
                 if m[5:] == mm and m != excl:
                     pv = t2.get(_pmm(m, 1))
-                    if pv:
-                        h.append(t2[m] / pv - 1)
+                    cv = t2.get(m)
+                    if pv and cv is not None:
+                        h.append(cv / pv - 1)
             return _st.median(h) if len(h) >= 3 else 0.0
 
         mom_t = (100.0 * (t2[last] / t2[pm1] - 1)
@@ -195,8 +200,11 @@ def _render_mom_matrix(series, name_fn, tot, flow, *, tms=None):
     momw = {}
     for c, lst in series.items():
         dd = lst if isinstance(lst, dict) else dict(lst)
-        momw[c] = [(dd.get(m) - (dd.get(_pmm(m, 1)) or 0))
-                   if dd.get(m) is not None else None for m in mwin]
+        momw[c] = [
+            (dd[m] - dd[_pmm(m, 1)])
+            if (dd.get(m) is not None and dd.get(_pmm(m, 1)) is not None) else None
+            for m in mwin
+        ]
     top_sets = [{c for _, c in sorted(
         ((abs(momw[c][i]), c) for c in momw if momw[c][i] is not None),
         reverse=True)[:8]} for i in range(n_m)]
@@ -244,12 +252,17 @@ def _render_mom_matrix(series, name_fn, tot, flow, *, tms=None):
         ca = f" class='{' '.join(cls)}'" if cls else ""
         return f"<td{ca}{heat}>{mtxt(v)}</td>"
 
-    tt6 = [(tot.get(m) - (tot.get(_pmm(m, 1)) or 0))
-           if tot.get(m) is not None else None for m in mwin]
+    tt6 = [
+        (tot[m] - tot[_pmm(m, 1)])
+        if (tot.get(m) is not None and tot.get(_pmm(m, 1)) is not None) else None
+        for m in mwin
+    ]
     rest = len(series) - len(shown)
-    rest6 = [((tt6[i] if tt6[i] is not None else 0)
-              - sum(v for v in (momw[c][i] for c in shown) if v is not None))
-             for i in range(n_m)]
+    rest6 = [
+        (tt6[i] - sum(v for v in (momw[c][i] for c in shown) if v is not None))
+        if tt6[i] is not None else None
+        for i in range(n_m)
+    ]
 
     headers, yr = [], None
     for i, m in enumerate(mwin):
@@ -278,8 +291,8 @@ def _render_mom_matrix(series, name_fn, tot, flow, *, tms=None):
         f"<td class='cur'>{mtxt(v)}</td>" if i == n_m - 1
         else f"<td>{mtxt(v)}</td>" for i, v in enumerate(tt6))
     rest_cells = "".join(
-        f"<td class='cur'>{v / 1e8:+.1f}</td>" if i == n_m - 1
-        else f"<td>{v / 1e8:+.1f}</td>" for i, v in enumerate(rest6))
+        f"<td class='cur'>{mtxt(v)}</td>" if i == n_m - 1
+        else f"<td>{mtxt(v)}</td>" for i, v in enumerate(rest6))
     fade_block = ""
     if faded:
         fade_block = (

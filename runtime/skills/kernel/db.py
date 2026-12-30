@@ -1,9 +1,12 @@
 """SQLite 存储层：表结构定义、幂等写入与新鲜度查询。"""
+import json
 import sqlite3
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DB_PATH = REPO_ROOT / "data" / "trade_pulse.db"
+CONFIG_PATH = REPO_ROOT / "config.json"
+SEGMENT_MAP_PATH = REPO_ROOT / "skills" / "tp-console" / "company_segment_map.json"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chokepoints_daily(
@@ -224,7 +227,7 @@ CREATE TABLE IF NOT EXISTS tw_remark_labels(
   labeled_at       TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rl_pk ON tw_remark_labels(code, remark_hash);
 
--- ===== 全球能源供需与库存时钟（EIA API v2 · STEO 月度，src-eia/eia）=====
+-- ===== 全球原油供需与库存（EIA API v2 · STEO 月度，src-eia/eia）=====
 -- 1. STEO 月度全球液态燃料产需与 OECD 商业库存最新状态
 CREATE TABLE IF NOT EXISTS eia_steo(
   series_id TEXT NOT NULL,
@@ -242,6 +245,91 @@ CREATE TABLE IF NOT EXISTS eia_steo_vintage(
   unit          TEXT,
   PRIMARY KEY(snapshot_date, series_id, period));
 CREATE INDEX IF NOT EXISTS idx_eia_steo_v_snap ON eia_steo_vintage(snapshot_date);
+
+-- ===== 维度归一化表与只读分析视图（与 runtime/config.json 及静态映射表幂等同步）=====
+CREATE TABLE IF NOT EXISTS dim_china_ports(
+  portid   TEXT PRIMARY KEY,
+  portname TEXT,
+  label    TEXT,
+  region   TEXT,
+  role     TEXT,
+  grain    INTEGER DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS dim_esr_codes(
+  kind TEXT NOT NULL,
+  code INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY(kind, code));
+
+CREATE TABLE IF NOT EXISTS dim_twse_segments(
+  code    TEXT PRIMARY KEY,
+  name    TEXT,
+  segment TEXT);
+
+CREATE TABLE IF NOT EXISTS dim_eia_steo(
+  series_id TEXT PRIMARY KEY,
+  name      TEXT NOT NULL,
+  unit      TEXT);
+
+-- ports_daily 全球大表二级索引（按港口/国别 + 日期区间走索引，避免百万行全表扫）:
+CREATE INDEX IF NOT EXISTS idx_ports_daily_port_date ON ports_daily(portid, date);
+CREATE INDEX IF NOT EXISTS idx_ports_daily_country_date ON ports_daily(country, date);
+
+CREATE VIEW IF NOT EXISTS v_china_ports_daily AS
+SELECT p.date, p.portid, p.portname, d.label, d.region, d.role, d.grain,
+       p.country, p.portcalls, p.portcalls_container, p.portcalls_dry_bulk,
+       p.portcalls_tanker, p.portcalls_roro,
+       p.import_total, p.export_total,
+       p.imports_dry_bulk, p.exports_dry_bulk,
+       p.imports_roro, p.exports_roro
+FROM ports_daily p
+JOIN dim_china_ports d ON d.portid = p.portid;
+
+CREATE VIEW IF NOT EXISTS v_esr_weekly AS
+SELECT e.commodity_code,
+       COALESCE(dc.name, CAST(e.commodity_code AS TEXT)) AS commodity_name,
+       e.country_code,
+       COALESCE(dn.name, CAST(e.country_code AS TEXT)) AS country_name,
+       e.week_end, e.market_year,
+       e.gross_new, e.net_sales, e.weekly_exports,
+       e.outstanding, e.accum_exports,
+       e.nextmy_net, e.nextmy_outstanding,
+       ROUND(e.net_sales / 1e4, 2) AS net_sales_wan_t,
+       ROUND(e.weekly_exports / 1e4, 2) AS weekly_exports_wan_t,
+       ROUND(e.outstanding / 1e4, 2) AS outstanding_wan_t,
+       ROUND(e.accum_exports / 1e4, 2) AS accum_exports_wan_t
+FROM esr_weekly e
+LEFT JOIN dim_esr_codes dc ON dc.kind = 'commodity' AND dc.code = e.commodity_code
+LEFT JOIN dim_esr_codes dn ON dn.kind = 'country' AND dn.code = e.country_code;
+
+CREATE VIEW IF NOT EXISTS v_tw_revenue_labeled AS
+SELECT r.year_month, r.market, r.registration, r.code, r.name, r.industry,
+       r.rev_current, r.rev_prev_month, r.rev_prev_year_month,
+       ROUND(COALESCE(r.rev_current, 0) / 1e5, 2) AS rev_yi_twd,
+       r.mom_pct, r.yoy_pct, r.rev_cum, r.rev_cum_prev_year, r.cum_yoy_pct,
+       r.has_remark, r.remark,
+       CASE
+           WHEN r.industry IN (
+               '半導體業','電腦及週邊設備業','光電業','通信網路業',
+               '電子零組件業','電子通路業','其他電子業'
+           ) AND r.code NOT IN ('2412','3045','4904') THEN 1
+           ELSE 0
+       END AS is_elec,
+       l.is_noise, l.price_type,
+       l.china_related, l.china_sentiment, l.reason_summary, l.needs_review,
+       s.segment AS verified_segment
+FROM tw_revenue_monthly r
+LEFT JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark)
+LEFT JOIN dim_twse_segments s ON s.code = r.code;
+
+CREATE VIEW IF NOT EXISTS v_eia_steo AS
+SELECT s.series_id,
+       COALESCE(d.name, s.series_id) AS series_name,
+       s.period,
+       s.value,
+       COALESCE(NULLIF(s.unit, ''), d.unit) AS unit
+FROM eia_steo s
+LEFT JOIN dim_eia_steo d ON d.series_id = s.series_id;
 """
 
 _MIGRATIONS = (
@@ -254,17 +342,179 @@ _MIGRATIONS = (
     ("llm_extract_log", "evidence", "TEXT"),
     ("llm_extract_log", "spec_fp", "TEXT"),
     ("console_changelog", "token_usage", "TEXT"),
-    ("console_changelog", "daily_brief", "TEXT"),
 )
 
 
-def ensure_schema(conn):
-    """幂等建表并对历史旧库平滑补齐新增审计列（绝不破坏存量数据）。"""
+def sync_reference_dims(conn, cfg_path=None, segment_map_path=None):
+    """从 runtime/config.json 与台股电子细分映射表幂等同步参考维表（纯标准库，不触碰历史业务表）。"""
+    path = Path(cfg_path) if cfg_path is not None else CONFIG_PATH
+    port_rows = []
+    esr_rows = []
+    eia_rows = []
+    if path.is_file():
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = None
+        if isinstance(cfg, dict):
+            for p in cfg.get("ports") or ():
+                if not isinstance(p, dict) or not p.get("id"):
+                    continue
+                port_rows.append((
+                    str(p["id"]).strip(),
+                    str(p.get("name") or "").strip(),
+                    str(p.get("label") or "").strip(),
+                    str(p.get("region") or "").strip(),
+                    str(p.get("role") or "").strip(),
+                    1 if p.get("grain") else 0,
+                ))
+            if port_rows:
+                conn.execute("DELETE FROM dim_china_ports")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO dim_china_ports(portid, portname, label, region, role, grain) "
+                    "VALUES(?, ?, ?, ?, ?, ?)",
+                    port_rows,
+                )
+
+            es = cfg.get("exportsales")
+            if isinstance(es, dict):
+                for kind, key in (("commodity", "commodities"), ("country", "countries")):
+                    for item in es.get(key) or ():
+                        if not isinstance(item, dict) or item.get("code") is None or not item.get("id"):
+                            continue
+                        esr_rows.append((kind, int(item["code"]), str(item["id"]).strip()))
+            if esr_rows:
+                conn.execute("DELETE FROM dim_esr_codes")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO dim_esr_codes(kind, code, name) VALUES(?, ?, ?)",
+                    esr_rows,
+                )
+
+            eia_cfg = cfg.get("eia")
+            if isinstance(eia_cfg, dict):
+                for item in eia_cfg.get("steo") or ():
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    eia_rows.append((
+                        str(item["id"]).strip(),
+                        str(item.get("name") or item["id"]).strip(),
+                        str(item.get("unit") or "").strip(),
+                    ))
+            if eia_rows:
+                conn.execute("DELETE FROM dim_eia_steo")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO dim_eia_steo(series_id, name, unit) VALUES(?, ?, ?)",
+                    eia_rows,
+                )
+
+    seg_candidates = []
+    if segment_map_path is not None:
+        seg_candidates.append(Path(segment_map_path))
+    else:
+        if cfg_path is not None:
+            seg_candidates.append(Path(cfg_path).parent / "skills" / "tp-console" / "company_segment_map.json")
+        seg_candidates.append(SEGMENT_MAP_PATH)
+
+    seg_rows = []
+    for sp in seg_candidates:
+        if not sp.is_file():
+            continue
+        try:
+            raw_seg = json.loads(sp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        segs = raw_seg.get("segments", raw_seg) if isinstance(raw_seg, dict) else {}
+        if not isinstance(segs, dict):
+            continue
+        for code, val in segs.items():
+            code_s = str(code).strip()
+            if not code_s or code_s.startswith("_"):
+                continue
+            if isinstance(val, dict):
+                name_s = str(val.get("name") or "").strip()
+                seg_s = str(val.get("segment") or "").strip()
+            else:
+                name_s, seg_s = "", str(val or "").strip()
+            if seg_s:
+                seg_rows.append((code_s, name_s, seg_s))
+        if seg_rows:
+            break
+    if seg_rows:
+        conn.execute("DELETE FROM dim_twse_segments")
+        conn.executemany(
+            "INSERT OR REPLACE INTO dim_twse_segments(code, name, segment) VALUES(?, ?, ?)",
+            seg_rows,
+        )
+
+    return {
+        "ports": len(port_rows),
+        "esr_codes": len(esr_rows),
+        "twse_segments": len(seg_rows),
+        "eia_steo": len(eia_rows),
+    }
+
+
+_V_ESR_WEEKLY_SQL = """
+CREATE VIEW v_esr_weekly AS
+SELECT e.commodity_code,
+       COALESCE(dc.name, CAST(e.commodity_code AS TEXT)) AS commodity_name,
+       e.country_code,
+       COALESCE(dn.name, CAST(e.country_code AS TEXT)) AS country_name,
+       e.week_end, e.market_year,
+       e.gross_new, e.net_sales, e.weekly_exports,
+       e.outstanding, e.accum_exports,
+       e.nextmy_net, e.nextmy_outstanding,
+       ROUND(e.net_sales / 1e4, 2) AS net_sales_wan_t,
+       ROUND(e.weekly_exports / 1e4, 2) AS weekly_exports_wan_t,
+       ROUND(e.outstanding / 1e4, 2) AS outstanding_wan_t,
+       ROUND(e.accum_exports / 1e4, 2) AS accum_exports_wan_t
+FROM esr_weekly e
+LEFT JOIN dim_esr_codes dc ON dc.kind = 'commodity' AND dc.code = e.commodity_code
+LEFT JOIN dim_esr_codes dn ON dn.kind = 'country' AND dn.code = e.country_code;
+"""
+
+
+_V_TW_REVENUE_LABELED_SQL = """
+CREATE VIEW v_tw_revenue_labeled AS
+SELECT r.year_month, r.market, r.registration, r.code, r.name, r.industry,
+       r.rev_current, r.rev_prev_month, r.rev_prev_year_month,
+       ROUND(COALESCE(r.rev_current, 0) / 1e5, 2) AS rev_yi_twd,
+       r.mom_pct, r.yoy_pct, r.rev_cum, r.rev_cum_prev_year, r.cum_yoy_pct,
+       r.has_remark, r.remark,
+       CASE
+           WHEN r.industry IN (
+               '半導體業','電腦及週邊設備業','光電業','通信網路業',
+               '電子零組件業','電子通路業','其他電子業'
+           ) AND r.code NOT IN ('2412','3045','4904') THEN 1
+           ELSE 0
+       END AS is_elec,
+       l.is_noise, l.price_type,
+       l.china_related, l.china_sentiment, l.reason_summary, l.needs_review,
+       s.segment AS verified_segment
+FROM tw_revenue_monthly r
+LEFT JOIN tw_remark_labels l ON l.code = r.code AND l.remark = TRIM(r.remark)
+LEFT JOIN dim_twse_segments s ON s.code = r.code;
+"""
+
+
+def ensure_schema(conn, cfg_path=None, segment_map_path=None):
+    """幂等建表、建二级索引、平滑补齐新增审计列与升级分析视图并同步维度参考表（绝不破坏存量数据）。"""
     conn.executescript(SCHEMA)
     for tbl, col, typ in _MIGRATIONS:
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})")}
         if col not in cols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {typ}")
+    esr_view_cols = {r[1] for r in conn.execute("PRAGMA table_info(v_esr_weekly)")}
+    if "net_sales_wan_t" not in esr_view_cols:
+        conn.execute("DROP VIEW IF EXISTS v_esr_weekly")
+        conn.executescript(_V_ESR_WEEKLY_SQL)
+    tw_view_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='view' AND name='v_tw_revenue_labeled'"
+    ).fetchone()
+    if tw_view_row is None or "CASE" not in str(tw_view_row[0] or "").upper():
+        conn.execute("DROP VIEW IF EXISTS v_tw_revenue_labeled")
+        conn.executescript(_V_TW_REVENUE_LABELED_SQL)
+    sync_reference_dims(conn, cfg_path=cfg_path, segment_map_path=segment_map_path)
     conn.commit()
 
 

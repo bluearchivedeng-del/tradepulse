@@ -20,6 +20,7 @@ import shutil as _sh
 import sqlite3 as _sq
 import sys
 import tempfile as _tf
+from urllib.parse import quote as _url_quote
 
 _CONSOLE_DIR = Path(__file__).resolve().parent
 _RUNTIME_ROOT = _CONSOLE_DIR.parent.parent
@@ -51,6 +52,7 @@ _WATCH_SPECS = (
     ("tw_monthly", "partner_monthly", "date", "WHERE country='TW'", "monthly", "八", "ea-tw", "台湾 MOF 月报"),
     ("tw_item", "tw_item", "month", "", "monthly", "八", "ea-tw", "台湾品目表"),
     ("twse", "tw_revenue_monthly", "year_month", "", "monthly", "八", "ea-tw-rev", "台股 TWSE 月营收"),
+    ("twse_labels", "tw_remark_labels", "sample_ym", "", "monthly", "八", "ea-tw-rev", "台股备注增量标注"),
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
@@ -99,12 +101,6 @@ CHANGELOG_CSS = (
     "border-radius:5px;font-size:.82em;color:#334155}"
     ".cl-toksum b{color:#0f172a}"
     ".cl-toksvg{flex-shrink:0;display:block}"
-    ".cl-brief{margin:5px 0 4px;padding:6px 10px;background:#fff;border:1px solid #bfdbfe;"
-    "border-left:3px solid #2563eb;border-radius:4px;font-size:.86em;line-height:1.45;color:#1e293b}"
-    ".cl-brief-head{color:#0f172a;margin-bottom:3px}"
-    ".cl-brief-list{margin:2px 0 0;padding-left:16px}"
-    ".cl-brief-list li{margin:2px 0}"
-    ".cl-brief-caveat{margin-top:4px;font-size:.88em;color:#b45309}"
     ".cl-day-quiet{padding:4px 0;border-top:1px dashed #e2e8f0;color:#64748b;font-size:.83em}"
     ".cl-day-quiet:first-of-type{border-top:none}"
     ".cl-day-quiet b{color:#475569}"
@@ -228,6 +224,10 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0]:
                 return f"至 {latest}{rev_tag}（{int(row[0]):,} 家）"
+        elif key == "twse_labels" and latest:
+            if dn > 0:
+                return f"至 {latest}（新增 +{dn:,} 条，累计 {new_n:,} 条）"
+            return f"至 {latest}（累计 {new_n:,} 条）"
         elif key == "vn_fast" and latest:
             row = cur.execute(
                 "SELECT exp_b FROM vn_fast_monthly WHERE month=?", (latest,)
@@ -320,7 +320,7 @@ def compute_day_entry(
         try:
             base_ext = prev_extremes
             if base_ext is None:
-                old_con = _sq.connect(f"file:{tmp_path}?mode=ro", uri=True)
+                old_con = _sq.connect(f"file:{_url_quote(str(tmp_path), safe='/:')}?mode=ro", uri=True)
                 try:
                     base_ext = _extract_old_extremes(old_con, cfg)
                 finally:
@@ -383,6 +383,11 @@ def compute_day_entry(
             )
             if tw_with_items:
                 skip_keys.add("tw_item")
+            # 台股月营收与备注增量标注同日落库时合并展示
+            twse_lbl_delta = None
+            if "twse" in changed and "twse_labels" in changed:
+                twse_lbl_delta = changed["twse_labels"][4] - changed["twse_labels"][5]
+                skip_keys.add("twse_labels")
 
             for key, _table, _dcol, _where, tier, sec, anchor, label in _WATCH_SPECS:
                 if key in skip_keys or key not in changed:
@@ -397,6 +402,12 @@ def compute_day_entry(
                     detail = _fact_detail(cur, key, new_lat, old_lat, new_n, old_n)
                     if key == "tw_monthly" and tw_with_items:
                         detail += "，含品目"
+                    elif key == "twse" and twse_lbl_delta is not None:
+                        detail += (
+                            f"，增量标注 +{twse_lbl_delta:,} 条"
+                            if twse_lbl_delta > 0
+                            else "，备注标注同步更新"
+                        )
                     highlights.append({
                         "tier": tier, "sec": sec, "anchor": anchor,
                         "label": label, "detail": detail,
@@ -444,46 +455,6 @@ def _normalize_token_usage(raw) -> dict | None:
     }
 
 
-def _normalize_daily_brief(raw) -> dict | None:
-    """规范化当日 AI 跨源盘面速读，校验白名单锚点并过滤空条目。"""
-    if not isinstance(raw, dict):
-        return None
-    headline = str(raw.get("headline") or "").replace("\n", " ").strip()[:100]
-    raw_bullets = raw.get("bullets")
-    bullets = []
-    if isinstance(raw_bullets, list):
-        for item in raw_bullets[:5]:
-            if not isinstance(item, dict):
-                continue
-            text = str(item.get("text") or "").replace("\n", " ").strip()[:200]
-            if not text:
-                continue
-            topic = str(item.get("topic") or "跨源观察").replace("\n", " ").strip()[:24]
-            anchor = _safe_anchor(str(item.get("anchor") or "anomaly").strip(), default="anomaly")
-            bullets.append({"topic": topic, "anchor": anchor, "text": text})
-    if not headline and not bullets:
-        return None
-    caveats = str(raw.get("caveats") or "").replace("\n", " ").strip()[:180]
-    model = str(raw.get("model") or "").strip()[:64]
-    raw_skills = raw.get("loaded_skills")
-    skills = (
-        [str(s).strip()[:40] for s in raw_skills[:6] if str(s).strip()]
-        if isinstance(raw_skills, list)
-        else []
-    )
-    out = {
-        "headline": headline or (bullets[0]["text"][:45] if bullets else ""),
-        "bullets": bullets,
-        "caveats": caveats,
-        "model": model,
-        "loaded_skills": skills,
-    }
-    rd = str(raw.get("run_date") or "").strip()
-    if rd:
-        out["run_date"] = rd[:10]
-    return out
-
-
 def _ensure_table(conn) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS console_changelog("
@@ -497,22 +468,18 @@ def _ensure_table(conn) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(console_changelog)").fetchall()}
     if "token_usage" not in cols:
         conn.execute("ALTER TABLE console_changelog ADD COLUMN token_usage TEXT")
-    if "daily_brief" not in cols:
-        conn.execute("ALTER TABLE console_changelog ADD COLUMN daily_brief TEXT")
 
 
 def upsert_entry(conn, entry: dict) -> bool:
-    """幂等写入当日更新记录（含当日 Action Token 与 AI 盘面速读）并按 30 天窗口滚动清理；只读库自动跳过。"""
+    """幂等写入当日更新记录（含当日 Action Token）并按 30 天窗口滚动清理；只读库自动跳过。"""
     try:
         _ensure_table(conn)
         tok = _normalize_token_usage(entry.get("token_usage"))
         tok_json = json.dumps(tok, ensure_ascii=False) if tok is not None else None
-        brief = _normalize_daily_brief(entry.get("daily_brief"))
-        brief_json = json.dumps(brief, ensure_ascii=False) if brief is not None else None
         conn.execute(
             "INSERT OR REPLACE INTO console_changelog"
-            "(run_date, base_date, highlights, routines, extremes, updated_at, token_usage, daily_brief) "
-            "VALUES (?,?,?,?,?,?,?,?)",
+            "(run_date, base_date, highlights, routines, extremes, updated_at, token_usage) "
+            "VALUES (?,?,?,?,?,?,?)",
             (
                 entry["run_date"],
                 entry.get("base_date"),
@@ -521,7 +488,6 @@ def upsert_entry(conn, entry: dict) -> bool:
                 json.dumps(entry.get("extremes", []), ensure_ascii=False),
                 entry.get("updated_at", ""),
                 tok_json,
-                brief_json,
             ),
         )
         cutoff = (_date.fromisoformat(entry["run_date"]) - _td(days=_RETENTION_DAYS)).isoformat()
@@ -537,16 +503,15 @@ def load_entries(conn, *, limit: int = _DISPLAY_DAYS) -> list[dict]:
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(console_changelog)").fetchall()}
         tok_expr = "token_usage" if "token_usage" in cols else "NULL"
-        brief_expr = "daily_brief" if "daily_brief" in cols else "NULL"
         sql = (
-            f"SELECT run_date, base_date, highlights, routines, extremes, updated_at, {tok_expr}, {brief_expr} "
+            f"SELECT run_date, base_date, highlights, routines, extremes, updated_at, {tok_expr} "
             "FROM console_changelog ORDER BY run_date DESC LIMIT ?"
         )
         rows = conn.execute(sql, (limit,)).fetchall()
     except _sq.OperationalError:
         return []
     out = []
-    for run_date, base_date, hi_s, rt_s, ext_s, upd, tok_s, brief_s in rows:
+    for run_date, base_date, hi_s, rt_s, ext_s, upd, tok_s in rows:
         try:
             hi = json.loads(hi_s) if hi_s else []
             rt = json.loads(rt_s) if rt_s else []
@@ -559,12 +524,6 @@ def load_entries(conn, *, limit: int = _DISPLAY_DAYS) -> list[dict]:
                 tok = _normalize_token_usage(json.loads(tok_s))
             except ValueError:
                 tok = None
-        brief = None
-        if brief_s:
-            try:
-                brief = _normalize_daily_brief(json.loads(brief_s))
-            except ValueError:
-                brief = None
         out.append({
             "run_date": str(run_date),
             "base_date": base_date,
@@ -573,7 +532,6 @@ def load_entries(conn, *, limit: int = _DISPLAY_DAYS) -> list[dict]:
             "extremes": ext if isinstance(ext, list) else [],
             "updated_at": upd or "",
             "token_usage": tok,
-            "daily_brief": brief,
         })
     return out
 
@@ -596,15 +554,14 @@ def _prev_day_extremes(conn, run_date: str) -> list[str] | None:
 
 def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
                       backup_dir: Path | None = None, today: _date | None = None,
-                      run_usage: dict | None = None, daily_brief: dict | None = None) -> str:
-    """§〇 入口：对比最近一份非今日备份落库当日流水（附当日 Action Token 与 AI 盘面速读），并渲染近 14 天时间轴。"""
+                      run_usage: dict | None = None) -> str:
+    """§〇 入口：对比最近一份非今日备份落库当日流水（附当日 Action Token），并渲染近 14 天时间轴。"""
     today_d = today or _dtm.datetime.now(_dtm.timezone.utc).date()
     today_iso = today_d.isoformat()
     today_ymd = today_d.strftime("%Y%m%d")
     bdir = backup_dir if backup_dir is not None else (db.REPO_ROOT / "data" / "backup")
     cands = sorted(p for p in bdir.glob("db-????????.gz") if p.stem[3:] != today_ymd) if bdir.exists() else []
     norm_usage = _normalize_token_usage(run_usage)
-    norm_brief = _normalize_daily_brief(daily_brief)
 
     live_entry = None
     if cands:
@@ -616,8 +573,6 @@ def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
             )
             if norm_usage is not None:
                 live_entry["token_usage"] = norm_usage
-            if norm_brief is not None:
-                live_entry["daily_brief"] = norm_brief
             upsert_entry(conn, live_entry)
         except Exception as e:  # noqa: BLE001 对比异常不拖垮整页
             return (
@@ -625,8 +580,8 @@ def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
                 "<div class='cl-head'><h3>〇、近期更新动态</h3></div>"
                 f"<p class='note'>变更对比失败:{_esc(e)}</p></section>"
             )
-    elif norm_usage is not None or norm_brief is not None:
-        # 尚无历史日备份（如首跑）但已有本次 Action Token 或 AI 速读时，仍落库并展示当日记录
+    elif norm_usage is not None:
+        # 尚无历史日备份（如首跑）但已有本次 Action Token 时，仍落库并展示当日记录
         live_entry = {
             "run_date": today_iso,
             "base_date": None,
@@ -635,7 +590,6 @@ def record_and_render(conn, cfg, *, today_extremes: list[str] | None = None,
             "extremes": sorted(set(today_extremes or ())),
             "updated_at": _dtm.datetime.now(_dtm.timezone.utc).strftime("%Y-%m-%d %H:%M"),
             "token_usage": norm_usage,
-            "daily_brief": norm_brief,
         }
         upsert_entry(conn, live_entry)
 
@@ -691,35 +645,6 @@ def _render_routine_links(rt: list[dict]) -> str:
         f"{_esc(r.get('label', ''))}</a>({_esc(r.get('detail', ''))})"
         for r in rt
     )
-
-
-def _render_brief_block(daily_brief: dict | None) -> str:
-    """渲染当日 AI 跨源盘面速读卡片（全字段 HTML 转义 + 锚点白名单，零脚本）。"""
-    brief = _normalize_daily_brief(daily_brief)
-    if brief is None:
-        return ""
-    meta_parts = []
-    if brief.get("model"):
-        meta_parts.append(brief["model"])
-    if brief.get("loaded_skills"):
-        meta_parts.append("Skill: " + "/".join(brief["loaded_skills"]))
-    meta_html = f" <span class='note'>（{_esc(' · '.join(meta_parts))}）</span>" if meta_parts else ""
-    parts = [
-        "<div class='cl-brief'>"
-        f"<div class='cl-brief-head'>🤖 AI 跨源盘面速读：<b>{_esc(brief['headline'])}</b>{meta_html}</div>"
-    ]
-    bullets = brief.get("bullets") or []
-    if bullets:
-        lis = "".join(
-            f"<li><a class='cl-link' href='#{_safe_anchor(b.get('anchor', ''), default='anomaly')}'>"
-            f"{_esc(b.get('topic', ''))}</a>：{_esc(b.get('text', ''))}</li>"
-            for b in bullets
-        )
-        parts.append(f"<ul class='cl-brief-list'>{lis}</ul>")
-    if brief.get("caveats"):
-        parts.append(f"<div class='cl-brief-caveat'>⚠️ {_esc(brief['caveats'])}</div>")
-    parts.append("</div>")
-    return "".join(parts)
 
 
 def _render_token_trend(entries: list[dict]) -> str:
@@ -785,7 +710,6 @@ def _render_day(entry: dict, today: _date) -> str:
     date_txt, rel, is_today = _day_label(entry["run_date"], today)
     hi = entry.get("highlights") or []
     rt = entry.get("routines") or []
-    brief_html = _render_brief_block(entry.get("daily_brief"))
     tok_html = _render_token_line(entry.get("token_usage"), tag="div" if not hi else "p")
     rel_cls = "cl-rel cl-rel-today" if is_today else "cl-rel"
     rel_html = f"<span class='{rel_cls}'>{_esc(rel)}</span>" if rel else ""
@@ -794,7 +718,7 @@ def _render_day(entry: dict, today: _date) -> str:
         body = f"仅例行刷新：{_render_routine_links(rt)}" if rt else "各节无数据变动"
         return (
             f"<div class='cl-day-quiet'><div><b>{_esc(date_txt)}</b> {rel_html} · {body}</div>"
-            f"{brief_html}{tok_html}</div>"
+            f"{tok_html}</div>"
         )
 
     items = []
@@ -814,8 +738,6 @@ def _render_day(entry: dict, today: _date) -> str:
         f"<div class='cl-day'><div class='cl-day-head'>{_esc(date_txt)} {rel_html}</div>"
         f"<ul class='cl-list'>{''.join(items)}</ul>"
     ]
-    if brief_html:
-        out.append(brief_html)
     if rt:
         out.append(f"<p class='cl-routine'>例行刷新：{_render_routine_links(rt)}</p>")
     if tok_html:
@@ -889,7 +811,7 @@ def backfill_from_dir(conn, backup_dir: Path, cfg, *, max_days: int = _DISPLAY_D
         ymd = cur_gz.stem[3:]
         run_date = f"{ymd[0:4]}-{ymd[4:6]}-{ymd[6:8]}"
         with _extract_gz_db(cur_gz) as tmp_path:
-            day_conn = _sq.connect(f"file:{tmp_path}?mode=ro", uri=True)
+            day_conn = _sq.connect(f"file:{_url_quote(str(tmp_path), safe='/:')}?mode=ro", uri=True)
             try:
                 entry = compute_day_entry(
                     day_conn, base_gz, cfg, run_date, prev_extremes=prev_ext

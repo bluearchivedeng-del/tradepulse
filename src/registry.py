@@ -98,9 +98,10 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
     CollectorSpec(
         module="freight",                          # 2026-11-22 新浪源复活(旧东财版 11-12 禁源清库)
         endpoint="http://quotes.sina.cn",
-        tables={"freight_daily": 4},
+        # 波罗的海交易所圣诞—元旦常规停发跨度约 11 天，容忍 14 天防节假日误报
+        tables={"freight_daily": 14},
         cadence="daily",
-        release_hint="航贸运价五指数日频更新,每日必跑",
+        release_hint="航贸运价五指数日频更新(伦敦节假日/圣诞元旦休市停发),每日必跑",
     ),
     CollectorSpec(
         module="newswatch",
@@ -183,7 +184,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         tables={"tw_revenue_monthly": 90},
         timeout=600,                           # 增量约 15 秒;backfill 手工跑,不受此限
         cadence="monthly",
-        release_hint="月频(法定次月 10 日前申报上月月营收,11 日起可得);上月入库后当月其余日期无需重复抓取;增量=最近 6 个月窗口内缺月+近 3 个月回刷吸收迟到申报与修订;落库后自动触发 twse_remarks 增量备注标注",
+        release_hint="月频(法定次月 10 日前申报上月月营收,11 日起可得);上月入库后常规日期跳过,但每月 15 日(2 月春节顺延另含 18 日)回刷一次吸收假日顺延与迟报修订;增量=最近 6 个月窗口内缺月+近 3 个月回刷;落库后自动触发 twse_remarks 增量备注标注",
         extract_source="twse_remarks",
     ),
     CollectorSpec(
@@ -205,6 +206,10 @@ ENDPOINTS: dict[str, str] = {c.module: c.endpoint for c in COLLECTORS}
 EXTRACT_SOURCES: dict[str, str] = {
     c.module: c.extract_source for c in COLLECTORS if c.extract_source
 }
+# 现役 text_archive 官方快报公告源（排除历史已停采 motie 与单独存表的 twse_remarks）
+ACTIVE_ARCHIVE_SOURCES: tuple[str, ...] = tuple(
+    src for src in EXTRACT_SOURCES.values() if src != "twse_remarks"
+)
 NEED_FAS_KEY: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.need_fas_key)
 NEED_EIA_KEY: frozenset[str] = frozenset(c.module for c in COLLECTORS if c.need_eia_key)
 

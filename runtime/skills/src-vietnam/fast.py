@@ -50,7 +50,9 @@ def _posts(known_months=None):
         url = _BASE + (_CAT if page == 1 else f"{_CAT}page/{page}/")
         try:
             html = _get(url)
-        except Exception:  # noqa: BLE001 翻页尽头 404
+        except Exception:  # noqa: BLE001 第 1 页失败须上抛，翻页尽头 404 才正常终止
+            if page == 1:
+                raise
             break
         found = page_new = 0
         for href, year, folder_mm in _RE_POST.findall(html):
@@ -108,11 +110,13 @@ def run(conn, cfg, backfill=False):
                     else [(m, u) for m, u in posts
                           if m not in known or m in recent_months])
     fetched_n = 0
+    fetched_target = 0
     now = time.strftime("%Y-%m-%d %H:%M")
     for month, url in target_posts:
         if _archive_post(conn, month, url, now, "抓取失败"):
             known_arch.add(month)
             fetched_n += 1
+            fetched_target += 1
     # 老帖原文补档:列表分页够不到的历史帖按 vn_fast_monthly 记录 URL 直抓补 text_archive
     listed = dict(posts)
     for month, url in conn.execute(
@@ -124,6 +128,11 @@ def run(conn, cfg, backfill=False):
             known_arch.add(month)
             fetched_n += 1
             print(f"[vnfast] {month} 老帖原文补档(列表页够不到,按库内 URL)")
+
+    if target_posts and fetched_target == 0:
+        raise RuntimeError(f"vnfast 全部 {len(target_posts)} 期快报抓取失败")
+    if not posts and fetched_n == 0:
+        raise RuntimeError("vnfast 未发现月报帖(序列页空或页面结构改版)")
 
     print(f"[vnfast] 归档 {fetched_n} 期原文(目标 {len(target_posts)} 期，待 tp-extract 提取)")
     return {"fetched": fetched_n}

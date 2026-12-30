@@ -66,7 +66,7 @@ def collect_pending_extracts(*, db_path: Path | None = None, tp_root: Path | Non
             if "llm_extract_log" not in tables:
                 for src, cnt in conn.execute("SELECT source, COUNT(*) FROM text_archive GROUP BY source"):
                     if cnt:
-                        out[str(src)] = int(cnt)
+                        out[str(src)] = out.get(str(src), 0) + int(cnt)
             else:
                 ext_specs, cur_fp = _load_extract_specs(tp_root=tp_root)
                 has_fp = "spec_fp" in {r[1] for r in conn.execute("PRAGMA table_info(llm_extract_log)")}

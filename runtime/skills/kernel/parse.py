@@ -2,6 +2,7 @@
 import calendar
 import html as html_mod
 import io
+import math
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -70,15 +71,17 @@ def ods_rows(zbytes, max_repeat=200, max_xml_bytes=_DEFAULT_MAX_ODS_XML_BYTES):
 
 
 def parse_num(v):
-    """解析数值（兼容千分位逗号、星号标注与空白），不可解析返回 None。"""
+    """解析有限数值（兼容千分位逗号、星号标注与空白，拒绝 NaN/Inf），不可解析返回 None。"""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return float(v)
+        f = float(v)
+        return f if math.isfinite(f) else None
     if isinstance(v, str):
         s = v.replace(",", "").replace("*", "").strip()
         try:
-            return float(s)
+            f = float(s)
         except ValueError:
             return None
+        return f if math.isfinite(f) else None
     return None
 
 
@@ -87,7 +90,7 @@ def strip_scripts(html_text):
     if not html_text:
         return ""
     return re.sub(
-        r"<(script|style|noscript)\b[^>]*>.*?</\1>",
+        r"<(script|style|noscript)\b[^>]*>.*?</\1\s*>",
         "",
         html_text,
         flags=re.I | re.S,

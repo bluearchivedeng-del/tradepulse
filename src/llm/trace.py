@@ -40,6 +40,11 @@ def format_llm_trace(
         status_detail = (
             f"失败（尝试 {attempts_done}/{max_retries} 次，总耗时 {total_elapsed_s:.2f}s{err_suffix}）"
         )
+    cached_tag = (
+        f" (cached={int(usage['cached_tokens'])})"
+        if int(usage.get("cached_tokens") or 0) > 0
+        else ""
+    )
     lines = [
         "---",
         "",
@@ -48,7 +53,7 @@ def format_llm_trace(
         f"- **时间**: {started_at}",
         f"- **Endpoint**: `{config.redact_url(endpoint)}`{'（SSE 流式）' if stream else ''}",
         f"- **状态**: {status_detail}",
-        f"- **Token（本次调用累计）**: prompt={usage.get('prompt_tokens', 0)} / "
+        f"- **Token（本次调用累计）**: prompt={usage.get('prompt_tokens', 0)}{cached_tag} / "
         f"completion={usage.get('completion_tokens', 0)} / total={usage.get('total_tokens', 0)}"
         f"（成功响应 {usage.get('calls', 0)} 次）",
         f"- **输入规模**: system {len(system_prompt)} 字 + user {len(safe_user)} 字"

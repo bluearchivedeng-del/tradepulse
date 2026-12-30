@@ -22,6 +22,7 @@ import uuid
 from .. import config
 from ..llm import fencing
 from ..llm.provider import get_session_usage, merge_usage, new_usage
+from ..observability import langfuse as _lf
 from ..registry import COLLECTOR_BY_MODULE, EXTRACT_SOURCES, HOST_GROUPS
 from ..tools import failure_store, freshness as fw
 from . import executor, menu as menu_mod, planner, runlog
@@ -187,7 +188,6 @@ def build_orchestrator_graph(
     collect_fn: Callable[[str], SkillRunResult] | None = None,
     extract_fn: Callable[[str], dict] | None = None,
     planner_llm_fn: Callable[[dict, set[str]], dict] | None = None,
-    brief_fn: Callable[..., dict | None] | None = None,
     remote_runner: executor.RemoteSkillRunner | None = None,
     post_hooks: Sequence[PostHook] | None = None,
     freshness_map: dict[str, str] | None = None,
@@ -449,45 +449,12 @@ def build_orchestrator_graph(
         hook_results = list(state.get("hook_results") or ())
         can_write = write_report and not is_dry_run
 
-        # 收口前可选生成「每日 AI 跨源盘面速读」（默认关闭以节省每日 Token；需显式开启 run_brief=True / --with-brief）
-        brief_usage: dict[str, int] | None = None
-        should_brief = bool(state.get("run_brief", False)) and can_write and (
-            brief_fn is not None
-            or (backend_label.startswith("remote(") and config.mode() == "deepseek")
-        )
-        if should_brief:
-            updated_mods = [
-                str(r.get("module"))
-                for r in ordered_lanes
-                if r.get("ok") and not r.get("extract_only") and r.get("module")
-            ]
-            try:
-                _progress("生成每日 AI 跨源盘面速读 (daily-brief.json)...")
-                if brief_fn is not None:
-                    brief_res = brief_fn(today=today_s, updated_modules=updated_mods, db_path=db_path)
-                else:
-                    from ..research import generate_daily_brief
-
-                    brief_res = generate_daily_brief(
-                        today=today_s,
-                        updated_modules=updated_mods,
-                        db_path=db_path,
-                        write_file=True,
-                    )
-                if isinstance(brief_res, dict):
-                    if isinstance(brief_res.get("usage"), dict):
-                        brief_usage = brief_res["usage"]
-                    _progress(f"完成每日 AI 盘面速读 ({len(brief_res.get('bullets') or [])} 条)")
-            except Exception as e:  # noqa: BLE001 AI 简报失败绝不拖垮主流水线
-                _progress(f"每日 AI 盘面速读跳过({config.redact_secrets(str(e))[:80]})")
-
         total_usage = new_usage()
         merge_usage(total_usage, state.get("usage"))
         if sess:
             merge_usage(total_usage, sess.extract_usage)
-        merge_usage(total_usage, brief_usage)
         if sess:
-            # 合并进程级 LLM 累加器增量（自动覆盖 PostHook / daily-brief / 任意子 Agent 发出的全部真实调用）
+            # 合并进程级 LLM 累加器增量（自动覆盖 PostHook / 任意子 Agent 发出的全部真实调用）
             cur_sess = get_session_usage()
             base_sess = sess.session_usage_base
             for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
@@ -592,9 +559,104 @@ def build_orchestrator_graph(
             "trace_path": trace_path,
         }
 
+    def _wrap_sync_node(node_name: str, fn: Callable[[Any], dict[str, Any]]):
+        def _traced(state: Any) -> dict[str, Any]:
+            if not _lf.is_tracing_active():
+                return fn(state)
+            in_slice: dict[str, Any] = {
+                "today": state.get("today") or "",
+                "dry_run": bool(state.get("dry_run", False)),
+            }
+            if node_name == "select_skills":
+                in_slice["menu_count"] = len(state.get("menu") or ())
+                in_slice["use_llm_plan"] = bool(state.get("use_llm_plan", True))
+            elif node_name == "step_summarize":
+                in_slice["lane_results_count"] = len(state.get("lane_results") or ())
+                in_slice["hook_results_count"] = len(state.get("hook_results") or ())
+            with _lf.span_scope(f"orchestrator.{node_name}", input=in_slice, observation_type="chain") as sp:
+                delta = fn(state)
+                if node_name == "observe_context":
+                    out_s: dict[str, Any] = {
+                        "run_id": delta.get("run_id"),
+                        "today": delta.get("today"),
+                        "menu_count": len(delta.get("menu") or ()),
+                    }
+                elif node_name == "select_skills":
+                    plan = delta.get("plan") or {}
+                    out_s = {
+                        "planner_mode": plan.get("planner_mode"),
+                        "selected": plan.get("selected"),
+                        "skipped_count": len(plan.get("skipped") or ()),
+                        "guardrail_added": plan.get("guardrail_added"),
+                        "extract_only": plan.get("extract_only"),
+                        "usage": delta.get("usage"),
+                    }
+                else:
+                    out_s = {
+                        "failures_count": len(delta.get("failures") or ()),
+                        "stale_tables_count": len(delta.get("stale_tables") or ()),
+                        "usage": delta.get("usage"),
+                        "report_path": delta.get("report_path") or None,
+                        "errors_path": delta.get("errors_path") or None,
+                    }
+                lvl = "WARNING" if (node_name == "step_summarize" and delta.get("failures")) else "DEFAULT"
+                sp.update(output=out_s, level=lvl)
+                return delta
+
+        return _traced
+
+    def _wrap_async_node(node_name: str, fn: Callable[[Any], Any]):
+        async def _traced(state: Any) -> dict[str, Any]:
+            if not _lf.is_tracing_active():
+                return await fn(state)
+            if node_name == "run_lane":
+                grp = str(state.get("host_group") or "")
+                in_slice: dict[str, Any] = {
+                    "host_group": grp,
+                    "modules": list(state.get("modules") or ()),
+                    "extract_only": state.get("extract_only") or "",
+                }
+                span_name = f"orchestrator.run_lane[{grp}]" if grp else "orchestrator.run_lane"
+            else:
+                in_slice = {"run_id": state.get("run_id") or ""}
+                span_name = f"orchestrator.{node_name}"
+            with _lf.span_scope(span_name, input=in_slice, observation_type="chain") as sp:
+                delta = await fn(state)
+                if node_name == "run_lane":
+                    lrs = list(delta.get("lane_results") or ())
+                    out_s: dict[str, Any] = {
+                        "results": [
+                            {
+                                "module": r.get("module"),
+                                "ok": r.get("ok"),
+                                "duration_s": r.get("duration_s"),
+                                "extract_ran": r.get("extract_ran"),
+                                "extract_ok": r.get("extract_ok"),
+                            }
+                            for r in lrs
+                        ]
+                    }
+                    lvl = "WARNING" if any(not r.get("ok") for r in lrs) else "DEFAULT"
+                else:
+                    hrs = list(delta.get("hook_results") or ())
+                    out_s = {
+                        "hooks": [
+                            {"name": h.get("name"), "ran": h.get("ran"), "ok": h.get("ok"), "early": h.get("early_triggered")}
+                            for h in hrs
+                        ]
+                    }
+                    lvl = "WARNING" if any(h.get("ran") and not h.get("ok") for h in hrs) else "DEFAULT"
+                sp.update(output=out_s, level=lvl)
+                return delta
+
+        return _traced
+
     g = StateGraph(OrchestratorState)
-    for name, fn in (("observe_context", node_observe), ("select_skills", node_select), ("run_lane", node_run_lane), ("run_post_hooks", node_post_hooks), ("step_summarize", node_summarize)):
-        g.add_node(name, fn)
+    g.add_node("observe_context", _wrap_sync_node("observe_context", node_observe))
+    g.add_node("select_skills", _wrap_sync_node("select_skills", node_select))
+    g.add_node("run_lane", _wrap_async_node("run_lane", node_run_lane))
+    g.add_node("run_post_hooks", _wrap_async_node("run_post_hooks", node_post_hooks))
+    g.add_node("step_summarize", _wrap_sync_node("step_summarize", node_summarize))
     g.add_edge(START, "observe_context")
     g.add_edge("observe_context", "select_skills")
     g.add_conditional_edges("select_skills", route_after_select, ["run_lane", "step_summarize"])
@@ -610,7 +672,6 @@ def run_orchestrator(
     dry_run: bool = False,
     use_llm_plan: bool = True,
     run_extract: bool = True,
-    run_brief: bool = False,
     only_modules: Sequence[str] | str | None = None,
     **graph_kwargs: Any,
 ) -> dict[str, Any]:
@@ -625,11 +686,44 @@ def run_orchestrator(
         "dry_run": dry_run,
         "use_llm_plan": use_llm_plan,
         "run_extract": run_extract,
-        "run_brief": run_brief,
         "only_modules": only,
         "lane_results": [],
         "hook_results": [],
     }
     if today:
         init["today"] = today
-    return asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
+
+    if not _lf.is_enabled():
+        return asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
+
+    lf_in = {
+        "today": today or _dt.date.today().isoformat(),
+        "dry_run": dry_run,
+        "use_llm_plan": use_llm_plan,
+        "run_extract": run_extract,
+    }
+    with _lf.trace_scope(
+        "orchestrator_daily",
+        input=lf_in,
+        tags=["orchestrator", "dry-run" if dry_run else "live"],
+        observation_type="agent",
+    ) as tr:
+        final = asyncio.run(graph.ainvoke(init, config={"recursion_limit": 40}))
+        plan = final.get("plan") or {}
+        tr.update(
+            output={
+                "today": final.get("today"),
+                "planner_mode": plan.get("planner_mode"),
+                "selected": plan.get("selected"),
+                "skipped_count": len(plan.get("skipped") or ()),
+                "failures_count": len(final.get("failures") or ()),
+                "stale_tables_count": len(final.get("stale_tables") or ()),
+                "usage": final.get("usage"),
+            },
+            metadata={
+                "report_path": final.get("report_path") or "",
+                "errors_path": final.get("errors_path") or "",
+                "trace_path": final.get("trace_path") or "",
+            },
+        )
+        return final

@@ -1,6 +1,8 @@
 ---
 name: src-taiwan
 description: 台湾财政部（MOF）月度总量与品目/伙伴级贸易采集技能（供控制台 §八.2）。
+tables: [partner_monthly, tw_item, tw_item_partner]
+tags: [台湾, MOF, 出口, 品目, taiwan]
 ---
 
 # src-taiwan

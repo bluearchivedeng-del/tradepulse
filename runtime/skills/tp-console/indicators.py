@@ -14,10 +14,12 @@ def rolling_means(values, window=WINDOW):
 
 
 def percentile_of(current, distribution):
+    """中秩分位（并列计半）：避免全零/稀疏序列因 <= 并列膨胀误报 100% 🔴 极端。"""
     if not distribution:
         return None
-    below = sum(1 for v in distribution if v <= current)
-    return 100.0 * below / len(distribution)
+    lt = sum(1 for v in distribution if v < current)
+    eq = sum(1 for v in distribution if v == current)
+    return 100.0 * (lt + 0.5 * eq) / len(distribution)
 
 
 def status_light(pct):
@@ -71,13 +73,22 @@ def stats(rows, window=WINDOW, seasonal=False):
         if base is not None:
             yoy = 100.0 * (latest_value - base) / base
     else:
-        # 日度序列：近 window 日均值 vs 去年同窗均值（双端平滑，避免单日零值伪影）
-        target = date.fromisoformat(latest_date) - timedelta(days=365)
-        prior = [v for d, v in obs
-                 if abs((date.fromisoformat(d) - target).days) <= 10 and v]
-        if prior:
-            base = sum(prior) / len(prior)
-            yoy = 100.0 * (cur - base) / base
+        # 日度序列：近 window 日均值 vs 去年同窗均值（双端均保留合法 0 值，避免丢零致同比负偏）
+        try:
+            target = date.fromisoformat(latest_date) - timedelta(days=365)
+            prior = []
+            for d, v in obs:
+                try:
+                    if abs((date.fromisoformat(d) - target).days) <= 10:
+                        prior.append(v)
+                except ValueError:
+                    continue
+            if prior:
+                base = sum(prior) / len(prior)
+                if base:
+                    yoy = 100.0 * (cur - base) / base
+        except ValueError:
+            pass
 
     if len(obs) < 30:
         # 新序列样本积累期:分位与状态灯无统计意义,不输出

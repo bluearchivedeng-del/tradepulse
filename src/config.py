@@ -61,6 +61,7 @@ PROXY = _raw_env("TPA_PROXY", "")
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&]api_key=)[^&\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"(Authorization\s*:\s*Bearer\s+)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(Authorization\s*:\s*Basic\s+)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"(\bBearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1[REDACTED]"),
     (re.compile(r"(X-Api-Key\s*:\s*)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"(Ocp-Apim-Subscription-Key\s*:\s*)[^\s\"'<>]+", re.IGNORECASE), r"\1[REDACTED]"),
@@ -103,6 +104,12 @@ def redact_secrets(text: str, extra: tuple[str, ...] = ()) -> str:
         os.environ.get("GH_TOKEN", "").strip(),
         os.environ.get("GITHUB_TOKEN", "").strip(),
         os.environ.get("TPA_RUNNER_TOKEN", "").strip(),
+        os.environ.get("TPA_SANDBOX_TOKEN", "").strip(),
+        os.environ.get("LANGFUSE_SECRET_KEY", "").strip(),
+        os.environ.get("DEEPINFRA_API_KEY", "").strip(),
+        os.environ.get("TPA_EMBEDDING_API_KEY", "").strip(),
+        os.environ.get("TPA_RERANK_API_KEY", "").strip(),
+        os.environ.get("TPA_QDRANT_API_KEY", "").strip(),
         *extra,
     ]
     for secret in candidates:
@@ -118,14 +125,14 @@ def reports_dir() -> Path:
     return SCRATCH / "reports"
 
 
+def evals_dir() -> Path:
+    """离线量化评测报告目录(随 SCRATCH 动态解析,便于单测隔离)。"""
+    return SCRATCH / "evals"
+
+
 def run_usage_file() -> Path:
     """当次编排运行全进程 Token 汇总快照（供 verifier 只读渲染至控制台 §〇）。"""
     return reports_dir() / "run-usage.json"
-
-
-def daily_brief_file() -> Path:
-    """每日 AI 跨源盘面速读结构化 JSON（供 verifier 只读渲染至控制台 §〇）。"""
-    return reports_dir() / "daily-brief.json"
 
 
 def failures_file() -> Path:
@@ -172,6 +179,110 @@ def sandboxed() -> bool:
     return _clean_env("TPA_SANDBOX", "") == "1"
 
 
+def code_sandbox_url() -> str:
+    """独立科学计算沙箱容器（code-sandbox）内网 RPC 地址。"""
+    return _raw_env("TPA_CODE_SANDBOX_URL", "").rstrip("/")
+
+
+def code_sandbox_token() -> str:
+    """独立科学计算沙箱容器（code-sandbox）内网 Bearer Token。"""
+    return _raw_env("TPA_SANDBOX_TOKEN", "")
+
+
+def langfuse_host() -> str:
+    """可选 Langfuse 服务地址（留空即完全关闭可观测上报）。"""
+    return _raw_env("LANGFUSE_HOST", "").rstrip("/")
+
+
+def langfuse_public_key() -> str:
+    """可选 Langfuse 项目 Public Key（pk-lf-*）。"""
+    return _raw_env("LANGFUSE_PUBLIC_KEY", "")
+
+
+def langfuse_secret_key() -> str:
+    """可选 Langfuse 项目 Secret Key（sk-lf-*，严禁打印或落盘）。"""
+    return _raw_env("LANGFUSE_SECRET_KEY", "")
+
+
+def langfuse_enabled() -> bool:
+    """仅当 LANGFUSE_HOST / PUBLIC_KEY / SECRET_KEY 三项皆非空时激活，默认关闭零开销。"""
+    return bool(langfuse_host() and langfuse_public_key() and langfuse_secret_key())
+
+
+def qdrant_url() -> str:
+    """可选 Qdrant 向量数据库服务地址（留空则 Hybrid RAG 自动降级）。"""
+    return _raw_env("TPA_QDRANT_URL", "").rstrip("/")
+
+
+def qdrant_api_key() -> str:
+    """可选 Qdrant API Key（本地回环默认无需配置，严禁打印或落盘）。"""
+    return _raw_env("TPA_QDRANT_API_KEY", "")
+
+
+def qdrant_collection() -> str:
+    """Qdrant 主文本检索 Collection 名称（带版本后缀，支持换模型蓝绿切换）。"""
+    return _clean_env("TPA_QDRANT_COLLECTION", "tradepulse_texts_v1") or "tradepulse_texts_v1"
+
+
+def qdrant_quant_profile() -> str:
+    """Qdrant 量化策略档位：fp32 | sq8 | bq（默认 sq8：Int8 标量量化 + 盘上原向量 Rescore）。"""
+    val = _clean_env("TPA_QDRANT_QUANT_PROFILE", "sq8").lower()
+    return val if val in ("fp32", "sq8", "bq") else "sq8"
+
+
+def qdrant_prefer_grpc() -> bool:
+    """是否优先通过 Qdrant gRPC 二进制协议（端口 6334）执行向量读写与检索（默认关闭，设 1/true 启用）。"""
+    return _clean_env("TPA_QDRANT_PREFER_GRPC", "0").lower() in ("1", "true", "on", "yes")
+
+
+def embedding_api_key() -> str:
+    """Embedding 模型 API Key（优先 TPA_EMBEDDING_API_KEY，回退 DEEPINFRA_API_KEY）。"""
+    return _raw_env("TPA_EMBEDDING_API_KEY", "") or _raw_env("DEEPINFRA_API_KEY", "")
+
+
+def embedding_base_url() -> str:
+    """Embedding OpenAI 兼容端点 Base URL。"""
+    return _raw_env("TPA_EMBEDDING_BASE_URL", "https://api.deepinfra.com/v1/openai").rstrip("/")
+
+
+def embedding_model() -> str:
+    """Embedding 模型名称（默认 Qwen/Qwen3-Embedding-8B）。"""
+    return _clean_env("TPA_EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-8B") or "Qwen/Qwen3-Embedding-8B"
+
+
+def embedding_dim() -> int:
+    """Embedding MRL 目标输出维度（默认 1024，范围 64~4096）。"""
+    raw = _clean_env("TPA_EMBEDDING_DIM", "1024")
+    try:
+        return max(64, min(4096, int(raw)))
+    except ValueError:
+        return 1024
+
+
+def rerank_api_key() -> str:
+    """Reranker 模型 API Key（优先 TPA_RERANK_API_KEY，回退 DEEPINFRA_API_KEY）。"""
+    return _raw_env("TPA_RERANK_API_KEY", "") or _raw_env("DEEPINFRA_API_KEY", "")
+
+
+def rerank_base_url() -> str:
+    """Reranker 推理端点 URL。"""
+    return _raw_env(
+        "TPA_RERANK_BASE_URL",
+        "https://api.deepinfra.com/v1/inference/Qwen/Qwen3-Reranker-8B",
+    ).rstrip("/")
+
+
+def rerank_model() -> str:
+    """Reranker 模型名称（默认 Qwen/Qwen3-Reranker-8B）。"""
+    return _clean_env("TPA_RERANK_MODEL", "Qwen/Qwen3-Reranker-8B") or "Qwen/Qwen3-Reranker-8B"
+
+
+def rerank_provider() -> str:
+    """Reranker 协议适配器：deepinfra | standard（兼容 /v1/rerank）。"""
+    val = _clean_env("TPA_RERANK_PROVIDER", "deepinfra").lower()
+    return val if val in ("deepinfra", "standard") else "deepinfra"
+
+
 def mode() -> str:
     """deepseek(真实模型) | deterministic(无 API Key 确定性降级)。"""
     return "deepseek" if API_KEY else "deterministic"
@@ -189,6 +300,29 @@ def md_code_block(text: str, lang: str = "", *, redact: bool = False) -> str:
     fence = md_fence(safe)
     body = safe if safe.endswith("\n") else safe + "\n"
     return f"{fence}{lang}\n{body}{fence}"
+
+
+TW_REMARK_PLACEHOLDERS: tuple[str, ...] = (
+    "", "-", "—", "無", "无", "不適用", "N/A", "n/a", "NA", "0",
+)
+
+
+def load_twse_segment_map(tp_root: Path | None = None) -> dict[str, Any]:
+    """统一只读加载 runtime/skills/tp-console/company_segment_map.json（供 mcp / rag 共用）。"""
+    roots: list[Path] = []
+    for base in (tp_root, TP_ROOT):
+        if base is not None and base not in roots:
+            roots.append(base)
+    for base in roots:
+        path = base / "skills" / "tp-console" / "company_segment_map.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                segs = data.get("segments", data) if isinstance(data, dict) else {}
+                return segs if isinstance(segs, dict) else {}
+            except (OSError, ValueError):
+                return {}
+    return {}
 
 
 def load_twse_labels_module(tp_root: Path | None = None) -> Any:

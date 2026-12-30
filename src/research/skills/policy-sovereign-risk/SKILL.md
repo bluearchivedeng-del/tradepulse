@@ -3,8 +3,8 @@ name: policy-sovereign-risk
 category: research
 description: 粮食/棕榈油出口政策新闻哨兵、乌克兰重组主权债日频收盘价与跨表数据质量告警（cross_verify）联动排查方法论。
 tags: [政策, 新闻, 出口禁令, 棕榈油, 大米, 乌克兰, 乌债, 主权债, 风险, 告警, 校验, news, ukraine, bond, policy, verify]
-tables: [news_event, bond_daily, cross_verify, console_changelog, text_archive]
-tools: [get_console_snapshot, search_texts, query_db]
+tables: [news_event, bond_daily, chokepoints_daily, cross_verify, console_changelog, text_archive]
+tools: [get_data_catalog, get_console_snapshot, search_texts, query_db]
 ---
 
 # 政策事件、主权风险与数据可信度排查 SOP
@@ -20,7 +20,7 @@ tools: [get_console_snapshot, search_texts, query_db]
 - **`cross_verify`**：区分 `mismatch`（跨表比率超阈值或表内不变式违背）与 `needs_review`（漂移或单调性存疑），引用涉及告警的业务数据时必须如实向用户披露告警证据。
 
 ## 3. 标准分析步骤
-1. 调用 `get_console_snapshot(include_changelog_days=7, include_verify_flags=True)` 掌握近期异动与全部现存校验告警。
+1. 调用 `get_console_snapshot(include_changelog_days=7, include_verify_flags=True)` 掌握近期异动与全部现存校验告警；若需核实 `bond_daily` / `chokepoints_daily` 列结构与前几行真实样例，先调用 `get_data_catalog(tables=["bond_daily", "chokepoints_daily"])`。
 2. 调用 `search_texts(source="news", query=...)` 检索相关政策事件，核对发布时间、媒体来源与原始链接。
 3. 使用 `query_db` 查询 `bond_daily` 近期区间涨跌幅，并与黑海相关海峡（`chokepoints_daily`）或粮食新闻并排对比。
 

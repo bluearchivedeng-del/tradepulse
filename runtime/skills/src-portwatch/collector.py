@@ -11,6 +11,7 @@
 import datetime
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -85,6 +86,17 @@ def _fetch_page(service, where, offset, retries=5, waits=None):
             else:
                 return payload.get("features", []), \
                     payload.get("exceededTransferLimit", False)
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                raise
+            if e.code == 429:
+                retries = min(retries, GATEWAY_RETRIES)
+                ra = e.headers.get("Retry-After") if e.headers else None
+                try:
+                    gw_wait = max(5, min(120, int(ra)))
+                except (TypeError, ValueError):
+                    gw_wait = GATEWAY_WAIT
+            last_err = e
         except Exception as e:  # noqa: BLE001 服务端偶发 400/超时,退避重试
             last_err = e
         if attempt < retries:
@@ -95,13 +107,13 @@ def _fetch_page(service, where, offset, retries=5, waits=None):
 
 
 def _iter_rows(service, where, sleep=0.3, retries=5, waits=None):
-    page_size = _page_size(service)
+    _page_size(service)
     offset = 0
     while True:
         features, more = _fetch_page(service, where, offset, retries, waits)
         for f in features:
             yield f["attributes"]
-        if not more or len(features) < page_size:
+        if not more or not features:
             return
         offset += len(features)
         time.sleep(sleep)

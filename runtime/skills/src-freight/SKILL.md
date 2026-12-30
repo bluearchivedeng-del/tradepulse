@@ -1,6 +1,8 @@
 ---
 name: src-freight
 description: 新浪财经宏观库航贸运价五指数日度采集技能（供控制台 §一）。
+tables: [freight_daily]
+tags: [运价, BDI, BDTI, BCTI, BCI, BSI, freight]
 ---
 
 # src-freight

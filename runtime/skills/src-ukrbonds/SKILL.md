@@ -1,6 +1,8 @@
 ---
 name: src-ukrbonds
 description: Onvista 公共快照 API 乌克兰主权债日频收盘价采集技能（供控制台 §七）。
+tables: [bond_daily]
+tags: [乌克兰, 乌债, 主权债, Onvista, bond]
 ---
 
 # src-ukrbonds

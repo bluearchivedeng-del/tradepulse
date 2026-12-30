@@ -1,4 +1,4 @@
-"""控制台验收回归、10 专题研究 Skill SQL 实库验证、检索 Top-1 基准、每日 AI 速读与自动告警测试。"""
+"""控制台验收回归、10 专题研究 Skill SQL 实库验证、检索 Top-1 基准、Token 流水与自动告警测试。"""
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -17,7 +17,6 @@ from src.llm import provider
 from src.mcp import AtomicToolkit
 from src.orchestrator import graph as orch_graph
 from src.orchestrator.runlog import format_errors_report
-from src.research import generate_daily_brief
 from src.skills import SkillIndex, default_skill_roots
 from src.tools import query_db as qdb
 
@@ -51,14 +50,14 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
         )
         conn.execute(
             "INSERT INTO ports_daily VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (day, "port999", "Shanghai", "China", 180 + (i % 7), 90, 40, 20, 10,
+            (day, "port1188", "Shanghai", "China", 180 + (i % 7), 90, 40, 20, 10,
              450000.0, 520000.0, 150000.0, 40000.0, 5000.0, 22000.0),
         )
         conn.execute("INSERT INTO freight_daily VALUES('BDI', ?, ?)", (day, 1800.0 + i * 5.0))
         conn.execute("INSERT INTO freight_daily VALUES('BDTI', ?, ?)", (day, 950.0 + i * 2.0))
     conn.execute(
-        "INSERT INTO ports_meta VALUES('port999','Shanghai','China','CHN',31.2,121.5,"
-        "1000,200,'Container','Dry Bulk','Auto',0.22,0.28,'CNSHA')"
+        "INSERT INTO ports_meta VALUES('port1188','Shanghai','China','CHN',31.2,121.5,"
+        "1000,200,'Container','Dry Bulk','Auto',10.44,12.80,'CNSHA')"
     )
     for m in range(1, 13):
         conn.execute("INSERT INTO wto_monthly VALUES('TN_CHN_M', ?, ?)", (f"2026-{m:02d}", 100.0 + m))
@@ -197,8 +196,8 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
         "'{}','2026-12-10 01:05:00','deepseek-chat','sys','usr','{}','证据句')"
     )
     conn.execute(
-        "INSERT INTO console_changelog(run_date,base_date,highlights,routines,extremes,updated_at,token_usage,daily_brief) "
-        "VALUES('2026-12-10','2026-12-09','[]','[]','[]','2026-12-10 02:00','{\"prompt_tokens\":1000,\"completion_tokens\":200,\"total_tokens\":1200,\"calls\":2,\"planner_mode\":\"llm\"}',NULL)"
+        "INSERT INTO console_changelog(run_date,base_date,highlights,routines,extremes,updated_at,token_usage) "
+        "VALUES('2026-12-10','2026-12-09','[]','[]','[]','2026-12-10 02:00','{\"prompt_tokens\":1000,\"completion_tokens\":200,\"total_tokens\":1200,\"calls\":2,\"planner_mode\":\"llm\"}')"
     )
     conn.commit()
     return conn
@@ -207,13 +206,19 @@ def _seed_full_db(db_path: Path, runtime_root: Path) -> sqlite3.Connection:
 # ==================== 1. 全部 10 个研究 Skill 的 SQL 模板实库执行测试 ====================
 
 def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, runtime_root):
+    from src.research.graph import _extract_tables_from_sql
+
     db_path = tmp_path / "full.db"
     conn = _seed_full_db(db_path, runtime_root)
+    real_objects = qdb.existing_tables(conn) | qdb.existing_views(conn)
     conn.close()
 
     skills_dir = config.PROJECT_ROOT / "src" / "research" / "skills"
     skill_files = sorted(skills_dir.glob("*/SKILL.md"))
     assert len(skill_files) >= 10, f"预期至少 10 个研究 Skill，实得 {len(skill_files)}"
+
+    idx_obj = SkillIndex([(skills_dir, "research")])
+    entries = {e.name: e for e in idx_obj.list_entries(category="research")}
 
     sql_re = re.compile(r"```sql\s*\n(.*?)\n```", re.S | re.I)
     total_executed = 0
@@ -221,10 +226,17 @@ def test_all_research_skill_sql_templates_execute_against_real_schema(tmp_path, 
         text = sf.read_text(encoding="utf-8")
         blocks = sql_re.findall(text)
         assert len(blocks) >= 2, f"{sf.parent.name} 缺少足够的 SQL 模板"
+        entry = entries[sf.parent.name]
+        # 所有读库研究 Skill 必须声明 get_data_catalog（支持查看列结构与前几行样例），且 SQL 涉及表/视图全在 tables 清单中
+        assert "get_data_catalog" in entry.tools, f"{entry.name} 的 tools 缺少 get_data_catalog"
+        declared_tables = set(entry.tables)
         for idx, sql in enumerate(blocks, 1):
             res = qdb.query(sql.strip(), db_path=db_path, limit=100)
             assert res.get("ok") is True, f"{sf.parent.name} SQL #{idx} 执行失败: {res}"
             assert len(res.get("rows") or []) >= 1, f"{sf.parent.name} SQL #{idx} 在种子库上返回 0 行"
+            queried_tables = set(_extract_tables_from_sql(sql, real_objects)) & real_objects
+            missing = sorted(queried_tables - declared_tables)
+            assert not missing, f"{entry.name} SQL #{idx} 查询了未在 tables 声明的表/视图: {missing}"
             total_executed += 1
 
     assert total_executed >= 23
@@ -289,9 +301,9 @@ def test_research_skill_retrieval_top1_benchmark(runtime_root, query_text, expec
     )
 
 
-# ==================== 3. 每日 AI 速读全链路（生成 → 编排并入 Token → 控制台转义渲染） ====================
+# ==================== 3. 编排 Token 汇总 → 控制台 §〇 渲染 → MCP 快照（兼容历史旧列） ====================
 
-def test_daily_brief_end_to_end_orchestrator_to_console_and_xss(tmp_path, runtime_root, monkeypatch):
+def test_orchestrator_usage_to_console_and_mcp_snapshot(tmp_path, runtime_root, monkeypatch):
     monkeypatch.setattr(config, "SCRATCH", tmp_path / "scratch")
     if str(runtime_root) not in sys.path:
         sys.path.insert(0, str(runtime_root))
@@ -301,63 +313,12 @@ def test_daily_brief_end_to_end_orchestrator_to_console_and_xss(tmp_path, runtim
 
     db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
     conn = _seed_full_db(db_path, runtime_root)
+    # 模拟历史生产库中可能仍存在的可空旧列 daily_brief，确保读写完全兼容且不再渲染/透出
+    conn.execute("ALTER TABLE console_changelog ADD COLUMN daily_brief TEXT")
+    conn.commit()
 
-    # 3.1 测试 generate_daily_brief：脱敏 + 白名单锚点 + 落盘
-    step = {"n": 0}
-
-    def fake_llm(messages, tools, usage):
-        step["n"] += 1
-        usage["prompt_tokens"] += 400
-        usage["completion_tokens"] += 120
-        usage["total_tokens"] += 520
-        usage["calls"] += 1
-        if step["n"] == 1:
-            return {
-                "content": "",
-                "tool_calls": [
-                    {"id": "c1", "name": "get_console_snapshot", "arguments": '{"include_changelog_days": 3}'},
-                ],
-            }
-        payload = {
-            "headline": "海运稳定与对华大豆洗船并存 <script>alert(1)</script> sk-1234567890abcdefghij",
-            "bullets": [
-                {
-                    "topic": "东亚芯片",
-                    "anchor": "ea-kr",
-                    "text": "韩国 11 月出口 580 亿美元，半导体 125 亿美元。",
-                },
-                {
-                    "topic": "恶意锚点测试",
-                    "anchor": "javascript:alert(1)",
-                    "text": "含标签 <img src=x onerror=alert(1)> 应被转义。",
-                },
-            ],
-            "caveats": "korea_flash 存在 1 条 needs_review 告警。",
-        }
-        return {"content": "```json\n" + json.dumps(payload, ensure_ascii=False) + "\n```", "tool_calls": []}
-
-    tk = AtomicToolkit(db_path=db_path, tp_root=tmp_path / "tp", today=date(2026, 12, 11))
-    brief = generate_daily_brief(
-        today="2026-12-11",
-        updated_modules=["freight", "esr"],
-        toolkit=tk,
-        llm_fn=fake_llm,
-        write_file=True,
-    )
-    assert brief is not None
-    assert config.daily_brief_file().is_file()
-    assert "sk-1234567890abcdefghij" not in brief["headline"]
-    assert "[REDACTED]" in brief["headline"]
-    assert brief["bullets"][0]["anchor"] == "ea-kr"
-    assert brief["bullets"][1]["anchor"] == "anomaly"  # 非白名单锚点回退
-
-    # 3.2 测试编排器 node_summarize 自动把 brief Token 计入 run-usage.json
+    # 3.1 编排器 node_summarize 自动写入 run-usage.json（含进程级 LLM 累加器统计）
     provider.reset_session_usage()
-    brief_calls = []
-
-    def fake_brief_hook(*, today, updated_modules, db_path):
-        brief_calls.append((today, list(updated_modules), db_path))
-        return brief
 
     def fake_collect(mod):
         return {"module": mod, "ok": True, "exit_code": 0, "duration_s": 0.1, "tail": "ok"}
@@ -366,45 +327,16 @@ def test_daily_brief_end_to_end_orchestrator_to_console_and_xss(tmp_path, runtim
         today="2026-12-11",
         use_llm_plan=False,
         run_extract=False,
-        run_brief=True,
         collect_fn=fake_collect,
-        brief_fn=fake_brief_hook,
         post_hooks=[],
         db_path=db_path,
     )
-    assert len(brief_calls) == 1
-    assert final["usage"]["prompt_tokens"] == 800
-    assert final["usage"]["completion_tokens"] == 240
-    assert final["usage"]["total_tokens"] == 1040
+    assert final["usage"]["total_tokens"] == 0
     usage_disk = json.loads(config.run_usage_file().read_text(encoding="utf-8"))
-    assert usage_disk["total_tokens"] == 1040
+    assert usage_disk["run_date"] == "2026-12-11"
+    assert usage_disk["total_tokens"] == 0
 
-    # 默认 (不传 run_brief) 与 --no-brief (run_brief=False) 均须跳过 brief_fn，避免每日自动消耗额外 Token
-    brief_calls.clear()
-    orch_graph.run_orchestrator(
-        today="2026-12-11",
-        use_llm_plan=False,
-        run_extract=False,
-        collect_fn=fake_collect,
-        brief_fn=fake_brief_hook,
-        post_hooks=[],
-        db_path=db_path,
-    )
-    assert brief_calls == []
-
-    orch_graph.run_orchestrator(
-        today="2026-12-11",
-        use_llm_plan=False,
-        run_extract=False,
-        run_brief=False,
-        collect_fn=fake_collect,
-        brief_fn=fake_brief_hook,
-        post_hooks=[],
-        db_path=db_path,
-    )
-    assert brief_calls == []
-
-    # 3.3 测试控制台渲染 §〇 AI 速读 + XSS 防护 + 入库 + summary.json + MCP 透出
+    # 3.2 控制台渲染 §〇 Token 统计 + 入库 + summary.json + MCP 透出（均不含已移除的每日速读）
     import reality_console
 
     out_root = tmp_path / "rc"
@@ -412,29 +344,34 @@ def test_daily_brief_end_to_end_orchestrator_to_console_and_xss(tmp_path, runtim
     monkeypatch.setattr(reality_console, "CHARTS", out_root / "charts")
     monkeypatch.setattr(reality_console, "DATA", out_root / "data")
     cfg = json.loads((runtime_root / "config.json").read_text(encoding="utf-8"))
-    reality_console.build(conn, cfg, run_usage=usage_disk, daily_brief=brief)
+    sample_usage = {
+        "run_date": "2026-12-11",
+        "prompt_tokens": 800,
+        "completion_tokens": 240,
+        "total_tokens": 1040,
+        "calls": 2,
+        "planner_mode": "llm",
+    }
+    reality_console.build(conn, cfg, run_usage=sample_usage)
 
     html = (out_root / "index.html").read_text(encoding="utf-8")
-    assert "AI 跨源盘面速读" in html
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "Action Token" in html
+    assert "AI 跨源盘面速读" not in html
     assert "<script>" not in html
-    assert "<img src=x onerror=" not in html
-    assert "javascript:alert(1)" not in html
-    assert "href='#ea-kr'" in html
-    assert "href='#anomaly'" in html
 
     summary = json.loads((out_root / "summary.json").read_text(encoding="utf-8"))
-    assert "daily_brief" in summary
-    assert summary["daily_brief"]["bullets"][0]["topic"] == "东亚芯片"
+    assert "daily_brief" not in summary
+    assert summary["token_usage"]["total_tokens"] == 1040
 
-    # 验证已写入 console_changelog.daily_brief 且 MCP get_console_snapshot 可读
-    row = conn.execute("SELECT daily_brief FROM console_changelog ORDER BY run_date DESC LIMIT 1").fetchone()
-    assert row and row[0] and "东亚芯片" in row[0]
+    row = conn.execute("SELECT token_usage FROM console_changelog ORDER BY run_date DESC LIMIT 1").fetchone()
+    assert row and row[0] and "1040" in row[0]
     conn.close()
 
+    tk = AtomicToolkit(db_path=db_path, tp_root=tmp_path / "tp", today=date(2026, 12, 11))
     snap = tk.call("get_console_snapshot", {"include_changelog_days": 5})
     assert snap["ok"] is True
-    assert any("daily_brief" in e for e in (snap.get("recent_changelog") or []))
+    assert any("token_usage" in e for e in (snap.get("recent_changelog") or []))
+    assert all("daily_brief" not in e for e in (snap.get("recent_changelog") or []))
 
 
 # ==================== 4. 14 日 Token 趋势 SVG、移动端样式与 §五/§六 类名整理 ====================

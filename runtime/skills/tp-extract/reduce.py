@@ -201,6 +201,24 @@ class _HTMLToMarkdown(HTMLParser):
         elif t in _BLOCK_TAGS:
             self.out.append("\n")
 
+    def flush_unclosed(self):
+        """截断 HTML 含未闭合 <table> 时，按内向外依次冲刷残留表格，避免正文静默丢失。"""
+        while self._table_stack:
+            self._close_top_table()
+
+    def _close_top_table(self):
+        st = self._table_stack.pop()
+        st.end_row()
+        rendered = (_render_layout_table(st.rows)
+                    if st.has_nested_table else _render_md_table(st.rows))
+        if rendered:
+            if self._table_stack:
+                for anc in self._table_stack:
+                    anc.has_nested_table = True
+                self._table_stack[-1].add_text(f"\n\n{rendered}\n\n")
+            else:
+                self.out.append(f"\n\n{rendered}\n\n")
+
     def handle_endtag(self, tag):
         t = tag.lower()
         if self._skip_stack:
@@ -210,17 +228,7 @@ class _HTMLToMarkdown(HTMLParser):
                         break
             return
         if t == "table" and self._table_stack:
-            st = self._table_stack.pop()
-            st.end_row()
-            rendered = (_render_layout_table(st.rows)
-                        if st.has_nested_table else _render_md_table(st.rows))
-            if rendered:
-                if self._table_stack:
-                    for anc in self._table_stack:
-                        anc.has_nested_table = True
-                    self._table_stack[-1].add_text(f"\n\n{rendered}\n\n")
-                else:
-                    self.out.append(f"\n\n{rendered}\n\n")
+            self._close_top_table()
             return
         if self._table_stack:
             st = self._table_stack[-1]
@@ -248,6 +256,7 @@ def html_to_md(raw):
         parser = _HTMLToMarkdown()
         parser.feed(raw)
         parser.close()
+        parser.flush_unclosed()
         text = "".join(parser.out)
     else:
         text = html_mod.unescape(raw)

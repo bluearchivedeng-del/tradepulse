@@ -1,6 +1,8 @@
 ---
 name: tp-verify
 description: 跨模块确定性数据守门技能（无网络、无密钥）：表内不变式与跨表对账，刷新控制台徽章与 verify_report.json。
+tables: [cross_verify, korea_verify, tw_verify]
+tags: [校验, 守门, 对账, tp-verify]
 ---
 
 # tp-verify

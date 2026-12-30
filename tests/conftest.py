@@ -28,6 +28,25 @@ def isolated_store(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(scope="session")
+def code_sandbox_backend():
+    """启动本地进程内隔离 code-sandbox RPC 服务端，返回真实 DockerSandboxBackend（免 Docker 守护进程）。"""
+    import threading
+
+    from src.codeagent import DockerSandboxBackend, sandbox_server
+
+    token = "tok-pytest-code-sandbox-secret-123456"
+    srv = sandbox_server.create_server("127.0.0.1", 0, token=token)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield DockerSandboxBackend(base_url=f"http://127.0.0.1:{port}", token=token)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 @pytest.fixture
 def load_skill_runner():
     """按路径装载 runtime/tools/skill_runner.py（纯标准库隔离执行沙箱）。"""

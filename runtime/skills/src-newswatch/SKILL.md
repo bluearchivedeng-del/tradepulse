@@ -1,6 +1,8 @@
 ---
 name: src-newswatch
 description: Google News RSS 全球粮食/棕榈油出口政策事件哨兵采集技能（供控制台 §七）。
+tables: [news_event]
+tags: [新闻, 政策, 出口禁令, 粮食, 棕榈油, news]
 ---
 
 # src-newswatch

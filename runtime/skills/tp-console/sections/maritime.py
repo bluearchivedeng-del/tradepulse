@@ -2,7 +2,7 @@
 from datetime import timedelta as _td
 
 from tp import indicators
-from console_ui import _IMF_START, _WT, _fig, _reg, _stats_note
+from console_ui import _IMF_START, _WT, _esc, _fig, _reg, _stats_note
 
 _FREIGHT_META = (
     ("BDTI", "原油轮运价指数 BDTI",
@@ -27,7 +27,7 @@ def _render_chokepoints_and_freight(c, cfg, cp_min, cp_edge, zoom6, anomalies):
         "<p class='note'>通行读数与下方航贸运价并读:通行塌而运价平稳≈AIS 遥测失真;"
         "通行塌而运价极端高≈真实断流/绕行。</p>",
         "<p class='note'>数据来源:IMF PortWatch。</p>"
-        f"<p class='note'>数据窗口:{cp_min} 至 {cp_edge}。</p>",
+        f"<p class='note'>数据窗口:{_esc(cp_min)} 至 {_esc(cp_edge)}。</p>",
     ]
     for cp in cfg["chokepoints"]:
         chips, figs = [], []
@@ -79,7 +79,7 @@ def _render_ports(conn, c, cfg, today, pt_min, pt_edge, zoom6):
         "<h2 id='s2'>二、中国港口地域观察</h2>"
         "<p>干散货吞吐与集装箱挂靠按五沿海区域聚合(国内沿海转运 + 跨境贸易)。</p>"
         "<p class='note'>数据来源:IMF PortWatch。</p>"
-        f"<p class='note'>数据窗口:{pt_min} 至 {pt_edge}。</p>"
+        f"<p class='note'>数据窗口:{_esc(pt_min)} 至 {_esc(pt_edge)}。</p>"
         f"<p class='note'>监控覆盖:{cov[0]} 港,占中国海运进口 "
         f"{indicators.fmt(cov[1], 1, '%')} / 出口 "
         f"{indicators.fmt(cov[2], 1, '%')}(IMF 静态份额)。</p>",
@@ -165,7 +165,7 @@ def _render_tradenow(c, cfg, tn_min, tn_max, zoom6m, anomalies):
     out = [
         "<h2 id='s3'>三、国别月度物量</h2>"
         "<p class='note'>数据来源:IMF PortWatch。</p>"
-        f"<p class='note'>数据窗口:{tn_min} 至 {tn_max}。</p>",
+        f"<p class='note'>数据窗口:{_esc(tn_min)} 至 {_esc(tn_max or '—')}。</p>",
     ]
     tn_figs = []
     for e in cfg.get("tradenow", []):
@@ -182,12 +182,12 @@ def _render_tradenow(c, cfg, tn_min, tn_max, zoom6m, anomalies):
            "<th>近3月均(万吨)</th><th>同月分位</th><th>同比</th><th>状态</th></tr>"]
     for t, s, _ in sorted(tn_figs, key=lambda x: -abs((x[1]["pct"] if x[1].get("pct") is not None else 50) - 50)):
         tbl.append(
-            f"<tr><td>{t.replace('TradeNow · ', '')}</td>"
-            f"<td>{s.get('latest_date') or '—'}</td>"
+            f"<tr><td>{_esc(t.replace('TradeNow · ', ''))}</td>"
+            f"<td>{_esc(s.get('latest_date') or '—')}</td>"
             f"<td>{wt(s.get('latest_value'))}</td><td>{wt(s.get('mean7'))}</td>"
             f"<td>{indicators.fmt(s.get('pct'), 0, '%')}</td>"
             f"<td>{indicators.fmt_yoy(s.get('yoy'))}</td>"
-            f"<td>{s.get('status', '—')}</td></tr>")
+            f"<td>{_esc(s.get('status', '—'))}</td></tr>")
     tbl.append("</table>")
     out.append("".join(tbl))
     out.append(f"<details><summary>📊 {len(tn_figs)} 张序列图(全史曲线 + 近 6 个月放大,蓝粗线为 3 月均线)</summary>"
@@ -209,21 +209,21 @@ def _render_anomalies(cp_min, cp_edge, tn_min, tn_max, anomalies):
     out = [
         "<h2 id='anomaly'>四、异常聚焦</h2>"
         "<p class='note'>数据来源:§一/§三 注册的极端序列(仅🔴,生成时现算)。</p>"
-        f"<p class='note'>数据窗口:海峡 {cp_min} 至 {cp_edge} · 物量 {tn_min} 至 {tn_max}。</p>",
+        f"<p class='note'>数据窗口:海峡 {_esc(cp_min)} 至 {_esc(cp_edge)} · 物量 {_esc(tn_min)} 至 {_esc(tn_max or '—')}。</p>",
         "<table><tr><th>类别</th><th>状态</th><th>趋势性质</th><th>序列</th>"
         "<th>最新日</th><th>分位</th><th>同比</th></tr>",
     ]
     for a in tn_anoms + cp_anoms:
         st = a["st"]
         out.append(
-            f"<tr><td>{a['cat']}</td><td>{st.get('status', '')}</td>"
-            f"<td>{_nature(st)}</td><td>{a['title']}</td>"
-            f"<td>{st.get('latest_date') or '—'}</td>"
+            f"<tr><td>{_esc(a['cat'])}</td><td>{_esc(st.get('status', ''))}</td>"
+            f"<td>{_esc(_nature(st))}</td><td>{_esc(a['title'])}</td>"
+            f"<td>{_esc(st.get('latest_date') or '—')}</td>"
             f"<td>{indicators.fmt(st.get('pct'), 0, '%')}</td>"
             f"<td>{indicators.fmt_yoy(st.get('yoy'))}</td></tr>")
     out.append("</table>")
     for a in tn_anoms + cp_anoms:
-        out.append(f"<details><summary>{a['st'].get('status', '')} {a['cat']} ｜ {a['title']}</summary>"
+        out.append(f"<details><summary>{_esc(a['st'].get('status', ''))} {_esc(a['cat'])} ｜ {_esc(a['title'])}</summary>"
                    + a["fig"] + "</details>")
     return out, tn_anoms, cp_anoms
 

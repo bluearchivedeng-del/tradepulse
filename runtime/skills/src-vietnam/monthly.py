@@ -69,7 +69,7 @@ def _post_file_urls(year, discovered=None, optional=False):
     except RuntimeError as e:
         if optional and "404" in str(e):
             print(f"[vietnam] {year} 年帖尚未发布(404),跳过")
-            return {}
+            return None
         raise
     out = {}
     for tbl, pat in _EFILE.items():
@@ -159,9 +159,13 @@ def _parse_dest_by_goods(grid):
 
 def _year_rows(conn, year, discovered=None, optional=False):
     urls = _post_file_urls(year, discovered=discovered, optional=optional)
-    if not urls:
-        print(f"[vietnam] {year} 年帖无 E 文件(跳过)")
+    if urls is None:
         return
+    if not urls:
+        if optional:
+            print(f"[vietnam] {year} 年帖暂未挂载 E 文件(跳过)")
+            return
+        raise RuntimeError(f"vietnam {year} 年帖无 E 系列 .xls 链接(页面可能改版或改 .xlsx)")
     tot = {}
     for tbl in (1, 2):
         if tbl not in urls:
@@ -177,11 +181,25 @@ def _year_rows(conn, year, discovered=None, optional=False):
     extra_s = json.dumps({"unit": "USD_M", "src": "NSO E01-E02"}, ensure_ascii=False)
     rows = [("VN", f"{year}-{mon:02d}", exp.get(mon), imp.get(mon), None, None, extra_s)
             for mon in months]
-    n = db.upsert_many(
-        conn, "partner_monthly",
-        ["country", "date", "exp_total", "imp_total",
-         "exp_to_chn", "imp_from_chn", "extra"], rows)
-    conn.commit()
+    # 局部单边失败时不得用 NULL 覆盖已有对侧总额或抹除 fast 标记
+    if rows:
+        conn.executemany(
+            "INSERT INTO partner_monthly"
+            "(country, date, exp_total, imp_total, exp_to_chn, imp_from_chn, extra) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(country, date) DO UPDATE SET "
+            "exp_total = COALESCE(excluded.exp_total, partner_monthly.exp_total), "
+            "imp_total = COALESCE(excluded.imp_total, partner_monthly.imp_total), "
+            "exp_to_chn = COALESCE(excluded.exp_to_chn, partner_monthly.exp_to_chn), "
+            "imp_from_chn = COALESCE(excluded.imp_from_chn, partner_monthly.imp_from_chn), "
+            "extra = CASE "
+            "  WHEN excluded.exp_total IS NOT NULL AND excluded.imp_total IS NOT NULL "
+            "    THEN excluded.extra "
+            "  ELSE COALESCE(partner_monthly.extra, excluded.extra) END",
+            rows,
+        )
+        conn.commit()
+    n = len(rows)
     last = f"{year}-{max(months):02d}" if months else "-"
     print(f"[vietnam] {year} 总量表写入 {n} 月(至 {last})")
     _year_goods(conn, year, urls)

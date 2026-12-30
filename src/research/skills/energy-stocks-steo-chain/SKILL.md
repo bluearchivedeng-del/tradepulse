@@ -3,7 +3,7 @@ name: energy-stocks-steo-chain
 category: research
 description: 纯物理宏观原油研究方法论（镜像 USDA WASDE 范式，零盘面价格噪音）：以 EIA STEO 全球与分国别产需历史及预测（OPEC+/非OPEC 美洲硬增量供给、OECD/非OECD 与美欧中印消费、OPEC 剩余产能、OECD 商业库存与可用天数）及跨月修订考古为主轴，以 §一/§二海运油轮船数做高频实体交叉核验。
 tags: [能源, 原油, 石油, 库存, 可用天数, OECD, OPEC, 剩余产能, 沙特, 伊朗, 页岩油, 非OPEC, 供需, 供需差, 修订, EIA, STEO, energy, stocks, crude, oil, oecd, opec]
-tables: [eia_steo, eia_steo_vintage, chokepoints_daily, ports_daily, cross_verify]
+tables: [eia_steo, eia_steo_vintage, dim_eia_steo, v_eia_steo, chokepoints_daily, ports_daily, v_china_ports_daily, cross_verify]
 tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 ---
 
@@ -15,7 +15,8 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
 - 用 **§一/§二海运油轮纯船数**（霍尔木兹/曼德/博斯普鲁斯海峡、中国主要油气港）高频核验全球原油海运供给咽喉与中国实体进口需求。
 
 ## 2. 表结构与单位红线（严防量级错 1000 倍）
-- **`eia_steo` & `eia_steo_vintage`**（月度 `YYYY-MM`，含历史实盘与未来 12–24 个月预测，共 20 条序列）：
+- **`eia_steo` / `v_eia_steo` / `dim_eia_steo` & `eia_steo_vintage`**（月度 `YYYY-MM`，含历史实盘与未来 12–24 个月预测，共 20 条序列）：
+  - 推荐直查归一化视图 `v_eia_steo`（自动关联 `dim_eia_steo` 带中文 `series_name` 与 `unit`；如遇旧快照暂缺视图可直查 `eia_steo`），或核对已预取的 `code_maps["eia_steo"]`（含 20 序列对照、供需差与 OECD 可用天数公式）；
   - 全球总量与安全垫：`PAPR_WORLD`（全球液态产量）、`PATC_WORLD`（全球液态消费）、`PAPR_OPEC`（OPEC 液态总产量）、`COPR_OPEC`（OPEC 原油产量）、`COPS_OPEC`（OPEC 剩余产能）、`PAPR_NONOPEC`（非 OPEC 总产量），单位均为 `million barrels per day`；`PASC_OECD_T3` 为 OECD 商业石油库存（`million barrels, end-of-period`，除以 `PATC_OECD` 得 OECD 可用天数）；
   - 分国别与阵营拆解（单位均为 `million barrels per day`）：
     - 供给侧（OPEC+ 与美洲硬增量）：`COPR_SA`（沙特）、`COPR_IR`（伊朗）、`PAPR_RS`（俄罗斯）、`PAPR_US`（美国）、`PAPR_CA`（加拿大）、`PAPR_BR`（巴西）、`PAPR_GY`（圭亚那）；
@@ -23,9 +24,9 @@ tools: [get_console_snapshot, get_data_catalog, query_db, search_texts]
   - **隐含供需差 = `PAPR_WORLD − PATC_WORLD`**（负=去库偏紧，正=累库偏松）；修订考古须取 `eia_steo_vintage` 最近两期**不同月份**的 `snapshot_date` 对比，且年度均值须满足 12 个月齐全。
 
 ## 3. 标准分析步骤
-1. 调用 `get_console_snapshot`：直接读取 `summary.energy`（涵盖纯物理 `regime_verdict`、STEO 全球供需差与跨月修订、历史年度基线 `steo_history_annual`、OPEC 剩余产能、OECD 今明两年期末商业库存及可用天数 `steo_oecd_stocks_mmb`/`steo_oecd_next_mmb`/`steo_oecd_days`/`steo_oecd_next_days`、分国别产需预测 `steo_countries`），并检查 `verify_flags` 中 `module='eia'` 的告警；如需海运油轮船数可按下方模板 ③ 跨查 `chokepoints_daily` / `ports_daily`。
-2. 调用 `get_data_catalog` 核实各表最新日期（STEO 月度快照、海峡/港口 8–10 天），回答时分别标明「数据至」日期。
-3. 视问题选用下方 SQL 模板 ①–③ 交叉取证。
+1. 首轮 `plan_and_route` 已 0-Token 自动预取表新鲜度、`eia_steo`/`eia_steo_vintage`/`v_eia_steo` 列结构样例与 20 序列 `code_maps`，且 `cross_verify(module='eia')` 告警会自动过滤注入下游审校；若需直接读取控制台同口径摘要（纯物理 `regime_verdict`、历史年度基线 `steo_history_annual`、今明两年 OECD 可用天数/历史分位与 16 项国别统计 `steo_countries`），可调 `get_console_snapshot`。
+2. 视问题选用下方 SQL 模板 ①–③ 交叉取证（`chokepoints_daily` 与 `v_china_ports_daily` 可同回合并发批查）；涉及跨月全序列修订排序、OECD 多年历史分位或油轮相关性计算时，优先委托 `run_calc_task`（CodeAgent 隔离沙盒）零抄数完成。
+3. 如需结合地缘冲突、制裁或航运事件归因，调用 `search_texts(source="news", query="oil|crude|OPEC|Hormuz|sanction|tanker")`（底层透明走 Qdrant Hybrid RAG 四级漏斗，未启 Qdrant 时自动降级 SQL `LIKE`；切勿对仅存韩/越快报的 `source="archive"` 搜原油关键词）。
 
 ## 4. 常用只读 SQL 模板
 - **① STEO 跨月修订考古（全球总量 + 分国别产需驱动）**：

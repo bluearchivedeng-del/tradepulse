@@ -22,6 +22,7 @@ import re
 import sqlite3
 import sys
 from typing import Any
+from urllib.parse import quote as _url_quote
 
 
 _FENCING_MOD = None
@@ -643,7 +644,7 @@ def main() -> None:
         print(f"[twse-labels] 数据库不存在: {db_path}", file=sys.stderr)
         sys.exit(1)
 
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{_url_quote(str(db_path), safe='/:')}?mode=ro", uri=True)
     try:
         if args.export_pending:
             items = list_unlabeled(

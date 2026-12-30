@@ -61,17 +61,20 @@ def collect_fgiss(conn, years):
                 continue
             key = (d, grain, dest)
             agg[key] = agg.get(key, 0) + pounds * 0.00045359237
-        # 完整周数守卫：防止截断文件入库污染统计分位
+        # 完整周数守卫：防止截断/空正文文件入库污染统计分位；年初 1–2 月按实际已过周数动态缩放
         n_weeks = len({k[0] for k in agg})
         if year < this_year:
             need = 45
         else:
             elapsed = date.today().timetuple().tm_yday // 7 + 1
-            need = max(8, elapsed - 4)
-        if agg and n_weeks < need:
-            msg = f"FGIS CY{year} 仅 {n_weeks} 周(<{need},疑似滴流截断文件)"
+            need = 0 if elapsed <= 3 else max(1, elapsed - 4)
+        if n_weeks < need:
+            msg = f"FGIS CY{year} 仅 {n_weeks} 周(<{need},疑似滴流截断或空文件)"
             print(f"[context] {msg},拒绝入库")
             errs.append(msg)
+            continue
+        if not agg:
+            print(f"[context] FGIS CY{year} 暂无本年首周检验数据,跳过")
             continue
         rows = [(d, g, dest, tons) for (d, g, dest), tons in agg.items()]
         n = db.upsert_many(conn, "fgis_weekly",

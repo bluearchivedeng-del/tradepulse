@@ -1,4 +1,4 @@
-"""§七、§九：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
+"""§七、§十：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
 from datetime import date as _date, timedelta as _td
 import importlib.util
 from pathlib import Path
@@ -218,7 +218,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
 
 
 def _llm_extract_leg_status(c, cfg=None):
-    """§九附表：公告文本腿原文留档与语义提取状态（无 llm_extract_log 旧库优雅降级）。
+    """§十附表：公告文本腿原文留档与语义提取状态（无 llm_extract_log 旧库优雅降级）。
 
     所有取自数据库的字段（item_key / fetched_at / verdict / evidence）均经 _esc 转义，
     evidence 含公告原文引文，属外部输入，绝不可裸拼进 HTML。

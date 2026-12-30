@@ -35,6 +35,8 @@ def _resolve_key():
             for line in env.read_text(encoding="utf-8").splitlines():
                 if line.startswith("FAS_API_KEY="):
                     k = line.split("=", 1)[1].strip()
+                    if len(k) >= 2 and k[0] == k[-1] and k[0] in ("'", '"'):
+                        k = k[1:-1].strip()
                     if k:
                         return k, ".env 个人 key"
         except OSError:
@@ -91,21 +93,21 @@ def run(conn, cfg, backfill=False):
     start = int(es.get("start_year", 2019))
     recent = int(es.get("recent_years", 2))
     # 营销年标签=结束年,跨年领先当前日历年最多 1(小麦 6 月起/谷物 9 月起)
+    # 必须按时间升序遍历：9 月首个周四新旧营销年共用 week_end，后写新营销年覆盖旧年结转行
     top = date.today().year + 1
-    years = sorted(range(start, top + 1), reverse=True)
-    if not backfill:  # 日常 collect 只刷最近 N 个作物年(限速友好)
-        years = years[:recent]
+    all_years = list(range(start, top + 1))
+    years = all_years if backfill else all_years[-max(1, recent):]
     n_all = 0
     for my in years:
         for com in es.get("commodities", []):
             for ctry in es.get("countries", []):
-                # 回填模式按作物年断点续跑；日常增量无条件刷新最近作物年
-                if backfill:
+                # 回填模式仅跳过已完整采集的历史营销年（≥45 周）；近两季与残缺年始终续补
+                if backfill and my < top - 1:
                     done = conn.execute(
                         "SELECT COUNT(*) FROM esr_weekly WHERE commodity_code=? "
                         "AND country_code=? AND market_year=?",
                         (com["code"], ctry["code"], my)).fetchone()[0]
-                    if done >= 8:
+                    if done >= 45:
                         continue
                 payload = _fetch(com["code"], ctry["code"], my, key)
                 rows = _rows(com["code"], ctry["code"], my, payload)
@@ -114,6 +116,7 @@ def run(conn, cfg, backfill=False):
                     conn.commit()
                     n_all += n
                 time.sleep(2)
-    print(f"[exportsales] 写入 {n_all} 行(作物年 {years[-1]}~{years[0]},"
+    span = f"{years[0]}~{years[-1]}" if years else "-"
+    print(f"[exportsales] 写入 {n_all} 行(作物年 {span},"
           f"key={key_src})")
     return n_all

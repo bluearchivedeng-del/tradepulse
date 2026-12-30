@@ -161,19 +161,20 @@ def render_korea(conn, charts_dir):
             _mv.sort(key=lambda t: abs(t[0]), reverse=True)
             return _mv[:3]
 
-        def _top_tbl(momw, si_map, nm_fn, imp=False):
+        def _top_tbl(momw, si_map, nm_fn, imp=False, last_m=None):
             _rank = sorted((c for c in momw if momw[c][-1] is not None),
                            key=lambda c: -abs(momw[c][-1]))
             if not _rank:
                 return
+            eff_last = last_m or _last
             _vals, _cmap = (_kmv2i, krzh.M_SI2HS) if imp else (_kmv2, krzh.X_SI2HS)
             _top = _rank[0]
             _cls = "tag-top" if momw[_top][-1] >= 0 else "tag-topn"
             _tag = f"<span class='{_cls}'>贡献第1</span>"
-            _mv = _hs3(_top, _vals, _cmap)
+            _mv = _hs3(_top, _vals, _cmap) if eff_last == _last else []
             _rows = []
             if not _mv:
-                _cv = dict(si_map[_top]).get(_last)
+                _cv = dict(si_map[_top]).get(eff_last)
                 _rows.append(
                     f"<tr><td style='text-align:left'><b>{nm_fn(_top)}</b> {_tag}</td>"
                     f"<td>{momw[_top][-1] / 1e8:+.1f}</td>"
@@ -223,17 +224,21 @@ def render_korea(conn, charts_dir):
               "<tr><th>HS 商品</th><th>码</th><th>自身同比</th>"
               "<th>本期出口</th><th>同比Δ</th></tr>" + "".join(_srows) + "</table>")
 
-        # 去向崩塌榜(HS4×目的国,去年同月 >= 0.5 亿$)
+        # 去向崩塌榜(HS4×目的国,去年同月 >= 0.5 亿$;仅当 korea_kcs_partner 确有 _last 月数据时计算)
+        _has_partner_last = bool(conn.execute(
+            "SELECT 1 FROM korea_kcs_partner WHERE month=? LIMIT 1", (_last,)
+        ).fetchone())
         _d2 = {}
-        for _h4, _cy, _c, _p in conn.execute(
-                "SELECT substr(hs,1,4), cnty_nm, "
-                "SUM(CASE WHEN month=? THEN exp_usd ELSE 0 END), "
-                "SUM(CASE WHEN month=? THEN exp_usd ELSE 0 END) "
-                "FROM korea_kcs_partner WHERE month IN (?, ?) "
-                "AND exp_usd IS NOT NULL GROUP BY 1, 2",
-                (_last, _klasty, _last, _klasty)):
-            if _c is not None and _p is not None and _p:
-                _d2.setdefault(_h4, []).append((_c, _p, _cy))
+        if _has_partner_last:
+            for _h4, _cy, _c, _p in conn.execute(
+                    "SELECT substr(hs,1,4), cnty_nm, "
+                    "SUM(CASE WHEN month=? THEN exp_usd ELSE 0 END), "
+                    "SUM(CASE WHEN month=? THEN exp_usd ELSE 0 END) "
+                    "FROM korea_kcs_partner WHERE month IN (?, ?) "
+                    "AND exp_usd IS NOT NULL GROUP BY 1, 2",
+                    (_last, _klasty, _last, _klasty)):
+                if _c is not None and _p is not None and _p:
+                    _d2.setdefault(_h4, []).append((_c, _p, _cy))
         _excl = {r[1] for r in _dn3}
         _sy_tot = {r[1]: r[0] for r in _sy}
         _cand = []
@@ -290,9 +295,9 @@ def render_korea(conn, charts_dir):
 
         A(_flow_gate(imp=True))
         if _totM:
-            _mi_html, _meta_m = _render_mom_matrix(_siM, _cnM, _totM, "进口", tms=_tms)
+            _mi_html, _meta_m = _render_mom_matrix(_siM, _cnM, _totM, "进口")
             H.extend(_mi_html)
-            _top_tbl(_meta_m["momw"], _siM, _cnM, imp=True)
+            _top_tbl(_meta_m["momw"], _siM, _cnM, imp=True, last_m=_meta_m["last"])
         else:
             A("<p class='note'>⏳ 进口侧品目级待采集。</p>")
 
