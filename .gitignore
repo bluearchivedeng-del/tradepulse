@@ -20,3 +20,6 @@ runtime/reality_console/*
 *.pem
 .DS_Store
 .zcode/
+
+# Langfuse API 手动导出的调试转储（根目录 trace-*.json，防 git add -A 误提交）
+/trace-*.json
