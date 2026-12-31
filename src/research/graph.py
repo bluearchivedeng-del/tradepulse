@@ -45,7 +45,14 @@ from ..llm.provider import (
     new_usage,
     render_sections,
 )
-from ..mcp.tools import AtomicToolkit, EXTERNAL_TEXT_FENCE, _split_search_terms, text_item_dedup_key
+from ..mcp.tools import (
+    AtomicToolkit,
+    EXTERNAL_TEXT_FENCE,
+    TEXT_FENCE_MAX_CHARS,
+    _TEXT_SECTIONS,
+    _split_search_terms,
+    dedupe_text_sections,
+)
 from ..observability import langfuse as _lf
 from ..registry import CADENCE
 from .agent import (
@@ -652,30 +659,8 @@ def _dedupe_search_texts_result(
     if not isinstance(payload, dict):
         return raw_res, [], 0, False
 
-    orig_total = 0
-    skipped = 0
-    added_keys: list[str] = []
-    local_seen = set(seen_text_set)
-    filtered_payload: dict[str, Any] = {}
-
-    for section in ("news", "archive", "tw_remarks"):
-        items = payload.get(section)
-        if not isinstance(items, list):
-            continue
-        orig_total += len(items)
-        kept: list[Any] = []
-        for it in items:
-            if not isinstance(it, dict):
-                kept.append(it)
-                continue
-            key = text_item_dedup_key(section, it)
-            if key in local_seen:
-                skipped += 1
-                continue
-            local_seen.add(key)
-            added_keys.append(key)
-            kept.append(it)
-        filtered_payload[section] = kept
+    filtered_payload, added_keys, skipped, orig_total = dedupe_text_sections(
+        payload, seen_text_set, keep_non_dict=True)
 
     for extra_k, extra_v in payload.items():
         if extra_k not in filtered_payload:
@@ -688,17 +673,17 @@ def _dedupe_search_texts_result(
 
     new_total = sum(
         len(filtered_payload.get(sec) or ())
-        for sec in ("news", "archive", "tw_remarks")
+        for sec in _TEXT_SECTIONS
         if isinstance(filtered_payload.get(sec), list)
     )
     if new_total == 0:
         return raw_res, [], skipped, True
 
     updated = dict(raw_res)
-    updated["fenced_texts"] = EXTERNAL_TEXT_FENCE.fence_payload(filtered_payload, max_chars=12_000)
+    updated["fenced_texts"] = EXTERNAL_TEXT_FENCE.fence_payload(filtered_payload, max_chars=TEXT_FENCE_MAX_CHARS)
     updated["counts"] = {
         sec: len(filtered_payload[sec])
-        for sec in ("news", "archive", "tw_remarks")
+        for sec in _TEXT_SECTIONS
         if isinstance(filtered_payload.get(sec), list)
     }
     return updated, added_keys, skipped, False
