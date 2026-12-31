@@ -157,7 +157,7 @@ section('overview', '总览与数据覆盖', async root => {
     months.forEach(m => {
       const n = cv.counts[m] || 0;
       const i = h('i', {class: n ? 'ok' : ''});
-      i.addEventListener('mousemove', ev => tip.show(`<b>${cv.label}</b><div>${m}：${n ? n.toLocaleString() + ' 行' : '无数据'}</div>`, ev.clientX, ev.clientY));
+      i.addEventListener('mousemove', ev => tip.show(`<b>${esc(cv.label)}</b><div>${esc(m)}：${n ? n.toLocaleString() + ' 行' : '无数据'}</div>`, ev.clientX, ev.clientY));
       i.addEventListener('mouseleave', () => tip.hide());
       cells.appendChild(i);
     });

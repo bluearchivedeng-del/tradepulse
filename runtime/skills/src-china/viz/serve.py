@@ -107,6 +107,12 @@ def query(c, params):
     return {"cols": cols, "rows": [list(r) for r in c.execute(sql, args)]}
 
 
+# 页面脚本一律同源外链(无内联脚本/内联事件属性),由 CSP 钉死:库内标签来自官网抓取,即便被注入标记也无法执行脚本;
+# style-src 需 'unsafe-inline'(图表与提示框使用行内 style 属性),与 tp-console 的取舍一致。index.html 另有同策略的 meta。
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+       "base-uri 'none'; form-action 'none'")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # noqa: D401
         pass
@@ -116,6 +122,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 

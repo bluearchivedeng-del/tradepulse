@@ -3,6 +3,8 @@
 const NS = 'http://www.w3.org/2000/svg';
 const PALETTE = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#be185d', '#65a30d', '#ea580c', '#4b5563', '#0d9488', '#9333ea'];
 
+// 提示框经 innerHTML 渲染：来自数据库的标签(月份/系列名/行名)一律先转义，只有代码自建的片段(cfg.extra 等)保持 HTML
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 function svgEl(tag, attrs, parent) {
   const n = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
@@ -126,11 +128,11 @@ function lineChart(container, cfg) {
       const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
       const i = Math.max(0, Math.min(n - 1, Math.floor((px - ml) / (iw / n))));
       guide.setAttribute('x1', x(i)); guide.setAttribute('x2', x(i)); guide.setAttribute('visibility', 'visible');
-      dots.innerHTML = ''; let html = `<b>${months[i]}</b>`;
+      dots.innerHTML = ''; let html = `<b>${esc(months[i])}</b>`;
       cfg.series.filter(s => !s.hidden).forEach(s => {
         const v = s.values[i];
         if (v != null && isFinite(v)) svgEl('circle', {cx: x(i), cy: y(s)(v), r: 3.5, fill: s.color, stroke: '#fff'}, dots);
-        html += `<div><i style="background:${s.color}"></i>${s.name} <b>${(s.fmt || cfg.tipFmt || cfg.yFmt)(v)}</b></div>`;
+        html += `<div><i style="background:${s.color}"></i>${esc(s.name)} <b>${(s.fmt || cfg.tipFmt || cfg.yFmt)(v)}</b></div>`;
       });
       dots.setAttribute('visibility', 'visible');
       tip.show(html, ev.clientX, ev.clientY);
@@ -159,7 +161,7 @@ function barChart(container, cfg) {
     svgEl('rect', {x: lw, y: yy + 3, width: w1, height: it.value2 != null ? 8 : 15, fill: it.color || PALETTE[0]}, row);
     if (it.value2 != null) svgEl('rect', {x: lw, y: yy + 13, width: w2, height: 8, fill: it.color2 || PALETTE[1]}, row);
     svgEl('text', {x: lw + Math.max(w1, w2) + 6, y: yy + 17, class: 'val'}, row).textContent = cfg.fmt(it.value) + (it.value2 != null ? ' / ' + cfg.fmt(it.value2) : '');
-    row.addEventListener('mousemove', ev => tip.show(`<b>${it.label}</b><div>${cfg.name || ''} ${cfg.fmt(it.value)}</div>` + (it.value2 != null ? `<div>${cfg.name2 || ''} ${cfg.fmt(it.value2)}</div>` : '') + (it.extra ? `<div>${it.extra}</div>` : ''), ev.clientX, ev.clientY));
+    row.addEventListener('mousemove', ev => tip.show(`<b>${esc(it.label)}</b><div>${cfg.name || ''} ${cfg.fmt(it.value)}</div>` + (it.value2 != null ? `<div>${cfg.name2 || ''} ${cfg.fmt(it.value2)}</div>` : '') + (it.extra ? `<div>${it.extra}</div>` : ''), ev.clientX, ev.clientY));
     row.addEventListener('mouseleave', () => tip.hide());
   });
   return svg;
@@ -195,7 +197,7 @@ function stackedArea(container, cfg) {
     ov.addEventListener('mousemove', ev => {
       const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width, i = Math.max(0, Math.min(n - 1, Math.floor((px - ml) / (iw / n))));
       guide.setAttribute('x1', x(i)); guide.setAttribute('x2', x(i)); guide.setAttribute('visibility', 'visible');
-      let html = `<b>${months[i]}</b>`; series.forEach((s, k) => { html += `<div><i style="background:${s.color}"></i>${s.name} ${(share[k][i] * 100).toFixed(1)}% <b>${cfg.fmt(s.values[i])}</b></div>`; });
+      let html = `<b>${esc(months[i])}</b>`; series.forEach((s, k) => { html += `<div><i style="background:${s.color}"></i>${esc(s.name)} ${(share[k][i] * 100).toFixed(1)}% <b>${cfg.fmt(s.values[i])}</b></div>`; });
       if (tot[i]) html += `<div>合计 ${cfg.fmt(tot[i])}</div>`;
       tip.show(html, ev.clientX, ev.clientY);
     });
@@ -238,7 +240,7 @@ function heatmap(container, cfg) {
     cfg.values[i].forEach((v, j) => {
       const r = svgEl('rect', {x: lw + j * cellW, y, width: cellW - 1, height: cellH - 1, fill: col(v)}, svg);
       if (v != null) {
-        r.addEventListener('mousemove', ev => tip.show(`<b>${rl}</b><div>${cols[j]}：${cfg.fmt(v)}${cfg.extra ? '<div>' + cfg.extra(rl, j, v) + '</div>' : ''}</div>`, ev.clientX, ev.clientY));
+        r.addEventListener('mousemove', ev => tip.show(`<b>${esc(rl)}</b><div>${esc(cols[j])}：${cfg.fmt(v)}${cfg.extra ? '<div>' + cfg.extra(rl, j, v) + '</div>' : ''}</div>`, ev.clientX, ev.clientY));
         r.addEventListener('mouseleave', () => tip.hide());
       }
     });

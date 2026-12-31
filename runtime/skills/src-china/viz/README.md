@@ -10,6 +10,11 @@ python3 -I runtime/skills/src-china/viz/serve.py runtime/data/trade_pulse.db 876
 # 浏览器打开 http://127.0.0.1:8766/
 ```
 
+## 安全边界
+
+- 仅监听 `127.0.0.1`；数据库以 `mode=ro` 打开；`/api/query` 只放行上表白名单内的表与列、运算符仅 `>=`/`<=`/`=`，静态文件按白名单返回（不伺服目录）。
+- 页面无内联脚本、无内联事件属性，CSP 为 `script-src 'self'`（`serve.py` 响应头与 `index.html` meta 双重声明；`style-src` 放行行内样式供图表使用）——库内标签来自官网抓取，即便被注入标记也无法执行脚本。图表提示框中的动态文本已转义；表格单元格沿用「带标记字符串」拼法，其安全性依赖上述 CSP。
+
 ## 板块
 
 | 板块 | 公报表 | 内容 |
