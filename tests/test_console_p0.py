@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import sys
 
 import pytest
 
@@ -11,10 +10,8 @@ _COMPOSE = Path(__file__).resolve().parents[1] / "compose.yaml"
 
 
 @pytest.fixture(autouse=True)
-def _ensure_console_path(runtime_root):
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
+def _ensure_console_path(ensure_console_path):
+    pass
 
 
 def test_monthly_yoy_prefers_exact_same_month_over_13_months_ago():

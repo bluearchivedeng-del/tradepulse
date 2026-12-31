@@ -22,6 +22,15 @@ def runtime_root() -> Path:
 
 
 @pytest.fixture
+def ensure_console_path(runtime_root) -> str:
+    """将 tp-console 注入 sys.path（控制台 sections 测试按名显式请求，避免全局注入遮蔽他模块）。"""
+    console_dir = str(runtime_root / "skills" / "tp-console")
+    if console_dir not in sys.path:
+        sys.path.insert(0, console_dir)
+    return console_dir
+
+
+@pytest.fixture
 def isolated_store(tmp_path, monkeypatch):
     """隔离 scratch 目录（含 reports / llm-traces / recent_failures.json），避免污染工作区。"""
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
