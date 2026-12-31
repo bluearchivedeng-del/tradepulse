@@ -1,8 +1,8 @@
 """纯标准库 HTTP 采集公共原语（零第三方依赖）。
 
-提供统一重试退避、403/429 防护、带抖动礼貌休眠、代理 opener 缓存与响应字节上限，
-替代各采集器重复编写的 urllib 重试循环；无自定义代理时直调 urllib.request.urlopen，
-保留环境变量代理支持及单测对 urlopen 的 monkeypatch 语义。
+提供统一重试退避、403/429 防护、带抖动礼貌休眠与响应字节上限，替代各采集器重复编写的
+urllib 重试循环；直调 urllib.request.urlopen，保留环境变量代理支持（代理经 skill_runner
+注入 http_proxy/https_proxy 后由 urllib 默认 ProxyHandler 消费）及单测 monkeypatch 语义。
 """
 import random
 import time
@@ -21,7 +21,6 @@ BROWSER_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 _HARD_STOP_4XX = frozenset({401, 403, 404, 410, 451})
-_OPENERS = {}
 
 
 def polite_sleep(base, jitter=0.35):
@@ -31,18 +30,6 @@ def polite_sleep(base, jitter=0.35):
     lo = max(0.05, base * (1.0 - jitter))
     hi = base * (1.0 + jitter)
     time.sleep(random.uniform(lo, hi))
-
-
-def get_opener(proxy=None):
-    """按 proxy 返回缓存 opener；未指定时返回 None（直调 urlopen）。"""
-    if not proxy:
-        return None
-    op = _OPENERS.get(proxy)
-    if op is None:
-        op = urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        _OPENERS[proxy] = op
-    return op
 
 
 def _parse_retry_after(err):
@@ -62,7 +49,7 @@ def _parse_retry_after(err):
 
 def fetch(url, *, data=None, method=None, headers=None, binary=False,
           encoding="utf-8", errors="ignore", timeout=60, retries=3,
-          waits=None, backoff=3, proxy=None,
+          waits=None, backoff=3,
           max_bytes=None, skip_4xx=False):
     """带重试退避与 403/429 防护的 HTTP 请求。"""
     if headers and any(k.lower() == "user-agent" for k in headers):
@@ -71,7 +58,6 @@ def fetch(url, *, data=None, method=None, headers=None, binary=False,
         hdrs = dict(BROWSER_HEADERS)
         if headers:
             hdrs.update(headers)
-    op = get_opener(proxy=proxy)
     last_err = None
     max_attempts = max(1, retries)
     attempt = 0
@@ -80,9 +66,7 @@ def fetch(url, *, data=None, method=None, headers=None, binary=False,
         gw_wait = None
         try:
             req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-            resp_cm = (op.open(req, timeout=timeout) if op is not None
-                       else urllib.request.urlopen(req, timeout=timeout))
-            with resp_cm as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read(max_bytes) if max_bytes is not None else resp.read()
             return raw if binary else raw.decode(encoding, errors=errors)
         except urllib.error.HTTPError as e:
@@ -114,3 +98,16 @@ def fetch_or_raise(url, label, *, binary=False, retries=3, backoff=2, timeout=60
         return fetch(url, binary=binary, retries=retries, backoff=backoff, timeout=timeout, **kwargs)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"{label} 请求失败 {url}: {e}") from None
+
+
+def redact_key(msg, key, *, min_len=0, exempt=("DEMO_KEY",)):
+    """错误文本中的 API Key 清洗（纯函数）：key 命中即替换为 [REDACTED]。
+
+    exempt 豁免公共测试 Key（FAS DEMO_KEY 可安全示人）；min_len 设最小可信密钥长度
+    （EIA 侧以 len(key)>=6 判定）。esr 与 eia 采集器共用，防两份私有实现规则漂移。
+    """
+    if not key or len(key) < min_len or key not in msg:
+        return msg
+    if key in exempt:
+        return msg
+    return msg.replace(key, "[REDACTED]")

@@ -84,16 +84,20 @@ PARTNER_HS = [
 ]
 
 
+_BROWSER_HEADERS_KO = {
+    "User-Agent": net.BROWSER_UA,
+    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+
 def _opener():
     """新建会话:cookiejar + index.do 握手;JSESSIONID 失效时重建即可。"""
     jar = http.cookiejar.CookieJar()
     op = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(jar),
         urllib.request.ProxyHandler({}))  # 直连(韩国政府站,勿代理)
-    op.addheaders = [
-        ("User-Agent", net.BROWSER_UA),
+    op.addheaders = list(_BROWSER_HEADERS_KO.items()) + [
         ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
-        ("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"),
     ]
     with op.open(BASE + _ENTRY, timeout=30) as resp:
         resp.read()
@@ -122,12 +126,11 @@ def _post_items(op, months, trade_kind, line_limit, extra_params, tag=""):
     req = urllib.request.Request(
         BASE + _QUERY, data=data,
         headers={
-            "User-Agent": net.BROWSER_UA,
+            **_BROWSER_HEADERS_KO,
             "Referer": BASE + _ENTRY,
             "Origin": BASE,
             "X-Requested-With": "XMLHttpRequest",
             "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
         })
     with op.open(req, timeout=90) as r:
         payload = json.loads(r.read().decode("utf-8", "replace"))

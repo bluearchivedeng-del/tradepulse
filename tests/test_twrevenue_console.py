@@ -5,16 +5,13 @@
 """
 import hashlib
 import sqlite3
-import sys
 
 import pytest
 
 
 @pytest.fixture(autouse=True)
-def _console_path(runtime_root):
-    for p in (str(runtime_root), str(runtime_root / "skills" / "tp-console")):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+def _console_path(ensure_console_path):
+    pass
 
 
 @pytest.fixture

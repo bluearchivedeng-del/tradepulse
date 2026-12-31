@@ -7,16 +7,13 @@ from datetime import date
 import gzip
 import json
 import sqlite3
-import sys
 
 import pytest
 
 
 @pytest.fixture(autouse=True)
-def _ensure_console_path(runtime_root):
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
+def _ensure_console_path(ensure_console_path):
+    pass
 
 
 def _write_gz_db(path, init_sql_fn, db_mod):

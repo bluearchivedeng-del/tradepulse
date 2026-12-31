@@ -44,12 +44,6 @@ def _resolve_key():
     return "DEMO_KEY", "DEMO_KEY(公共测试 key)"
 
 
-def _redact_key(msg, key):
-    if key and key != "DEMO_KEY" and key in msg:
-        return msg.replace(key, "[REDACTED]")
-    return msg
-
-
 def _fetch(cc, pc, my, key, retries=4):
     url = API.format(cc=cc, pc=pc, my=my)
     headers = {**_HEADERS, "X-Api-Key": key}
@@ -65,9 +59,9 @@ def _fetch(cc, pc, my, key, retries=4):
                 continue
             if e.code == 404:  # 未到来的营销年,静默跳过
                 return []
-            raise RuntimeError(_redact_key(f"HTTP Error {e.code}: {e.reason}", key)) from None
+            raise RuntimeError(net.redact_key(f"HTTP Error {e.code}: {e.reason}", key)) from None
         except Exception as e:  # noqa: BLE001 瞬断退避
-            last = RuntimeError(_redact_key(f"{type(e).__name__}: {e}", key))
+            last = RuntimeError(net.redact_key(f"{type(e).__name__}: {e}", key))
             if attempt < retries:
                 time.sleep(attempt * 3)
     raise last

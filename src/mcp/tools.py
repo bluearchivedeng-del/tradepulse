@@ -36,6 +36,8 @@ EXTERNAL_TEXT_FENCE = fencing.Fence(
 )
 
 _MAX_TOOL_RESULT_CHARS = 16_000
+# 外部文本围栏单次载荷上限（MCP 侧格式化与 research 侧解围栏重封装共用同一上限）
+TEXT_FENCE_MAX_CHARS = 12_000
 _TEXT_SECTIONS = ("news", "archive", "tw_remarks")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _TEXT_SEP_RE = re.compile(r"[|｜,，、;/]+")
@@ -52,6 +54,44 @@ def text_item_dedup_key(section: str, item: dict[str, Any]) -> str:
         f"tw_remarks:{str(item.get('year_month') or '').strip()}|"
         f"{str(item.get('code') or '').strip()}|{str(item.get('remark') or '').strip()[:80]}"
     )
+
+
+def dedupe_text_sections(
+    payload: dict[str, Any],
+    seen_keys: set[str],
+    *,
+    keep_non_dict: bool = False,
+) -> tuple[dict[str, list[dict[str, Any]]], list[str], int, int]:
+    """news/archive/tw_remarks 分节按 text_item_dedup_key 去重核心（MCP 围栏前与 research 解围栏后共用）。
+
+    返回 (filtered_payload, added_keys, skipped, orig_total)；keep_non_dict 控制非 dict 条目
+    的处理：MCP 侧丢弃（围栏前从严）、research 侧原样保留（解围栏后从宽），与两处既有行为一致。
+    """
+    skipped = 0
+    orig_total = 0
+    added_keys: list[str] = []
+    local_seen = set(seen_keys)
+    filtered_payload: dict[str, list[dict[str, Any]]] = {}
+    for section in _TEXT_SECTIONS:
+        items = payload.get(section)
+        if not isinstance(items, list):
+            continue
+        orig_total += len(items)
+        kept: list[dict[str, Any]] = []
+        for it in items:
+            if not isinstance(it, dict):
+                if keep_non_dict:
+                    kept.append(it)
+                continue
+            key = text_item_dedup_key(section, it)
+            if key in local_seen:
+                skipped += 1
+                continue
+            local_seen.add(key)
+            added_keys.append(key)
+            kept.append(it)
+        filtered_payload[section] = kept
+    return filtered_payload, added_keys, skipped, orig_total
 
 
 _TW_SC_TC_PAIRS: tuple[tuple[str, str], ...] = (
@@ -1639,7 +1679,7 @@ class AtomicToolkit:
         return {
             "ok": True,
             "notice": EXTERNAL_TEXT_FENCE.notice,
-            "fenced_texts": EXTERNAL_TEXT_FENCE.fence_payload(payload, max_chars=12_000),
+            "fenced_texts": EXTERNAL_TEXT_FENCE.fence_payload(payload, max_chars=TEXT_FENCE_MAX_CHARS),
             "counts": {k: len(v) for k, v in payload.items()},
             **({"matched_terms": terms} if len(terms) > 1 else {}),
         }
@@ -1669,29 +1709,7 @@ class AtomicToolkit:
         if err is not None or payload is None:
             return self._finalize_result(err or {"ok": False, "error": "文本检索失败"}), [], 0, False
 
-        orig_total = 0
-        skipped = 0
-        added_keys: list[str] = []
-        local_seen = set(seen_keys)
-        filtered_payload: dict[str, list[dict[str, Any]]] = {}
-
-        for section in _TEXT_SECTIONS:
-            items = payload.get(section)
-            if not isinstance(items, list):
-                continue
-            orig_total += len(items)
-            kept: list[dict[str, Any]] = []
-            for it in items:
-                if not isinstance(it, dict):
-                    continue
-                key = text_item_dedup_key(section, it)
-                if key in local_seen:
-                    skipped += 1
-                    continue
-                local_seen.add(key)
-                added_keys.append(key)
-                kept.append(it)
-            filtered_payload[section] = kept
+        filtered_payload, added_keys, skipped, orig_total = dedupe_text_sections(payload, seen_keys)
 
         if orig_total > 0 and sum(len(v) for v in filtered_payload.values()) == 0:
             return self._format_texts_result(filtered_payload, terms), [], skipped, True

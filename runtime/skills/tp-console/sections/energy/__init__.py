@@ -10,23 +10,15 @@ from pathlib import Path
 from console_ui import _esc
 from tp import charts
 
-from .eia import (  # noqa: F401 复导核心纯物理函数，供单测与外部直接 import sections.energy
-    _avg_over,
-    _diff,
+from .eia import (  # noqa: F401 复导供单测直接访问的内部函数；_load_steo/_snapshot_dates/_render_steo 亦为本文件自用
     _flow_cls,
     _fmt_rev,
-    _iso_date,
-    _iso_month,
     _load_steo,
     _quarter_months,
     _render_revision_movers_note,
     _render_steo,
     _render_steo_charts,
-    _shift_ym,
-    _signed_price,
     _snapshot_dates,
-    _steo_forecast_shade,
-    _steo_history_years,
     _steo_month_window,
     _steo_periods,
 )
