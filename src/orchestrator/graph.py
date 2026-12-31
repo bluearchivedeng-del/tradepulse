@@ -200,8 +200,8 @@ def build_orchestrator_graph(
     emit_progress: bool = False,
 ):
     """组装 LangGraph 编排状态图；并发通道先写内存缓存，收口按固定顺序串行落盘完整留档。"""
-    from langgraph.constants import Send
     from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Send
 
     eff_collect, eff_extract, backend_label = _resolve_backend(collect_fn, extract_fn, remote_runner)
     active_hooks: tuple[PostHook, ...] = tuple(POST_HOOKS if post_hooks is None else post_hooks)

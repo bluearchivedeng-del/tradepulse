@@ -151,5 +151,5 @@ def test_skill_runner_and_run_one_mirrors_match_registry(load_skill_runner):
     assert sr._DEFAULT_TIMEOUTS == {m: t for m, t in registry.COLLECT_TIMEOUT.items() if t != 300}
     assert sr._HOST_GROUP == {m: g for g, members in registry.HOST_GROUPS.items()
                               if len(members) > 1 for m in members}
-    assert {m: entries[0] for m, entries in sr._ENTRIES.items()} == runtime_main._DEFAULT_ENTRY
+    assert sr._ENTRIES == {m: (entry,) for m, entry in runtime_main._DEFAULT_ENTRY.items()}
     assert frozenset(run_one_mod._PROXY_MODS) == registry.NEED_PROXY

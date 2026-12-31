@@ -69,7 +69,7 @@ def _extract_summary_dict(
 
 
 class RemoteSkillRunner:
-    """主控 Agent → 独立 skill-runner 容器的内网 HTTP RPC 客户端（禁重定向 + Bearer 鉴权）。"""
+    """主控 Agent → 独立 skill-runner 容器的内网 HTTP RPC 客户端（禁重定向 + 禁环境代理 + Bearer 鉴权）。"""
 
     def __init__(self, base_url: str, token: str) -> None:
         if not base_url or not token:
@@ -84,7 +84,7 @@ class RemoteSkillRunner:
         """统一内网 POST 调用，返回 (status_code, json_dict, err_msg)；异常时 status=0。"""
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         try:
-            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
                 resp = client.post(f"{self.base_url}{path}", headers=headers, json=body)
             data = resp.json() if resp.content else {}
             if resp.status_code == 200 and isinstance(data, dict):

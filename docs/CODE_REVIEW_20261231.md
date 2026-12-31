@@ -64,7 +64,7 @@
 | 项 | 不动原因 |
 |---|---|
 | `tp-extract` `TextFieldSpec`/`text_fields` 机制 | tp-extract SKILL.md:11 明文声明"默认关闭的源级扩展能力，供未来文本源复用"；引擎已接线、注释明确；删除会变更 spec_fingerprint 触发存量 needs_review 重提。**保留** |
-| 内网 RPC HTTP 客户端三处（executor/_post、docker_backend×2） | executor 未设 `trust_env=False`（认环境代理）而 docker_backend 显式禁——**语义分歧需你拍板**：统一为 trust_env=False 属安全改进（内网 RPC 不应经外代理）但属行为变更，未擅动。建议后续单独决策 |
+| 内网 RPC HTTP 客户端三处（executor/_post、docker_backend×2） | 首轮未擅动；复审合并阶段已统一为 `trust_env=False` 并补安全回归测试（见第十节） |
 | freight 本地 UA 变体 | 现 UA 在新浪线上端点工作正常；纯统一化改动无法离线验证拒风控风险。保留并在此记账 |
 | planner 三个别名（`_wasde_avail_date` 等） | 承载 WASDE 领域文档与命名语义，内联损失可读性，12 行收益不值 |
 | `summary.py` `energy_rendered` 语义漂移（实为"有数据"非"已渲染"） | 改名会变更 summary.json API 字段（MCP get_console_snapshot 消费方）+ 关联测试断言，属跨面 API 变更，留你决策 |
@@ -91,10 +91,10 @@
 - tests 中 `assert "paj"/"jodi"/"oilcurve" not in ...` 一类：故意的防复活守卫，非残留
 - `POST_HOOKS` 空注册插槽：docs/ARCHITECTURE.md 承诺的公开扩展 API，保留
 
-## 七、遗留建议（本轮未做，供你后续决策）
+## 七、遗留建议（供后续决策）
 
-1. **内网 RPC trust_env 统一**（见第四节第 2 条）——建议统一为 `trust_env=False` 并补安全断言
-2. CI 目前不跑 `make test`（死锁 13 小时无人发现即证明）——建议 GitHub Actions 加 push 触发的全量测试 workflow，或在本地日跑后人工确认
+1. ~~内网 RPC trust_env 统一~~ → **已于复审合并阶段落盘**（`RemoteSkillRunner._post` 加 `trust_env=False` + 安全回归测试）
+2. ~~CI 目前不跑 `make test`~~ → 勘误：`.github/workflows/ci.yml` 实际会在 push/PR 跑 `pytest tests -q`，此前未拦住死锁系因 CI 未配 `LANGFUSE_*` 且缺锁重入单测；**已于复审补齐 `_CLIENT_LOCK` 死锁回归测试与 `conftest.py` 全局 Langfuse 环境隔离**
 3. `summary.py energy_rendered` 改名（跨 API 变更）
 4. `RETIRED`/停采档案可考虑补记 jodi/paj/oilcurve/china 四个"实验后即删"的模块口径（你定措辞）
 5. STEO 数据上 GitHub 的老话题（Release db-*.gz 为 CI 在 main 产出，wip 合并后 CI 会自动带上 EIA 表；或手动 `main.py backup` + `snapshot.sh publish-db` 对齐一次）
@@ -121,4 +121,12 @@ git log --oneline 41957ff..HEAD     # 16 个审查 commit 按优先度排列
 - **不要哪一步**：`git revert <该步 commit>`——各步相互独立（P1 内每项也是独立 commit），还原任何一步不影响其余
 - **只想看某优先度的净效果**：`git diff 41957ff..wip/code-review-p0`（P0 净 diff）、`git diff cdd4ec9..wip/code-review-p1`（P1 净 diff）、`git diff f9febe0..HEAD`（P2+档案净 diff）
 - 合并整批进 main 后若不想保留本档案于仓库，单独 `git rm docs/CODE_REVIEW_20261231.md` 即可（它是最后一个 commit 的全部内容）
+
+## 十、复审补充优化与合并记录（2026-12-31）
+
+按 `wip/code-review-p0` → `wip/code-review-p1` → `wip/code-review` 顺序逐批 `--no-ff` 合并进 `main` 后，复审补齐以下遗漏项与安全/测试加固：
+
+1. **全局 Langfuse 测试隔离 + P0-1 死锁回归测试**：`tests/conftest.py` 新增 `autouse` 夹具 `_isolate_langfuse_env`，全测试套件统一剥离本地 `.env` 的 `LANGFUSE_*` 并复位客户端（防其他单测误启真实 SDK/导出线程拖慢测试）；`tests/test_langfuse.py` 新增 `test_get_client_reentrant_lock_no_deadlock_on_init_and_error`，以线程超时守门覆盖初始化与异常两条 `_CLIENT_LOCK` 重入路径。
+2. **内网 RPC 统一禁代理（安全加固）**：`src/orchestrator/executor.py` 的 `RemoteSkillRunner._post` 补 `trust_env=False`（与 `docker_backend.py` / `qdrant_store.py` / `langfuse.py` 一致，防止内网 Bearer Token 误经外部代理转发），并在 `tests/test_security_hardening.py` 新增回归单测。
+3. **补齐遗漏单测与收敛**：`tests/test_orchestrator.py` 补 `--only` 留档展示 `WASDE 近 12 期` 的断言（覆盖 P2-b）；`runtime/skills/tp-console/sections/energy/eia.py` 冗余 `_shift_ym` 收敛至 `tp.parse.shift_ym`（`twse_labels.py` 独立加载副本补注释）；`scripts/snapshot.sh` 头部清理遗留 `ports_daily.csv` 注释；`tests/test_registry.py` 收紧 `_ENTRIES` 全量元组比对；`tests/test_audit_bugfixes.py` 与 `tests/test_console_integrity_and_skills_eval.py` 6 处内联路径注入改用 `ensure_console_path`；`src/orchestrator/graph.py` 改为 `from langgraph.types import Send` 消除 LangGraph v1.0 弃用告警；`src/mcp/tools.py` 修正 `dedupe_text_sections` 返回类型标注。
 

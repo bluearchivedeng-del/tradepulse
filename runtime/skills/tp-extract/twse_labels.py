@@ -130,6 +130,7 @@ _SYSTEM_PROMPT = (
 
 
 def _shift_ym(ym: str, delta: int) -> str:
+    # 刻意独立拷贝自 kernel/parse.py 的 shift_ym（orchestrator 经 config.load_twse_labels_module 直接按路径加载，不依赖 tp）
     y, m = int(ym[:4]), int(ym[5:7]) + delta
     y += (m - 1) // 12
     m = (m - 1) % 12 + 1

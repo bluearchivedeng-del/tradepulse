@@ -297,7 +297,7 @@ class RunRecorder:
         wasde_shown: list[str] = (
             [str(d) for d in p_in["wasde_release_dates"]][-12:]
             if isinstance(p_in, dict) and isinstance(p_in.get("wasde_release_dates"), list)
-            else [d for d in wasde_dates][-12:]
+            else wasde_dates[-12:]
         )
 
         lines: list[str] = [

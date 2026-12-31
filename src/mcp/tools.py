@@ -61,7 +61,7 @@ def dedupe_text_sections(
     seen_keys: set[str],
     *,
     keep_non_dict: bool = False,
-) -> tuple[dict[str, list[dict[str, Any]]], list[str], int, int]:
+) -> tuple[dict[str, list[Any]], list[str], int, int]:
     """news/archive/tw_remarks 分节按 text_item_dedup_key 去重核心（MCP 围栏前与 research 解围栏后共用）。
 
     返回 (filtered_payload, added_keys, skipped, orig_total)；keep_non_dict 控制非 dict 条目
@@ -71,13 +71,13 @@ def dedupe_text_sections(
     orig_total = 0
     added_keys: list[str] = []
     local_seen = set(seen_keys)
-    filtered_payload: dict[str, list[dict[str, Any]]] = {}
+    filtered_payload: dict[str, list[Any]] = {}
     for section in _TEXT_SECTIONS:
         items = payload.get(section)
         if not isinstance(items, list):
             continue
         orig_total += len(items)
-        kept: list[dict[str, Any]] = []
+        kept: list[Any] = []
         for it in items:
             if not isinstance(it, dict):
                 if keep_non_dict:

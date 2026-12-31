@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import sqlite3
 import struct
-import sys
 import urllib.error
 import urllib.request
 
@@ -603,11 +602,8 @@ def test_indicators_midrank_zero_series_and_daily_yoy_keeps_zeros():
     assert st["yoy"] is not None and abs(st["yoy"]) < 10.0
 
 
-def test_psd_excn_denominator_and_prior_only_percentile(runtime_root):
+def test_psd_excn_denominator_and_prior_only_percentile(ensure_console_path):
     """PSD 全球(除中国)使用消费分母（满足加权平均恒等式）且分位排除当年。"""
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
     from sections.grain import psd
 
     # World: stocks=210, cons=1200 (2.1m), exports=600 -> total_supply=2010
@@ -636,11 +632,8 @@ def test_psd_excn_denominator_and_prior_only_percentile(runtime_root):
     assert ex[0][1] > w[0][1]
 
 
-def test_china_grain_yoy_dedup_esr_gap_banner_and_no_orphan_svg(tmp_path, runtime_root, monkeypatch):
+def test_china_grain_yoy_dedup_esr_gap_banner_and_no_orphan_svg(tmp_path, ensure_console_path, monkeypatch):
     """§五：FGIS 同比不重复撞行、ESR 缺行归零对齐、单腿异常横幅不报全部正常、单腿有图不留孤立 SVG。"""
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
     import console_ui as ui
     from sections.grain import china
     from tp import db
@@ -682,12 +675,9 @@ def test_china_grain_yoy_dedup_esr_gap_banner_and_no_orphan_svg(tmp_path, runtim
     conn.close()
 
 
-def test_eastasia_matrix_crashes_mom_gap_partner_lag_and_tw_dest_keys(tmp_path, runtime_root):
+def test_eastasia_matrix_crashes_mom_gap_partner_lag_and_tw_dest_keys(tmp_path, ensure_console_path):
     """§八：_mx_last 兼容 list-of-tuples、进口缺月无 KeyError、缺上月不虚构环比、
     korea_kcs_partner 落后不造 -100%、台湾品目键无 18 字冲突、越南空品目显待采集。"""
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
     from sections.eastasia import common, korea, twvn
     from tp import db
 

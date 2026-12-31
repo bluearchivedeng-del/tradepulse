@@ -9,7 +9,7 @@
 #   list-archive                         列出公开最新期与草稿归档中的历史数据库快照
 #   publish [staged_console_dir]         发布当日资产至「snapshots」、归档库快照至草稿「snapshots-archive」并双侧滚动清理
 #   publish-db                           仅发布当日 db-YYYYMMDD.gz（用于首次初始化或数据对齐）
-#   stage-console <目录>                 将控制台产物暂存至目标目录（排除未引用的 ports_daily.csv）
+#   stage-console <目录>                 将控制台产物暂存至目标目录
 # 依赖：gh、gzip、GNU date、python3；鉴权优先使用 GH_TOKEN，缺省回退 gh 登录态。
 set -euo pipefail
 cd "$(dirname "$0")/.."

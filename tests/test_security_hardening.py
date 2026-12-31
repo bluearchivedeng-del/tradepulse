@@ -954,4 +954,34 @@ def test_rag_pipeline_enforces_fencing_secret_redaction_and_readonly_runtime_bou
             assert "qdrant_client" not in content, f"runtime/ 严禁引入第三方依赖: {pyf}"
 
 
+def test_remote_skill_runner_disables_env_proxy_for_internal_rpc(
+    monkeypatch, tmp_path, load_skill_runner,
+):
+    """安全加固守门：orchestrator → skill-runner 内网 RPC 强制 trust_env=False，严禁经环境代理转发或泄露 Bearer Token。"""
+    import threading
+    from src.orchestrator import RemoteSkillRunner
+
+    sr = load_skill_runner("tp_sr_no_proxy_sec_mod")
+    tok = "tok-internal-rpc-noproxy-123456"
+    srv = sr.create_server(
+        "127.0.0.1", 0, token=tok, db_path=tmp_path / "sr_noproxy.db",
+        run_fn=lambda mod, _timeout: {"ok": True, "exit_code": 0, "duration_s": 0.01, "tail": f"{mod} ok"},
+    )
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            monkeypatch.setenv(k, "http://127.0.0.1:1")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+
+        remote = RemoteSkillRunner(f"http://127.0.0.1:{port}", tok)
+        res = remote.run_collector("freight")
+        assert res["ok"] is True and res["tail"] == "freight ok"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 

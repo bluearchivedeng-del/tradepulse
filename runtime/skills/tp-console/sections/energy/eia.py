@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 from console_ui import _esc
-from tp import charts, indicators
+from tp import charts, indicators, parse
 
 # STEO 核心国家/阵营产需序列（全部单位为 million barrels per day；用于顶部大变动点名与 summary.json 供研究 Agent 消费）
 _STEO_COUNTRY_DRIVERS = (
@@ -112,13 +112,6 @@ def _avg_over(mp, months):
     return (sum(vals) / len(vals)) if all(v is not None for v in vals) else None
 
 
-def _shift_ym(ym, delta):
-    y, m = int(ym[:4]), int(ym[5:7]) + delta
-    y += (m - 1) // 12
-    m = (m - 1) % 12 + 1
-    return f"{y:04d}-{m:02d}"
-
-
 def _diff(a, b):
     return (a - b) if (a is not None and b is not None) else None
 
@@ -144,7 +137,7 @@ def _steo_month_window(steo, snaps, today, *, back=4, ahead=7):
     if not all_months:
         return [], fc_from
     all_set = set(all_months)
-    ideal = [_shift_ym(fc_from, k) for k in range(-back, ahead + 1)]
+    ideal = [parse.shift_ym(fc_from, k) for k in range(-back, ahead + 1)]
     picked = [m for m in ideal if m in all_set]
     want = min(len(all_months), back + ahead + 1)
     if len(picked) < want:

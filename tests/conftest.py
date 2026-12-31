@@ -16,6 +16,20 @@ if str(RUNTIME_ROOT) not in sys.path:
     sys.path.insert(0, str(RUNTIME_ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _isolate_langfuse_env(monkeypatch):
+    """全局隔离本地 .env 中的 Langfuse 配置，避免单测误初始化真实 SDK、派生导出线程或污染看板。"""
+    for var in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    lf_mod = sys.modules.get("src.observability.langfuse")
+    if lf_mod is not None:
+        lf_mod.reset_client()
+    yield
+    lf_mod = sys.modules.get("src.observability.langfuse")
+    if lf_mod is not None:
+        lf_mod.reset_client()
+
+
 @pytest.fixture
 def runtime_root() -> Path:
     return RUNTIME_ROOT

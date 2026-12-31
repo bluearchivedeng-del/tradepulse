@@ -303,13 +303,10 @@ def test_research_skill_retrieval_top1_benchmark(runtime_root, query_text, expec
 
 # ==================== 3. 编排 Token 汇总 → 控制台 §〇 渲染 → MCP 快照（兼容历史旧列） ====================
 
-def test_orchestrator_usage_to_console_and_mcp_snapshot(tmp_path, runtime_root, monkeypatch):
+def test_orchestrator_usage_to_console_and_mcp_snapshot(tmp_path, runtime_root, ensure_console_path, monkeypatch):
     monkeypatch.setattr(config, "SCRATCH", tmp_path / "scratch")
     if str(runtime_root) not in sys.path:
         sys.path.insert(0, str(runtime_root))
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
 
     db_path = tmp_path / "tp" / "data" / "trade_pulse.db"
     conn = _seed_full_db(db_path, runtime_root)
@@ -376,10 +373,7 @@ def test_orchestrator_usage_to_console_and_mcp_snapshot(tmp_path, runtime_root, 
 
 # ==================== 4. 14 日 Token 趋势 SVG、移动端样式与 §五/§六 类名整理 ====================
 
-def test_console_token_trend_svg_mobile_css_and_section_class_cleanup(tmp_path, runtime_root, monkeypatch):
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
+def test_console_token_trend_svg_mobile_css_and_section_class_cleanup(tmp_path, runtime_root, ensure_console_path, monkeypatch):
     import changelog
     import reality_console
 
@@ -443,10 +437,7 @@ def test_console_token_trend_svg_mobile_css_and_section_class_cleanup(tmp_path, 
 
 # ==================== 5. 控制台自动化完整性验收（对标 accept.sh） ====================
 
-def test_console_integrity_regression_mirrors_accept_sh(tmp_path, runtime_root, monkeypatch):
-    console_dir = str(runtime_root / "skills" / "tp-console")
-    if console_dir not in sys.path:
-        sys.path.insert(0, console_dir)
+def test_console_integrity_regression_mirrors_accept_sh(tmp_path, runtime_root, ensure_console_path, monkeypatch):
     import reality_console
 
     db_path = tmp_path / "accept.db"

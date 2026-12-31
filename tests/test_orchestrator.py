@@ -1290,6 +1290,9 @@ def test_only_mode_fans_out_single_module_skips_planner_and_runs_linked_extract(
     assert "定向模式(--only)：仅执行 1 项（ukrbonds）" in final["report"]
     assert "规划模式: `only`" in final["report"]
     assert ext_calls == []
+    # P2-b 回归：--only 模式跳过规划器时，完整留档 §1 仍须回退展示 record_observe 落存的 WASDE 期号
+    trace_md = open(final["trace_path"], encoding="utf-8").read()
+    assert "**WASDE 近 12 期**: `2026-12-10`" in trace_md
 
     # 2. 关联提取：仅指定 koreacustoms 时，其公告源 korea_flash 提取随通道触发，其余模块与存量待提源均不动
     calls.clear()

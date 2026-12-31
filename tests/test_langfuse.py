@@ -1355,3 +1355,50 @@ def test_langfuse_parallel_gather_tools_preserve_parent_span_and_overlap(
         assert sp_out["ok"] is True and bool(sp_out.get("excerpt"))
 
 
+def test_get_client_reentrant_lock_no_deadlock_on_init_and_error(monkeypatch):
+    """P0-1 回归守门：_get_client 持 _CLIENT_LOCK 期间重入 _register_extra_secrets 与 _warn_once→_merged_extra_secrets 不得自死锁。"""
+    import threading
+
+    secret = "sk-lf-reentrant-secret-1234567890"
+    monkeypatch.setenv("LANGFUSE_HOST", "http://127.0.0.1:3000")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-reentrant-pub")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", secret)
+
+    def _run_with_timeout(fn):
+        done: list[Any] = []
+        errs: list[BaseException] = []
+
+        def _worker():
+            try:
+                done.append(fn())
+            except BaseException as exc:  # noqa: BLE001
+                errs.append(exc)
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        t.join(timeout=3.0)
+        assert not t.is_alive(), "_get_client 发生同线程重入自死锁（_CLIENT_LOCK 须保持 threading.RLock）"
+        assert not errs, f"未预期异常: {errs[0]!r}"
+        return done[0]
+
+    # 1. 正常懒初始化路径：持锁构造期间调用 _register_extra_secrets 重入 _CLIENT_LOCK
+    sentinel = object()
+
+    def _fake_build(_host, _pk, sk):
+        lf._register_extra_secrets((sk,))
+        return sentinel, None
+
+    monkeypatch.setattr(lf, "_build_default_sdk_client", _fake_build)
+    assert _run_with_timeout(lf._get_client) is sentinel
+    lf.reset_client()
+
+    # 2. 异常 fail-open 路径：持锁捕获异常后 _warn_once → _merged_extra_secrets 重入 _CLIENT_LOCK
+    monkeypatch.setattr(lf, "_WARNED_AT", 0.0)
+
+    def _boom_build(_host, _pk, sk):
+        raise RuntimeError(f"boom {sk}")
+
+    monkeypatch.setattr(lf, "_build_default_sdk_client", _boom_build)
+    assert _run_with_timeout(lf._get_client) is None
+
+
