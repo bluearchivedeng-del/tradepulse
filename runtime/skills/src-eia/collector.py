@@ -29,8 +29,10 @@ API = f"{ENDPOINT}/v2"
 STEO_ROUTE = "steo/data/"
 PAGE = 5000                      # EIA v2 单次 JSON 响应行数上限（读 response.total 自动翻页）
 _SLEEP = 0.25                    # 每请求间隔（秒）
-_RETRIES = 3
-_TIMEOUT = 120
+_RETRIES = 5
+# 实测健康 STEO 单序列响应约 1s，但 api.eia.gov 后端偶发静默读卡死；短超时(20s)快断换新连接
+# 配合 5 次重试，避免原 120s×3 单条阻塞拖穿 900s 编排超时墙
+_TIMEOUT = 20
 _MAX_BYTES = 32 * 1024 * 1024
 _UA = (f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor} "
        "trade-pulse/0.1 (personal research)")
@@ -78,7 +80,7 @@ def _get(path, params, key):
     url = build_url(path, params)
     try:
         raw = net.fetch(url, headers=_headers(key), timeout=_TIMEOUT, retries=_RETRIES,
-                        backoff=3, max_bytes=_MAX_BYTES)
+                        backoff=2, max_bytes=_MAX_BYTES)
     except urllib.error.HTTPError as e:
         raise RuntimeError(_http_error(e, key)) from None
     except Exception as e:  # noqa: BLE001 网络抖动/超时/截断

@@ -139,7 +139,7 @@ def _exec_collector_once(
     module: str, db_path: Path, timeout: int, *, use_proxy: bool, proxy_url: str, token: str,
 ) -> tuple[bool, int, str, str | None, float]:
     env = build_collector_env(module, use_proxy=use_proxy, proxy_url=proxy_url)
-    cmd = [sys.executable, "-c", _COLLECT_ADAPTER, str(_RUNTIME_ROOT), module, str(db_path), *_ENTRIES.get(module, ("run",))]
+    cmd = [sys.executable, "-u", "-c", _COLLECT_ADAPTER, str(_RUNTIME_ROOT), module, str(db_path), *_ENTRIES.get(module, ("run",))]
     t0 = time.monotonic()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
