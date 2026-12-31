@@ -706,7 +706,7 @@ def test_steo_monthly_charts_historical_start_shade_and_partial_failure_cleanup(
     _seed_full_energy(conn.cursor())
     orig_render = energy._render_steo
 
-    def half_boom(cur, st, sn, td, charts_dir=None):
+    def half_boom(cur, st, sn, today, charts_dir=None):
         (tmp_path / "eia_steo_partial.svg").write_text("<svg/>", encoding="utf-8")
         raise RuntimeError("mid-render error")
 

@@ -680,7 +680,6 @@ class InMemoryVectorStore(VectorStore):
         self.quant_profile = quant_profile
         self.created = False
         self.points: dict[str, dict[str, Any]] = {}
-        self.payload_indexes: list[str] = []
 
     def ensure_collection(
         self,
@@ -702,10 +701,6 @@ class InMemoryVectorStore(VectorStore):
             self.quant_profile = quant_profile
         newly_created = not self.created
         self.created = True
-        self.payload_indexes = [
-            "source", "date_int", "corpus", "source_type", "section", "parent_id",
-            "code", "industry", "price_type", "china_sentiment", "lang",
-        ]
         return {
             "collection": self.collection,
             "created": newly_created,

@@ -41,6 +41,7 @@ def _prev_ym(today: _dt.date) -> str:
 
 
 def _shift_ym(ym: str, delta: int) -> str:
+    # 刻意拷贝自 runtime/skills/kernel/parse.py 的 shift_ym(skill-runner 容器零 src/ 挂载,不能 import runtime 侧)
     y, m = int(ym[:4]), int(ym[5:7]) + delta
     y += (m - 1) // 12
     m = (m - 1) % 12 + 1

@@ -461,7 +461,7 @@ def test_skill_runner_http_auth_whitelist_body_limit_and_fail_closed(tmp_path, m
     token = "test-runner-token-abcdef123456"
     srv = sr.create_server(
         "127.0.0.1", 0, token=token, db_path=tmp_path / "sr.db",
-        run_fn=lambda mod, to: {"ok": True, "exit_code": 0, "duration_s": 0.1, "tail": f"{mod} ok"},
+        run_fn=lambda mod, _timeout: {"ok": True, "exit_code": 0, "duration_s": 0.1, "tail": f"{mod} ok"},
     )
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()

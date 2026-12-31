@@ -435,7 +435,6 @@ class TraceHandle(_ObsHandle):
 
     def __init__(self, obs: Any = None, *, name: str = "", tags: list[str] | None = None, extra: tuple[str, ...] = ()) -> None:
         super().__init__(obs, extra=extra)
-        self.root_span_id = self.span_id
         self.name = name
         self.tags: list[str] = list(tags or ())
 
