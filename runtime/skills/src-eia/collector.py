@@ -9,7 +9,7 @@
 backfill=True 自 steo_start 起拉全史。
 
 鉴权红线：EIA_API_KEY 仅经 HTTP `X-Api-Key` 请求头传递，绝不拼入 URL；错误文本只含 HTTP 状态码与
-EIA 错误码（不含 URL/响应正文），并经 _redact_key 清洗。User-Agent 必须以 `Python-urllib/` 开头：
+EIA 错误码（不含 URL/响应正文），并经 net.redact_key 清洗。User-Agent 必须以 `Python-urllib/` 开头：
 Akamai 边缘仅放行已知 HTTP 库前缀 UA 的带有效 Key 请求，自定义 UA（如 net.TP_UA）会被拦为
 Access Denied（2026-12-21 实测；应用层确实读取 X-Api-Key，尽管官方文档称仅支持 URL 参数）。
 """
@@ -43,10 +43,6 @@ def _resolve_key():
     return (os.environ.get("EIA_API_KEY") or "").strip()
 
 
-def _redact_key(msg, key):
-    return msg.replace(key, "[REDACTED]") if key and len(key) >= 6 and key in msg else msg
-
-
 def _today():
     """快照日期取 UTC 日期（单测可 monkeypatch）。"""
     return datetime.now(timezone.utc).date()
@@ -73,8 +69,8 @@ def _http_error(e, key):
     except Exception:  # noqa: BLE001 读Body 失败不影响错误上报
         pass
     if not is_json and e.code == 403:
-        return _redact_key("EIA HTTP 403(非 JSON 响应,疑边缘风控拦截:UA 须为 Python-urllib/ 前缀)", key)
-    return _redact_key(f"EIA HTTP {e.code}{f' {err}' if err else ''}", key)
+        return net.redact_key("EIA HTTP 403(非 JSON 响应,疑边缘风控拦截:UA 须为 Python-urllib/ 前缀)", key, min_len=6, exempt=())
+    return net.redact_key(f"EIA HTTP {e.code}{f' {err}' if err else ''}", key, min_len=6, exempt=())
 
 
 def _get(path, params, key):
@@ -86,7 +82,7 @@ def _get(path, params, key):
     except urllib.error.HTTPError as e:
         raise RuntimeError(_http_error(e, key)) from None
     except Exception as e:  # noqa: BLE001 网络抖动/超时/截断
-        raise RuntimeError(_redact_key(f"{type(e).__name__}: {e}", key)) from None
+        raise RuntimeError(net.redact_key(f"{type(e).__name__}: {e}", key, min_len=6, exempt=())) from None
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -95,7 +91,7 @@ def _get(path, params, key):
         raise RuntimeError("EIA 响应顶层不是 JSON 对象")
     if payload.get("error"):
         err = payload["error"].get("code") if isinstance(payload["error"], dict) else str(payload["error"])
-        raise RuntimeError(_redact_key(f"EIA API 错误 {err}", key))
+        raise RuntimeError(net.redact_key(f"EIA API 错误 {err}", key, min_len=6, exempt=()))
     resp = payload.get("response")
     if not isinstance(resp, dict):
         raise RuntimeError("EIA 响应缺 response 字段")
@@ -216,7 +212,7 @@ def run(conn, cfg, backfill=False):
                   f"(至 {parsed[-1][0] if parsed else '—'})")
         except Exception as exc:  # noqa: BLE001 单序列隔离:记错续跑,收口统一抛出
             steo_ok = False
-            errors.append(_redact_key(f"{sid}: {exc}", key))
+            errors.append(net.redact_key(f"{sid}: {exc}", key, min_len=6, exempt=()))
         time.sleep(_SLEEP)
 
     if steo_ok:

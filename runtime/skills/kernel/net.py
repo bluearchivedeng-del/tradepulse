@@ -98,3 +98,16 @@ def fetch_or_raise(url, label, *, binary=False, retries=3, backoff=2, timeout=60
         return fetch(url, binary=binary, retries=retries, backoff=backoff, timeout=timeout, **kwargs)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"{label} 请求失败 {url}: {e}") from None
+
+
+def redact_key(msg, key, *, min_len=0, exempt=("DEMO_KEY",)):
+    """错误文本中的 API Key 清洗（纯函数）：key 命中即替换为 [REDACTED]。
+
+    exempt 豁免公共测试 Key（FAS DEMO_KEY 可安全示人）；min_len 设最小可信密钥长度
+    （EIA 侧以 len(key)>=6 判定）。esr 与 eia 采集器共用，防两份私有实现规则漂移。
+    """
+    if not key or len(key) < min_len or key not in msg:
+        return msg
+    if key in exempt:
+        return msg
+    return msg.replace(key, "[REDACTED]")
