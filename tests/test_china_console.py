@@ -57,12 +57,13 @@ def _seed_china(conn):
                 "INSERT INTO cn_partner_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (m, p, kind, "Asia", eu, iu, eu * 10, iu * 10, ye, yi),
             )
-        # HS2 两位章
+        # HS2 两位章（五章合计严格等于 exp_m / imp_m，满足 1B 对账不变式）
         for hs, nm, eu, iu, ye, yi in (
-            ("85", "Electrical machinery", exp_m * 0.4e6, imp_m * 0.35e6, 25.0, 30.0),
-            ("84", "Machinery", exp_m * 0.3e6, imp_m * 0.25e6, 15.0, 20.0),
-            ("74", "Copper", exp_m * 0.1e6, imp_m * 0.15e6, 39.0, 12.0),
-            ("27", "Mineral fuels", exp_m * 0.2e6, imp_m * 0.25e6, 10.0, 45.0),
+            ("85", "Electrical machinery", exp_m * 0.38e6, imp_m * 0.35e6, 25.0, 30.0),
+            ("84", "Machinery", exp_m * 0.30e6, imp_m * 0.25e6, 15.0, 20.0),
+            ("74", "Copper", exp_m * 0.10e6, imp_m * 0.15e6, 39.0, 12.0),
+            ("27", "Mineral fuels", exp_m * 0.20e6, imp_m * 0.20e6, 10.0, 45.0),
+            ("71", "Precious metals", exp_m * 0.02e6, imp_m * 0.05e6, 12.0, 88.0),
         ):
             cur.execute(
                 "INSERT INTO cn_hs2_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -123,14 +124,41 @@ def _seed_china(conn):
              st_q * 10, st_q * 1e5 * st_p, 15.0 if m == "2026-11" else 0.0, -8.0 if m == "2026-11" else 0.0, None),
         )
 
-    # 伙伴 × HS2（制造 HS74 对美崩塌 -80% 与 HS85 对越激增 +120%）
-    for m, us_74, vn_85 in (("2025-11", 10e8, 5e8), ("2026-10", 8e8, 9e8), ("2026-11", 2e8, 11e8)):
+    # 伙伴 × HS2（制造 HS74 对美崩塌 -80%、HS85 对越激增 +120%、以及应被剔除的 HS89 偶发船单）
+    for m, us_74, vn_85, au_89 in (
+        ("2025-11", 10e8, 5e8, 15e8),
+        ("2026-10", 8e8, 9e8, 1e8),
+        ("2026-11", 2e8, 11e8, 0.1e8),
+    ):
         cur.execute("INSERT INTO cn_partner_hs_monthly VALUES (?,?,?,?,?,?)",
                     (m, "exp", "United States", "74", us_74, us_74 * 10))
         cur.execute("INSERT INTO cn_partner_hs_monthly VALUES (?,?,?,?,?,?)",
                     (m, "exp", "Viet Nam", "85", vn_85, vn_85 * 10))
         cur.execute("INSERT INTO cn_partner_hs_monthly VALUES (?,?,?,?,?,?)",
+                    (m, "exp", "Australia", "89", au_89, au_89 * 10))
+        cur.execute("INSERT INTO cn_partner_hs_monthly VALUES (?,?,?,?,?,?)",
                     (m, "imp", "Taiwan, China", "85", 20e8 if m == "2026-11" else 15e8, 200e8))
+
+    # SITC G1/G2、六大洲、无数量重磅品与 TradeNow 跨源
+    cur.execute("INSERT INTO cn_sitc_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("2026-11", "G1", 1, "PRIMARY PRODUCTS", 190e8, 1900e8, 1100e8, 11000e8, 15.0, 14.0))
+    cur.execute("INSERT INTO cn_sitc_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("2026-11", "G2", 1, "MANUFACTURES", 4100e8, 41000e8, 2000e8, 20000e8, 25.0, 40.0))
+    cur.execute("INSERT INTO cn_partner_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("2026-11", "Latin America", "group", None, 310e8, 230e8, 3000e8, 2200e8, 16.8, 19.8))
+    cur.execute("INSERT INTO cn_commodity_monthly VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("2026-11", "exp", "Garments and clothing accessories", 10, None, None, 127e8, None, 1200e8, None, 9.9, None))
+    cur.execute("INSERT INTO wto_monthly VALUES (?,?,?)", ("TN_EXP_BOX_CHN", "2025-11", 50000000.0))
+    cur.execute("INSERT INTO wto_monthly VALUES (?,?,?)", ("TN_EXP_BOX_CHN", "2026-11", 56000000.0))
+
+    # 雷达去噪测试样本：混装计件 Aircraft（应被过滤）+ 父子重影 Fertilizers/Mineral and chemical fertilizers（只保留 1 条）
+    for m, p_f, p_air in (("2025-11", 400.0, 1000.0), ("2026-11", 200.0, 4000.0)):
+        cur.execute("INSERT INTO cn_commodity_monthly VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (m, "imp", "Aircraft", 50, "N", 1000.0, 1000.0 * p_air * 100, 10000.0, 1e10, 0.0, 300.0, "Mechanical and electrical products*"))
+        cur.execute("INSERT INTO cn_commodity_monthly VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (m, "exp", "Fertilizers", 51, "10000T", 400.0, 400.0 * 1e4 * p_f, 4000.0, 1e10, 0.0, -50.0, None))
+        cur.execute("INSERT INTO cn_commodity_monthly VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (m, "exp", "Mineral and chemical fertilizers", 52, "10000T", 395.0, 395.0 * 1e4 * p_f, 3950.0, 1e10, 0.0, -50.0, "Fertilizers"))
 
     # 省区、商品×监管方式、年度总值
     cur.execute("INSERT INTO cn_location_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -186,9 +214,21 @@ def test_china_section_renders_vp_mom_collapse_and_summary(tmp_path, runtime_roo
     assert "⚡ 暴涨" in sec            # 原油/IC 价同比≥30%
     assert "量价齐升" in sec          # 集成电路量+10%、价+80%
     assert "以价换量" in sec          # 钢材量+15%、价-20%
-    # 伙伴×HS2 崩塌与激增
+    # 伙伴×HS2 崩塌与激增（HS89 偶发船单已被剔除）
     assert "74 铜及制品" in sec and "美国" in sec
     assert "85 电机电气(含芯片)" in sec and "越南" in sec
+    assert "89 船舶及浮体" not in sec[sec.index("伙伴 × HS2 分市场崩塌与异常激增榜"):sec.index("id='cn-cross'")]
+    # 纯价/含结构区分、SITC 二分、无数量重磅大类、六大洲顺逆差与 TradeNow 跨源
+    assert "纯价" in sec and "含结构" in sec
+    assert "大宗原料 vs 工业制造二分" in sec
+    assert "补齐无数量列重磅大类" in sec and "HS71 珠宝贵金属" in sec
+    assert "拉丁美洲" in sec and "顺逆差" in sec
+    assert "海运物理物量互验" in sec
+    # 价格雷达去噪：Aircraft 已剔除、Fertilizers 父子只保留 1 条
+    imp_up_names = [x["commodity"] for x in summary["china_customs"]["price_shock_radar"]["imp"]["up"]]
+    assert "Aircraft" not in imp_up_names
+    exp_dn_names = [x["commodity"] for x in summary["china_customs"]["price_shock_radar"]["exp"]["down"]]
+    assert not ("Fertilizers" in exp_dn_names and "Mineral and chemical fertilizers" in exp_dn_names)
     # 跨源与后台折叠
     assert "粮食链互验" in sec and "东亚双边镜像差" in sec
     assert "重点省区外贸" in sec and "重点商品 × 监管方式" in sec
@@ -294,3 +334,44 @@ def test_verifier_chinacustoms_pass_and_mismatch(runtime_root):
     res_bad = verifier._det_chinacustoms(conn)
     assert res_bad["issue|2026-11"]["verdict"] == "mismatch"
     conn.close()
+
+
+def test_china_cny_feb_smoothing_and_3m_collapse(tmp_path, runtime_root, load_reality_console):
+    """2 月春节自动切为 1-2 月累计同比；连续 3 个月有效窗口下崩塌榜自动启用 3 月滚动同比。"""
+    db, rc = _load_console(load_reality_console)
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    cur = conn.cursor()
+    # 构造 2024-12 ~ 2025-02 与 2025-12 ~ 2026-02 连续 3 月窗
+    for m in ("2024-12", "2025-01", "2025-02", "2025-12", "2026-01", "2026-02"):
+        cur.execute("INSERT INTO cn_bulletin_issue VALUES (?,?,?,?,?,?)", (m, m, m, f"{m}-20", "{}", 19))
+        cur.execute("INSERT INTO partner_monthly VALUES (?,?,?,?,?,?,?)",
+                    ("CN", m, 300000.0, 220000.0, None, None, '{"bal":80000.0,"yoy_exp":10.0,"yoy_imp":10.0}'))
+        is_26 = m.startswith("2026") or m == "2025-12"
+        # 原油：2026-02 单月量暴跌但 1-2 月累计量 +20%（验证确实取了累计口径而非单月！）
+        q_m = 2000.0 if m == "2026-02" else 4000.0
+        q_cum = 9600.0 if m == "2026-02" else 8000.0
+        cur.execute(
+            "INSERT INTO cn_commodity_monthly VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (m, "imp", "Crude petroleum oils", 1, "10000T", q_m, q_m * 1e4 * 600.0,
+             q_cum, q_cum * 1e4 * 600.0, -50.0, -50.0, None),
+        )
+        # HS74 对美连续 3 月腰斩 (-60%)
+        cur.execute("INSERT INTO cn_hs2_monthly VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (m, "74", 2, "Copper", 50e8, 100e8, 20e8, 40e8, 10.0, 5.0))
+        cur.execute("INSERT INTO cn_partner_hs_monthly VALUES (?,?,?,?,?,?)",
+                    (m, "exp", "United States", "74", 2e8 if is_26 else 5e8, 10e8))
+    conn.commit()
+    try:
+        html_out, summary = _build(rc, runtime_root, tmp_path, conn)
+    finally:
+        conn.close()
+
+    assert "春节平滑提示" in html_out
+    assert "近 3 月滚动窗口" in html_out
+    crude = next(x for x in summary["china_customs"]["import_volume_price"] if x["key"] == "imp_crude")
+    assert crude["cny_smoothed"] is True
+    assert crude["yoy_qty"] == pytest.approx(20.0, abs=0.1)
+    assert summary["china_customs"]["partner_hs_extremes"]["exp"]["mode"] == "3m"
+    assert summary["china_customs"]["partner_hs_extremes"]["exp"]["down"][0]["hs"] == "74"
+

@@ -29,6 +29,23 @@ UNIT_MAP = {
     "MKWH": (1e6, "energy", "千瓦时"),
 }
 
+# ---- 价格雷达与去向崩塌榜剔除的偶发大单/混装计件项（避免无人机混大飞机或单艘船霸榜）----
+RADAR_LUMPY_EXCLUDE = frozenset({
+    "Aircraft",
+    "Aircraft of an unladen weight exceeding 2 tons",
+    "Aircraft of an unladen weight exceeding 2T",
+    "Unmanned aircraft",
+    "Container ships",
+    "Oil tankers",
+    "Bulk carriers",
+    "Motor container vessels",
+    "Motor bulk carriers",
+    "Motor Ro-Ro carriers",
+    "Passenger ships",
+    "Liquid cargo vessels",
+})
+COLLAPSE_LUMPY_HS = frozenset({"88", "89"})  # 航空器、船舶偶发大单交付章
+
 # ---- HS 两位章精简中文名（面向控制台紧凑表格；98 章全覆盖）----
 HS2_CN = {
     "01": "01 活动物", "02": "02 肉及杂碎", "03": "03 鱼及水产", "04": "04 乳蛋蜂蜜",
@@ -149,12 +166,16 @@ COMMODITY_CN_BUILTIN = {
     "Aluminium ores and concentrates": "铝矿砂",
     "Aluminum ores and concentrates": "铝矿砂",
     "Unwrought aluminium and aluminium products": "未锻轧铝及铝材",
+    "Natural and synthetic rubber(including Latex)": "天然及合成橡胶",
+    "Paper pulp": "纸浆",
+    "Plastics in primary forms": "初级形状塑料",
     "Soya beans": "大豆",
     "Soya bean": "大豆",
     "Grain food": "谷物及谷物粉",
     "Wheat and wheat flour": "小麦及小麦粉",
     "Maize and maize flour": "玉米及玉米粉",
     "Grain sorghum": "高粱",
+    "Meat(including meat offal)": "肉及杂碎",
     "Electronic integrated circuits": "集成电路",
     "Diodes and similar semiconductors": "二极管及类似半导体",
     "Storage units": "存储部件",
@@ -176,6 +197,8 @@ COMMODITY_CN_BUILTIN = {
     "Lithium-ion batteries": "锂离子蓄电池",
     "Electric accumulators": "蓄电池",
     "Solar cells": "太阳能电池",
+    "Transformers": "变压器",
+    "Insulated wires and cables": "电线及电缆",
     "Ships": "船舶",
     "Ship": "船舶",
     "Products, of steel or iron": "钢材",
@@ -191,97 +214,115 @@ COMMODITY_CN_BUILTIN = {
     "Garments and clothing accessories": "服装及衣着附件",
     "Textile yarn, fabrics and articles thereof": "纺织纱线织物及制品",
     "Plastic articles": "塑料制品",
+    "Parts and accessories of vehicle": "汽车零配件",
+    "Furniture and parts thereof": "家具及其零件",
     "Basic organic chemicals": "基础有机化学品",
     "Aviation kerosene": "航空煤油",
     "Liquid crystal display": "液晶显示板",
 }
 
 # ---- 宏观锚定商品定义 ----
-# 每项: dict(
-#   key, group, label, variants(按优先级排序，同月只取首个命中防重算),
-#   qty_div(基础自然单位→展示单位除数), qty_unit(展示量单位),
-#   price_mult(美元/基础自然单位→展示单价乘数), price_unit(展示单价单位),
-#   chart_slug(可选:生成量价双轴图文件名后缀)
-# )
+# price_kind: "pure" = 大宗标准品均价(≈市场价); "mix" = 制成品均价(含产品结构升级 Mix Shift)
 ANCHOR_IMPORT = (
     # 能源链
     {
-        "key": "imp_crude", "group": "能源链", "label": "原油",
+        "key": "imp_crude", "group": "能源链", "label": "原油", "price_kind": "pure",
         "variants": ("Crude petroleum oils", "Crude petroleum oil"),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
         "chart_slug": "imp_crude_vp", "chart_primary": True,
     },
     {
-        "key": "imp_natgas", "group": "能源链", "label": "天然气(合计)",
+        "key": "imp_natgas", "group": "能源链", "label": "天然气(合计)", "price_kind": "pure",
         "variants": ("Natural gases",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     {
-        "key": "imp_lng", "group": "能源链", "label": "└ 液化天然气(LNG)",
+        "key": "imp_lng", "group": "能源链", "label": "└ 液化天然气(LNG)", "price_kind": "pure",
         "variants": ("Natural gases in liquefied state",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
         "chart_slug": "imp_lng_vp", "chart_primary": False,
     },
     {
-        "key": "imp_coal", "group": "能源链", "label": "煤及褐煤",
+        "key": "imp_coal", "group": "能源链", "label": "煤及褐煤", "price_kind": "pure",
         "variants": ("Coal and lignite",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     # 黑色与有色金属链
     {
-        "key": "imp_iron", "group": "金属链", "label": "铁矿砂",
+        "key": "imp_iron", "group": "金属链", "label": "铁矿砂", "price_kind": "pure",
         "variants": ("Iron ores and concentrates",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
         "chart_slug": "imp_iron_vp", "chart_primary": False,
     },
     {
-        "key": "imp_copper_ore", "group": "金属链", "label": "铜矿砂",
+        "key": "imp_copper_ore", "group": "金属链", "label": "铜矿砂", "price_kind": "pure",
         "variants": ("Copper ores and concentrates",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     {
-        "key": "imp_copper", "group": "金属链", "label": "未锻轧铜及铜材",
+        "key": "imp_copper", "group": "金属链", "label": "未锻轧铜及铜材", "price_kind": "pure",
         "variants": ("Unwrought copper and copper products",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
         "chart_slug": "imp_copper_vp", "chart_primary": False,
     },
     {
-        "key": "imp_bauxite", "group": "金属链", "label": "铝矿砂",
+        "key": "imp_bauxite", "group": "金属链", "label": "铝矿砂", "price_kind": "pure",
         "variants": ("Aluminium ores and concentrates", "Aluminum ores and concentrates"),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
-    # 粮食链
+    # 工业原料与化工链
     {
-        "key": "imp_soya", "group": "粮食链", "label": "大豆",
+        "key": "imp_plastics", "group": "工业原料", "label": "初级形状塑料", "price_kind": "pure",
+        "variants": ("Plastics in primary forms",),
+        "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
+    },
+    {
+        "key": "imp_pulp", "group": "工业原料", "label": "纸浆", "price_kind": "pure",
+        "variants": ("Paper pulp",),
+        "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
+    },
+    {
+        "key": "imp_rubber", "group": "工业原料", "label": "天然及合成橡胶", "price_kind": "pure",
+        "variants": ("Natural and synthetic rubber(including Latex)",),
+        "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
+    },
+    # 农食链
+    {
+        "key": "imp_soya", "group": "农食链", "label": "大豆", "price_kind": "pure",
         "variants": ("Soya beans", "Soya bean"),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
         "chart_slug": "imp_soya_vp", "chart_primary": True,
     },
     {
-        "key": "imp_grain", "group": "粮食链", "label": "谷物及谷物粉",
+        "key": "imp_grain", "group": "农食链", "label": "谷物及谷物粉", "price_kind": "pure",
         "variants": ("Grain food", "Cereals and cereal flour"),
+        "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
+    },
+    {
+        "key": "imp_meat", "group": "农食链", "label": "肉及杂碎", "price_kind": "pure",
+        "variants": ("Meat(including meat offal)",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     # 硬科技上游
     {
-        "key": "imp_ic", "group": "硬科技上游", "label": "集成电路",
+        "key": "imp_ic", "group": "硬科技上游", "label": "集成电路", "price_kind": "mix",
         "variants": ("Electronic integrated circuits",),
         "qty_div": 1e8, "qty_unit": "亿个", "price_mult": 1.0, "price_unit": "$/个",
         "chart_slug": "imp_ic_vp", "chart_primary": True,
     },
     {
-        "key": "imp_storage", "group": "硬科技上游", "label": "存储部件",
+        "key": "imp_storage", "group": "硬科技上游", "label": "存储部件", "price_kind": "mix",
         "variants": ("Storage units",),
         "qty_div": 1e4, "qty_unit": "万个", "price_mult": 1.0, "price_unit": "$/个",
     },
     {
-        "key": "imp_adp_parts", "group": "硬科技上游", "label": "电脑/服务器零件",
+        "key": "imp_adp_parts", "group": "硬科技上游", "label": "电脑/服务器零件", "price_kind": "mix",
         "variants": ("Parts and accessories of automatic data processing machines",
                      "Parts of automatic data processing machines"),
         "qty_div": 1.0, "qty_unit": "吨", "price_mult": 1e-4, "price_unit": "万$/吨",
     },
     {
-        "key": "imp_semi_eq", "group": "硬科技上游", "label": "半导体制造设备",
+        "key": "imp_semi_eq", "group": "硬科技上游", "label": "半导体制造设备", "price_kind": "mix",
         "variants": ("Semiconductor Manufacturing Equipments",),
         "qty_div": 1.0, "qty_unit": "台", "price_mult": 1e-4, "price_unit": "万$/台",
     },
@@ -290,92 +331,124 @@ ANCHOR_IMPORT = (
 ANCHOR_EXPORT = (
     # 算力与电子链
     {
-        "key": "exp_ic", "group": "算力与电子", "label": "集成电路",
+        "key": "exp_ic", "group": "算力与电子", "label": "集成电路", "price_kind": "mix",
         "variants": ("Electronic integrated circuits",),
         "qty_div": 1e8, "qty_unit": "亿个", "price_mult": 1.0, "price_unit": "$/个",
         "chart_slug": "exp_ic_vp", "chart_primary": True,
     },
     {
-        "key": "exp_adp_parts", "group": "算力与电子", "label": "电脑/服务器零件",
+        "key": "exp_adp_parts", "group": "算力与电子", "label": "电脑/服务器零件", "price_kind": "mix",
         "variants": ("Parts and accessories of automatic data processing machines",
                      "Parts of automatic data processing machines"),
         "qty_div": 1.0, "qty_unit": "吨", "price_mult": 1e-4, "price_unit": "万$/吨",
     },
     {
-        "key": "exp_adp", "group": "算力与电子", "label": "自动数据处理设备(电脑)",
+        "key": "exp_adp", "group": "算力与电子", "label": "自动数据处理设备(电脑)", "price_kind": "mix",
         "variants": ("Automatic data processing machines",
                      "Automatic data processing machines and units"),
         "qty_div": 1e4, "qty_unit": "万台", "price_mult": 1.0, "price_unit": "$/台",
     },
     {
-        "key": "exp_phone", "group": "算力与电子", "label": "手机",
+        "key": "exp_phone", "group": "算力与电子", "label": "手机", "price_kind": "mix",
         "variants": ("Mobile phones",
                      "Wireless telephone handsets(incl. installed in the vehicle)"),
         "qty_div": 1e4, "qty_unit": "万台", "price_mult": 1.0, "price_unit": "$/台",
     },
-    # 新能源与汽车链
     {
-        "key": "exp_auto", "group": "新能源与汽车", "label": "汽车(含底盘)",
+        "key": "exp_display", "group": "算力与电子", "label": "平板显示模组", "price_kind": "mix",
+        "variants": ("Flat panel display",),
+        "qty_div": 1e8, "qty_unit": "亿个", "price_mult": 1.0, "price_unit": "$/个",
+    },
+    # 新能源、汽车与电网出海
+    {
+        "key": "exp_auto", "group": "新能源·汽车·电网", "label": "汽车(含底盘)", "price_kind": "mix",
         "variants": ("Motor vehicles(including chassis fitted with engines)", "Motor vehicles"),
         "qty_div": 1e4, "qty_unit": "万辆", "price_mult": 1e-4, "price_unit": "万$/辆",
         "chart_slug": "exp_auto_vp", "chart_primary": True,
     },
     {
-        "key": "exp_ev", "group": "新能源与汽车", "label": "└ 载人电动车辆",
+        "key": "exp_ev", "group": "新能源·汽车·电网", "label": "└ 载人电动车辆", "price_kind": "mix",
         "variants": ("Electric vehicles for transport of persons",
                      "Electric vehicles for transport of persons*"),
         "qty_div": 1e4, "qty_unit": "万辆", "price_mult": 1e-4, "price_unit": "万$/辆",
     },
     {
-        "key": "exp_lithium", "group": "新能源与汽车", "label": "锂离子蓄电池",
+        "key": "exp_lithium", "group": "新能源·汽车·电网", "label": "锂离子蓄电池", "price_kind": "mix",
         "variants": ("Lithium-ion batteries",),
         "qty_div": 1e8, "qty_unit": "亿个", "price_mult": 1.0, "price_unit": "$/个",
         "chart_slug": "exp_lithium_vp", "chart_primary": False,
     },
     {
-        "key": "exp_solar", "group": "新能源与汽车", "label": "太阳能电池",
+        "key": "exp_solar", "group": "新能源·汽车·电网", "label": "太阳能电池", "price_kind": "mix",
         "variants": ("Solar cells",),
         "qty_div": 1e8, "qty_unit": "亿个", "price_mult": 1.0, "price_unit": "$/个",
         "chart_slug": "exp_solar_vp", "chart_primary": False,
     },
+    {
+        "key": "exp_cables", "group": "新能源·汽车·电网", "label": "电线及电缆(电网)", "price_kind": "pure",
+        "variants": ("Insulated wires and cables",),
+        "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
+    },
+    {
+        "key": "exp_transformers", "group": "新能源·汽车·电网", "label": "变压器(电网)", "price_kind": "mix",
+        "variants": ("Transformers",),
+        "qty_div": 1e8, "qty_unit": "亿个", "price_mult": 1.0, "price_unit": "$/个",
+    },
     # 重工、材料与周期出海
     {
-        "key": "exp_ships", "group": "重工与周期", "label": "船舶",
+        "key": "exp_ships", "group": "重工与周期", "label": "船舶", "price_kind": "mix",
         "variants": ("Ships", "Ship"),
         "qty_div": 1.0, "qty_unit": "艘", "price_mult": 1e-4, "price_unit": "万$/艘",
         "chart_slug": "exp_ships_vp", "chart_primary": False,
     },
     {
-        "key": "exp_steel", "group": "重工与周期", "label": "钢材",
+        "key": "exp_steel", "group": "重工与周期", "label": "钢材", "price_kind": "pure",
         "variants": ("Products, of steel or iron",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
         "chart_slug": "exp_steel_vp", "chart_primary": True,
     },
     {
-        "key": "exp_alum", "group": "重工与周期", "label": "未锻轧铝及铝材",
+        "key": "exp_alum", "group": "重工与周期", "label": "未锻轧铝及铝材", "price_kind": "pure",
         "variants": ("Unwrought aluminium and aluminium products",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     {
-        "key": "exp_oil_prod", "group": "重工与周期", "label": "成品油",
+        "key": "exp_oil_prod", "group": "重工与周期", "label": "成品油", "price_kind": "pure",
         "variants": ("Refined petroleum products",),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     {
-        "key": "exp_fert", "group": "重工与周期", "label": "肥料",
+        "key": "exp_fert", "group": "重工与周期", "label": "肥料", "price_kind": "pure",
         "variants": ("Fertilizers", "Fertilizer"),
         "qty_div": 1e4, "qty_unit": "万吨", "price_mult": 1.0, "price_unit": "$/吨",
     },
     {
-        "key": "exp_rare_earth", "group": "重工与周期", "label": "稀土及其制品",
+        "key": "exp_rare_earth", "group": "重工与周期", "label": "稀土及其制品", "price_kind": "pure",
         "variants": ("Rare-earth ore, metals, compounds and articles thereof",),
         "qty_div": 1.0, "qty_unit": "吨", "price_mult": 1e-4, "price_unit": "万$/吨",
     },
     {
-        "key": "exp_appliance", "group": "重工与周期", "label": "家用电器",
+        "key": "exp_appliance", "group": "重工与周期", "label": "家用电器", "price_kind": "mix",
         "variants": ("Electric appliances of household type", "Household appliances"),
         "qty_div": 1e4, "qty_unit": "万台", "price_mult": 1.0, "price_unit": "$/台",
     },
+)
+
+# ---- 无数量列（纯金额）重磅大类清单（补齐量价表覆盖不到的消费/化工/大类/贵金属）----
+VALUE_ONLY_ANCHORS = (
+    ("exp", "comm", "Mechanical and electrical products*", "机电产品(总类)"),
+    ("exp", "comm", "Hi-tech products*", "高新技术产品(总类)"),
+    ("exp", "comm", "Textile yarn, fabrics and articles thereof", "纺织纱线织物及制品"),
+    ("exp", "comm", "Garments and clothing accessories", "服装及衣着附件"),
+    ("exp", "comm", "Plastic articles", "塑料制品"),
+    ("exp", "comm", "Parts and accessories of vehicle", "汽车零配件"),
+    ("exp", "comm", "Basic organic chemicals", "基础有机化学品"),
+    ("exp", "comm", "Furniture and parts thereof", "家具及其零件"),
+    ("imp", "comm", "Mechanical and electrical products*", "机电产品(进口总类)"),
+    ("imp", "comm", "Hi-tech products*", "高新技术产品(进口总类)"),
+    ("imp", "comm", "Agriculture products*", "农产品(进口总类)"),
+    ("imp", "comm", "Basic organic chemicals", "基础有机化学品(进口)"),
+    ("imp", "hs2", "71", "HS71 珠宝贵金属(含黄金)"),
 )
 
 # ---- 可选只读加载 src-china/viz/zh_commodities.js 与 zh_core.js 补齐长尾中译（纯正则，绝不执行代码）----

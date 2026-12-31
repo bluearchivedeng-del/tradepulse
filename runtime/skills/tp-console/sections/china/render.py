@@ -1,12 +1,12 @@
 """§九 中国海关月报（供需与量价透视）纯静态 HTML 渲染器（零 JS、全字段 XSS 转义）。
 
 分六大清晰子块（语义锚点 #china / #cn-*），首版保留完整冗余视图便于审视与后续瘦身：
-  ① #cn-total  ：宏观供需总账（近7期表 + 出口/进口/顺差3图）+ 贸易方式循环/微观主体高亮条
-  ② #cn-mom    ：方向雷达——近12月环比增量矩阵（HS2品类 × 主要伙伴，出口&进口双侧 + 贡献第一拆解）
-  ③ #cn-imp-vp ：进口侧实物需求与价格压力（14锚定品量价归因表 + 量价双轴图 + 全库极端价变雷达）
-  ④ #cn-exp-vp ：出口侧供给定价权与内卷度（15锚定品量价归因表 + 量价双轴图 + 全库极端价变雷达）
-  ⑤ #cn-partner：外需版图趋势图 + 贸易集团/前15伙伴 + 伙伴×HS2 去向崩塌与激增榜（出/进双侧）
-  ⑥ #cn-cross  ：跨源物理互验（美豆/原油STEO/东亚镜像）+ 后台高维侧写折叠（省区/商品×监管方式/年度长史）
+  ① #cn-total  ：宏观供需总账 + SITC 初级/制成品二分 + 贸易循环 + 企业主体(含单月差分)
+  ② #cn-mom    ：方向雷达——近12月环比增量矩阵（HS2品类 × 境外伙伴，出口&进口双侧 + 贡献第一拆解）
+  ③ #cn-imp-vp ：进口侧实物需求与价格压力（18锚定品量价归因表[标纯价/含结构] + 双轴图 + 去噪价格雷达）
+  ④ #cn-exp-vp ：出口侧供给定价权与内卷度（18锚定品量价归因表 + 双轴图 + 去噪价格雷达 + 无量重磅大类）
+  ⑤ #cn-partner：外需版图双图(含拉美/非洲与近岸国) + 集团/六大洲/前15国(含顺逆差) + 3月滚动去向崩塌/激增榜
+  ⑥ #cn-cross  ：4 张跨源实证互验卡（美豆/原油STEO/东亚镜像/TradeNow海运物量）+ 后台高维侧写折叠
 """
 import html as _html
 from pathlib import Path
@@ -30,10 +30,12 @@ border-radius:6px;padding:8px 12px;margin:10px 0 16px;font-size:.86em}
 .cn-stat{margin:8px 0 12px;padding:8px 12px;border-left:4px solid #2563eb;
 border-radius:0 5px 5px 0;background:#f0f7ff;color:#1e293b;font-size:.9em;line-height:1.55}
 .cn-stat--alt{border-left-color:#0f766e;background:#f0fdfa}
+.cn-stat--sitc{border-left-color:#7c3aed;background:#f5f3ff}
 .cn-stat--warn{border-left-color:#d97706;background:#fffbeb}
 .cn-stat b{color:#0f172a}
 .cn-lbl{color:#1d4ed8;font-weight:700}
 .cn-stat--alt .cn-lbl{color:#0f766e}
+.cn-stat--sitc .cn-lbl{color:#6d28d9}
 .cn-stat--warn .cn-lbl{color:#b45309}
 .cn-tbl-wrap{overflow-x:auto;margin:6px 0 14px}
 table.cn-vp{border-collapse:collapse;font-size:.83em;font-variant-numeric:tabular-nums;width:100%}
@@ -57,6 +59,9 @@ font-size:.9em;border-top:1.5px solid #94a3b8;padding:3px 6px}
 .cn-shk{display:inline-block;padding:0 5px;border-radius:3px;font-size:.78em;font-weight:700;margin-left:4px;vertical-align:1px}
 .cn-shk-up{background:#dc2626;color:#fff}
 .cn-shk-dn{background:#15803d;color:#fff}
+.cn-pk{display:inline-block;padding:0 4px;border-radius:3px;font-size:.76em;font-weight:600;margin-left:3px;vertical-align:1px}
+.cn-pk-pure{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.cn-pk-mix{background:#f1f5f9;color:#475569;border:1px solid #cbd5e1}
 .cn-pct{display:inline-block;padding:0 4px;border-radius:3px;font-size:.82em;font-weight:600;background:#f1f5f9;color:#475569}
 .cn-pct-hi{background:#fee2e2;color:#b91c1c}
 .cn-pct-lo{background:#dcfce7;color:#15803d}
@@ -75,6 +80,13 @@ def _fmt_eok(val_usd, digits=1, signed=False) -> str:
         return "—"
     v = val_usd / 1e8
     return f"{v:+,.{digits}f}" if signed else f"{v:,.{digits}f}"
+
+
+def _fmt_bal_cell(bal_usd) -> str:
+    if bal_usd is None:
+        return "<td class='cn-dim'>—</td>"
+    cls = "cn-up" if bal_usd > 0 else ("cn-dn" if bal_usd < 0 else "cn-dim")
+    return f"<td><span class='{cls}'>{bal_usd / 1e8:+,.1f}</span></td>"
 
 
 def _fmt_pct(v, digits=1) -> str:
@@ -133,7 +145,6 @@ def _fmt_attr(dv, dv_q, dv_p) -> str:
         return head
     q_s = f"量{dv_q / 1e8:+.1f}"
     p_s = f"价{dv_p / 1e8:+.1f}"
-    # 标粗主导驱动因子
     if abs(dv_p) >= abs(dv_q) * 1.5 and abs(dv_p) >= 0.5e8:
         p_s = f"<b>{p_s}</b>"
     elif abs(dv_q) >= abs(dv_p) * 1.5 and abs(dv_q) >= 0.5e8:
@@ -160,6 +171,7 @@ def _render_cn_mom_matrix(
     issues: dict,
     *,
     row_min: float = CN_ROW_MIN,
+    tot_label: str | None = None,
 ) -> tuple[list[str], dict]:
     """适配中国海关的近 12 月环比增量矩阵（沿用 §八 视觉语法，严格规避合并期与官网缺页）。"""
     combined, gaps = issues["combined"], issues["gaps"]
@@ -172,7 +184,6 @@ def _render_cn_mom_matrix(
         pm = parse.shift_ym(m, -1)
         return m not in combined and pm not in combined and pm not in gaps
 
-    # 季节性拐点检测（扣除历史同月环比中位数，连续 ≥3 月同向后本月反转）
     out = []
     if _valid_pair(last):
         def _med_mm(mm: str, excl: str) -> float:
@@ -224,7 +235,6 @@ def _render_cn_mom_matrix(
             for m in mwin
         ]
 
-    # 若末月所有条目都小于 row_min（例如小型测试库），自动降门槛保证可见
     eff_min = row_min
     latest_abs = [abs(momw[k][-1]) for k in momw if momw[k][-1] is not None]
     if latest_abs and max(latest_abs) < eff_min:
@@ -331,10 +341,11 @@ def _render_cn_mom_matrix(
             + "".join(_row_html(k, faded_row=True) for k in faded)
         )
 
+    eff_tot_lbl = tot_label or f"{flow_lbl}总量"
     out.append(
         "<div style='overflow-x:auto'><table class='mtx'>"
         "<tr><th>品类 / 伙伴(亿美元·环比Δ)</th>" + "".join(headers) + "</tr>"
-        f"<tr class='tot-row'><td>{_esc(flow_lbl)}总量</td>{tot_cells}</tr>"
+        f"<tr class='tot-row'><td>{_esc(eff_tot_lbl)}</td>{tot_cells}</tr>"
         + "".join(_row_html(k) for k in mrows)
         + fade_block
         + f"<tr class='rest-row'><td>其余 {rest_cnt} 项合计</td>{rest_cells}</tr>"
@@ -375,7 +386,7 @@ def _render_top1_box(top1: dict | None, breakdown: list[dict], *, flow_lbl: str,
     )
 
 
-# ==================== ① 总量脉冲与贸易循环 ====================
+# ==================== ① 总量脉冲、SITC 二分与贸易循环 ====================
 
 def _render_total_block(snap: dict, charts_dir: Path) -> list[str]:
     out = ["<h3 id='cn-total'>九.1、供需总账与贸易循环（宏观底盘）</h3>"]
@@ -415,7 +426,6 @@ def _render_total_block(snap: dict, charts_dir: Path) -> list[str]:
             )
         out.append("</table></div>")
 
-        # 3 张 2019 起月度总账曲线（阴影标出近 12 月环比矩阵覆盖期）
         t0 = parse.shift_ym(latest, -11) if latest else None
         shade = (t0, latest, f"近12月({t0}起)") if (t0 and latest) else None
         exp_pts = [(t["month"], t["exp_m"] / 100.0) for t in totals if t["exp_m"] is not None]
@@ -448,7 +458,19 @@ def _render_total_block(snap: dict, charts_dir: Path) -> list[str]:
                 "alt='中国月度贸易顺差' loading='lazy'></figure>"
             )
 
-    # 供需循环高亮条 1：贸易方式（一般贸易 + 进料加工进口领先指标 + 保税物流蓄水池）
+    # 高亮条 1：SITC G1 初级产品(原料) vs G2 工业制成品 宏观供需二分
+    sitc = snap.get("sitc_l1") or {}
+    g1, g2 = sitc.get("G1"), sitc.get("G2")
+    if g1 and g2:
+        out.append(
+            f"<p class='cn-stat cn-stat--sitc'><span class='cn-lbl'>大宗原料 vs 工业制造二分（{_esc(latest)} · SITC）：</span>"
+            f"进口——初级产品(大宗原料) <b>{_fmt_eok(g1['imp_usd'])}亿$</b>（占进口 {_fmt_share(g1['imp_share'])}，同比 {_fmt_pct(g1['yoy_imp'])}）"
+            f" vs 工业制成品 <b>{_fmt_eok(g2['imp_usd'])}亿$</b>（占进口 {_fmt_share(g2['imp_share'])}，同比 {_fmt_pct(g2['yoy_imp'])}）；"
+            f"工业制成品净顺差 <b>{_fmt_eok(g2['bal_usd'], signed=True)}亿$</b>"
+            f"（初级产品净逆差 <b>{_fmt_eok(g1['bal_usd'], signed=True)}亿$</b>）。</p>"
+        )
+
+    # 高亮条 2：贸易方式循环（一般贸易 + 进料加工进口领先指标 + 保税物流蓄水池）
     rsum = snap["regime"].get("summary") or {}
     if rsum:
         bits = []
@@ -478,7 +500,7 @@ def _render_total_block(snap: dict, charts_dir: Path) -> list[str]:
                 + " ｜ ".join(bits) + "。</p>"
             )
 
-    # 供需循环高亮条 2：微观企业主体（POE / FIE / SOE）
+    # 高亮条 3：微观企业主体（年初累计 YTD + 当月差分占比）
     ent = snap["enttype"]
     if ent:
         ebits = []
@@ -489,10 +511,15 @@ def _render_total_block(snap: dict, charts_dir: Path) -> list[str]:
             if d["overflow"]:
                 ebits.append(f"{fl_cn}主体：本期官方大额格溢出(###)，跳过求和防失真")
             else:
+                md = d.get("m_diff")
+                diff_txt = (
+                    f"；当月差分占比：民企 {md['poe_share']:.1f}% / 外资 {md['fie_share']:.1f}% / 国企 {md['soe_share']:.1f}%"
+                    if md else ""
+                )
                 ebits.append(
-                    f"{fl_cn}(年初累计)：民企 <b>{d['poe_share']:.1f}%</b>({_fmt_pct(d['yoy_poe_ytd'])}) · "
+                    f"{fl_cn}累计：民企 <b>{d['poe_share']:.1f}%</b>({_fmt_pct(d['yoy_poe_ytd'])}) · "
                     f"外资 <b>{d['fie_share']:.1f}%</b>({_fmt_pct(d['yoy_fie_ytd'])}) · "
-                    f"国企 <b>{d['soe_share']:.1f}%</b>({_fmt_pct(d['yoy_soe_ytd'])})"
+                    f"国企 <b>{d['soe_share']:.1f}%</b>({_fmt_pct(d['yoy_soe_ytd'])}){diff_txt}"
                 )
         if ebits:
             out.append(
@@ -500,7 +527,6 @@ def _render_total_block(snap: dict, charts_dir: Path) -> list[str]:
                 + " ｜ ".join(ebits) + "。</p>"
             )
 
-    # 监管方式完整明细（折叠，首版保留方便审视）
     reg_rows = snap["regime"].get("rows") or []
     if reg_rows:
         r_html = [
@@ -536,11 +562,10 @@ def _render_mom_block(snap: dict) -> list[str]:
     conn = snap["conn"]
     issues = snap["issues"]
 
-    # 1. HS2 出口 & 进口环比矩阵
     hs_es, hs_et, hs_en = snap["hs2_exp"]
     hs_is, hs_it, hs_in = snap["hs2_imp"]
     if hs_es and hs_et:
-        out.append(_flow_gate("出口侧 · HS 两位章环比增量矩阵", imp=False))
+        out.append(_flow_gate("出口侧 · HS 两位章环比增量矩阵（全口径）", imp=False))
         mx, meta_x = _render_cn_mom_matrix(
             hs_es, lambda h: hs2_cn(h, hs_en.get(h, "")), hs_et, "出口", issues
         )
@@ -550,7 +575,7 @@ def _render_mom_block(snap: dict) -> list[str]:
             out.append(_render_top1_box(meta_x["top1"], bd, flow_lbl="出口HS章", bd_title="主要去向伙伴"))
 
     if hs_is and hs_it:
-        out.append(_flow_gate("进口侧 · HS 两位章环比增量矩阵", imp=True))
+        out.append(_flow_gate("进口侧 · HS 两位章环比增量矩阵（全口径）", imp=True))
         mi, meta_i = _render_cn_mom_matrix(
             hs_is, lambda h: hs2_cn(h, hs_in.get(h, "")), hs_it, "进口", issues
         )
@@ -559,7 +584,6 @@ def _render_mom_block(snap: dict) -> list[str]:
             bd = _load_top_breakdown(conn, "imp", meta_i["last"], issues, by="hs", key=meta_i["top1"]["key"])
             out.append(_render_top1_box(meta_i["top1"], bd, flow_lbl="进口HS章", bd_title="主要来源伙伴"))
 
-    # 2. 主要伙伴 出口 & 进口环比矩阵
     pe_s, pe_t = snap["partner_exp"]
     pi_s, pi_t = snap["partner_imp"]
     if pe_s and pe_t:
@@ -571,8 +595,10 @@ def _render_mom_block(snap: dict) -> list[str]:
             out.append(_render_top1_box(meta_xp["top1"], bd, flow_lbl="出口伙伴", bd_title="主要拉动 HS 章"))
 
     if pi_s and pi_t:
-        out.append(_flow_gate("进口侧 · 主要贸易伙伴环比增量矩阵", imp=True))
-        mip, meta_ip = _render_cn_mom_matrix(pi_s, partner_cn, pi_t, "进口", issues)
+        out.append(_flow_gate("进口侧 · 境外贸易伙伴环比增量矩阵（不含约 7% 中国复进口）", imp=True))
+        mip, meta_ip = _render_cn_mom_matrix(
+            pi_s, partner_cn, pi_t, "境外伙伴进口", issues, tot_label="境外伙伴进口合计(不含复进口)"
+        )
         out.extend(mip)
         if meta_ip["top1"]:
             bd = _load_top_breakdown(conn, "imp", meta_ip["last"], issues, by="partner", key=meta_ip["top1"]["key"])
@@ -581,16 +607,18 @@ def _render_mom_block(snap: dict) -> list[str]:
     return out
 
 
-# ==================== ③/④ 重点商品量价拆解 + 双轴图 + 全库价格异动雷达 ====================
+# ==================== ③/④ 重点商品量价拆解 + 双轴图 + 去噪价格雷达 + 无量重磅大类 ====================
 
 def _render_vp_table(rows: list[dict], *, flow: str, latest: str) -> str:
     if not rows:
         return "<p class='note'>⏳ 重点商品量价数据待采集。</p>"
+    any_cny = any(r.get("cny_smoothed") for r in rows)
+    yoy_hdr = "1-2月累计Δ(量/价)" if any_cny else "同比Δ(量/价归因)"
     out = [
         "<div class='cn-tbl-wrap'><table class='cn-vp'>"
-        "<tr><th>宏观锚定品</th><th>当月实物量</th><th>量环比 / 同比</th><th>量同月分位</th>"
-        "<th>隐含单价</th><th>价环比 / 同比</th><th>价全史分位</th>"
-        "<th>金额(亿$)</th><th>同比Δ(量/价归因)</th><th>环比Δ(量/价归因)</th>"
+        f"<tr><th>宏观锚定品</th><th>当月实物量</th><th>量环比 / {'累计' if any_cny else ''}同比</th><th>量同月分位</th>"
+        f"<th>隐含单价</th><th>价环比 / {'累计' if any_cny else ''}同比</th><th>价全史分位</th>"
+        f"<th>金额(亿$)</th><th>{yoy_hdr}</th><th>环比Δ(量/价归因)</th>"
         "<th>供需量价状态</th></tr>"
     ]
     cur_grp = None
@@ -602,12 +630,17 @@ def _render_vp_table(rows: list[dict], *, flow: str, latest: str) -> str:
             f"<span class='cn-shk {_esc(r['shock_cls'])}'>{_esc(r['shock_label'])}</span>"
             if r["shock_label"] else ""
         )
+        pk_tag = (
+            "<span class='cn-pk cn-pk-pure' title='标准大宗品，均价近似纯市场价'>纯价</span>"
+            if r.get("price_kind") == "pure"
+            else "<span class='cn-pk cn-pk-mix' title='制成品均价含产品结构升级(Mix Shift)'>含结构</span>"
+        )
         out.append(
             f"<tr><td><b>{_esc(r['label'])}</b>{shk}</td>"
             f"<td><b>{_esc(_fmt_qty(r['qty_disp']))}</b><span class='cn-sub'>{_esc(r['qty_unit'])}</span></td>"
             f"<td>{_fmt_pct(r['mom_qty'])}<span class='cn-sub'>同比 {_fmt_pct(r['yoy_qty'])}</span></td>"
             f"<td>{_pct_pill(r['qty_pct'])}</td>"
-            f"<td><b>{_esc(_fmt_price(r['price_disp']))}</b><span class='cn-sub'>{_esc(r['price_unit'])}</span></td>"
+            f"<td><b>{_esc(_fmt_price(r['price_disp']))}</b>{pk_tag}<span class='cn-sub'>{_esc(r['price_unit'])}</span></td>"
             f"<td>{_fmt_pct(r['mom_price'])}<span class='cn-sub'>同比 {_fmt_pct(r['yoy_price'])}</span></td>"
             f"<td>{_pct_pill(r['price_pct'])}</td>"
             f"<td><b>{_fmt_eok(r['val_usd'])}</b><span class='cn-sub'>同比 {_fmt_pct_plain(r['yoy_val'])}</span></td>"
@@ -617,10 +650,13 @@ def _render_vp_table(rows: list[dict], *, flow: str, latest: str) -> str:
             f"<span class='cn-sub'>{_esc(r['quad_desc'])}</span></td></tr>"
         )
     out.append("</table></div>")
+    cny_tail = "；2 月同比已自动切为 1–2 月累计合并平滑口径以消除春节错位" if any_cny else ""
     out.append(
-        f"<p class='note'>口径（{_esc(latest)}）：隐含单价 = 美元金额 ÷ 归一化实物量（历年单位如 T↔10000T、MN↔100MN 已自动统一）；"
+        f"<p class='note'>口径（{_esc(latest)}）：隐含单价 = 美元金额 ÷ 归一化实物量（历年单位如 T↔10000T、MN↔100MN 已统一）；"
+        "单价旁 <span class='cn-pk cn-pk-pure'>纯价</span>=标准大宗均价(≈市场价)，"
+        "<span class='cn-pk cn-pk-mix'>含结构</span>=制成品均价(含高端结构升级 Mix Shift)；"
         "金额变动精确恒等分解 ΔV = 量贡献 + 价贡献（中点法，粗体为主导因子）；"
-        "量分位为 2019 起同月季节分位，价分位为全史周期分位；⚡/❄️ 标出 |价同比|≥30%(跌≥25%) 或 |价环比|≥15% 的巨幅价格波动。</p>"
+        f"⚡/❄️ 标出 |价同比|≥30%(跌≥25%) 或 |价环比|≥15% 的巨幅价格波动{cny_tail}。</p>"
     )
     return "".join(out)
 
@@ -652,7 +688,8 @@ def _render_price_radar(radar: dict, *, flow_cn: str, latest: str) -> list[str]:
         return []
     out = [
         f"<h4>全库动态扫描 · {flow_cn}极端价格波动雷达（{_esc(latest)}，月额 ≥ 1 亿美元）</h4>",
-        "<p class='note'>自动扫描全量 650+ 重点商品，防固定锚定清单漏掉黑马品种——巨幅涨价常对应上游短缺/结构升级，深跌常对应供给过剩或成本坍塌。</p>",
+        "<p class='note'>自动扫描全量 650+ 重点商品，已剔除混装/偶发大单计件项（飞机/细分船型及单月 &lt;50 台）并做父子行去重，"
+        "确保留下的多为真实行业涨价紧缺或通缩出清信号。</p>",
     ]
 
     def _tbl(items, title, mode):
@@ -700,109 +737,157 @@ def _render_price_radar(radar: dict, *, flow_cn: str, latest: str) -> list[str]:
     return out
 
 
+def _render_value_only_block(rows: list[dict], latest: str) -> list[str]:
+    if not rows:
+        return []
+    out = [
+        f"<h4>补齐无数量列重磅大类（{_esc(latest)} · 纯金额同比/环比）</h4>",
+        "<p class='note'>公报对纺织服装、塑料制品、汽配、基础有机化工、机电/高新总类及 HS71 黄金不列数量，单独补齐防漏盲区。</p>",
+        "<div class='cn-tbl-wrap'><table class='cn-vp'>"
+        "<tr><th>重磅大类</th><th>方向</th><th>当月额(亿$)</th><th>环比Δ(亿$)</th><th>环比%</th><th>同比%</th></tr>",
+    ]
+    for x in rows:
+        fl_cn = "出口" if x["flow"] == "exp" else "进口"
+        out.append(
+            f"<tr><td><b>{_esc(x['label'])}</b></td>"
+            f"<td class='cn-dim'>{fl_cn}</td>"
+            f"<td><b>{_fmt_eok(x['val_usd'])}</b></td>"
+            f"<td>{_fmt_eok(x['mom_usd'], signed=True)}</td>"
+            f"<td>{_fmt_pct(x['mom_pct'])}</td>"
+            f"<td>{_fmt_pct(x['yoy_val'])}</td></tr>"
+        )
+    out.append("</table></div>")
+    return out
+
+
 # ==================== ⑤ 外需地理版图与伙伴×HS2 去向崩塌/激增 ====================
+
+def _render_partner_table(rows: list[dict], head_label: str) -> str:
+    parts = [
+        "<div class='cn-tbl-wrap'><table class='cn-vp'>"
+        f"<tr><th>{_esc(head_label)}</th><th>出口(亿$)</th><th>占出口</th><th>出口同比</th>"
+        "<th>进口(亿$)</th><th>占进口</th><th>进口同比</th><th>顺逆差(亿$)</th></tr>"
+    ]
+    for b in rows:
+        parts.append(
+            f"<tr><td><b>{_esc(b['cn'])}</b></td>"
+            f"<td>{_fmt_eok(b['exp_usd'])}</td>"
+            f"<td class='cn-dim'>{_fmt_share(b['exp_share'])}</td>"
+            f"<td>{_fmt_pct(b['yoy_exp'])}</td>"
+            f"<td>{_fmt_eok(b['imp_usd'])}</td>"
+            f"<td class='cn-dim'>{_fmt_share(b['imp_share'])}</td>"
+            f"<td>{_fmt_pct(b['yoy_imp'])}</td>"
+            f"{_fmt_bal_cell(b.get('bal_usd'))}</tr>"
+        )
+    parts.append("</table></div>")
+    return "".join(parts)
+
 
 def _render_partner_block(snap: dict, charts_dir: Path) -> list[str]:
     latest = snap["latest"]
     out = ["<h3 id='cn-partner'>九.5、外需地理版图与「去向崩塌 / 异常激增」雷达</h3>"]
     blocs = snap["blocs"]
 
-    # 1. 核心贸易圈月度出口走势图
+    t0 = parse.shift_ym(latest, -11) if latest else None
+    shade = (t0, latest, f"近12月({t0}起)") if (t0 and latest) else None
+
+    # 1. 核心贸易圈 + 新兴两极(拉美/非洲)月度出口走势图
     cs = blocs.get("chart_series") or {}
     if cs:
-        t0 = parse.shift_ym(latest, -11) if latest else None
-        shade = (t0, latest, f"近12月({t0}起)") if (t0 and latest) else None
         if multiline_chart(
             cs,
-            "中国核心外需版图月度出口(亿美元，2019起：东盟/欧盟/美国/越/日/韩)",
+            "中国核心外需与新兴版图月度出口(亿美元，2019起：东盟/欧盟/美国/拉美/非洲)",
             charts_dir / "cnc_blocs_exp.svg",
-            colors=("#2563eb", "#7c3aed", "#dc2626", "#059669", "#d97706", "#0891b2"),
+            colors=("#2563eb", "#7c3aed", "#dc2626", "#059669", "#d97706"),
             shade=shade,
             unit="亿",
         ):
             out.append(
                 "<figure><img src='charts/cnc_blocs_exp.svg' "
-                "alt='中国核心外需版图月度出口' loading='lazy'></figure>"
+                "alt='中国核心外需与新兴版图月度出口' loading='lazy'></figure>"
             )
 
-    # 2. 贸易集团快照表 + Top 15 国家折叠
+    # 2. 亚太与近岸核心单国月度出口走势图（越南/韩国/日本/印度/墨西哥）
+    es = blocs.get("emerging_series") or {}
+    if es:
+        if multiline_chart(
+            es,
+            "亚太与近岸枢纽单国月度出口(亿美元，2019起：越/韩/日/印/墨)",
+            charts_dir / "cnc_emerging_exp.svg",
+            colors=("#059669", "#2563eb", "#64748b", "#d97706", "#dc2626"),
+            shade=shade,
+            unit="亿",
+        ):
+            out.append(
+                "<figure><img src='charts/cnc_emerging_exp.svg' "
+                "alt='亚太与近岸枢纽单国月度出口' loading='lazy'></figure>"
+            )
+
+    # 3. 贸易集团 + 六大洲 + 前 15 伙伴（均带双边顺逆差列）
     bl = blocs.get("blocs") or []
     if bl:
-        out.append(
-            f"<div class='cn-tbl-wrap'><table class='cn-vp'>"
-            f"<tr><th>贸易集团（{_esc(latest)}）</th><th>出口(亿$)</th><th>占出口</th><th>出口同比</th>"
-            "<th>进口(亿$)</th><th>占进口</th><th>进口同比</th></tr>"
-        )
-        for b in bl:
-            out.append(
-                f"<tr><td><b>{_esc(b['cn'])}</b></td>"
-                f"<td>{_fmt_eok(b['exp_usd'])}</td>"
-                f"<td class='cn-dim'>{_fmt_share(b['exp_share'])}</td>"
-                f"<td>{_fmt_pct(b['yoy_exp'])}</td>"
-                f"<td>{_fmt_eok(b['imp_usd'])}</td>"
-                f"<td class='cn-dim'>{_fmt_share(b['imp_share'])}</td>"
-                f"<td>{_fmt_pct(b['yoy_imp'])}</td></tr>"
-            )
-        out.append("</table></div>")
-
+        out.append(_render_partner_table(bl, f"贸易集团（{latest}）"))
+    cont = blocs.get("continents") or []
+    if cont:
+        out.append(_render_partner_table(cont, f"六大洲（{latest}）"))
     tc = blocs.get("top_countries") or []
     if tc:
-        t_html = [
-            f"<details><summary>🌏 前 {len(tc)} 大贸易伙伴当月快照（{_esc(latest)}）</summary>"
-            "<div class='cn-tbl-wrap'><table class='cn-vp'>"
-            "<tr><th>伙伴</th><th>出口(亿$)</th><th>占出口</th><th>出口同比</th>"
-            "<th>进口(亿$)</th><th>占进口</th><th>进口同比</th></tr>"
-        ]
-        for c in tc:
-            t_html.append(
-                f"<tr><td><b>{_esc(c['cn'])}</b></td>"
-                f"<td>{_fmt_eok(c['exp_usd'])}</td>"
-                f"<td class='cn-dim'>{_fmt_share(c['exp_share'])}</td>"
-                f"<td>{_fmt_pct(c['yoy_exp'])}</td>"
-                f"<td>{_fmt_eok(c['imp_usd'])}</td>"
-                f"<td class='cn-dim'>{_fmt_share(c['imp_share'])}</td>"
-                f"<td>{_fmt_pct(c['yoy_imp'])}</td></tr>"
-            )
-        t_html.append("</table></div></details>")
-        out.append("".join(t_html))
+        out.append(
+            f"<details><summary>🌏 前 {len(tc)} 大贸易伙伴当月快照（{_esc(latest)} · 含双边顺逆差）</summary>"
+            + _render_partner_table(tc, "伙伴") + "</details>"
+        )
 
-    # 3. 伙伴 × HS2 分市场去向崩塌 & 异常激增榜（出/进双侧）
-    def _collapse_tbl(items, title, *, is_imp: bool, is_down: bool):
+    # 4. 伙伴 × HS2 分市场去向崩塌 & 异常激增榜（近 3 月滚动同比优先，剔除 HS88/89 偶发大单）
+    def _collapse_tbl(col_obj: dict, items: list[dict], title: str, *, is_imp: bool, is_down: bool):
         if not items:
             return ""
+        is_3m = col_obj.get("mode") == "3m"
         p_col = "自(来源国)" if is_imp else "对(目的国)"
-        v_col = "本期进口(亿$)" if is_imp else "本期出口(亿$)"
+        w_lbl = "近3月" if is_3m else "本期"
+        v_col = f"{w_lbl}{'进口' if is_imp else '出口'}(亿$)"
+        y_col = "近3月同比" if is_3m else "该伙伴同比"
         tag = "崩塌" if is_down else "激增"
         tcls = "tag-topn" if is_down else "tag-top"
         rows_h = []
         for idx, r in enumerate(items):
             badge = f" <span class='{tcls}'>{tag}前{len(items)}</span>" if idx == 0 else ""
+            y1_cell = f"<td>{_fmt_pct(r.get('yoy_1m'))}</td>" if is_3m else ""
             rows_h.append(
                 f"<tr><td><b>{_esc(r['hs_cn'])}</b>{badge}</td>"
                 f"<td style='text-align:left'>{_esc(r['partner_cn'])}</td>"
                 f"<td><b>{_fmt_pct(r['yoy'])}</b></td>"
+                f"{y1_cell}"
                 f"<td>{_fmt_eok(r['cur_usd'])}</td>"
                 f"<td>{_fmt_eok(r['delta_usd'], signed=True)}</td>"
                 f"<td>{_fmt_pct(r['hs_total_yoy'])}</td></tr>"
             )
+        y1_th = "<th>当月同比</th>" if is_3m else ""
         return (
             f"<p class='note' style='margin:8px 0 2px'><b>{_esc(title)}</b></p>"
             "<div class='cn-tbl-wrap'><table class='cn-vp'>"
             f"<tr><th>HS 两位章</th><th style='text-align:left'>{p_col}</th>"
-            f"<th>该伙伴同比</th><th>{v_col}</th><th>同比Δ(亿$)</th><th>该章总额同比(对照)</th></tr>"
+            f"<th>{y_col}</th>{y1_th}<th>{v_col}</th><th>同比Δ(亿$)</th>"
+            f"<th>该章{w_lbl}总额同比(对照)</th></tr>"
             + "".join(rows_h) + "</table></div>"
         )
 
     ce, ci = snap["collapse_exp"], snap["collapse_imp"]
     if ce["down"] or ce["up"] or ci["down"] or ci["up"]:
-        out.append(
-            f"<h4>伙伴 × HS2 分市场崩塌与异常激增榜（{_esc(latest)}，去年同月 ≥ 2 亿美元）</h4>"
-            "<p class='note'>从 78 万行伙伴×HS 明细中压出：总额被对冲腿掩盖的单一市场断裂或转口爆发在此显形（单章最多占 2 行防刷屏）。</p>"
+        is_3m = ce.get("mode") == "3m" or ci.get("mode") == "3m"
+        win_txt = (
+            f"近 3 月滚动窗口（{'~'.join((ce['window_months'][0], ce['window_months'][-1]))}，去年同期 ≥ 5 亿美元）"
+            if (is_3m and ce.get("window_months"))
+            else f"{latest}（去年同月 ≥ 2 亿美元）"
         )
-        out.append(_collapse_tbl(ce["down"], "出口去向崩塌榜（对该国同比骤降 vs 章总额）", is_imp=False, is_down=True))
-        out.append(_collapse_tbl(ce["up"], "出口异常激增榜（对该国同比暴增 vs 章总额）", is_imp=False, is_down=False))
-        out.append(_collapse_tbl(ci["down"], "进口来源骤降榜（自该国同比骤降 vs 章总额）", is_imp=True, is_down=True))
-        out.append(_collapse_tbl(ci["up"], "进口来源激增榜（自该国同比暴增 vs 章总额）", is_imp=True, is_down=False))
+        out.append(
+            f"<h4>伙伴 × HS2 分市场崩塌与异常激增榜（{_esc(win_txt)}）</h4>"
+            "<p class='note'>从 78 万行伙伴×HS 明细中压出：已剔除 HS88(航空器)/HS89(船舶) 偶发大单交付章，单章最多占 2 行；"
+            "优先用 3 个月滚动同比过滤单月脉冲噪声，揪出总额被对冲腿掩盖的真实断流与转口爆发。</p>"
+        )
+        out.append(_collapse_tbl(ce, ce["down"], "出口去向崩塌榜（对该国同比骤降 vs 章总额）", is_imp=False, is_down=True))
+        out.append(_collapse_tbl(ce, ce["up"], "出口异常激增榜（对该国同比暴增 vs 章总额）", is_imp=False, is_down=False))
+        out.append(_collapse_tbl(ci, ci["down"], "进口来源骤降榜（自该国同比骤降 vs 章总额）", is_imp=True, is_down=True))
+        out.append(_collapse_tbl(ci, ci["up"], "进口来源激增榜（自该国同比暴增 vs 章总额）", is_imp=True, is_down=False))
 
     return out
 
@@ -816,7 +901,6 @@ def _render_cross_and_folds(snap: dict) -> list[str]:
     issues = snap["issues"]
     out = ["<h3 id='cn-cross'>九.6、跨源实证互验与后台高维侧写</h3>"]
 
-    # 1. 跨源实证对照卡（直接可见，便于审视是否保留或反哺他节）
     cards = []
     sb = cross.get("soybeans")
     if sb:
@@ -852,6 +936,32 @@ def _render_cross_and_folds(snap: dict) -> list[str]:
             f" ≈ <b>{cr['cn_imp_mbd']:.2f} 百万桶/日</b>（量同比 {_fmt_pct(cr['cn_yoy_qty'])} · "
             f"隐含到岸 <b>{cr['cn_price_usd_bbl']:.1f} $/桶</b>，价同比 {_fmt_pct(cr['cn_yoy_price'])}）</div>"
             f"<div class='note'>{steo_txt}——实体清关量与模型消费之差映照炼厂补库/去库。</div></div>"
+        )
+
+    tn = cross.get("tradenow_physical")
+    if tn:
+        t_bits = []
+        if tn.get("exp_box"):
+            t_bits.append(
+                f"海运集装箱出口 <b>{tn['exp_box']['wt']:,.0f} 万吨</b>({_fmt_pct(tn['exp_box']['yoy'])})"
+                + (f" vs 海关出口额 {_fmt_pct(tn['cn_yoy_exp'])}" if tn.get("cn_yoy_exp") is not None else "")
+            )
+        if tn.get("imp_dry") or tn.get("imp_box"):
+            sub_i = " · ".join(
+                s for s in (
+                    f"干散货进口 {tn['imp_dry']['wt']:,.0f} 万吨({_fmt_pct(tn['imp_dry']['yoy'])})"
+                    if tn.get("imp_dry") else "",
+                    f"集装箱进口 {tn['imp_box']['wt']:,.0f} 万吨({_fmt_pct(tn['imp_box']['yoy'])})"
+                    if tn.get("imp_box") else "",
+                ) if s
+            )
+            t_bits.append(
+                sub_i + (f" vs 海关进口额 {_fmt_pct(tn['cn_yoy_imp'])}" if tn.get("cn_yoy_imp") is not None else "")
+            )
+        cards.append(
+            f"<div class='cn-card'><h4>🚢 海运物理物量互验（联动 §三 TradeNow · {_esc(tn['month'])}）</h4>"
+            + "".join(f"<div>{b}</div>" for b in t_bits)
+            + "<div class='note'>物理吨数同比与海关美元额同比的剪刀差 = 整体价格/高附加值结构效应 + 压港节奏差。</div></div>"
         )
 
     mirrors = cross.get("eastasia_mirrors") or []
@@ -892,7 +1002,6 @@ def _render_cross_and_folds(snap: dict) -> list[str]:
     if cards:
         out.append("<div class='cn-cards'>" + "".join(cards) + "</div>")
 
-    # 2. 折叠高维侧写（同步落盘 summary.json 供 Agent Research 消费）
     provs = folds.get("provinces") or []
     if provs:
         p_rows = [
@@ -947,12 +1056,11 @@ def _render_cross_and_folds(snap: dict) -> list[str]:
             + "".join(a_rows) + "</table></div></details>"
         )
 
-    # 3. 官网缺口与口径透明注记
     comb_s = "、".join(sorted(issues["combined"])) or "无"
     gap_s = "、".join(sorted(issues["gaps"])) or "无"
     out.append(
         "<p class='note'>数据与口径透明披露：全节金额为 GACC 英文公报美元原值（不做汇率换算）；"
-        f"合并期：{ _esc(comb_s) }（1–2月合并）；官方归档缺页：{ _esc(gap_s) }（已跳过不估算）；"
+        f"合并期：{_esc(comb_s)}（1–2月合并）；官方归档缺页：{_esc(gap_s)}（已跳过不估算）；"
         "全量 19 张公报表（含 42 关区、700+ 地名园区、特殊监管区域、650+ 重点商品全史）保留在 SQLite 与 "
         "<code>runtime/skills/src-china/viz/</code> 本地浏览器及 <code>summary.json</code> 供研究 Agent 深度调用。</p>"
     )
@@ -977,16 +1085,20 @@ def render_china_html(snap: dict, charts_dir: Path) -> str:
     first = snap["first"]
     iss = snap["issues"]["by_month"].get(latest) or {}
     pub = iss.get("published")
-    cny_note = (
-        " · ⚠ 1–2 月受春节错位影响，单月环比波动放大，请结合年初累计同比观察"
-        if latest and latest[5:7] in ("01", "02") else ""
-    )
     H.append(
         f"<p class='note'>数据来源：中国海关总署(GACC)英文网统计月报（19 张公报表 · 美元原值）。"
         f"数据窗口：<b>{_esc(first)}</b> 至 <b>{_esc(latest)}</b>（共 {len(snap['issues']['issues'])} 期"
         + (f"，本期发布日 {_esc(pub)}" if pub else "")
-        + f"）。核心视角：<b>环比增量看方向 + 实物量×隐含单价分清需求驱动与价格冲击</b>{_esc(cny_note)}。</p>"
+        + "）。核心视角：<b>环比增量看方向 + 实物量×隐含单价分清需求驱动与价格冲击</b>。</p>"
     )
+    if latest and latest[5:7] in ("01", "02") and latest not in snap["issues"]["combined"]:
+        cny_msg = (
+            "当前为 2 月份：锚定品同比与量/价归因已自动切换为 1–2 月累计合并口径以平滑春节错位；单月环比仍保留原始读数。"
+            if latest.endswith("-02")
+            else "当前为 1 月份：受春节公历日期移动影响，单月同比/环比波动放大，建议待 2 月发布后结合 1–2 月累计同比研判。"
+        )
+        H.append(f"<p class='cn-stat cn-stat--warn'><span class='cn-lbl'>春节平滑提示：</span>{_esc(cny_msg)}</p>")
+
     H.append(
         "<nav class='cn-nav'>"
         "<b>中国海关：</b>"
@@ -1002,17 +1114,16 @@ def render_china_html(snap: dict, charts_dir: Path) -> str:
     H.extend(_render_total_block(snap, charts_dir))
     H.extend(_render_mom_block(snap))
 
-    # 九.3 进口量价
     H.append("<h3 id='cn-imp-vp'>九.3、进口侧：中国对全球上游的「实物需求 vs 价格压力」</h3>")
     H.append(_render_vp_table(snap["imp_anchors"], flow="imp", latest=latest))
     H.extend(_render_vp_charts(snap["imp_anchors"], charts_dir, flow_cn="进口"))
     H.extend(_render_price_radar(snap["imp_radar"], flow_cn="进口", latest=latest))
 
-    # 九.4 出口量价
     H.append("<h3 id='cn-exp-vp'>九.4、出口侧：中国制造对全球的「供给定价权与内卷度」</h3>")
     H.append(_render_vp_table(snap["exp_anchors"], flow="exp", latest=latest))
     H.extend(_render_vp_charts(snap["exp_anchors"], charts_dir, flow_cn="出口"))
     H.extend(_render_price_radar(snap["exp_radar"], flow_cn="出口", latest=latest))
+    H.extend(_render_value_only_block(snap.get("value_only") or [], latest))
 
     H.extend(_render_partner_block(snap, charts_dir))
     H.extend(_render_cross_and_folds(snap))

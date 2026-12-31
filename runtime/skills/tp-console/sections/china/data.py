@@ -13,7 +13,10 @@ from tp import indicators, parse
 from .labels import (
     ANCHOR_EXPORT,
     ANCHOR_IMPORT,
+    COLLAPSE_LUMPY_HS,
+    RADAR_LUMPY_EXCLUDE,
     UNIT_MAP,
+    VALUE_ONLY_ANCHORS,
     commodity_cn,
     hs2_cn,
     partner_cn,
@@ -22,9 +25,11 @@ from .labels import (
 )
 
 # 跨月归因与雷达门槛
-RADAR_MIN_USD = 1e8        # 全库量价异动雷达月额门槛：1 亿美元
-RADAR_MOM_MIN_USD = 2e8    # 单月急变雷达月额门槛：2 亿美元
-COLLAPSE_MIN_PREV_USD = 2e8  # 伙伴×HS2 去向崩塌/激增基数门槛：去年同月 ≥ 2 亿美元
+RADAR_MIN_USD = 1e8            # 全库量价异动雷达月额门槛：1 亿美元
+RADAR_MOM_MIN_USD = 2e8        # 单月急变雷达月额门槛：2 亿美元
+RADAR_MIN_DISCRETE_N = 50.0    # 计件(unit='N')最低台/艘数，过滤单月极少数大单跳价噪声
+COLLAPSE_MIN_PREV_1M = 2e8     # 单月基数门槛：2 亿美元
+COLLAPSE_MIN_PREV_3M = 5e8     # 3 月滚动基数门槛：5 亿美元
 
 
 def _safe_fetchall(conn, sql, params=()):
@@ -203,6 +208,35 @@ def _load_totals(conn) -> list[dict]:
     return out
 
 
+def _load_sitc_l1(conn, latest: str) -> dict:
+    """加载 SITC 一级二分法：G1 初级产品（原料大宗）vs G2 工业制成品。"""
+    rows = _safe_fetchall(
+        conn,
+        "SELECT code, exp_usd, imp_usd, yoy_exp, yoy_imp "
+        "FROM cn_sitc_monthly WHERE month=? AND lvl=1 AND code IN ('G1', 'G2')",
+        (latest,),
+    )
+    if not rows:
+        return {}
+    by_code = {r[0]: r for r in rows}
+    g1, g2 = by_code.get("G1"), by_code.get("G2")
+    tot_e = sum(r[1] for r in rows if r[1] is not None)
+    tot_i = sum(r[2] for r in rows if r[2] is not None)
+    out = {}
+    for code, rec in (("G1", g1), ("G2", g2)):
+        if not rec:
+            continue
+        _, eu, iu, ye, yi = rec
+        out[code] = {
+            "exp_usd": eu, "imp_usd": iu,
+            "bal_usd": (eu - iu) if (eu is not None and iu is not None) else None,
+            "exp_share": (100.0 * eu / tot_e) if (eu is not None and tot_e) else None,
+            "imp_share": (100.0 * iu / tot_i) if (iu is not None and tot_i) else None,
+            "yoy_exp": ye, "yoy_imp": yi,
+        }
+    return out
+
+
 def _load_regime_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
     """加载最新月监管方式结构（一般贸易 / 进料加工 / 来料加工 / 特殊区物流 / 保税仓库等）。"""
     rows = _safe_fetchall(
@@ -242,7 +276,6 @@ def _load_regime_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
         items.append(rec)
         by_reg[rg] = rec
 
-    # 提取 4 条核心供需循环指标
     ord_r = by_reg.get("Ordinary Trade") or {}
     proc_imp = by_reg.get("Processing with Imported Materials") or {}
     proc_asm = by_reg.get("Processing and Assembling") or {}
@@ -270,7 +303,7 @@ def _load_regime_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
 
 
 def _load_enttype_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
-    """加载企业类型结构（年初累计 YTD + 若上月无溢出 NULL 则差分当月）。"""
+    """加载企业类型结构（年初累计 YTD + 若上月无溢出 NULL 则差分当月及单月占比）。"""
     out = {}
     prev_m = parse.shift_ym(latest, -1)
     can_diff = (
@@ -290,12 +323,10 @@ def _load_enttype_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
             continue
 
         def _sum_col(rs, idx):
-            # 若大额行(如 Ordinary Trade)官方溢出落为 NULL，整体求和标记为不完整(None)，绝不静默少算
-            vals = [r[idx] for r in rs]
             for r in rs:
                 if r[0] == "Ordinary Trade" and r[idx] is None:
                     return None
-            non_null = [v for v in vals if v is not None]
+            non_null = [r[idx] for r in rs if r[idx] is not None]
             return sum(non_null) if non_null else None
 
         tot = _sum_col(rows, 1)
@@ -304,7 +335,6 @@ def _load_enttype_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
         poe = _sum_col(rows, 4)
         overflow = any(x is None for x in (tot, soe, fie, poe))
 
-        # 同期 YTD 同比（取去年同月）
         prev_y = parse.shift_ym(latest, -12)
         py_rows = _safe_fetchall(
             conn,
@@ -319,24 +349,35 @@ def _load_enttype_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
             pv = _sum_col(py_rows, py_idx)
             return (100.0 * (cur_v / pv - 1.0)) if (pv and pv > 0) else None
 
-        # 单月差分（仅当当月与上月均完整无溢出）
-        m_vals = {"poe": None, "fie": None, "soe": None, "tot": None}
-        if latest.endswith("-01") or latest in combined:
-            m_vals = {"tot": tot, "soe": soe, "fie": fie, "poe": poe}
-        elif can_diff and not overflow:
-            pm_rows = _safe_fetchall(
-                conn,
-                "SELECT regime, total_ytd_usd, soe_ytd_usd, fie_ytd_usd, poe_ytd_usd "
-                "FROM cn_enttype_monthly WHERE month=? AND flow=?",
-                (prev_m, flow),
-            )
-            if pm_rows:
-                pt, ps, pf, pp = (_sum_col(pm_rows, i) for i in (1, 2, 3, 4))
-                if None not in (pt, ps, pf, pp):
-                    m_vals = {
-                        "tot": tot - pt, "soe": soe - ps,
-                        "fie": fie - pf, "poe": poe - pp,
-                    }
+        # 单月差分（含当月占比）
+        m_diff = None
+        if not overflow:
+            if latest.endswith("-01") or latest in combined:
+                m_tot, m_soe, m_fie, m_poe = tot, soe, fie, poe
+            elif can_diff:
+                pm_rows = _safe_fetchall(
+                    conn,
+                    "SELECT regime, total_ytd_usd, soe_ytd_usd, fie_ytd_usd, poe_ytd_usd "
+                    "FROM cn_enttype_monthly WHERE month=? AND flow=?",
+                    (prev_m, flow),
+                )
+                if pm_rows:
+                    pt, ps, pf, pp = (_sum_col(pm_rows, i) for i in (1, 2, 3, 4))
+                    if None not in (pt, ps, pf, pp) and (tot - pt) > 0:
+                        m_tot, m_soe, m_fie, m_poe = tot - pt, soe - ps, fie - pf, poe - pp
+                    else:
+                        m_tot = m_soe = m_fie = m_poe = None
+                else:
+                    m_tot = m_soe = m_fie = m_poe = None
+            else:
+                m_tot = m_soe = m_fie = m_poe = None
+            if m_tot and m_tot > 0 and None not in (m_soe, m_fie, m_poe):
+                m_diff = {
+                    "tot_usd": m_tot, "poe_usd": m_poe, "fie_usd": m_fie, "soe_usd": m_soe,
+                    "poe_share": 100.0 * m_poe / m_tot,
+                    "fie_share": 100.0 * m_fie / m_tot,
+                    "soe_share": 100.0 * m_soe / m_tot,
+                }
 
         out[flow] = {
             "overflow": overflow,
@@ -347,13 +388,13 @@ def _load_enttype_snapshot(conn, latest: str, combined: set, gaps: set) -> dict:
             "yoy_poe_ytd": _yoy(poe, 4),
             "yoy_fie_ytd": _yoy(fie, 3),
             "yoy_soe_ytd": _yoy(soe, 2),
-            "m_diff": m_vals,
+            "m_diff": m_diff,
         }
     return out
 
 
 def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> list[dict]:
-    """计算固定宏观锚定商品的完整量价、同比/环比、LMDI 归因、分位与全史序列。"""
+    """计算固定宏观锚定商品的完整量价、同比/环比、LMDI 归因、分位、春节 1-2 月累计平滑与全史序列。"""
     latest = issues["latest"]
     if not latest:
         return []
@@ -362,6 +403,7 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
     prev_y = parse.shift_ym(latest, -12)
     valid_mom = latest not in combined and prev_m not in combined and prev_m not in gaps
     valid_yoy = latest not in combined and prev_y not in combined and prev_y not in gaps
+    cny_feb_smooth = latest.endswith("-02") and latest not in combined
 
     all_names = tuple({v for sp in specs for v in sp["variants"]})
     if not all_names:
@@ -369,27 +411,29 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
     ph = ",".join("?" * len(all_names))
     raw_rows = _safe_fetchall(
         conn,
-        f"SELECT month, commodity, unit, qty_m, value_usd, yoy_qty, yoy_value "
+        f"SELECT month, commodity, unit, qty_m, value_usd, qty_cum, value_cum_usd, yoy_qty, yoy_value "
         f"FROM cn_commodity_monthly WHERE flow=? AND commodity IN ({ph}) ORDER BY month",
         (flow, *all_names),
     )
     by_name: dict[str, dict[str, tuple]] = {}
-    for m, cname, unit, qm, val, yq, yv in raw_rows:
-        by_name.setdefault(cname, {})[m] = (unit, qm, val, yq, yv)
+    for m, cname, unit, qm, val, qc, vc, yq, yv in raw_rows:
+        by_name.setdefault(cname, {})[m] = (unit, qm, val, qc, vc, yq, yv)
 
     results = []
     for sp in specs:
-        # 按 variants 优先级合并历年拼写变体（同月只取优先级最高者，防重复）
         series: dict[str, dict] = {}
         for vname in sp["variants"]:
-            for m, (unit, qm, val, yq, yv) in by_name.get(vname, {}).items():
+            for m, (unit, qm, val, qc, vc, yq, yv) in by_name.get(vname, {}).items():
                 if m in series:
                     continue
                 nq, dim, _bu = _norm_qty(qm, unit)
+                nqc, dim_c, _ = _norm_qty(qc, unit)
                 price = (val / nq) if (val is not None and nq and nq > 0) else None
+                price_c = (vc / nqc) if (vc is not None and nqc and nqc > 0) else None
                 series[m] = {
                     "month": m, "unit": unit, "qty_raw": qm, "norm_qty": nq,
-                    "dim": dim, "val": val, "price": price,
+                    "norm_qty_cum": nqc, "dim": dim, "dim_c": dim_c,
+                    "val": val, "val_cum": vc, "price": price, "price_cum": price_c,
                     "yoy_qty_off": yq, "yoy_val_off": yv,
                 }
 
@@ -399,26 +443,43 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
         py = series.get(prev_y) if valid_yoy else None
         pm = series.get(prev_m) if valid_mom else None
 
-        # 同量纲校验
         same_dim_y = bool(py and cur["dim"] and py["dim"] == cur["dim"])
         same_dim_m = bool(pm and cur["dim"] and pm["dim"] == cur["dim"])
 
-        # 同比：优先官方，缺失时按归一化序列自算
-        yoy_q = cur["yoy_qty_off"]
-        if yoy_q is None and same_dim_y and cur["norm_qty"] and py["norm_qty"]:
-            yoy_q = 100.0 * (cur["norm_qty"] / py["norm_qty"] - 1.0)
-        yoy_v = cur["yoy_val_off"]
-        if yoy_v is None and py and cur["val"] is not None and py["val"]:
-            yoy_v = 100.0 * (cur["val"] / py["val"] - 1.0)
+        # 2 月春节平滑：优先采用 1-2 月累计同比（若去年 2 月同样有累计且同量纲）
+        cny_used = False
+        yoy_q = yoy_v = yoy_p = None
+        dv_y = dv_yq = dv_yp = None
+        if (
+            cny_feb_smooth and py and cur["dim_c"] and py["dim_c"] == cur["dim_c"]
+            and cur["norm_qty_cum"] and py["norm_qty_cum"]
+            and cur["val_cum"] is not None and py["val_cum"]
+        ):
+            yoy_q = 100.0 * (cur["norm_qty_cum"] / py["norm_qty_cum"] - 1.0)
+            yoy_v = 100.0 * (cur["val_cum"] / py["val_cum"] - 1.0)
+            if cur["price_cum"] and py["price_cum"]:
+                yoy_p = 100.0 * (cur["price_cum"] / py["price_cum"] - 1.0)
+            dv_y, dv_yq, dv_yp = _midpoint_decomp(
+                cur["val_cum"], cur["norm_qty_cum"], py["val_cum"], py["norm_qty_cum"]
+            )
+            cny_used = True
 
-        # 单价同比：优先归一化单价直接相除，缺失时从官方量/值同比反推
-        yoy_p = None
-        if same_dim_y and cur["price"] and py["price"]:
-            yoy_p = 100.0 * (cur["price"] / py["price"] - 1.0)
-        elif yoy_v is not None and yoy_q is not None and (100.0 + yoy_q) > 5.0:
-            yoy_p = ((100.0 + yoy_v) / (100.0 + yoy_q) - 1.0) * 100.0
+        if not cny_used:
+            yoy_q = cur["yoy_qty_off"]
+            if yoy_q is None and same_dim_y and cur["norm_qty"] and py["norm_qty"]:
+                yoy_q = 100.0 * (cur["norm_qty"] / py["norm_qty"] - 1.0)
+            yoy_v = cur["yoy_val_off"]
+            if yoy_v is None and py and cur["val"] is not None and py["val"]:
+                yoy_v = 100.0 * (cur["val"] / py["val"] - 1.0)
+            if same_dim_y and cur["price"] and py["price"]:
+                yoy_p = 100.0 * (cur["price"] / py["price"] - 1.0)
+            elif yoy_v is not None and yoy_q is not None and (100.0 + yoy_q) > 5.0:
+                yoy_p = ((100.0 + yoy_v) / (100.0 + yoy_q) - 1.0) * 100.0
+            dv_y, dv_yq, dv_yp = (
+                _midpoint_decomp(cur["val"], cur["norm_qty"], py["val"], py["norm_qty"])
+                if same_dim_y else (None, None, None)
+            )
 
-        # 环比
         mom_q = (
             100.0 * (cur["norm_qty"] / pm["norm_qty"] - 1.0)
             if (same_dim_m and cur["norm_qty"] and pm["norm_qty"]) else None
@@ -430,12 +491,6 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
         mom_v = (
             100.0 * (cur["val"] / pm["val"] - 1.0)
             if (pm and cur["val"] is not None and pm["val"]) else None
-        )
-
-        # 同比 & 环比金额变动精确量/价归因（美元）
-        dv_y, dv_yq, dv_yp = (
-            _midpoint_decomp(cur["val"], cur["norm_qty"], py["val"], py["norm_qty"])
-            if same_dim_y else (None, None, None)
         )
         dv_m, dv_mq, dv_mp = (
             _midpoint_decomp(cur["val"], cur["norm_qty"], pm["val"], pm["norm_qty"])
@@ -467,7 +522,6 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
         q_lbl, q_desc, q_cls = classify_vp_quadrant(flow, yoy_q, yoy_p)
         shk_lbl, shk_cls = price_shock_flag(yoy_p, mom_p)
 
-        # 完整月度量价序列（供双轴图使用，跳过合并期防尖刺）
         chart_pts = []
         if sp.get("chart_slug"):
             for m in sorted(series):
@@ -485,6 +539,8 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
             "key": sp["key"],
             "group": sp["group"],
             "label": sp["label"],
+            "price_kind": sp.get("price_kind", "pure"),
+            "cny_smoothed": cny_used,
             "qty_disp": (cur["norm_qty"] / sp["qty_div"]) if cur["norm_qty"] is not None else None,
             "qty_unit": sp["qty_unit"],
             "price_disp": (cur["price"] * sp["price_mult"]) if cur["price"] is not None else None,
@@ -513,8 +569,85 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
     return results
 
 
+def _load_value_only_heavyweights(conn, issues: dict) -> list[dict]:
+    """加载无数量列的纯金额重磅大类（机电/高新/纺服/塑料/汽配/化工/家具/HS71 黄金等）。"""
+    latest = issues["latest"]
+    if not latest:
+        return []
+    combined, gaps = issues["combined"], issues["gaps"]
+    prev_m = parse.shift_ym(latest, -1)
+    can_mom = latest not in combined and prev_m not in combined and prev_m not in gaps
+    months = [latest, prev_m] if can_mom else [latest]
+    ph = ",".join("?" * len(months))
+
+    # 预拉 cn_commodity_monthly 与 cn_hs2_monthly
+    comm_names = tuple({key for _fl, src, key, _lbl in VALUE_ONLY_ANCHORS if src == "comm"})
+    c_map: dict[tuple[str, str, str], tuple] = {}
+    if comm_names:
+        cph = ",".join("?" * len(comm_names))
+        for m, fl, cname, val, yv in _safe_fetchall(
+            conn,
+            f"SELECT month, flow, commodity, value_usd, yoy_value FROM cn_commodity_monthly "
+            f"WHERE month IN ({ph}) AND commodity IN ({cph}) AND value_usd IS NOT NULL",
+            (*months, *comm_names),
+        ):
+            c_map[(fl, cname, m)] = (val, yv)
+
+    hs_codes = tuple({key for _fl, src, key, _lbl in VALUE_ONLY_ANCHORS if src == "hs2"})
+    h_map: dict[tuple[str, str, str], tuple] = {}
+    if hs_codes:
+        hph = ",".join("?" * len(hs_codes))
+        for m, hs, eu, iu, ye, yi in _safe_fetchall(
+            conn,
+            f"SELECT month, hs, exp_usd, imp_usd, yoy_exp, yoy_imp FROM cn_hs2_monthly "
+            f"WHERE lvl=2 AND month IN ({ph}) AND hs IN ({hph})",
+            (*months, *hs_codes),
+        ):
+            if eu is not None:
+                h_map[("exp", hs, m)] = (eu, ye)
+            if iu is not None:
+                h_map[("imp", hs, m)] = (iu, yi)
+
+    out = []
+    for fl, src, key, label in VALUE_ONLY_ANCHORS:
+        mp = c_map if src == "comm" else h_map
+        cur = mp.get((fl, key, latest))
+        if not cur:
+            continue
+        val, yoy = cur
+        pm = mp.get((fl, key, prev_m)) if can_mom else None
+        mom_usd = (val - pm[0]) if (pm and pm[0] is not None) else None
+        mom_pct = (100.0 * (val / pm[0] - 1.0)) if (pm and pm[0]) else None
+        out.append({
+            "flow": fl, "key": key, "label": label,
+            "val_usd": val, "yoy_val": yoy,
+            "mom_usd": mom_usd, "mom_pct": mom_pct,
+        })
+    return out
+
+
+def _dedupe_parent_child(ranked: list[dict], limit: int) -> list[dict]:
+    """按 cn_commodity_monthly.parent 去除父子同榜重影（保留排序更靠前或金额更大的一条）。"""
+    out = []
+    picked_raw = set()
+    picked_parents = set()
+    for x in ranked:
+        raw = x["commodity"]
+        par = x.get("parent")
+        # 若其父项已在榜，或它是已上榜子项的父项，则跳过防占双名额
+        if (par and par in picked_raw) or (raw in picked_parents):
+            continue
+        out.append(x)
+        picked_raw.add(raw)
+        if par:
+            picked_parents.add(par)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _compute_price_shock_radar(conn, flow: str, issues: dict) -> dict:
-    """全库扫描所有 ≥1亿美元实物商品，捕捉巨幅单价同比涨跌与单月急变黑马。"""
+    """全库扫描 ≥1亿$ 实物商品捕捉巨幅价变黑马（剔除偶发大单/混装计件项 + 父子去重）。"""
     latest = issues["latest"]
     if not latest:
         return {"up": [], "down": [], "mom_jump": []}
@@ -532,14 +665,14 @@ def _compute_price_shock_radar(conn, flow: str, issues: dict) -> dict:
     ph = ",".join("?" * len(months_q))
     rows = _safe_fetchall(
         conn,
-        f"SELECT month, commodity, unit, qty_m, value_usd, yoy_qty, yoy_value "
+        f"SELECT month, commodity, parent, unit, qty_m, value_usd, yoy_qty, yoy_value "
         f"FROM cn_commodity_monthly WHERE flow=? AND month IN ({ph}) "
         f"AND qty_m IS NOT NULL AND qty_m > 0 AND value_usd IS NOT NULL",
         (flow, *months_q),
     )
     by_m: dict[str, dict[str, tuple]] = {m: {} for m in months_q}
-    for m, cname, unit, qm, val, yq, yv in rows:
-        by_m[m][cname] = (unit, qm, val, yq, yv)
+    for m, cname, par, unit, qm, val, yq, yv in rows:
+        by_m[m][cname] = (par, unit, qm, val, yq, yv)
 
     cur_map = by_m.get(latest, {})
     py_map = by_m.get(prev_y, {}) if valid_yoy else {}
@@ -547,15 +680,16 @@ def _compute_price_shock_radar(conn, flow: str, issues: dict) -> dict:
 
     items = []
     seen_cn = set()
-    for cname, (unit, qm, val, yq, yv) in sorted(cur_map.items(), key=lambda kv: -(kv[1][2] or 0)):
-        if val < RADAR_MIN_USD:
+    for cname, (par, unit, qm, val, yq, yv) in sorted(cur_map.items(), key=lambda kv: -(kv[1][3] or 0)):
+        if val < RADAR_MIN_USD or cname in RADAR_LUMPY_EXCLUDE:
+            continue
+        if unit == "N" and qm < RADAR_MIN_DISCRETE_N:
             continue
         nq, dim, base_u = _norm_qty(qm, unit)
         if not nq:
             continue
         p_cur = val / nq
         cn_name = commodity_cn(cname)
-        # 同中文译名仅保留金额最大者，避免父子/变体重复刷屏
         if cn_name in seen_cn:
             continue
 
@@ -565,24 +699,25 @@ def _compute_price_shock_radar(conn, flow: str, issues: dict) -> dict:
         dv_y = dv_yq = dv_yp = None
         q_yoy = yq
         if py:
-            pq, pdim, _ = _norm_qty(py[1], py[0])
-            if pq and pdim == dim and py[2]:
-                p_yoy = 100.0 * ((p_cur / (py[2] / pq)) - 1.0)
-                dv_y, dv_yq, dv_yp = _midpoint_decomp(val, nq, py[2], pq)
-                if q_yoy is None:
-                    q_yoy = 100.0 * (nq / pq - 1.0)
+            if not (py[1] == "N" and py[2] < RADAR_MIN_DISCRETE_N):
+                pq, pdim, _ = _norm_qty(py[2], py[1])
+                if pq and pdim == dim and py[3]:
+                    p_yoy = 100.0 * ((p_cur / (py[3] / pq)) - 1.0)
+                    dv_y, dv_yq, dv_yp = _midpoint_decomp(val, nq, py[3], pq)
+                    if q_yoy is None:
+                        q_yoy = 100.0 * (nq / pq - 1.0)
         if p_yoy is None and yv is not None and yq is not None and (100.0 + yq) > 5.0:
             p_yoy = ((100.0 + yv) / (100.0 + yq) - 1.0) * 100.0
 
         p_mom = None
         q_mom = None
         dv_m = dv_mq = dv_mp = None
-        if pm:
-            mq, mdim, _ = _norm_qty(pm[1], pm[0])
-            if mq and mdim == dim and pm[2]:
-                p_mom = 100.0 * ((p_cur / (pm[2] / mq)) - 1.0)
+        if pm and not (pm[1] == "N" and pm[2] < RADAR_MIN_DISCRETE_N):
+            mq, mdim, _ = _norm_qty(pm[2], pm[1])
+            if mq and mdim == dim and pm[3]:
+                p_mom = 100.0 * ((p_cur / (pm[3] / mq)) - 1.0)
                 q_mom = 100.0 * (nq / mq - 1.0)
-                dv_m, dv_mq, dv_mp = _midpoint_decomp(val, nq, pm[2], mq)
+                dv_m, dv_mq, dv_mp = _midpoint_decomp(val, nq, pm[3], mq)
 
         if p_yoy is None and p_mom is None:
             continue
@@ -590,6 +725,7 @@ def _compute_price_shock_radar(conn, flow: str, issues: dict) -> dict:
         qlbl, qdesc, qcls = classify_vp_quadrant(flow, q_yoy, p_yoy)
         items.append({
             "commodity": cname,
+            "parent": par,
             "cn": cn_name,
             "unit": base_u,
             "val_usd": val,
@@ -603,16 +739,20 @@ def _compute_price_shock_radar(conn, flow: str, issues: dict) -> dict:
             "quad_label": qlbl, "quad_desc": qdesc, "quad_cls": qcls,
         })
 
-    up = sorted((x for x in items if x["yoy_price"] is not None and x["yoy_price"] >= 20.0),
-                key=lambda x: -x["yoy_price"])[:6]
-    down = sorted((x for x in items if x["yoy_price"] is not None and x["yoy_price"] <= -15.0),
-                  key=lambda x: x["yoy_price"])[:6]
-    mom_jump = sorted(
+    up_cand = sorted((x for x in items if x["yoy_price"] is not None and x["yoy_price"] >= 20.0),
+                     key=lambda x: -x["yoy_price"])
+    dn_cand = sorted((x for x in items if x["yoy_price"] is not None and x["yoy_price"] <= -15.0),
+                     key=lambda x: x["yoy_price"])
+    mj_cand = sorted(
         (x for x in items
          if x["mom_price"] is not None and abs(x["mom_price"]) >= 15.0 and x["val_usd"] >= RADAR_MOM_MIN_USD),
         key=lambda x: -abs(x["mom_price"]),
-    )[:6]
-    return {"up": up, "down": down, "mom_jump": mom_jump}
+    )
+    return {
+        "up": _dedupe_parent_child(up_cand, 6),
+        "down": _dedupe_parent_child(dn_cand, 6),
+        "mom_jump": _dedupe_parent_child(mj_cand, 6),
+    }
 
 
 def _load_hs2_series(conn, flow: str) -> tuple[dict, dict, dict]:
@@ -694,24 +834,14 @@ def _load_top_breakdown(conn, flow: str, latest: str, issues: dict, *,
 
 
 def _load_blocs_and_partners(conn, issues: dict) -> dict:
-    """加载核心外需版图（东盟/欧盟/美国/一带一路/RCEP/主要单国）趋势与最新月快照。"""
+    """加载核心外需版图（三大极/大洲/贸易集团/前15伙伴，含双边顺逆差与拉美/非洲新兴曲线）。"""
     latest = issues["latest"]
     if not latest:
-        return {"chart_series": {}, "blocs": [], "top_countries": []}
+        return {"chart_series": {}, "emerging_series": {}, "blocs": [], "continents": [], "top_countries": []}
     combined, gaps = issues["combined"], issues["gaps"]
 
-    # 走势图：2019起连续的三大极（东盟/欧盟/美国）+ 香港/日本/韩国/越南
-    chart_targets = (
-        ("ASEAN", "aggregate", "东盟"),
-        ("EU", "aggregate", "欧盟"),
-        ("United States", "country", "美国"),
-        ("Viet Nam", "country", "越南"),
-        ("Japan", "country", "日本"),
-        ("Republic of Korea", "country", "韩国"),
-    )
-    chart_series: dict[str, list[tuple[str, float]]] = {}
-    for p_name, p_kind, cn_lbl in chart_targets:
-        pts = [
+    def _exp_pts(p_name: str, p_kind: str) -> list[tuple[str, float]]:
+        return [
             (m, v / 1e8)
             for m, v in _safe_fetchall(
                 conn,
@@ -721,10 +851,33 @@ def _load_blocs_and_partners(conn, issues: dict) -> dict:
             )
             if m not in combined and m not in gaps
         ]
+
+    # 主图：东盟 / 欧盟 / 美国 / 拉美 / 非洲（含新兴市场两极！）
+    chart_series: dict[str, list[tuple[str, float]]] = {}
+    for p_name, p_kind, cn_lbl in (
+        ("ASEAN", "aggregate", "东盟"),
+        ("EU", "aggregate", "欧盟"),
+        ("United States", "country", "美国"),
+        ("Latin America", "group", "拉丁美洲"),
+        ("Africa", "group", "非洲"),
+    ):
+        pts = _exp_pts(p_name, p_kind)
         if pts:
             chart_series[cn_lbl] = pts
 
-    # 最新月集团+大洲与前15国份额（分母优先用全口径 HS2 汇总，避免不含中国复进口行拉高进口份额）
+    # 亚太重点单国图：越南 / 日本 / 韩国 / 印度 / 墨西哥
+    emerging_series: dict[str, list[tuple[str, float]]] = {}
+    for p_name, p_kind, cn_lbl in (
+        ("Viet Nam", "country", "越南"),
+        ("Republic of Korea", "country", "韩国"),
+        ("Japan", "country", "日本"),
+        ("India", "country", "印度"),
+        ("Mexico", "country", "墨西哥"),
+    ):
+        pts = _exp_pts(p_name, p_kind)
+        if pts:
+            emerging_series[cn_lbl] = pts
+
     tot_row = _safe_fetchone(
         conn,
         "SELECT SUM(exp_usd), SUM(imp_usd) FROM cn_hs2_monthly WHERE month=? AND lvl=2",
@@ -738,81 +891,110 @@ def _load_blocs_and_partners(conn, issues: dict) -> dict:
         )
     tot_e, tot_i = (tot_row[0] or 0.0, tot_row[1] or 0.0) if tot_row else (0.0, 0.0)
 
-    blocs = []
-    for p, eu, iu, ye, yi in _safe_fetchall(
-        conn,
-        "SELECT partner, exp_usd, imp_usd, yoy_exp, yoy_imp FROM cn_partner_monthly "
-        "WHERE month=? AND kind='aggregate' ORDER BY exp_usd DESC",
-        (latest,),
-    ):
-        blocs.append({
-            "partner": p, "cn": partner_cn(p),
-            "exp_usd": eu, "imp_usd": iu,
-            "exp_share": (100.0 * eu / tot_e) if (eu is not None and tot_e) else None,
-            "imp_share": (100.0 * iu / tot_i) if (iu is not None and tot_i) else None,
-            "yoy_exp": ye, "yoy_imp": yi,
-        })
+    def _pack_rows(kind_sql: str, limit_sql: str = "") -> list[dict]:
+        res = []
+        for p, eu, iu, ye, yi in _safe_fetchall(
+            conn,
+            f"SELECT partner, exp_usd, imp_usd, yoy_exp, yoy_imp FROM cn_partner_monthly "
+            f"WHERE month=? AND kind=? ORDER BY exp_usd DESC{limit_sql}",
+            (latest, kind_sql),
+        ):
+            bal = (eu - iu) if (eu is not None and iu is not None) else None
+            res.append({
+                "partner": p, "cn": partner_cn(p),
+                "exp_usd": eu, "imp_usd": iu, "bal_usd": bal,
+                "exp_share": (100.0 * eu / tot_e) if (eu is not None and tot_e) else None,
+                "imp_share": (100.0 * iu / tot_i) if (iu is not None and tot_i) else None,
+                "yoy_exp": ye, "yoy_imp": yi,
+            })
+        return res
 
-    top_countries = []
-    for p, eu, iu, ye, yi in _safe_fetchall(
-        conn,
-        "SELECT partner, exp_usd, imp_usd, yoy_exp, yoy_imp FROM cn_partner_monthly "
-        "WHERE month=? AND kind='country' ORDER BY exp_usd DESC LIMIT 15",
-        (latest,),
-    ):
-        top_countries.append({
-            "partner": p, "cn": partner_cn(p),
-            "exp_usd": eu, "imp_usd": iu,
-            "exp_share": (100.0 * eu / tot_e) if (eu is not None and tot_e) else None,
-            "imp_share": (100.0 * iu / tot_i) if (iu is not None and tot_i) else None,
-            "yoy_exp": ye, "yoy_imp": yi,
-        })
-
-    return {"chart_series": chart_series, "blocs": blocs, "top_countries": top_countries}
+    return {
+        "chart_series": chart_series,
+        "emerging_series": emerging_series,
+        "blocs": _pack_rows("aggregate"),
+        "continents": _pack_rows("group"),
+        "top_countries": _pack_rows("country", " LIMIT 15"),
+    }
 
 
 def _load_partner_hs_extremes(conn, flow: str, issues: dict, *, n_down: int = 6, n_up: int = 5) -> dict:
-    """伙伴 × HS2 分市场崩塌与异常激增榜（基数 ≥ 2 亿美元，并列章总额同比作对冲腿对照）。"""
+    """伙伴 × HS2 分市场崩塌与异常激增榜（剔除 HS88/HS89 偶发大单；优先近 3 月滚动同比，辅以当月同比）。"""
     latest = issues["latest"]
     if not latest:
-        return {"down": [], "up": []}
-    prev_y = parse.shift_ym(latest, -12)
-    if latest in issues["combined"] or prev_y in issues["combined"] or prev_y in issues["gaps"]:
-        return {"down": [], "up": []}
+        return {"mode": "none", "window_months": [], "down": [], "up": []}
+    combined, gaps = issues["combined"], issues["gaps"]
+    valid_set = {m for m in issues["months"] if m not in combined and m not in gaps}
 
-    hs_yoy_col = "yoy_exp" if flow == "exp" else "yoy_imp"
-    hs_tot_yoy = {
-        hs: yoy
-        for hs, yoy in _safe_fetchall(
-            conn,
-            f"SELECT hs, {hs_yoy_col} FROM cn_hs2_monthly WHERE month=? AND lvl=2",
-            (latest,),
-        )
-    }
+    # 尝试构造连续 3 个月滚动窗（本期 3 月与去年同期 3 月均须在 valid_set 内）
+    cur3 = [parse.shift_ym(latest, -k) for k in (2, 1, 0)]
+    prev3 = [parse.shift_ym(m, -12) for m in cur3]
+    use_3m = all(m in valid_set for m in cur3 + prev3)
+
+    if use_3m:
+        cur_ms, prev_ms = cur3, prev3
+        min_prev = COLLAPSE_MIN_PREV_3M
+        mode = "3m"
+    else:
+        prev1 = parse.shift_ym(latest, -12)
+        if latest in combined or prev1 in combined or prev1 in gaps:
+            return {"mode": "none", "window_months": [], "down": [], "up": []}
+        cur_ms, prev_ms = [latest], [prev1]
+        min_prev = COLLAPSE_MIN_PREV_1M
+        mode = "1m"
+
+    all_ms = cur_ms + prev_ms
+    ph_all = ",".join("?" * len(all_ms))
+    ph_cur = ",".join("?" * len(cur_ms))
+    ph_prev = ",".join("?" * len(prev_ms))
+
+    # 该 HS 章同期总额（用于计算同口径章总额 3M/1M 同比对照）
+    hs_col = "exp_usd" if flow == "exp" else "imp_usd"
+    hs_tot_yoy = {}
+    for hs, cv_h, pv_h in _safe_fetchall(
+        conn,
+        f"SELECT hs, "
+        f"SUM(CASE WHEN month IN ({ph_cur}) THEN {hs_col} ELSE 0 END), "
+        f"SUM(CASE WHEN month IN ({ph_prev}) THEN {hs_col} ELSE 0 END) "
+        f"FROM cn_hs2_monthly WHERE lvl=2 AND month IN ({ph_all}) AND {hs_col} IS NOT NULL "
+        f"GROUP BY hs",
+        (*cur_ms, *prev_ms, *all_ms),
+    ):
+        if pv_h and pv_h > 0:
+            hs_tot_yoy[hs] = 100.0 * (cv_h - pv_h) / pv_h
+
+    prev_latest = parse.shift_ym(latest, -12)
     rows = _safe_fetchall(
         conn,
-        "SELECT partner, hs, "
-        "SUM(CASE WHEN month=? THEN value_usd END) AS cur_v, "
-        "SUM(CASE WHEN month=? THEN value_usd END) AS prev_v "
-        "FROM cn_partner_hs_monthly "
-        "WHERE flow=? AND month IN (?, ?) AND hs != 'TOTAL' AND value_usd IS NOT NULL "
-        "GROUP BY partner, hs "
-        "HAVING prev_v >= ? AND cur_v IS NOT NULL",
-        (latest, prev_y, flow, latest, prev_y, COLLAPSE_MIN_PREV_USD),
+        f"SELECT partner, hs, "
+        f"SUM(CASE WHEN month IN ({ph_cur}) THEN value_usd ELSE 0 END) AS cur_w, "
+        f"SUM(CASE WHEN month IN ({ph_prev}) THEN value_usd ELSE 0 END) AS prev_w, "
+        f"SUM(CASE WHEN month=? THEN value_usd END) AS cur_1m, "
+        f"SUM(CASE WHEN month=? THEN value_usd END) AS prev_1m "
+        f"FROM cn_partner_hs_monthly "
+        f"WHERE flow=? AND month IN ({ph_all}) AND hs != 'TOTAL' AND value_usd IS NOT NULL "
+        f"GROUP BY partner, hs "
+        f"HAVING prev_w >= ? AND cur_w > 0",
+        (*cur_ms, *prev_ms, latest, prev_latest, flow, *all_ms, min_prev),
     )
+
     recs = []
-    for p, hs, cv, pv in rows:
-        yoy = 100.0 * (cv - pv) / pv
+    for p, hs, cw, pw, c1, p1 in rows:
+        if hs in COLLAPSE_LUMPY_HS:
+            continue
+        yoy_w = 100.0 * (cw - pw) / pw
+        yoy_1m = (100.0 * (c1 - p1) / p1) if (c1 is not None and p1 and p1 > 0) else None
         recs.append({
             "partner": p, "partner_cn": partner_cn(p),
             "hs": hs, "hs_cn": hs2_cn(hs),
-            "cur_usd": cv, "prev_usd": pv,
-            "delta_usd": cv - pv,
-            "yoy": yoy,
+            "cur_usd": cw, "prev_usd": pw,
+            "delta_usd": cw - pw,
+            "yoy": yoy_w,
+            "yoy_1m": yoy_1m,
+            "cur_1m_usd": c1,
             "hs_total_yoy": hs_tot_yoy.get(hs),
         })
 
-    # 崩塌榜优先展示与章总额背离明显或深跌的组合；单 HS 章最多占 2 行防止 HS98 霸屏
     def _cap_per_hs(sorted_list, limit, max_per_hs=2):
         picked, cnt = [], {}
         for r in sorted_list:
@@ -825,12 +1007,12 @@ def _load_partner_hs_extremes(conn, flow: str, issues: dict, *, n_down: int = 6,
         return picked
 
     downs = _cap_per_hs(sorted((r for r in recs if r["yoy"] <= -15.0), key=lambda r: r["yoy"]), n_down)
-    ups = _cap_per_hs(sorted((r for r in recs if r["yoy"] >= 40.0), key=lambda r: -r["yoy"]), n_up)
-    return {"down": downs, "up": ups}
+    ups = _cap_per_hs(sorted((r for r in recs if r["yoy"] >= 35.0), key=lambda r: -r["yoy"]), n_up)
+    return {"mode": mode, "window_months": cur_ms, "down": downs, "up": ups}
 
 
-def _load_cross_source_checks(conn, issues: dict, imp_anchors: list[dict]) -> dict:
-    """跨源物理互验：美豆(§五)、原油STEO(§九,若存在)、台/越/韩双边镜像(§八)。"""
+def _load_cross_source_checks(conn, issues: dict, imp_anchors: list[dict], totals: list[dict]) -> dict:
+    """跨源物理互验：美豆(§五)、原油STEO(§九)、东亚双边镜像(§八)、TradeNow/中国港口物量(§二/§三)。"""
     latest = issues["latest"]
     if not latest:
         return {}
@@ -872,7 +1054,6 @@ def _load_cross_source_checks(conn, issues: dict, imp_anchors: list[dict]) -> di
     crude = by_key.get("imp_crude")
     if crude and crude["qty_disp"] is not None:
         days = _days_in_month(latest)
-        # 1 万吨原油 ≈ 7.33 万桶 → 百万桶/日 = 万吨 * 0.0733 / 天数
         imp_mbd = crude["qty_disp"] * 0.0733 / days
         steo_row = _safe_fetchone(
             conn,
@@ -891,9 +1072,8 @@ def _load_cross_source_checks(conn, issues: dict, imp_anchors: list[dict]) -> di
             "steo_patc_ch_mbd": steo_mbd,
         }
 
-    # 3. 东亚双边镜像贸易差（台湾 / 越南 / 韩国）
+    # 3. 东亚双边镜像贸易差（台湾 / 越南）
     mirrors = []
-    # TW & VN from partner_monthly
     for code, cn_p, label in (
         ("TW", "Taiwan, China", "台湾"),
         ("VN", "Viet Nam", "越南"),
@@ -910,13 +1090,11 @@ def _load_cross_source_checks(conn, issues: dict, imp_anchors: list[dict]) -> di
         )
         if not pm or not cn_r:
             continue
-        p_exp_to_cn = pm[0]  # 伙伴报：对华出口(百万美元)
-        p_imp_fr_cn = pm[1]  # 伙伴报：自华进口(百万美元)
-        cn_imp_fr_p = (cn_r[0] / 1e6) if cn_r[0] is not None else None  # 中国报：自伙伴进口(百万美元)
-        cn_exp_to_p = (cn_r[1] / 1e6) if cn_r[1] is not None else None  # 中国报：对伙伴出口(百万美元)
-        # 计算近 12 期镜像比中位数以判断本期是否显著偏离
+        p_exp_to_cn, p_imp_fr_cn = pm[0], pm[1]
+        cn_imp_fr_p = (cn_r[0] / 1e6) if cn_r[0] is not None else None
+        cn_exp_to_p = (cn_r[1] / 1e6) if cn_r[1] is not None else None
         hist_imp_r, hist_exp_r = [], []
-        for hm, pe, pi, ci, ce in _safe_fetchall(
+        for _hm, pe, pi, ci, ce in _safe_fetchall(
             conn,
             "SELECT p.date, p.exp_to_chn, p.imp_from_chn, c.imp_usd/1e6, c.exp_usd/1e6 "
             "FROM partner_monthly p JOIN cn_partner_monthly c "
@@ -942,16 +1120,50 @@ def _load_cross_source_checks(conn, issues: dict, imp_anchors: list[dict]) -> di
         })
     if mirrors:
         out["eastasia_mirrors"] = mirrors
+
+    # 4. 海运物理物量对照（联动 §三 IMF TradeNow CHN 同月集装箱/干散货吨数 vs 海关金额同比）
+    prev_y = parse.shift_ym(latest, -12)
+    tn_map = {}
+    for sid, d, val in _safe_fetchall(
+        conn,
+        "SELECT series_id, date, value FROM wto_monthly "
+        "WHERE series_id IN ('TN_EXP_BOX_CHN','TN_IMP_BOX_CHN','TN_IMP_DRY_CHN') "
+        "AND date IN (?, ?) AND value IS NOT NULL",
+        (latest, prev_y),
+    ):
+        tn_map.setdefault(sid, {})[d] = float(val)
+    if tn_map:
+        def _tn_stat(sid):
+            mp = tn_map.get(sid) or {}
+            cv, pv = mp.get(latest), mp.get(prev_y)
+            if cv is None:
+                return None
+            return {
+                "wt": round(cv / 1e4, 1),
+                "yoy": round(100.0 * (cv / pv - 1.0), 1) if (pv and pv > 0) else None,
+            }
+
+        t_cur = next((t for t in reversed(totals) if t["month"] == latest), None)
+        tn_box = {
+            "month": latest,
+            "exp_box": _tn_stat("TN_EXP_BOX_CHN"),
+            "imp_box": _tn_stat("TN_IMP_BOX_CHN"),
+            "imp_dry": _tn_stat("TN_IMP_DRY_CHN"),
+            "cn_yoy_exp": t_cur.get("yoy_exp") if t_cur else None,
+            "cn_yoy_imp": t_cur.get("yoy_imp") if t_cur else None,
+        }
+        if any(tn_box[k] is not None for k in ("exp_box", "imp_box", "imp_dry")):
+            out["tradenow_physical"] = tn_box
+
     return out
 
 
 def _load_background_folds(conn, issues: dict) -> dict:
-    """加载折叠区 & Agent Research 高维后台侧写（省区 Top10、商品×监管方式、年度长史）。"""
+    """加载折叠区 & Agent Research 高维后台侧写（省区 Top12、商品×监管方式、年度长史）。"""
     latest = issues["latest"]
     if not latest:
         return {"provinces": [], "commodity_regime": [], "annual": []}
 
-    # 1. Top 10 省区（经营单位所在地）
     tot_loc = _safe_fetchone(
         conn,
         "SELECT SUM(exp_usd), SUM(imp_usd) FROM cn_location_monthly "
@@ -975,7 +1187,6 @@ def _load_background_folds(conn, issues: dict) -> dict:
             "imp_share": (100.0 * iu / li_tot) if (iu is not None and li_tot) else None,
         })
 
-    # 2. 重点商品 × 监管方式（累计 YTD 占比：一般贸易 vs 加工贸易 vs 保税物流）
     cr_rows = _safe_fetchall(
         conn,
         "SELECT flow, commodity, "
@@ -1001,7 +1212,6 @@ def _load_background_folds(conn, issues: dict) -> dict:
             "bonded_pct": 100.0 * bnd_v / tot_v,
         })
 
-    # 3. 年度总值近 10 年（1981 起最新 10 年，供折叠长史参照）
     annual = [
         {"year": r[0], "exp_m": r[1], "imp_m": r[2], "bal_m": r[3],
          "yoy_exp": r[4], "yoy_imp": r[5], "release": r[6]}
@@ -1021,7 +1231,6 @@ def load_china_snapshot(conn) -> dict:
     if not issues["latest"] and not totals:
         return {"has_data": False}
 
-    # 若 cn_bulletin_issue 为空但 partner_monthly(CN) 有值，兜底取后者最新月
     if not issues["latest"] and totals:
         issues["latest"] = totals[-1]["month"]
         issues["first"] = totals[0]["month"]
@@ -1042,10 +1251,12 @@ def load_china_snapshot(conn) -> dict:
         "first": issues["first"],
         "issues": issues,
         "totals": totals,
+        "sitc_l1": _load_sitc_l1(conn, latest),
         "regime": _load_regime_snapshot(conn, latest, issues["combined"], issues["gaps"]),
         "enttype": _load_enttype_snapshot(conn, latest, issues["combined"], issues["gaps"]),
         "imp_anchors": imp_anchors,
         "exp_anchors": exp_anchors,
+        "value_only": _load_value_only_heavyweights(conn, issues),
         "imp_radar": _compute_price_shock_radar(conn, "imp", issues),
         "exp_radar": _compute_price_shock_radar(conn, "exp", issues),
         "hs2_exp": (hs2_exp_s, hs2_exp_t, hs2_exp_n),
@@ -1055,7 +1266,7 @@ def load_china_snapshot(conn) -> dict:
         "blocs": _load_blocs_and_partners(conn, issues),
         "collapse_exp": _load_partner_hs_extremes(conn, "exp", issues),
         "collapse_imp": _load_partner_hs_extremes(conn, "imp", issues),
-        "cross": _load_cross_source_checks(conn, issues, imp_anchors),
+        "cross": _load_cross_source_checks(conn, issues, imp_anchors, totals),
         "folds": _load_background_folds(conn, issues),
         "conn": conn,
     }
@@ -1078,6 +1289,8 @@ def build_research_meta(snap: dict) -> dict | None:
         return [
             {
                 "key": r["key"], "group": r["group"], "label": r["label"],
+                "price_kind": r["price_kind"],
+                "cny_smoothed": r["cny_smoothed"],
                 "qty": _round_opt(r["qty_disp"], 1), "qty_unit": r["qty_unit"],
                 "price": _round_opt(r["price_disp"], 2), "price_unit": r["price_unit"],
                 "val_eok": _round_opt((r["val_usd"] / 1e8) if r["val_usd"] is not None else None, 2),
@@ -1121,11 +1334,32 @@ def build_research_meta(snap: dict) -> dict | None:
                     "cur_eok": _round_opt(x["cur_usd"] / 1e8, 2),
                     "delta_eok": _round_opt(x["delta_usd"] / 1e8, 2),
                     "yoy": _round_opt(x["yoy"], 1),
+                    "yoy_1m": _round_opt(x["yoy_1m"], 1),
                     "hs_total_yoy": _round_opt(x["hs_total_yoy"], 1),
                 }
                 for x in lst
             ]
-        return {"down": _slim(col["down"]), "up": _slim(col["up"])}
+        return {
+            "mode": col["mode"],
+            "window_months": col["window_months"],
+            "down": _slim(col["down"]),
+            "up": _slim(col["up"]),
+        }
+
+    def _proj_partners(rows):
+        return [
+            {
+                "partner": p["partner"], "cn": p["cn"],
+                "exp_eok": _round_opt(p["exp_usd"] / 1e8, 1) if p["exp_usd"] is not None else None,
+                "exp_share": _round_opt(p["exp_share"], 1),
+                "yoy_exp": _round_opt(p["yoy_exp"], 1),
+                "imp_eok": _round_opt(p["imp_usd"] / 1e8, 1) if p["imp_usd"] is not None else None,
+                "imp_share": _round_opt(p["imp_share"], 1),
+                "yoy_imp": _round_opt(p["yoy_imp"], 1),
+                "bal_eok": _round_opt(p["bal_usd"] / 1e8, 1) if p["bal_usd"] is not None else None,
+            }
+            for p in rows
+        ]
 
     issues = snap["issues"]
     meta = {
@@ -1144,6 +1378,18 @@ def build_research_meta(snap: dict) -> dict | None:
             "mom_exp": _round_opt(t_latest["mom_exp"], 1),
             "mom_imp": _round_opt(t_latest["mom_imp"], 1),
         } if t_latest else None,
+        "sitc_l1": {
+            k: {
+                "exp_eok": _round_opt(v["exp_usd"] / 1e8, 1) if v["exp_usd"] is not None else None,
+                "imp_eok": _round_opt(v["imp_usd"] / 1e8, 1) if v["imp_usd"] is not None else None,
+                "bal_eok": _round_opt(v["bal_usd"] / 1e8, 1) if v["bal_usd"] is not None else None,
+                "exp_share": _round_opt(v["exp_share"], 1),
+                "imp_share": _round_opt(v["imp_share"], 1),
+                "yoy_exp": _round_opt(v["yoy_exp"], 1),
+                "yoy_imp": _round_opt(v["yoy_imp"], 1),
+            }
+            for k, v in (snap.get("sitc_l1") or {}).items()
+        },
         "regime_summary": {
             k: _round_opt(v / 1e8 if k.endswith("_usd") else v, 2)
             for k, v in (snap["regime"].get("summary") or {}).items()
@@ -1158,37 +1404,36 @@ def build_research_meta(snap: dict) -> dict | None:
                 "yoy_poe_ytd": _round_opt(d["yoy_poe_ytd"], 1),
                 "yoy_fie_ytd": _round_opt(d["yoy_fie_ytd"], 1),
                 "yoy_soe_ytd": _round_opt(d["yoy_soe_ytd"], 1),
+                "m_diff_shares": (
+                    {
+                        "poe": _round_opt(d["m_diff"]["poe_share"], 1),
+                        "fie": _round_opt(d["m_diff"]["fie_share"], 1),
+                        "soe": _round_opt(d["m_diff"]["soe_share"], 1),
+                    }
+                    if d.get("m_diff") else None
+                ),
             }
             for fl, d in snap["enttype"].items()
         },
         "import_volume_price": _proj_anchor(snap["imp_anchors"]),
         "export_volume_price": _proj_anchor(snap["exp_anchors"]),
+        "value_only_heavyweights": [
+            {
+                "flow": x["flow"], "key": x["key"], "label": x["label"],
+                "val_eok": _round_opt(x["val_usd"] / 1e8, 1),
+                "yoy_val": _round_opt(x["yoy_val"], 1),
+                "mom_eok": _round_opt((x["mom_usd"] / 1e8) if x["mom_usd"] is not None else None, 1),
+                "mom_pct": _round_opt(x["mom_pct"], 1),
+            }
+            for x in (snap.get("value_only") or [])
+        ],
         "price_shock_radar": {
             "imp": _proj_radar(snap["imp_radar"]),
             "exp": _proj_radar(snap["exp_radar"]),
         },
-        "blocs": [
-            {
-                "partner": b["partner"], "cn": b["cn"],
-                "exp_eok": _round_opt(b["exp_usd"] / 1e8, 1) if b["exp_usd"] is not None else None,
-                "exp_share": _round_opt(b["exp_share"], 1),
-                "yoy_exp": _round_opt(b["yoy_exp"], 1),
-                "imp_eok": _round_opt(b["imp_usd"] / 1e8, 1) if b["imp_usd"] is not None else None,
-                "yoy_imp": _round_opt(b["yoy_imp"], 1),
-            }
-            for b in snap["blocs"]["blocs"]
-        ],
-        "top_partners": [
-            {
-                "partner": c["partner"], "cn": c["cn"],
-                "exp_eok": _round_opt(c["exp_usd"] / 1e8, 1) if c["exp_usd"] is not None else None,
-                "exp_share": _round_opt(c["exp_share"], 1),
-                "yoy_exp": _round_opt(c["yoy_exp"], 1),
-                "imp_eok": _round_opt(c["imp_usd"] / 1e8, 1) if c["imp_usd"] is not None else None,
-                "yoy_imp": _round_opt(c["yoy_imp"], 1),
-            }
-            for c in snap["blocs"]["top_countries"]
-        ],
+        "blocs": _proj_partners(snap["blocs"]["blocs"]),
+        "continents": _proj_partners(snap["blocs"]["continents"]),
+        "top_partners": _proj_partners(snap["blocs"]["top_countries"]),
         "partner_hs_extremes": {
             "exp": _proj_collapse(snap["collapse_exp"]),
             "imp": _proj_collapse(snap["collapse_imp"]),
@@ -1201,6 +1446,7 @@ def build_research_meta(snap: dict) -> dict | None:
                 "exp_share": _round_opt(p["exp_share"], 1),
                 "yoy_exp": _round_opt(p["yoy_exp"], 1),
                 "imp_eok": _round_opt(p["imp_usd"] / 1e8, 1) if p["imp_usd"] is not None else None,
+                "imp_share": _round_opt(p["imp_share"], 1),
                 "yoy_imp": _round_opt(p["yoy_imp"], 1),
             }
             for p in snap["folds"]["provinces"]
