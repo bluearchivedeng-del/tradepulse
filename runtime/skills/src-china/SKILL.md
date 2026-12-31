@@ -8,6 +8,7 @@ tags: [中国, 海关总署, GACC, 月报, 国别, HS, SITC, 监管方式, 加�
 # src-china
 
 - **`bulletin.py`（`tp.chinacustoms`）**：从海关总署英文网 `http://english.customs.gov.cn/statics/report/monthly.html`（往年归档 `monthly{year}.html`）按数据月抓取当期 19 页公报表，经跨表守门后整月原子写入 `partner_monthly`（`country='CN'`）与下列 `cn_*` 表。回填自 2019-01（`config.json` 的 `chinacustoms.start`）。
+- **`viz/`（全量数据浏览器）**：只读浏览上述全部 19 张公报表的本机网页工具（仓库根目录执行 `python3 -I runtime/skills/src-china/viz/serve.py runtime/data/trade_pulse.db 8766`，仅监听 127.0.0.1；数据库以 `mode=ro` 打开，接口仅放行白名单表与列），板块与口径见 `viz/README.md`；不参与采集与编排。
 
 ## 表与公报页对应（金额列 `_usd` 为美元 = 源表 US$1,000 ×1000；`_m` 为百万美元原值）
 
