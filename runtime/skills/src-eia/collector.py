@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 from datetime import datetime, timezone
 
-from . import db, net
+from . import db, net, parse
 
 ENDPOINT = "https://api.eia.gov"
 API = f"{ENDPOINT}/v2"
@@ -50,13 +50,6 @@ def _redact_key(msg, key):
 def _today():
     """快照日期取 UTC 日期（单测可 monkeypatch）。"""
     return datetime.now(timezone.utc).date()
-
-
-def _shift_ym(ym, delta):
-    y, m = int(ym[:4]), int(ym[5:7]) + delta
-    y += (m - 1) // 12
-    m = (m - 1) % 12 + 1
-    return f"{y:04d}-{m:02d}"
 
 
 def build_url(path, params):
@@ -206,7 +199,7 @@ def run(conn, cfg, backfill=False):
     st_months = max(1, int(conf.get("steo_window_months", 108)))
     steo_start = str(conf.get("steo_start", "2018-01"))
     if not backfill:
-        steo_start = _shift_ym(today.strftime("%Y-%m"), -(st_months - 1))
+        steo_start = parse.shift_ym(today.strftime("%Y-%m"), -(st_months - 1))
     # start 语义(2026-12 实测): STEO 的 'YYYY-MM' 为含该月的下界
     steo_param = steo_start
     errors, n_steo, steo_ok = [], 0, True
