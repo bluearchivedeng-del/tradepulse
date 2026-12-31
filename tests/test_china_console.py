@@ -1,5 +1,6 @@
 """§九 中国海关月报独立板块（sections/china/）与 tp-verify chinacustoms 回归单测。"""
 import json
+import re
 import sqlite3
 import sys
 
@@ -252,6 +253,93 @@ def test_china_section_renders_vp_mom_collapse_and_summary(tmp_path, runtime_roo
     )
     # 价格贡献远大于量贡献
     assert crude["yoy_price_contrib_eok"] > 100.0 and crude["yoy_qty_contrib_eok"] < 0
+
+
+def test_china_export_yoy_share_column_and_chain_subtotal(tmp_path, runtime_root, load_reality_console):
+    """九.4 量价表「占出口同比增量」列：份额 = 该品同比Δ ÷ 出口总量同比Δ，表底总量/算力链汇总行；九.3 进口表不加列。"""
+    db, rc = _load_console(load_reality_console)
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(db.SCHEMA)
+    _seed_china(conn)
+    try:
+        html_out, summary = _build(rc, runtime_root, tmp_path, conn)
+    finally:
+        conn.close()
+
+    sec_exp = html_out[html_out.index("id='cn-exp-vp'"):html_out.index("id='cn-partner'")]
+    sec_imp = html_out[html_out.index("id='cn-imp-vp'"):html_out.index("id='cn-exp-vp'")]
+    # 出口表 12 列（分组行 colspan 同步为 12）；进口表保持 11 列
+    assert "<th>占出口同比增量</th>" in sec_exp and "<td colspan='12'>▸" in sec_exp
+    assert "同比增量</th>" not in sec_imp and "colspan='12'" not in sec_imp
+    # 合成库：出口总量 410000 − 380000 百万美元 = +300 亿$；集成电路 Δ +196 亿$ → 65.3%；钢材 Δ −6.4 亿$ → −2.1%
+    rows_html = re.findall(r"<tr>.*?</tr>", sec_exp, re.S)
+    ic_row = next(tr for tr in rows_html if "<b>集成电路</b>" in tr)
+    assert ic_row.endswith("<td><span class='cn-up'>+65.3%</span></td></tr>")
+    steel_row = next(tr for tr in rows_html if "<b>钢材</b>" in tr)
+    assert "<span class='cn-dn'>-2.1%</span></td></tr>" in steel_row
+    # 表底汇总：总量（分母）与算力链小计（合成库仅集成电路有 Δ）
+    assert "<tr class='cn-sum'><td colspan='7'>出口总量（2026-11 当月，份额分母）</td>" in sec_exp
+    assert "<td><b>4,100.0</b></td><td><span class='cn-up'>+300.0亿</span></td>" in sec_exp
+    assert "同比 +12.5%" in sec_exp and "<td><b>100%</b></td></tr>" in sec_exp
+    assert "其中：算力链（集成电路 + 电脑/服务器零件 + 电脑）" in sec_exp
+    assert "<td><b>396.0</b></td><td><span class='cn-up'>+196.0亿</span></td>" in sec_exp
+    assert "同比 +98.0%" in sec_exp and "<b><span class='cn-up'>+65.3%</span></b></td></tr>" in sec_exp
+    # summary.json：零 HTML 的份额投影，进口侧行不带该字段
+    inc = summary["china_customs"]["export_yoy_increment"]
+    assert inc["mode"] == "month" and inc["total_delta_eok"] == pytest.approx(300.0)
+    assert inc["total_yoy"] == pytest.approx(12.5) and inc["compute_chain_share"] == pytest.approx(65.3)
+    assert inc["compute_chain_delta_eok"] == pytest.approx(196.0)
+    assert inc["compute_chain_val_eok"] == pytest.approx(396.0)
+    assert inc["compute_chain_keys"] == ["exp_ic", "exp_adp_parts", "exp_adp"]
+    exp_rows = {r["key"]: r for r in summary["china_customs"]["export_volume_price"]}
+    assert exp_rows["exp_ic"]["yoy_share_of_total"] == pytest.approx(65.3)
+    assert exp_rows["exp_steel"]["yoy_share_of_total"] == pytest.approx(-2.1)
+    assert all("yoy_share_of_total" not in r for r in summary["china_customs"]["import_volume_price"])
+
+
+def test_china_yoy_share_edge_cases(load_reality_console):
+    """份额内核：总量Δ不足门槛 / 上年缺失 → None；2 月切 1-2 月累计口径，未平滑的锚定品不计份额。"""
+    db, rc = _load_console(load_reality_console)
+    fn = rc._china.data._compute_yoy_increment_share
+    anchors = [
+        {"key": "exp_ic", "dv_y": 5e9, "val_usd": 2e10, "cny_smoothed": False},
+        {"key": "exp_phone", "dv_y": -1e9, "val_usd": 1e10, "cny_smoothed": False},
+        {"key": "exp_adp", "dv_y": None, "val_usd": 1e10, "cny_smoothed": False},
+    ]
+    totals = [
+        {"month": "2025-11", "exp_m": 380000.0, "cum_exp_m": None, "yoy_exp": 5.0, "yoy_cum_exp": None},
+        {"month": "2026-11", "exp_m": 410000.0, "cum_exp_m": None, "yoy_exp": 7.9, "yoy_cum_exp": None},
+        {"month": "2025-02", "exp_m": 400000.0, "cum_exp_m": 600000.0, "yoy_exp": 2.0, "yoy_cum_exp": 3.0},
+        {"month": "2026-02", "exp_m": 410000.0, "cum_exp_m": 700000.0, "yoy_exp": 7.9, "yoy_cum_exp": 9.0},
+    ]
+    # 常规月：Δ = +300 亿$（百万美元 → 美元）；无 Δ 的锚定品份额为 None；算力链只计有 Δ 的 exp_ic
+    res = fn(anchors, totals, "2026-11", set(), flow="exp")
+    assert res["cum_mode"] is False and res["total_delta_usd"] == pytest.approx(3e10)
+    assert res["total_yoy"] == 7.9
+    assert res["shares"] == {
+        "exp_ic": pytest.approx(100 * 5e9 / 3e10), "exp_phone": pytest.approx(-100 / 30), "exp_adp": None,
+    }
+    assert res["chain_n"] == 1 and res["chain_delta_usd"] == pytest.approx(5e9)
+    assert res["chain_val_usd"] == pytest.approx(2e10)
+    # 总量同比Δ不足 10 亿美元门槛 / 上年同月缺失 → 整列不渲染
+    tiny = [{"month": "2025-11", "exp_m": 380000.0}, {"month": "2026-11", "exp_m": 380010.0}]
+    assert fn(anchors, tiny, "2026-11", set(), flow="exp") is None
+    assert fn(anchors, [t for t in totals if t["month"] == "2026-11"], "2026-11", set(), flow="exp") is None
+    assert fn(anchors, totals, "", set(), flow="exp") is None
+    # 2 月：总量改取 1-2 月累计（+100000 百万美元）并取累计同比；未平滑的锚定品不计份额
+    feb = fn(anchors, totals, "2026-02", set(), flow="exp")
+    assert feb["cum_mode"] is True and feb["total_delta_usd"] == pytest.approx(1e11) and feb["total_yoy"] == 9.0
+    assert all(v is None for v in feb["shares"].values()) and feb["chain_n"] == 0
+    feb_sm = fn(
+        [{"key": "exp_ic", "dv_y": 2e10, "val_usd": 2e10, "cny_smoothed": True}], totals, "2026-02", set(), flow="exp",
+    )
+    assert feb_sm["shares"]["exp_ic"] == pytest.approx(20.0)
+    assert feb_sm["chain_delta_usd"] == pytest.approx(2e10) and feb_sm["chain_val_usd"] is None  # 累计口径无当月金额可比
+    # 合并期（如 2020-02）不走累计平滑
+    assert fn(
+        [{"key": "exp_ic", "dv_y": 2e10, "val_usd": 2e10, "cny_smoothed": True}],
+        totals, "2026-02", {"2026-02"}, flow="exp",
+    )["cum_mode"] is False
 
 
 def test_china_section_escapes_xss_and_handles_enttype_overflow(tmp_path, runtime_root, load_reality_console):

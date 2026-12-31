@@ -14,6 +14,7 @@ from .labels import (
     ANCHOR_EXPORT,
     ANCHOR_IMPORT,
     COLLAPSE_LUMPY_HS,
+    COMPUTE_CHAIN_KEYS,
     RADAR_LUMPY_EXCLUDE,
     UNIT_MAP,
     VALUE_ONLY_ANCHORS,
@@ -30,6 +31,7 @@ RADAR_MOM_MIN_USD = 2e8        # 单月急变雷达月额门槛：2 亿美元
 RADAR_MIN_DISCRETE_N = 50.0    # 计件(unit='N')最低台/艘数，过滤单月极少数大单跳价噪声
 COLLAPSE_MIN_PREV_1M = 2e8     # 单月基数门槛：2 亿美元
 COLLAPSE_MIN_PREV_3M = 5e8     # 3 月滚动基数门槛：5 亿美元
+SHARE_MIN_TOTAL_DELTA_USD = 1e9  # 「占总量同比增量」列的门槛：总量同比Δ须 ≥ 10 亿美元，否则比值失真不渲染
 
 
 def _safe_fetchall(conn, sql, params=()):
@@ -567,6 +569,61 @@ def _compute_anchor_commodities(conn, flow: str, specs: tuple, issues: dict) -> 
             "n_months": len(series),
         })
     return results
+
+
+def _compute_yoy_increment_share(
+    anchors: list[dict], totals: list[dict], latest: str, combined: set, *, flow: str,
+) -> dict | None:
+    """量价表「占出口/进口同比增量」列与表底汇总行的数据源：各项同比Δ ÷ 总量同比Δ（%）。
+
+    口径与锚定品保持一致：2 月沿用 1-2 月累计平滑（总量取 cum_*_m，未走平滑的锚定品不计份额）；
+    上年同月缺失或总量同比Δ不足 SHARE_MIN_TOTAL_DELTA_USD 时返回 None，整列不渲染。
+    算力链小计只合计 COMPUTE_CHAIN_KEYS 中有同比Δ 的项。
+    """
+    if not latest:
+        return None
+    by_m = {t["month"]: t for t in totals}
+    prev_y = parse.shift_ym(latest, -12)
+    cur, py = by_m.get(latest), by_m.get(prev_y)
+    if not cur or not py:
+        return None
+    cum_key, key = f"cum_{flow}_m", f"{flow}_m"
+    use_cum = (
+        latest.endswith("-02") and latest not in combined
+        and cur.get(cum_key) is not None and py.get(cum_key) is not None
+    )
+    cur_v = cur[cum_key] if use_cum else cur.get(key)
+    py_v = py[cum_key] if use_cum else py.get(key)
+    if cur_v is None or py_v is None:
+        return None
+    total_delta = (cur_v - py_v) * 1e6      # 百万美元 → 美元
+    if abs(total_delta) < SHARE_MIN_TOTAL_DELTA_USD:
+        return None
+
+    shares: dict[str, float | None] = {}
+    chain = []
+    for r in anchors:
+        dv = r.get("dv_y")
+        if dv is None or bool(r.get("cny_smoothed")) != use_cum:
+            shares[r["key"]] = None
+            continue
+        shares[r["key"]] = 100.0 * dv / total_delta
+        if r["key"] in COMPUTE_CHAIN_KEYS:
+            chain.append(r)
+    chain_vals = [r["val_usd"] for r in chain if r.get("val_usd") is not None]
+    return {
+        "flow": flow,
+        "latest": latest,
+        "cum_mode": use_cum,
+        "total_usd": cur_v * 1e6,
+        "total_delta_usd": total_delta,
+        "total_yoy": cur.get(f"yoy_cum_{flow}" if use_cum else f"yoy_{flow}"),
+        "shares": shares,
+        # 累计口径下锚定品只有当月金额，与小计Δ(累计)不同口径，故不给金额
+        "chain_val_usd": (sum(chain_vals) if chain_vals else None) if not use_cum else None,
+        "chain_delta_usd": sum(r["dv_y"] for r in chain),
+        "chain_n": len(chain),
+    }
 
 
 def _load_value_only_heavyweights(conn, issues: dict) -> list[dict]:
@@ -1256,6 +1313,9 @@ def load_china_snapshot(conn) -> dict:
         "enttype": _load_enttype_snapshot(conn, latest, issues["combined"], issues["gaps"]),
         "imp_anchors": imp_anchors,
         "exp_anchors": exp_anchors,
+        "exp_yoy_share": _compute_yoy_increment_share(
+            exp_anchors, totals, latest, issues["combined"], flow="exp",
+        ),
         "value_only": _load_value_only_heavyweights(conn, issues),
         "imp_radar": _compute_price_shock_radar(conn, "imp", issues),
         "exp_radar": _compute_price_shock_radar(conn, "exp", issues),
@@ -1285,9 +1345,11 @@ def build_research_meta(snap: dict) -> dict | None:
     if not t_latest and snap["totals"]:
         t_latest = snap["totals"][-1]
 
-    def _proj_anchor(rows):
-        return [
-            {
+    def _proj_anchor(rows, share=None):
+        """share 给定时（出口侧）附上各项同比Δ占出口总量同比Δ的份额（%），口径不一致者为 None。"""
+        out = []
+        for r in rows:
+            d = {
                 "key": r["key"], "group": r["group"], "label": r["label"],
                 "price_kind": r["price_kind"],
                 "cny_smoothed": r["cny_smoothed"],
@@ -1307,8 +1369,29 @@ def build_research_meta(snap: dict) -> dict | None:
                 "quadrant": r["quad_label"],
                 "price_shock": r["shock_label"] or None,
             }
-            for r in rows
-        ]
+            if share is not None:
+                d["yoy_share_of_total"] = _round_opt(share["shares"].get(r["key"]), 1)
+            out.append(d)
+        return out
+
+    def _proj_yoy_share(sh):
+        """出口总量同比增量与算力链小计（量价表表底两行汇总的零 HTML 投影）。"""
+        if not sh:
+            return None
+        return {
+            "mode": "cum_2m" if sh["cum_mode"] else "month",
+            "total_eok": _round_opt(sh["total_usd"] / 1e8, 1),
+            "total_yoy": _round_opt(sh["total_yoy"], 1),
+            "total_delta_eok": _round_opt(sh["total_delta_usd"] / 1e8, 1),
+            "compute_chain_keys": list(COMPUTE_CHAIN_KEYS),
+            "compute_chain_val_eok": (
+                _round_opt(sh["chain_val_usd"] / 1e8, 1) if sh["chain_val_usd"] is not None else None
+            ),
+            "compute_chain_delta_eok": _round_opt(sh["chain_delta_usd"] / 1e8, 1),
+            "compute_chain_share": (
+                _round_opt(100.0 * sh["chain_delta_usd"] / sh["total_delta_usd"], 1) if sh["chain_n"] else None
+            ),
+        }
 
     def _proj_radar(rad):
         def _slim(lst):
@@ -1416,7 +1499,8 @@ def build_research_meta(snap: dict) -> dict | None:
             for fl, d in snap["enttype"].items()
         },
         "import_volume_price": _proj_anchor(snap["imp_anchors"]),
-        "export_volume_price": _proj_anchor(snap["exp_anchors"]),
+        "export_volume_price": _proj_anchor(snap["exp_anchors"], snap.get("exp_yoy_share")),
+        "export_yoy_increment": _proj_yoy_share(snap.get("exp_yoy_share")),
         "value_only_heavyweights": [
             {
                 "flow": x["flow"], "key": x["key"], "label": x["label"],

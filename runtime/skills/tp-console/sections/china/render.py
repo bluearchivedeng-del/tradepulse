@@ -4,7 +4,7 @@
   ① #cn-total  ：宏观供需总账 + SITC 初级/制成品二分 + 贸易循环 + 企业主体(含单月差分)
   ② #cn-mom    ：方向雷达——近12月环比增量矩阵（HS2品类 × 境外伙伴，出口&进口双侧 + 贡献第一拆解）
   ③ #cn-imp-vp ：进口侧实物需求与价格压力（18锚定品量价归因表[标纯价/含结构] + 双轴图 + 去噪价格雷达）
-  ④ #cn-exp-vp ：出口侧供给定价权与内卷度（18锚定品量价归因表 + 双轴图 + 去噪价格雷达 + 无量重磅大类）
+  ④ #cn-exp-vp ：出口侧供给定价权与内卷度（18锚定品量价归因表[含占出口同比增量份额 + 总量/算力链汇总行] + 双轴图 + 去噪价格雷达 + 无量重磅大类）
   ⑤ #cn-partner：外需版图双图(含拉美/非洲与近岸国) + 集团/六大洲/前15国(含顺逆差) + 3月滚动去向崩塌/激增榜
   ⑥ #cn-cross  ：4 张跨源实证互验卡（美豆/原油STEO/东亚镜像/TradeNow海运物量）+ 后台高维侧写折叠
 """
@@ -16,7 +16,7 @@ from tp import indicators, parse
 
 from .charts_cn import multiline_chart, vp_dual_axis_chart
 from .data import _load_top_breakdown
-from .labels import hs2_cn, partner_cn
+from .labels import COMPUTE_CHAIN_CAPTION, hs2_cn, partner_cn
 
 # 中国体量环比增量矩阵默认门槛（10 亿美元；空/小样本自动降级至 0 以兼容单测小库）
 CN_ROW_MIN = 10e8
@@ -45,6 +45,16 @@ table.cn-vp th:first-child,table.cn-vp td:first-child{text-align:left}
 table.cn-vp th:last-child,table.cn-vp td:last-child{text-align:left}
 table.cn-vp tr.cn-grp td{background:#f8fafc;color:#475569;font-weight:700;text-align:left;
 font-size:.9em;border-top:1.5px solid #94a3b8;padding:3px 6px}
+table.cn-vp tr.cn-sum td{background:#fff;border-top:2px solid #64748b;font-weight:700}
+table.cn-vp tr.cn-sum-chain td{border-top:1px dashed #94a3b8;font-weight:600}
+/* 末列(份额)右对齐；分组行单元格同时是首末列，须排除以保持其左对齐 */
+table.cn-vp.cn-vp-share th:last-child,table.cn-vp.cn-vp-share tr:not(.cn-grp) td:last-child{text-align:right}
+/* 带份额列的出口表比内容栏宽：横向滚动看最右列时固定首列品名（折叠边框下粘性格右边框不随动，用阴影补一条） */
+table.cn-vp.cn-vp-share th:first-child,table.cn-vp.cn-vp-share td:first-child{position:sticky;left:0;z-index:1;
+background:#fff;box-shadow:1px 0 0 #cbd5e1}
+table.cn-vp.cn-vp-share th:first-child{background:#f1f5f9;z-index:2}
+table.cn-vp.cn-vp-share tr.cn-grp td:first-child{background:#f8fafc}
+table.cn-vp.cn-vp-share tr.cn-sum td:first-child{background:#fff}
 .cn-sub{display:block;font-size:.84em;color:#64748b;font-weight:400}
 .cn-up{color:#dc2626;font-weight:600}
 .cn-dn{color:#15803d;font-weight:600}
@@ -104,6 +114,14 @@ def _fmt_pct_plain(v, digits=1) -> str:
 
 def _fmt_share(v) -> str:
     return f"{v:.1f}%" if v is not None else "—"
+
+
+def _fmt_share_signed(v) -> str:
+    """占总量同比增量的份额：带符号着色（红正绿负，同 _fmt_pct 口径），不可计者为 —。"""
+    if v is None:
+        return "<span class='cn-dim'>—</span>"
+    cls = "cn-up" if v > 0.05 else ("cn-dn" if v < -0.05 else "cn-dim")
+    return f"<span class='{cls}'>{v:+.1f}%</span>"
 
 
 def _fmt_qty(v) -> str:
@@ -609,23 +627,53 @@ def _render_mom_block(snap: dict) -> list[str]:
 
 # ==================== ③/④ 重点商品量价拆解 + 双轴图 + 去噪价格雷达 + 无量重磅大类 ====================
 
-def _render_vp_table(rows: list[dict], *, flow: str, latest: str) -> str:
+def _yoy_share_summary_rows(share: dict, flow_cn: str, latest: str) -> list[str]:
+    """量价表表底汇总：总量（份额分母）与算力链小计；金额列对齐主表第 8 列起，份额列对齐末列。"""
+    d_usd = share["total_delta_usd"]
+    yoy = share.get("total_yoy")
+    rows = [
+        f"<tr class='cn-sum'><td colspan='7'>{flow_cn}总量（{_esc(latest)} "
+        f"{_esc('1-2 月累计' if share['cum_mode'] else '当月')}，份额分母）</td>"
+        f"<td><b>{_fmt_eok(share['total_usd'])}</b></td><td>{_fmt_attr(d_usd, None, None)}</td>"
+        f"<td colspan='2' class='cn-dim'>{_esc('同比 ' + _fmt_pct_plain(yoy) if yoy is not None else '')}</td>"
+        "<td><b>100%</b></td></tr>"
+    ]
+    if share.get("chain_n"):
+        c_val, c_d = share.get("chain_val_usd"), share["chain_delta_usd"]
+        c_yoy = (100.0 * c_d / (c_val - c_d)) if (c_val is not None and c_val - c_d) else None
+        rows.append(
+            f"<tr class='cn-sum cn-sum-chain'><td colspan='7'>其中：{_esc(COMPUTE_CHAIN_CAPTION)}</td>"
+            f"<td><b>{_fmt_eok(c_val)}</b></td><td>{_fmt_attr(c_d, None, None)}</td>"
+            f"<td colspan='2' class='cn-dim'>{_esc('同比 ' + _fmt_pct_plain(c_yoy) if c_yoy is not None else '')}</td>"
+            f"<td><b>{_fmt_share_signed(100.0 * c_d / d_usd)}</b></td></tr>"
+        )
+    return rows
+
+
+def _render_vp_table(rows: list[dict], *, flow: str, latest: str, yoy_share: dict | None = None) -> str:
+    """锚定品量价表；yoy_share 给定时（出口侧）追加「占出口同比增量」列与表底总量/算力链汇总行。"""
     if not rows:
         return "<p class='note'>⏳ 重点商品量价数据待采集。</p>"
     any_cny = any(r.get("cny_smoothed") for r in rows)
     yoy_hdr = "1-2月累计Δ(量/价)" if any_cny else "同比Δ(量/价归因)"
+    share = yoy_share or None
+    flow_cn = "出口" if flow == "exp" else "进口"
+    ncol = 12 if share else 11
     out = [
-        "<div class='cn-tbl-wrap'><table class='cn-vp'>"
+        "<div class='cn-tbl-wrap'>"
+        f"<table class='cn-vp{' cn-vp-share' if share else ''}'>"
         f"<tr><th>宏观锚定品</th><th>当月实物量</th><th>量环比 / {'累计' if any_cny else ''}同比</th><th>量同月分位</th>"
         f"<th>隐含单价</th><th>价环比 / {'累计' if any_cny else ''}同比</th><th>价全史分位</th>"
         f"<th>金额(亿$)</th><th>{yoy_hdr}</th><th>环比Δ(量/价归因)</th>"
-        "<th>供需量价状态</th></tr>"
+        "<th>供需量价状态</th>"
+        + (f"<th>占{flow_cn}同比增量</th>" if share else "")
+        + "</tr>"
     ]
     cur_grp = None
     for r in rows:
         if r["group"] != cur_grp:
             cur_grp = r["group"]
-            out.append(f"<tr class='cn-grp'><td colspan='11'>▸ {_esc(cur_grp)}</td></tr>")
+            out.append(f"<tr class='cn-grp'><td colspan='{ncol}'>▸ {_esc(cur_grp)}</td></tr>")
         shk = (
             f"<span class='cn-shk {_esc(r['shock_cls'])}'>{_esc(r['shock_label'])}</span>"
             if r["shock_label"] else ""
@@ -647,8 +695,12 @@ def _render_vp_table(rows: list[dict], *, flow: str, latest: str) -> str:
             f"<td>{_fmt_attr(r['dv_y'], r['dv_yq'], r['dv_yp'])}</td>"
             f"<td>{_fmt_attr(r['dv_m'], r['dv_mq'], r['dv_mp'])}</td>"
             f"<td><span class='cn-pill {_esc(r['quad_cls'])}'>{_esc(r['quad_label'])}</span>"
-            f"<span class='cn-sub'>{_esc(r['quad_desc'])}</span></td></tr>"
+            f"<span class='cn-sub'>{_esc(r['quad_desc'])}</span></td>"
+            + (f"<td>{_fmt_share_signed(share['shares'].get(r['key']))}</td>" if share else "")
+            + "</tr>"
         )
+    if share:
+        out.extend(_yoy_share_summary_rows(share, flow_cn, latest))
     out.append("</table></div>")
     cny_tail = "；2 月同比已自动切为 1–2 月累计合并平滑口径以消除春节错位" if any_cny else ""
     out.append(
@@ -658,6 +710,13 @@ def _render_vp_table(rows: list[dict], *, flow: str, latest: str) -> str:
         "金额变动精确恒等分解 ΔV = 量贡献 + 价贡献（中点法，粗体为主导因子）；"
         f"⚡/❄️ 标出 |价同比|≥30%(跌≥25%) 或 |价环比|≥15% 的巨幅价格波动{cny_tail}。</p>"
     )
+    if share:
+        out.append(
+            f"<p class='note'>「占{flow_cn}同比增量」= 该品同比Δ ÷ {flow_cn}总量同比Δ"
+            f"（{_esc(latest)} {_esc('1-2 月累计' if share['cum_mode'] else '当月')}：总量同比 "
+            f"{_esc(_fmt_pct_plain(share.get('total_yoy')))}，即 {share['total_delta_usd'] / 1e8:+,.1f} 亿$），"
+            f"红正绿负表示对总量增量的拉动方向；{_esc(COMPUTE_CHAIN_CAPTION)}为小计行，手机/平板显示模组不计入。</p>"
+        )
     return "".join(out)
 
 
@@ -1120,7 +1179,8 @@ def render_china_html(snap: dict, charts_dir: Path) -> str:
     H.extend(_render_price_radar(snap["imp_radar"], flow_cn="进口", latest=latest))
 
     H.append("<h3 id='cn-exp-vp'>九.4、出口侧：中国制造对全球的「供给定价权与内卷度」</h3>")
-    H.append(_render_vp_table(snap["exp_anchors"], flow="exp", latest=latest))
+    H.append(_render_vp_table(snap["exp_anchors"], flow="exp", latest=latest,
+                              yoy_share=snap.get("exp_yoy_share")))
     H.extend(_render_vp_charts(snap["exp_anchors"], charts_dir, flow_cn="出口"))
     H.extend(_render_price_radar(snap["exp_radar"], flow_cn="出口", latest=latest))
     H.extend(_render_value_only_block(snap.get("value_only") or [], latest))

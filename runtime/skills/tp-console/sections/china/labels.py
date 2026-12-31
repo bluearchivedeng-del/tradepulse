@@ -434,6 +434,11 @@ ANCHOR_EXPORT = (
     },
 )
 
+# 出口「算力链」口径：量价表「占出口同比增量」列下方的汇总行只合计这三项
+# （手机/平板显示模组虽同在「算力与电子」组，但属消费电子，不计入）
+COMPUTE_CHAIN_KEYS = ("exp_ic", "exp_adp_parts", "exp_adp")
+COMPUTE_CHAIN_CAPTION = "算力链（集成电路 + 电脑/服务器零件 + 电脑）"
+
 # ---- 无数量列（纯金额）重磅大类清单（补齐量价表覆盖不到的消费/化工/大类/贵金属）----
 VALUE_ONLY_ANCHORS = (
     ("exp", "comm", "Mechanical and electrical products*", "机电产品(总类)"),
