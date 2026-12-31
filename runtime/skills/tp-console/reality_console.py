@@ -15,6 +15,7 @@ for _p in (str(_RUNTIME_ROOT), str(_CONSOLE_DIR)):
 
 import changelog as _changelog  # noqa: E402
 import console_ui as ui  # noqa: E402
+from sections import china as _china  # noqa: E402
 from sections import eastasia as _eastasia  # noqa: E402
 from sections.grain import _render_china_grain, _render_psd  # noqa: E402
 from sections.maritime import (  # noqa: E402
@@ -89,7 +90,7 @@ def build(conn, cfg, *, run_usage: dict | None = None):
         "<meta http-equiv='Content-Security-Policy' "
         "content=\"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';\">"
         "<title>贸易现实控制台</title><style>"
-        + ui.CONSOLE_CSS + _changelog.CHANGELOG_CSS + _eastasia.EASTASIA_CSS + "</style></head><body>"
+        + ui.CONSOLE_CSS + _changelog.CHANGELOG_CSS + _eastasia.EASTASIA_CSS + _china.CHINA_CSS + "</style></head><body>"
         "<h1>贸易现实控制台</h1>",
         f"<p>生成时间(UTC):{_dtm.datetime.now(_dtm.timezone.utc):%Y-%m-%d %H:%M}</p>",
         "<nav class='topnav' aria-label='章节目录'>"
@@ -101,7 +102,12 @@ def build(conn, cfg, *, run_usage: dict | None = None):
         "<a class='tn-sub' href='#ea-kr'>八.1 韩</a>"
         "<a class='tn-sub' href='#ea-tw'>八.2 台</a>"
         "<a class='tn-sub' href='#ea-vn'>八.3 越</a>"
-        "<a href='#s9'>九、发布状态</a></nav>",
+        "<a href='#china'>九、中国海关</a>"
+        "<a class='tn-sub' href='#cn-mom'>九.2 环比</a>"
+        "<a class='tn-sub' href='#cn-imp-vp'>九.3 进量价</a>"
+        "<a class='tn-sub' href='#cn-exp-vp'>九.4 出量价</a>"
+        "<a class='tn-sub' href='#cn-partner'>九.5 去向</a>"
+        "<a href='#s10'>十、发布状态</a></nav>",
     ]
     idx_after_overview = len(html)
 
@@ -131,6 +137,21 @@ def build(conn, cfg, *, run_usage: dict | None = None):
         html.append(
             "<h2 id='eastasia'>八、东亚外贸晴雨表（韩国·台湾·越南）</h2>"
             f"<p class='warnline'>⚠️ 东亚板块本次渲染失败({type(e).__name__}),"
+            "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
+
+    china_ok = True
+    china_meta: dict | None = None
+    try:
+        cn_html, china_meta = _china.render_section(conn, cfg, CHARTS)
+        html.append(cn_html)
+    except Exception as e:  # noqa: BLE001 §九 为独立大板块：半份数据/上游改版不得拖垮其余节区
+        china_ok = False
+        for stale in CHARTS.glob("cnc_*.svg"):
+            stale.unlink(missing_ok=True)
+        print(f"[reality-console][WARN] §九 中国海关板块渲染异常,已降级为提示: {type(e).__name__}: {e}")
+        html.append(
+            "<h2 id='china'>九、中国海关月报（供需与量价透视）</h2>"
+            f"<p class='warnline'>⚠️ 中国海关板块本次渲染失败({type(e).__name__}),"
             "其余节区不受影响;按 tp-collect 排查后重新生成。</p>")
 
     html.extend(_render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, snap_dates, cir_all, cfg=cfg))
@@ -163,12 +184,16 @@ def build(conn, cfg, *, run_usage: dict | None = None):
                 "esr": esr_hi,
                 "psd_latest_snapshot": snap_dates[-1] if snap_dates else None,
                 **({"twse": twse_meta["target_ym"]} if twse_meta.get("target_ym") else {}),
+                **({"china_customs": china_meta["latest_month"]}
+                   if (china_meta and china_meta.get("latest_month")) else {}),
             },
             tn_anoms=tn_anoms,
             cp_anoms=cp_anoms,
             eastasia_ok=eastasia_ok,
             token_usage=eff_usage,
             twse_revenue=twse_meta or None,
+            china_ok=china_ok,
+            china_customs=china_meta or None,
         ),
     )
     n_svg = len(list(CHARTS.glob("*.svg")))

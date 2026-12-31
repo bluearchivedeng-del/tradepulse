@@ -1,4 +1,4 @@
-"""§七、§九：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
+"""§七、§十：出口政策哨兵、乌克兰主权债与数据源生成时钟。"""
 from datetime import date as _date, timedelta as _td
 import importlib.util
 from pathlib import Path
@@ -155,6 +155,7 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
     vn_max = _mx("SELECT MAX(date) FROM partner_monthly WHERE country='VN'")
     vnf_max = _mx("SELECT MAX(month) FROM vn_fast_monthly")
     vi_max = _mx("SELECT MAX(month) FROM vn_item_monthly")
+    cn_max = _mx("SELECT MAX(month) FROM cn_bulletin_issue")
 
     src_rows = (
         ("IMF PortWatch · 海峡通行", "日度发布,滞后 8-10 天", cp_max, _lag(cp_max, 11, 15), "§一"),
@@ -180,9 +181,10 @@ def _render_freshness_clock(c, today, cp_max, pt_max, tn_max, fg_hi, esr_hi, sna
         ("越南 NSO · 月度进出口(E 表/快报补位)", "月度:月末发初步值,次月修订覆盖(直连)", vn_max, _monthly(vn_max, 1), "§八"),
         ("越南 NSO · 越语站快报(M+6) 🧠", "月度:次月约 6 日发布上月(直连)", vnf_max, _monthly(vnf_max, 1), "§八"),
         ("越南 NSO · 品目表(E04-E07)", "月度:较总量表滞后约 1 个月(直连)", vi_max, _monthly(vi_max, 2), "§八"),
+        ("中国海关总署(GACC) · 统计月报(19表)", "月度:次月 18-22 日发布上月(英文网直连)", cn_max, _monthly(cn_max, 2), "§九"),
     )
     return [
-        "<h2 id='s9'>九、生成时钟与数据源发布状态</h2>"
+        "<h2 id='s10'>十、生成时钟与数据源发布状态</h2>"
         "<table><tr><th>数据源</th><th>发布节奏</th><th>数据至</th><th>状态</th><th>消费节区</th></tr>"
         + "".join(
             f"<tr><td>{n}</td><td class='note'>{r}</td><td class='note'>{_esc((v or '—')[:10])}</td>"

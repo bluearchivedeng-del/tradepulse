@@ -132,7 +132,7 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path, runtime_root, easta
     finally:
         conn.close()
 
-    sec = html_out[html_out.index("id='eastasia'"):html_out.index("id='s9'")]
+    sec = html_out[html_out.index("id='eastasia'"):html_out.index("id='china'")]
     for raw in _RAWS:
         assert raw not in html_out, f"页面出现未转义载荷: {raw!r}"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in sec
@@ -152,7 +152,8 @@ def test_eastasia_external_fields_are_html_escaped(tmp_path, runtime_root, easta
     for aid in ("ea-kr", "ea-tw", "ea-vn"):
         assert f"<h3 id='{aid}'>" in sec
     assert "<h2 id='ea-" not in sec
-    assert html_out.index("id='eastasia'") < html_out.index("id='s9'")
+    assert html_out.index("id='eastasia'") < html_out.index("id='china'")
+    assert html_out.index("id='china'") < html_out.index("id='s10'")
 
 
 @pytest.mark.parametrize("seed", [
@@ -181,8 +182,10 @@ def test_eastasia_partial_data_does_not_break_page(tmp_path, seed, runtime_root,
     finally:
         conn.close()
     assert "八、东亚外贸晴雨表" in html_out
-    assert "九、生成时钟与数据源发布状态" in html_out
-    assert html_out.index("八、东亚外贸晴雨表") < html_out.index("九、生成时钟与数据源发布状态")
+    assert "九、中国海关月报" in html_out
+    assert "十、生成时钟与数据源发布状态" in html_out
+    assert html_out.index("八、东亚外贸晴雨表") < html_out.index("id='china'")
+    assert html_out.index("id='china'") < html_out.index("十、生成时钟与数据源发布状态")
     assert "东亚板块本次渲染失败" not in html_out
 
 
@@ -201,7 +204,7 @@ def test_eastasia_failure_is_isolated_from_other_sections(tmp_path, monkeypatch,
     finally:
         conn.close()
     assert "Content-Security-Policy" in html_out
-    assert "九、生成时钟与数据源发布状态" in html_out
+    assert "十、生成时钟与数据源发布状态" in html_out
     assert "东亚板块本次渲染失败(ValueError)" in html_out
 
 

@@ -301,6 +301,54 @@ def _det_twse(conn):
     return out
 
 
+def _det_chinacustoms(conn):
+    """中国海关 GACC 事后守门：近 6 期公报实采页数完整度 + partner_monthly(CN) ↔ cn_hs2_monthly(lvl=2) 汇总对账。
+
+    注意：cn_partner_monthly 按口径不含中国自身复进口行（约占总进口 7%），
+    故总量对账统一以全口径 cn_hs2_monthly(lvl=2) 为准。
+    """
+    out = {}
+    issues = conn.execute(
+        "SELECT month, tables FROM cn_bulletin_issue ORDER BY month DESC LIMIT 6"
+    ).fetchall()
+    for month, n_tbl in issues:
+        pm = conn.execute(
+            "SELECT exp_total, imp_total FROM partner_monthly WHERE country='CN' AND date=?",
+            (month,),
+        ).fetchone()
+        hs = conn.execute(
+            "SELECT SUM(exp_usd), SUM(imp_usd) FROM cn_hs2_monthly WHERE month=? AND lvl=2",
+            (month,),
+        ).fetchone()
+        probs = []
+        if n_tbl is None or n_tbl < 17:
+            probs.append(f"实采页数偏少({n_tbl})")
+        re_ = ri_ = None
+        if pm and hs and pm[0] and hs[0] is not None:
+            re_ = (hs[0] / 1e6) / pm[0]
+            if abs(re_ - 1.0) > 0.02:
+                probs.append(f"出口 1B={pm[0]:,.0f}M vs HS2汇总={hs[0] / 1e6:,.0f}M(比率 {re_:.4f})")
+        if pm and hs and pm[1] and hs[1] is not None:
+            ri_ = (hs[1] / 1e6) / pm[1]
+            if abs(ri_ - 1.0) > 0.02:
+                probs.append(f"进口 1B={pm[1]:,.0f}M vs HS2汇总={hs[1] / 1e6:,.0f}M(比率 {ri_:.4f})")
+        out[f"issue|{month}"] = {
+            "module": "chinacustoms",
+            "item_key": f"issue|{month}",
+            "metric": "bulletin_integrity",
+            "db_value": f"{n_tbl or 0}页" + (f" ({pm[0] / 100.0:.0f}亿)" if pm and pm[0] else ""),
+            "verdict": "mismatch" if probs else "verified",
+            "evidence": (
+                "; ".join(probs)
+                if probs
+                else f"实采 {n_tbl} 页，HS2 汇总与 1B 对账通过"
+                     + (f"(出比 {re_:.4f}, 进比 {ri_:.4f})" if re_ and ri_ else "")
+            ),
+            "mirror": None,
+        }
+    return out
+
+
 DET_CHECKS = {
     "korea_flash": _det_korea_flash,
     "taiwan": _det_taiwan,
@@ -308,6 +356,7 @@ DET_CHECKS = {
     "korea_cross": _det_korea_cross,
     "freight": _det_freight,
     "twse": _det_twse,
+    "chinacustoms": _det_chinacustoms,
 }
 
 
@@ -381,7 +430,7 @@ def main():
     ap = argparse.ArgumentParser(description="tp-verify：跨模块确定性数据守门器")
     ap.add_argument("--modules", default="",
                     help="限定守门模块(逗号分隔: korea_flash,taiwan,vietnam,"
-                         "korea_cross,freight,twse)")
+                         "korea_cross,freight,twse,chinacustoms)")
     args = ap.parse_args()
 
     mods = [m.strip() for m in args.modules.split(",") if m.strip()] or None

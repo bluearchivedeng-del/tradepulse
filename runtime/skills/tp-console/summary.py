@@ -29,6 +29,8 @@ def build_summary(
     eastasia_ok: bool,
     token_usage: dict | None = None,
     twse_revenue: dict | None = None,
+    china_ok: bool = True,
+    china_customs: dict | None = None,
 ) -> dict:
     """构建结构化观测摘要对象。"""
     payload = {
@@ -46,12 +48,15 @@ def build_summary(
         },
         "sections_status": {
             "eastasia_rendered": eastasia_ok,
+            "china_rendered": china_ok,
         },
     }
     if token_usage is not None:
         payload["token_usage"] = dict(token_usage)
     if twse_revenue:
         payload["twse_revenue"] = dict(twse_revenue)
+    if china_customs:
+        payload["china_customs"] = dict(china_customs)
     return payload
 
 

@@ -35,7 +35,10 @@ _EXPAND_DAYS = 5
 _DISPLAY_DAYS = 14
 _WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 _ALLOWED_ANCHORS = frozenset({
-    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7", "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn", "s9",
+    "s1", "s2", "s3", "anomaly", "s5", "s6", "s7",
+    "eastasia", "ea-kr", "ea-tw", "ea-tw-rev", "ea-vn",
+    "china", "cn-total", "cn-mom", "cn-imp-vp", "cn-exp-vp", "cn-partner", "cn-cross",
+    "s9", "s10",
 })
 
 # (key, table, dcol, where_sql, tier, sec, anchor, label)
@@ -55,6 +58,8 @@ _WATCH_SPECS = (
     ("vn_fast", "vn_fast_monthly", "month", "", "monthly", "八", "ea-vn", "越南 NSO 快报"),
     ("vn_monthly", "partner_monthly", "date", "WHERE country='VN'", "monthly", "八", "ea-vn", "越南 NSO 月报"),
     ("vn_item", "vn_item_monthly", "month", "", "monthly", "八", "ea-vn", "越南品目表"),
+    ("cn_bulletin", "cn_bulletin_issue", "month", "", "monthly", "九", "china", "中国海关月报"),
+    ("cn_monthly", "partner_monthly", "date", "WHERE country='CN'", "monthly", "九", "china", "中国海关总值"),
     ("chokepoints", "chokepoints_daily", "date", "", "routine", "一", "s1", "海峡通行"),
     ("ports", "ports_daily", "date", "", "routine", "二", "s2", "中国港口"),
     ("freight", "freight_daily", "date", "", "routine", "一", "s1", "航贸运价"),
@@ -238,6 +243,17 @@ def _fact_detail(cur, key: str, latest: str, old_latest: str, new_n: int, old_n:
             ).fetchone()
             if row and row[0] is not None:
                 return f"至 {latest}{rev_tag}（出口 {row[0] / 100.0:,.1f} 亿$）"
+        elif key in ("cn_bulletin", "cn_monthly") and latest:
+            row = cur.execute(
+                "SELECT exp_total, imp_total FROM partner_monthly WHERE country='CN' AND date=?",
+                (latest,),
+            ).fetchone()
+            iss = cur.execute(
+                "SELECT tables FROM cn_bulletin_issue WHERE month=?", (latest,)
+            ).fetchone()
+            if row and row[0] is not None and row[1] is not None:
+                pg = f"，{int(iss[0])} 页" if (iss and iss[0]) else ""
+                return f"至 {latest}{rev_tag}（出口 {row[0] / 100.0:,.1f} 亿$ / 进口 {row[1] / 100.0:,.1f} 亿${pg}）"
     except _sq.OperationalError:
         pass
     return f"至 {latest}{rev_tag}" if latest else f"变更 {dn:+d} 行"
@@ -377,6 +393,11 @@ def compute_day_entry(
             if "twse" in changed and "twse_labels" in changed:
                 twse_lbl_delta = changed["twse_labels"][4] - changed["twse_labels"][5]
                 skip_keys.add("twse_labels")
+
+            # 中国海关公报档案与 partner_monthly:CN 同日同月发布时合并展示
+            if "cn_bulletin" in changed and "cn_monthly" in changed:
+                if changed["cn_bulletin"][6] == changed["cn_monthly"][6]:
+                    skip_keys.add("cn_monthly")
 
             for key, _table, _dcol, _where, tier, sec, anchor, label in _WATCH_SPECS:
                 if key in skip_keys or key not in changed:
