@@ -46,6 +46,21 @@ def _lbl(conn, code, remark, *, is_elec=1, is_noise=0, price_type="supply_tight"
          is_noise, price_type, "", china, sent, reason, 0, "test", "2026-12-18T00:00:00+00:00"))
 
 
+def test_remark_hash_parity_with_tp_extract_twse_labels(twrev):
+    """twrevenue._remark_hash 与 tp-extract/twse_labels.remark_hash 为跨模块边界刻意双实现,
+    本用例钉死 SHA-1(TRIM(remark))[:16] 同源契约,防两份实现静默漂移。"""
+    import importlib.util
+    from pathlib import Path
+
+    labels_path = Path(twrev.__file__).resolve().parents[3] / "tp-extract" / "twse_labels.py"
+    assert labels_path.is_file(), f"twse_labels 不在预期路径: {labels_path}"
+    spec = importlib.util.spec_from_file_location("_parity_twse_labels", labels_path)
+    labels = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(labels)
+    for s in ("", "   ", "漲價,受惠新台幣貶值", "<script>alert(1)</script>", "  台積電法說備註  "):
+        assert twrev._remark_hash(s) == labels.remark_hash(s)
+
+
 def test_empty_db_renders_nothing(twrev):
     """空库（SCHEMA 已建但无数据）：整块跳过，返回空列表。"""
     conn = sqlite3.connect(":memory:")
