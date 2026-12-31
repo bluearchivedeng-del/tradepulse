@@ -34,8 +34,7 @@ DATA = ROOT / "data"
 
 
 def _sync_output_dirs() -> None:
-    """将顶层 ROOT/CHARTS/DATA 同步给公共 UI 模块（兼容单测 monkeypatch）。"""
-    ui.ROOT = ROOT
+    """将顶层 CHARTS/DATA 同步给公共 UI 模块（兼容单测 monkeypatch）。"""
     ui.CHARTS = CHARTS
     ui.DATA = DATA
 

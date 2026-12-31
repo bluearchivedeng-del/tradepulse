@@ -6,9 +6,8 @@ from urllib.parse import urlparse as _urlparse
 
 from tp import charts, db, indicators
 
-ROOT = db.REPO_ROOT / "reality_console"
-CHARTS = ROOT / "charts"
-DATA = ROOT / "data"
+CHARTS = db.REPO_ROOT / "reality_console" / "charts"
+DATA = db.REPO_ROOT / "reality_console" / "data"
 
 _IMF_START = "2019-01-01"
 _WT = 1e4  # 吨 → 万吨
