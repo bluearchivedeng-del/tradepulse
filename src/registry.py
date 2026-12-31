@@ -194,6 +194,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         skill="src-eia/collector.py",
         # eia_steo_vintage: 每月首采必落基线快照,容忍 40 天(镜像 psd_vintage)
         tables={"eia_steo_vintage": 40},
+        # 增量即 108 个月×20 序列全窗口,CI 首跑实测 300s 不足(2026-12-31 daily exit=-9),
+        # 且 EIA 限流时按 Retry-After 礼貌等待;放宽至 900s(镜像 koreakcs 先例)
+        timeout=900,
         cadence="monthly",
         release_hint="月度发布(EIA STEO 于每月 6-13 日美东 12:00 发布,UTC 次日即发布日+1 天起可见,见 config.json steo_release_dates);"
                      "命中 steo_release_dates 次日 0-2 天窗且未落快照时必跑,本期入库后当月其余日期无需重复抓取;需 EIA_API_KEY(仅注入 eia 子进程)",

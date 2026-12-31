@@ -46,7 +46,7 @@ _ENTRIES = {"ukrbonds": ("run_onvista",)}
 _NEED_PROXY = frozenset({"newswatch", "ukrbonds", "taiwan", "taiwanitem"})
 _NEED_FAS_KEY = frozenset({"exportsales"})
 _NEED_EIA_KEY = frozenset({"eia"})
-_DEFAULT_TIMEOUTS = {"koreakcs": 900, "vietnam": 600, "twse": 600}
+_DEFAULT_TIMEOUTS = {"koreakcs": 900, "vietnam": 600, "twse": 600, "eia": 900}
 _HOST_GROUP = {
     "portwatch": "portwatch+tradenow", "tradenow": "portwatch+tradenow",
     "taiwan": "taiwan", "taiwanitem": "taiwan",
