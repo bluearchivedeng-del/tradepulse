@@ -1,7 +1,7 @@
 """控制台验收回归、10 专题研究 Skill SQL 实库验证、检索 Top-1 基准、Token 流水与自动告警测试。"""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 import hashlib
 import importlib.util
 import json

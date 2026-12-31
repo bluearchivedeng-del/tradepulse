@@ -201,6 +201,7 @@ class RunRecorder:
         self._extract_usage: dict[str, int] = new_usage()
         self._plan: PlanDecision | None = None
         self._timeline: list[dict[str, Any]] = []
+        self._wasde_dates: list[str] = []
         self._lanes: dict[str, SkillRunResult] = {}
         self._hooks: dict[str, HookResult] = {}
         self._hook_order: list[str] = []
@@ -211,9 +212,10 @@ class RunRecorder:
     def _add_event(self, name: str, t_start: float, t_end: float, status: str, detail: str) -> None:
         self._timeline.append({"name": name, "t_start": round(t_start, 2), "t_end": round(t_end, 2), "status": status, "detail": detail})
 
-    def record_observe(self, menu: list[SkillMenuItem], _wasde_dates: list[str] | None = None) -> None:
+    def record_observe(self, menu: list[SkillMenuItem], wasde_dates: list[str] | None = None) -> None:
         with self._lock:
             self._menu = list(menu)
+            self._wasde_dates = [str(d) for d in (wasde_dates or [])]
             self._add_event("observe_context", 0.0, self.rel_s(), "OK", f"加载 {len(menu)} 个 Skill 菜单项")
 
     def record_plan(
@@ -278,6 +280,7 @@ class RunRecorder:
         ended_wall, total_wall_s = time.time(), round(time.monotonic() - self._t0, 2)
         with self._lock:
             menu, plan = list(self._menu), dict(self._plan or {})
+            wasde_dates = list(self._wasde_dates)
             p_in, p_raw, p_u, p_el = self._planner_input, self._planner_raw, dict(self._planner_usage), self._planner_elapsed_s
             ext_u = dict(self._extract_usage)
             ordered_lanes = canonical_lane_order(list(self._lanes.values()))
@@ -294,7 +297,7 @@ class RunRecorder:
         wasde_shown: list[str] = (
             [str(d) for d in p_in["wasde_release_dates"]][-12:]
             if isinstance(p_in, dict) and isinstance(p_in.get("wasde_release_dates"), list)
-            else []
+            else [d for d in wasde_dates][-12:]
         )
 
         lines: list[str] = [

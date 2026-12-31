@@ -27,7 +27,7 @@ AI 编程助手与自动化 Agent 的仓库边界、安全红线与验证入口�
    - 保留 `src/tools/query_db.py` 只读 SQL、`src/codeagent/` 私有 `StateGraph(checkpointer=False)` 零状态泄漏、`src/llm/fencing.py` / `src/llm/provider.py` 与 `tp-extract/engine.py` / `tp-extract/twse_labels.py` 围栏消毒防注入、`src/observability/langfuse.py` 默认关闭/Fail-Open/双钩子脱敏、`compose.langfuse.yaml` 与 `compose.qdrant.yaml` 仅绑定 `127.0.0.1`（零 `.env` 挂载、`cap_drop: ALL`，桥接网络仅接入 `orchestrator`）。
    - 保留 `runtime/skills/tp-console/` 全字段 HTML 转义、`http/https` 外链校验与禁脚本 CSP 头。
    - 禁止删除、弱化或跳过 `tests/test_security_hardening.py` 等安全回归测试。
-4. **同步约定**：新增/调整采集器须同步更新 `src/registry.py`、`runtime/skills/tp-collect/collectors.md`（保留 `(装载名)` 与 `## 停采档案` 供单测同步校验）、`runtime/config.json` 及对应 `SKILL.md`。
+4. **同步约定**：新增/调整采集器须同步更新 `src/registry.py`、`runtime/skills/tp-collect/collectors.md`（保留 `(装载名)` 与 `## 停采档案`，两者均由 `tests/test_registry.py` 同步校验）、`runtime/config.json` 及对应 `SKILL.md`；skill-runner 容器零 `src/` 挂载，`runtime/tools/skill_runner.py` 的 `_ENTRIES/_NEED_PROXY/_NEED_FAS_KEY/_NEED_EIA_KEY/_DEFAULT_TIMEOUTS/_HOST_GROUP` 与 `runtime/skills/tp-collect/scripts/run_one.py` 的 `_PROXY_MODS` 为 registry 派生表的手工镜像，须一并同步（由 `tests/test_registry.py` 镜像守卫校验）。
 5. **本地预览边界**：伺服静态控制台须限定 `--directory runtime/reality_console`，切勿伺服仓库根目录。
 
 ## 验证命令

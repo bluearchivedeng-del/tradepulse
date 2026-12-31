@@ -112,3 +112,44 @@ def test_collector_outbound_hosts_registered():
                 f"{col.module}: 出站主机 {host} 未在 registry 白名单登记")
     assert {"www.mof.gov.tw", "service.mof.gov.tw"} <= seen
     assert "web.archive.org" not in allowed
+
+
+_ACTIVE_ALIAS_RE = re.compile(r"^\| [a-z0-9-]+\(([a-z0-9]+)\) \|", re.M)
+
+
+@pytest.mark.skipif(not _runbook.exists(), reason="挂载不在场(独立运行/CI):sync 用例跳过")
+def test_active_table_aliases_sync_with_registry():
+    """collectors.md 现役表 (装载名) 标记须与 registry 现役模块一一对应(防漂移守卫)。"""
+    active = _runbook.read_text(encoding="utf-8").split("## 停采档案", 1)[0]
+    aliases = _ACTIVE_ALIAS_RE.findall(active)
+    assert aliases, "collectors.md 现役表 (装载名) 解析失败,请核对表格格式"
+    assert sorted(aliases) == sorted(c.module for c in registry.COLLECTORS)
+    assert len(aliases) == len(set(aliases)) == len(registry.COLLECTORS)
+
+
+@pytest.mark.skipif(not (config.TP_ROOT / "tools" / "skill_runner.py").exists(),
+                    reason="挂载不在场(独立运行/CI):sync 用例跳过")
+def test_skill_runner_and_run_one_mirrors_match_registry(load_skill_runner):
+    """skill-runner 容器零 src/ 挂载,其六个手工镜像常量与 run_one._PROXY_MODS 无法自动同步,
+    本守卫钉死它们与 registry/main 单一事实源逐值一致(漂移即红)。"""
+    import importlib.util
+    from pathlib import Path
+
+    root = str(config.TP_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    sr = load_skill_runner("tp_skill_runner_mirror_mod")
+    spec = importlib.util.spec_from_file_location(
+        "tp_run_one_mirror_mod", Path(root) / "skills" / "tp-collect" / "scripts" / "run_one.py")
+    run_one_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_one_mod)
+    import main as runtime_main
+
+    assert sr._NEED_PROXY == registry.NEED_PROXY
+    assert sr._NEED_FAS_KEY == registry.NEED_FAS_KEY
+    assert sr._NEED_EIA_KEY == registry.NEED_EIA_KEY
+    assert sr._DEFAULT_TIMEOUTS == {m: t for m, t in registry.COLLECT_TIMEOUT.items() if t != 300}
+    assert sr._HOST_GROUP == {m: g for g, members in registry.HOST_GROUPS.items()
+                              if len(members) > 1 for m in members}
+    assert {m: entries[0] for m, entries in sr._ENTRIES.items()} == runtime_main._DEFAULT_ENTRY
+    assert frozenset(run_one_mod._PROXY_MODS) == registry.NEED_PROXY

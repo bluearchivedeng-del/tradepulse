@@ -526,7 +526,7 @@ def test_security_and_performance_hardening(twse_labels, runtime_root, tmp_path)
     tok = "secret-runner-tok-1234567890"
     backend = sr.SkillRunnerBackend(token=tok, db_path=tmp_path / "sr_sec.db")
     code, resp = backend._commit_twse_remarks({
-        "batch_ids": [f"sk-abcdefghijklmnop1234567890"],
+        "batch_ids": ["sk-abcdefghijklmnop1234567890"],
         "raw_out": {"items": []},
     })
     assert code == 400

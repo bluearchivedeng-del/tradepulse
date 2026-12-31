@@ -136,10 +136,10 @@ def _fmt_rev(v, *, side="balance"):
     return f"<span class='{cls}'>{v:+.2f}</span>"
 
 
-def _steo_month_window(steo, snaps, today, *, back=4, ahead=7, sids=None):
+def _steo_month_window(steo, snaps, today, *, back=4, ahead=7):
     """选取滚动连续月窗（默认过去 4 个实盘月 + 当月 + 未来 7 个预测月，共 12 个月）并返回 (months, fc_from)。"""
     fc_from = (snaps[-1] if snaps else today.isoformat())[:7]
-    keys = sids if sids is not None else tuple(steo)
+    keys = tuple(steo)
     all_months = sorted({p for sid in keys for p in (steo.get(sid) or ())})
     if not all_months:
         return [], fc_from

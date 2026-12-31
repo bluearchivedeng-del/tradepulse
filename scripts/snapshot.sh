@@ -23,8 +23,6 @@ CONSOLE_DIR="runtime/reality_console"
 FAILURES_FILE="scratch/recent_failures.json"
 RETENTION_DAYS="${TPA_SNAPSHOT_RETENTION_DAYS:-14}"
 CONSOLE_MEMBERS=(index.html summary.json verify_report.json charts data)
-# ports_daily.csv(约 89MB)页面不引用,不入归档包也不入 Artifact(产物存储额度有限)
-CONSOLE_EXCLUDE="ports_daily.csv"
 TMP_PATHS=()
 
 cleanup_tmps() {
@@ -328,13 +326,12 @@ stage_console() {
   for m in "${members[@]}"; do
     if [ "$m" = "data" ]; then
       mkdir -p "$dest/data"
-      find "$CONSOLE_DIR/data" -maxdepth 1 -type f ! -name "$CONSOLE_EXCLUDE" \
-        -exec cp {} "$dest/data/" \;
+      find "$CONSOLE_DIR/data" -maxdepth 1 -type f -exec cp {} "$dest/data/" \;
     else
       cp -rT "$CONSOLE_DIR/$m" "$dest/$m"    # -T:目标已存在时合并而非嵌套
     fi
   done
-  echo "[snapshot] 控制台已暂存到 $dest($(du -sh "$dest" | cut -f1),不含 $CONSOLE_EXCLUDE)"
+  echo "[snapshot] 控制台已暂存到 $dest($(du -sh "$dest" | cut -f1))"
 }
 
 # 公开 Release「snapshots」只留最新 1 期（db + console + recent_failures.json）；

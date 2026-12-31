@@ -17,7 +17,6 @@ import argparse
 import datetime as _dtm
 import json
 from pathlib import Path
-import re
 import statistics
 import sys
 import time
@@ -29,6 +28,8 @@ if str(_RUNTIME_ROOT) not in sys.path:
 
 from tp import db  # noqa: E402
 
+# corrected(仅 tp-extract 镜像写入 korea_verify/tw_verify)/unverified/none 与提取侧 verdict 词表对齐,
+# 本守门七查不产出这三桶,counts 中恒为 0 属预期
 _VERDICTS = ("verified", "corrected", "mismatch", "needs_review",
              "unverified", "none")
 

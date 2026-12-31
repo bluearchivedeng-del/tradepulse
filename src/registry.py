@@ -64,6 +64,7 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="usda",
         endpoint="https://apps.fas.usda.gov",
         skill="src-usda/psd.py",
+        # psd_annual/circular_issue 与 psd_vintage 同批原子写入,新鲜度以 psd_vintage 单表登记即可(有意不重复登记)
         tables={"psd_vintage": 40},
         cadence="monthly",
         release_hint="月度发布(WASDE 于每月 10-12 日美东 12:00 发布,UTC 次日即发布日+1 天起可见,见 config.json wasde_release_dates)",
