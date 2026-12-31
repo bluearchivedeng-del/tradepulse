@@ -41,6 +41,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _ENV_SECRET_KEYS = (
     "DEEPSEEK_API_KEY",
     "FAS_API_KEY",
+    "EIA_API_KEY",
     "COMTRADE_KEY",
     "KOREA_AI_API_KEY",
     "GH_TOKEN",

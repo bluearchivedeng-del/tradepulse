@@ -161,7 +161,9 @@ COLLECTORS: tuple[CollectorSpec, ...] = (
         module="vietnam",
         endpoint="https://www.nso.gov.vn",
         skill="src-vietnam/monthly.py",
-        tables={"vn_item_monthly": 120},      # 月度:E04-E07 品目表较总量表滞后约 1 个月
+        # 月度 E04-E07 品目表上游存在 2–4 个月季节性停更窗(实测 2024-06→10、2026-10-22 起停更至年末),
+        # 容忍 150 天防上游常规延迟误报(总量表 partner_monthly:VN 与 vn_fast_monthly 仍按 90 天严守)
+        tables={"vn_item_monthly": 150},
         timeout=600,                           # 增量实测 ≈3.5 分钟(2 年帖×7 张 .xls+限速)
         cadence="monthly",
         release_hint="月频重采集器(约 3.5 分钟,月末发布当月总量、品目表滞后约 1 个月)",

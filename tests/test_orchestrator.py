@@ -976,7 +976,7 @@ def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypa
     monkeypatch.setattr(config, "SCRATCH", tmp_path)
     today = _dt.date(2026, 12, 10)
 
-    # 1. vietnam: vn_item_monthly 100d/120d(未超期) + partner_monthly:VN 39d/90d(未超期)
+    # 1. vietnam: vn_item_monthly 100d/150d(未超期) + partner_monthly:VN 39d/90d(未超期)
     fm = _fresh_mid_dec_map()
     fm["psd_vintage"] = "2026-11-11"
     fm["vn_item_monthly"] = "2026-09"
@@ -984,13 +984,13 @@ def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypa
     items = build_skill_menu(today=today, freshness_map=fm, pending_extracts={}, recent_failures=set())
     vn = {i["module"]: i for i in items}["vietnam"]
     assert vn["overdue"] is False
-    assert vn["age_days"] == 100 and vn["max_age_days"] == 120
-    assert "100d/120d" in vn["table_ages"]["vn_item_monthly"]
+    assert vn["age_days"] == 100 and vn["max_age_days"] == 150
+    assert "100d/150d" in vn["table_ages"]["vn_item_monthly"]
     assert "39d/90d" in vn["table_ages"]["partner_monthly:VN"]
     llm_vn = {i["module"]: i for i in format_menu_for_llm(items)}["vietnam"]
-    assert llm_vn["latest"]["vn_item_monthly"] == "2026-09 (100d/120d)"
+    assert llm_vn["latest"]["vn_item_monthly"] == "2026-09 (100d/150d)"
 
-    # 若 partner_monthly:VN 超期(131d/90d)而 vn_item_monthly 未超期(100d/120d)，应选出超期表的 131/90
+    # 若 partner_monthly:VN 超期(131d/90d)而 vn_item_monthly 未超期(100d/150d)，应选出超期表的 131/90
     fm_over = dict(fm, **{"partner_monthly:VN": "2026-08"})
     vn_over = {i["module"]: i for i in build_skill_menu(today=today, freshness_map=fm_over, pending_extracts={}, recent_failures=set())}["vietnam"]
     assert vn_over["overdue"] is True
@@ -1017,7 +1017,7 @@ def test_multi_table_age_pairing_and_trace_wasde_and_progress(tmp_path, monkeypa
     sec1_head = final["trace_report"].split("## § 1.", 1)[1].split("### 1.1", 1)[0]
     assert "2026-12-10" in sec1_head
     assert "2027-12-10" not in sec1_head
-    assert "100d/120d" in sec1_head
+    assert "100d/150d" in sec1_head
 
     stderr_out = capsys.readouterr().err
     assert "规划完成(deterministic" in stderr_out
