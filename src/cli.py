@@ -88,13 +88,10 @@ def cmd_check(_args):
     emb_ready = "已配Key" if config.embedding_api_key() else "未配Key"
     rer_ready = "已配Key" if config.rerank_api_key() else "未配Key"
     if q_url:
-        q_ok = False
         try:
-            import httpx
+            from .rag.qdrant_store import QdrantVectorStore
 
-            headers = {"api-key": config.qdrant_api_key()} if config.qdrant_api_key() else {}
-            r = httpx.get(f"{q_url}/readyz", headers=headers, timeout=1.5, trust_env=False)
-            q_ok = 200 <= r.status_code < 300
+            q_ok = QdrantVectorStore().health_check()
         except Exception:  # noqa: BLE001
             q_ok = False
         q_state = "✓ 已启用且可达" if q_ok else "⚠ 已配置但未连通"
