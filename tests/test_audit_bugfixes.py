@@ -155,6 +155,9 @@ def test_provider_reserves_max_tokens_and_avoids_consecutive_user_messages(monke
 
     monkeypatch.setattr(provider.httpx, "Client", _Client)
     monkeypatch.setattr(config, "llm_trace_enabled", lambda: False)
+    # 已配置 Langfuse 的本地环境：关掉 tracing 判定，避免真实 SDK 客户端懒初始化与后台导出线程渗入单测
+    from src.observability import langfuse as lf_mod
+    monkeypatch.setattr(lf_mod, "is_tracing_active", lambda: False)
 
     out = provider.call_openai_json(
         base_url="https://api.example.com",
