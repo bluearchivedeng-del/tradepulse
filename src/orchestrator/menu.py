@@ -271,8 +271,3 @@ def _load_extract_specs(*, tp_root: Path | None = None):
         return ext_specs, {src: ext_engine.spec_fingerprint(spec) for src, spec in ext_specs.SPECS.items()}
     except Exception:  # noqa: BLE001
         return None, None
-
-
-def _current_spec_fingerprints(*, tp_root: Path | None = None) -> dict[str, str] | None:
-    """只读加载 tp-extract 规约并计算各公告源当前提示词/规约指纹（engine.spec_fingerprint），供 collect_pending_extracts 使用。"""
-    return _load_extract_specs(tp_root=tp_root)[1]

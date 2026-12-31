@@ -34,7 +34,10 @@ _IN_TRACE: ContextVar[bool] = ContextVar("tp_lf_in_trace", default=False)
 _TRACE_SUPPRESSED: ContextVar[bool] = ContextVar("tp_lf_suppressed", default=False)
 _EXTRA_SECRETS: ContextVar[tuple[str, ...]] = ContextVar("tp_lf_extra_secrets", default=())
 
-_CLIENT_LOCK = threading.Lock()
+# 可重入锁：_get_client 持锁构造/重建 SDK 期间，_build_default_sdk_client→_register_extra_secrets
+# 与 except 分支 _warn_once→_merged_extra_secrets 会同线程重入；非重入锁曾导致已配置 Langfuse
+# 的环境下 is_tracing_active→_get_client 同线程自死锁（LLM 调用整体挂起，零 CPU）。
+_CLIENT_LOCK = threading.RLock()
 _DEFAULT_CLIENT: Any = None
 _DEFAULT_CREDS: tuple[str, str, str] | None = None
 _DEFAULT_HTTPX: httpx.Client | None = None
